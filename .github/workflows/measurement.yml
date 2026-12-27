@@ -25,6 +25,12 @@ on:
       - tests/test_team_os.py
       - tests/test_route_place_chem.py
       - tests/test_search_everything.py
+      - tests/test_partial_parity.py
+      - tests/test_living_world.py
+      - tests/test_creativity_chain.py
+      - tests/test_commerce_builder.py
+      - tests/test_anticipatory_presence.py
+      - tests/test_ocean_food.py
       - tests/test_graph_declarations.py
       - tests/test_schema_handler_guard.py
       - tests/test_temp_comms.py
@@ -32,12 +38,19 @@ on:
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
       - tests/test_registry_incidents.py
+      - tests/test_registry_followups.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/ci.yml
       - tests/test_ci_concurrency.py
+      - nomorals/tools/gate_attribution.py
+      - tests/test_gate_attribution.py
+      - docs/gate-debt.json
+      - docs/gate-debt-paydown.json
+      - .github/workflows/gate-attribution.yml
+      - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml
   pull_request:
     branches: [main]
@@ -62,18 +75,31 @@ on:
       - tests/test_team_os.py
       - tests/test_route_place_chem.py
       - tests/test_search_everything.py
+      - tests/test_partial_parity.py
+      - tests/test_living_world.py
+      - tests/test_creativity_chain.py
+      - tests/test_commerce_builder.py
+      - tests/test_anticipatory_presence.py
+      - tests/test_ocean_food.py
       - tests/test_graph_declarations.py
       - tests/test_schema_handler_guard.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
       - tests/test_registry_incidents.py
+      - tests/test_registry_followups.py
       - tests/test_core_infra_pass40.py
       - tests/test_tools.py
       - tests/registry_census.py
       - .github/workflows/measurement.yml
       - .github/workflows/ci.yml
       - tests/test_ci_concurrency.py
+      - nomorals/tools/gate_attribution.py
+      - tests/test_gate_attribution.py
+      - docs/gate-debt.json
+      - docs/gate-debt-paydown.json
+      - .github/workflows/gate-attribution.yml
+      - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml
 
 permissions:

@@ -81,18 +81,14 @@ _CALL_CONTEXT: contextvars.ContextVar[Any] = contextvars.ContextVar(
 
 
 #: Capability-less tools that may run without a grant
-#: (profile-runtime Track B, item 8). Measured 2026-12-13 by a
-#: static scan of every ``registry.register`` call in
-#: ``nomorals/tools/`` + ``nomorals/agents/``: 748 tools declare a
-#: real capability, 0 declare an empty one (strict registration
-#: already rejects those), and exactly these 2 declare
-#: ``capability="none"`` — both genuinely read-only, both annotated
-#: ``read_only`` + ``idempotent``. Any other capability-less tool is
-#: deny-closed at call time until it is audited and added here with
-#: its reason. (The runtime ``register_builtins`` count could not
-#: be taken in this VM — the import-map scan exceeds 600s here —
-#: but strict registration makes the static count authoritative
-#: for the empty case: an empty capability cannot register.)
+#: (profile-runtime Track B, item 8). Strict registration rejects
+#: empty capabilities, so the only capability-less tools that can
+#: exist declare ``capability="none"`` — exactly these, both
+#: genuinely read-only, both annotated ``read_only`` +
+#: ``idempotent``. Any other capability-less tool is deny-closed
+#: at call time until it is audited and added here with its reason.
+#: (No census number is quoted here: counts live in
+#: ``tests/registry_census.py``, measured by the gate.)
 PUBLIC_CAPABILITYLESS_ALLOWLIST: dict[str, str] = {
     # help: read-only command-catalog search (helpdesk.py); knowing
     # what exists must never need a grant.
@@ -3152,7 +3148,10 @@ class ToolRegistry:
     #   explicit unlimited opt-in).
     # duplicate_mode: "warn" (default: duplicate name is recorded as a
     #   failure, logged loudly, and the first registration stands) |
-    #   "refuse" (raise) | "allow" (legacy last-wins silent overwrite).
+    #   "refuse" (raise) | "allow" (first registration still stands
+    #   and the duplicate is ledgered; replacement in EVERY mode
+    #   requires an explicit override_reason — there is no silent
+    #   last-wins overwrite in any mode).
     DUPLICATE_MODES = ("warn", "refuse", "allow")
     DEFAULT_GRANT_MODES = ("none", "all", "explicit", "context")
     CAPABILITY_MODES = ("strict", "public", "legacy")
@@ -3445,6 +3444,22 @@ class ToolRegistry:
             _annotations = dict(annotations or {})
             if read_only is not None:
                 _annotations["read_only"] = bool(read_only)
+            # Metadata is validated where the author wrote it, not
+            # at census time: a malformed metadata["graph"] (typo'd
+            # dimension, empty value, non-bool idempotency) or a
+            # non-dict metadata is refused at registration, naming
+            # the tool. Same for a non-bool idempotent annotation,
+            # which the graph census would otherwise reject later.
+            from .graph_declarations import validate_tool_metadata
+            try:
+                _metadata = validate_tool_metadata(name, metadata)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+            if "idempotent" in _annotations and not isinstance(
+                    _annotations["idempotent"], bool):
+                raise ValidationError(
+                    f"tool {name!r}: annotations['idempotent'] must "
+                    f"be a bool, got {_annotations['idempotent']!r}")
             doc = (inspect.getdoc(func) or "").strip()
             first_line = doc.splitlines()[0] if doc else ""
             # CR-7: reject empty / bogus capabilities at registration.
@@ -3533,7 +3548,7 @@ class ToolRegistry:
                 parameters=parameters or _infer_parameters(func),
                 confirm=confirm,
                 kind=kind,
-                metadata=dict(metadata or {}),
+                metadata=_metadata,
                 version=version,
                 deprecated=deprecated,
                 replaced_by=replaced_by,
@@ -3578,8 +3593,9 @@ class ToolRegistry:
                 if self.duplicate_mode == "refuse":
                     raise ValidationError(
                         f"duplicate tool name {name!r}")
-                if self.duplicate_mode == "allow" and _override_reason:
-                    self._tools[name] = spec
+                # "warn" and "allow" both keep the first
+                # registration: replacement requires the explicit
+                # override_reason handled above, in every mode.
                 return func
             self._tools[name] = spec
             return func
@@ -4016,6 +4032,12 @@ class ToolRegistry:
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
             "planetary_observatory",  # Earth-systems: seismic/air/climate/species/sky (universal expansion)
             "route_place_chem",  # routing/places depth + chemistry/constants (universal expansion)
+            "partial_parity",  # surface15 + formats13 partial rows, native (Wave-1 partial parity)
+            "living_world",  # Wave-4 persistent simulated world: ticks/entities/events/snapshot
+            "creativity_chain",  # invention/living generation/conversion/measured novel chains, deterministic local
+            "commerce_builder",  # Wave-4 commerce/builder: catalog/cart/checkout-plan/receipt/storefront plan, no real money
+            "anticipatory_presence",  # Wave-3 signals/proposals/host consent receipts (never self-authorizes)
+            "ocean_food",  # ocean/tides/ephemeris + recipe/nutrition/meal-plan (universal expansion)
             "federated_search",  # federated search + retrieval spine brain tools
             "plain_word",  # universal plain-word intent compiler over registry/graph, surface parity
             "search_everything",  # federated search Devon plain-word surface, provenance per hit
@@ -4134,8 +4156,14 @@ class ToolRegistry:
             "preferences_standalone",  # learned taste brain tool
             "profile_standalone",  # switchable per-person profile (Track B)
             # the agent bridge registers last: agent modules own the real
-            # implementations, and thin tools/ wrappers of the same name
-            # must never shadow them (last registration wins).
+            # implementations. Duplicate registration is first-wins, so
+            # ordering alone would let a thin tools/ wrapper shadow the
+            # agent implementation — the bridge therefore registers
+            # through an override proxy (tools/agents.py) that replaces
+            # an existing same-name wrapper with a ledgered
+            # override_reason. No overlap exists today (the measurement
+            # gate pins incidents empty); a future overlap surfaces as
+            # an override incident instead of silently shadowing.
             "agents",
         ):
             try:

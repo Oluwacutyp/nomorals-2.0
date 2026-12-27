@@ -44,6 +44,7 @@ __all__ = [
     "GraphDeclaration",
     "graph_declaration_census",
     "graph_declarations_for",
+    "validate_tool_metadata",
 ]
 
 #: The graph dimensions every tool is censused on, in report order.
@@ -69,6 +70,34 @@ class GraphDeclaration:
     status: str  # DECLARED | DERIVED | UNKNOWN
     value: tuple[str, ...] = ()
     rule: str = ""
+
+
+def validate_tool_metadata(name: str, metadata: Any) -> dict[str, Any]:
+    """Validate author ``metadata`` at registration time.
+
+    Returns a shallow copy safe to store on the spec. ``metadata``
+    must be a dict (or None) with string keys; a ``graph`` entry is
+    validated by the same rules the census applies, so a typo'd
+    dimension or malformed value is refused where the author wrote
+    it instead of surfacing only when the census runs. Other keys
+    are author data and pass through untouched.
+    """
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            f"tool {name!r}: metadata must be a dict, got "
+            f"{type(metadata).__name__}")
+    for key in metadata:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(
+                f"tool {name!r}: metadata keys must be non-blank "
+                f"strings, got {key!r}")
+    if "graph" in metadata:
+        probe = type("_MetadataProbe", (), {
+            "name": name, "metadata": metadata})()
+        _declared_graph(probe)
+    return dict(metadata)
 
 
 def _declared_graph(spec: Any) -> dict[str, tuple[str, ...]]:
@@ -180,6 +209,30 @@ _IDEMPOTENT_BY_KIND = {
 
 _NET_KINDS = {"net", "web", "external"}
 
+# Capability families that determine a dimension by themselves.
+# ``capability`` is the tool's MAXIMUM rung (action_capabilities
+# only narrow below it), so a read maximum bounds every action the
+# tool can take under its grant: no action mutates, and the work
+# is served from a local store. A send/spawn maximum is the
+# opposite shape: repeating the call posts/sends/spawns again.
+# Write capabilities (fs.write, db.write, ...) are deliberately
+# absent from the idempotency table: a write may be an upsert
+# (idempotent) or an append (not), and the capability alone does
+# not say which, so those tools stay unknown there while still
+# deriving local cost/latency from the store they write to.
+_READ_CAPABILITIES = {
+    "fs.read", "mem.read", "db.read", "social.read", "sched.read",
+    "anime.lookup", "stream.read",
+}
+_LOCAL_CAPABILITIES = _READ_CAPABILITIES | {
+    "fs.write", "fs.delete", "mem.write", "db.write", "db.admin",
+    "sched.write", "sys.config", "sys.shutdown",
+}
+_SEND_CAPABILITIES = {
+    "social.post", "social.dm", "social.bulk",
+    "agent.spawn", "agent.subagents", "mission.start",
+}
+
 
 def _derive(spec: Any, dimension: str) -> GraphDeclaration:
     kind = str(getattr(spec, "kind", "") or "").strip().lower()
@@ -273,6 +326,11 @@ def _derive(spec: Any, dimension: str) -> GraphDeclaration:
         return GraphDeclaration(dimension, UNKNOWN)
 
     if dimension == "cost":
+        # Precedence, strongest signal first: a declared model
+        # consult outranks a read maximum (the read still pays
+        # for the model), money outranks the store it moves
+        # through, and generation/training compute outranks the
+        # local file the artifact lands in.
         if getattr(spec, "needs_brain", None) is True:
             return GraphDeclaration(
                 dimension, DERIVED, ("model",),
@@ -281,14 +339,38 @@ def _derive(spec: Any, dimension: str) -> GraphDeclaration:
             return GraphDeclaration(
                 dimension, DERIVED, ("money",),
                 "derived:capability-finance")
-        if kind in _NET_KINDS or capability.startswith("net."):
+        if capability == "model.call":
+            return GraphDeclaration(
+                dimension, DERIVED, ("model",),
+                "derived:capability-model")
+        if capability == "media.gen":
+            return GraphDeclaration(
+                dimension, DERIVED, ("generation",),
+                "derived:capability-media-gen")
+        if capability.startswith("train."):
+            return GraphDeclaration(
+                dimension, DERIVED, ("compute",),
+                "derived:capability-train")
+        if kind in _NET_KINDS or capability.startswith("net.") \
+                or capability == "model.download":
             return GraphDeclaration(
                 dimension, DERIVED, ("external",),
                 "derived:open-world")
+        if capability in _LOCAL_CAPABILITIES:
+            return GraphDeclaration(
+                dimension, DERIVED, ("local",),
+                "derived:capability-local")
         if annotations.get("read_only") is True:
             return GraphDeclaration(
                 dimension, DERIVED, ("local",),
                 "derived:read-only-annotation")
+        if annotations.get("open_world") is False:
+            # Explicitly closed-world: nothing external is paid
+            # for. (Strict ``is False`` — a truthy string or 0
+            # is not a declaration and derives nothing.)
+            return GraphDeclaration(
+                dimension, DERIVED, ("local",),
+                "derived:closed-world-annotation")
         return GraphDeclaration(dimension, UNKNOWN)
 
     if dimension == "latency":
@@ -296,17 +378,34 @@ def _derive(spec: Any, dimension: str) -> GraphDeclaration:
             return GraphDeclaration(
                 dimension, DERIVED, ("generation",),
                 "derived:capability-media-gen")
-        if getattr(spec, "needs_brain", None) is True:
+        if getattr(spec, "needs_brain", None) is True \
+                or capability == "model.call":
             return GraphDeclaration(
                 dimension, DERIVED, ("model",),
-                "derived:declared-needs-brain")
-        if kind in _NET_KINDS or capability.startswith("net."):
+                "derived:declared-needs-brain"
+                if getattr(spec, "needs_brain", None) is True
+                else "derived:capability-model")
+        if capability.startswith("train."):
+            return GraphDeclaration(
+                dimension, DERIVED, ("training",),
+                "derived:capability-train")
+        if kind in _NET_KINDS or capability.startswith("net.") \
+                or capability == "model.download":
             return GraphDeclaration(
                 dimension, DERIVED, ("network",),
                 "derived:open-world")
+        if capability in _LOCAL_CAPABILITIES:
+            return GraphDeclaration(
+                dimension, DERIVED, ("local",),
+                "derived:capability-local")
         if kind in {"query", "read", "search", "list"}:
             return GraphDeclaration(
                 dimension, DERIVED, ("local",), "derived:kind-local")
+        if annotations.get("read_only") is True \
+                and annotations.get("open_world") is False:
+            return GraphDeclaration(
+                dimension, DERIVED, ("local",),
+                "derived:closed-world-annotation")
         return GraphDeclaration(dimension, UNKNOWN)
 
     if dimension == "idempotency":
@@ -329,6 +428,30 @@ def _derive(spec: Any, dimension: str) -> GraphDeclaration:
                 dimension, DERIVED,
                 (str(_IDEMPOTENT_BY_KIND[kind]).lower(),),
                 "derived:kind-annotations")
+        # A send/spawn maximum outranks a read-shaped annotation:
+        # the two contradict, and the planner-safe reading of a
+        # tool that can post/send/spawn is that repeating it
+        # posts/sends/spawns again.
+        if capability in _SEND_CAPABILITIES:
+            return GraphDeclaration(
+                dimension, DERIVED, ("false",),
+                "derived:capability-send")
+        if annotations.get("read_only") is True:
+            # No state changes, so a repeat adds no effect.
+            return GraphDeclaration(
+                dimension, DERIVED, ("true",),
+                "derived:read-only-annotation")
+        if capability in _READ_CAPABILITIES:
+            return GraphDeclaration(
+                dimension, DERIVED, ("true",),
+                "derived:capability-read")
+        name = str(getattr(spec, "name", "") or "")
+        if name.startswith("__") and name.endswith("__"):
+            # An internal heartbeat tick advances the world it
+            # ticks; firing it twice is two advances, not one.
+            return GraphDeclaration(
+                dimension, DERIVED, ("false",),
+                "derived:internal-tick-name")
         return GraphDeclaration(dimension, UNKNOWN)
 
     if dimension == "surfaces":

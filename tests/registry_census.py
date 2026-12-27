@@ -49,18 +49,17 @@ Agents/books slice 17 (``feat/games-classes-improve-slice17``): tools 1067 → 1
 Federation-ban global command (``feat/fedban-global``): tools 1086 (unchanged — the ``fedban`` brain tool gains preview/scope actions, no new tool), control 779 → 780 (+ ``/fedban``), public 337 (unchanged — owner/group-owner only), listed 779 → 780 (unlisted: ``/bingo``), dispatch branches 550 → 551 (+ ``/fedban`` kind branch), ``nm fedban`` console command added (not a dispatch branch — it is a cmdline command, not a chat kind).
 Universal-learning lane 2026-12-15: tools 1071 → 1074 (+ __learn_tick__, studio_apply_effect, studio_edit_template; music added variant/source/lyric rows, no new brain tool), packages 108 → 109 (+ nomorals/learning/), test functions 52,386 → 52,435 (+72: 22 substrate + 27 video + 23 music), test files 2,524 → 2,527.
 
-* tools: ``ToolRegistry().register_builtins()`` — 1063 names, 1063
-  schemas, 0 failed modules, 0 aliases, 0 deprecated; 80 of them
-  derive needs-brain (``derived_needs_brain`` over every name).
-  Pin history found in tree: 810 / 812 / 814 (2026-11-29 era),
-  820 (2026-12-10 census, e6a9545), 821 (+ ``registry`` tool),
-  833 (main 71bdbb6d8), 837 (+ 4 MCP brain tools), 884 (the most
-  recent pin wave), 910 now.
-* commands: ``CONTROL_COMMANDS`` 768 kinds, ``PUBLIC_COMMANDS`` 333
-  (289 named + 44 ``PUBLIC_GAME_COMMANDS``); 768 kinds are listed in
-  ``LIST_GROUPS`` (unlisted: none).
-* storage: schema v96, 96 migrations, a fresh migration lands 128
-  real tables (156 total incl. FTS shadow tables).
+* tools: ``ToolRegistry().register_builtins()`` — TOOL_CENSUS
+  names/schemas, 0 failed modules, 0 duplicate registrations,
+  NEEDS_BRAIN_CENSUS of them needs-brain (declared + derived split
+  pinned below). Historical pin values live in the accounting
+  lines above and beside each constant; this summary quotes no
+  number of its own, so it cannot go stale.
+* commands: CONTROL_COMMAND_CENSUS kinds, PUBLIC_COMMAND_CENSUS
+  public; listed/unlisted accounting rides the constants below.
+* storage: SCHEMA_VERSION / MIGRATION_CENSUS, a fresh migration
+  lands REAL_TABLE_CENSUS real tables (TOTAL_TABLE_CENSUS total
+  incl. FTS shadow tables).
 """
 
 from __future__ import annotations
@@ -137,21 +136,23 @@ from __future__ import annotations
 #: needs_brain=False, graph author-declared; direct-main batch).
 #: 1196 after planetary observatory (+ planetary_observatory,
 #: declared needs_brain=False; PR55 drain union).
-TOOL_CENSUS = 1196
+#: 1198 after Wave-1 partial parity rebase onto main a5062276
+#: (+ surface_utilities + format_studio, declared needs_brain=False,
+#: graph author-declared; needs-brain 84 unchanged).
+#: 1203 after drain batch4 union (PR20/42/43/44/45/59 exact heads:
+#: + living_world, creativity_chain, commerce_builder,
+#: anticipatory_presence, ocean_food; all declared needs_brain=False,
+#: graph author-declared; needs-brain 84 unchanged; measured live
+#: register_builtins 1203, 0 failed modules).
+TOOL_CENSUS = 1203
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
 #: ImportError without torch, so the count excluded it): the
 #: walker now degrades instead of raising, voice_status derives
-#: Slice 42 fixed the voice_status derivation (it used to raise
-#: ImportError without torch, so the count excluded it): the
-#: walker now degrades instead of raising, voice_status derives
-#: False like any other status tool, and all 1086 tools are
-#: counted — no exclusion. Slice 43 removed __guardrails_tick__,
-#: which derived False, so the needs-brain count is unchanged.
-#: (Live verification of the pin is owed on a full machine —
-#: this cell cannot build the full registry: torch-gated
-#: modules do not import here.)
+#: False like any other status tool, and every tool is counted —
+#: no exclusion. Slice 43 removed __guardrails_tick__, which
+#: derived False, so the needs-brain count is unchanged.
 #: 82 measured live 2026-12-22 after wave-2 studios (1090 tools,
 #: 0 failed modules; none of the four new studio tools derives
 #: needs-brain, and the full derivation counts 82 in this cell).
@@ -194,7 +195,11 @@ NEEDS_BRAIN_DECLARED_TRUE = 9
 #: ceiling unchanged (1191 - 8 - 16 = 1167).
 #: Planetary + general_agent declared-True: declared-False 20 -> 21,
 #: undeclared 1166 under ceiling 1167 (1196 - 9 - 21 = 1166).
-NEEDS_BRAIN_DECLARED_FALSE = 21
+#: Wave-1 partial parity: +2 declared-False (21 -> 23),
+#: undeclared 1166 under ceiling 1167.
+#: Drain batch4 union: +5 declared-False (23 -> 28),
+#: undeclared 1166 under ceiling 1167 (1203 - 9 - 28 = 1166).
+NEEDS_BRAIN_DECLARED_FALSE = 28
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -265,13 +270,15 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: Planetary observatory (1196 tools): author-declares every graph
 #: dimension, each declared count +1 (idempotency 22 -> 23),
 #: unknown ceilings unchanged.
+#: Drain batch4 union: 5 more author-declared tools, each declared
+#: count +5 (idempotency 25 -> 30), unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 10,
-    "outputs": 10,
-    "cost": 10,
-    "latency": 10,
-    "idempotency": 23,
-    "surfaces": 10,
+    "inputs": 17,
+    "outputs": 17,
+    "cost": 17,
+    "latency": 17,
+    "idempotency": 30,
+    "surfaces": 17,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

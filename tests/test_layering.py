@@ -355,6 +355,12 @@ LAYERS: dict[str, int] = {
     "self_improvement": 5,
     "compat": 1,
     "organs_bus": 0,
+    # toolbirth/ is the tool-birth runtime (Wave 251 slice 1: need
+    # ledger, spec gate, receipt chain; imports nothing from the
+    # project yet). Later slices compose execbox/skills/verification
+    # (L4) into births, so the package is L5 composition; importer
+    # api (L7). High-radius layering entry: branch + reviewer + CI.
+    "toolbirth": 5,
     # Wave-14: former flat modules grown into department packages;
     # measured layers match their MODULE_PINS (museum_failures
     # imports core only -> L1; tier0_rollback imports nothing and is
@@ -663,6 +669,10 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.septorch": 5,      # Septorch game surface over market rungs + local store
     "nomorals.tools.devon_canary": 5,  # judge-sabotage canary surface over local sealed-artifact store
     "nomorals.tools.route_place_chem": 5,    # routing/places/chemistry surface over OSM/OSRM/PubChem rungs + local tables
+    "nomorals.tools.partial_parity": 5,  # surface/formats parity surface over public package rungs
+    "nomorals.tools.living_world": 5,  # Wave-4 living-world surface over local persistent store
+    "nomorals.tools.creativity_chain": 5,  # deterministic local invention/evolution/conversion organ
+    "nomorals.tools.ocean_food": 5,    # ocean/tide/ephemeris/food surface over marine/NOAA/MealDB/OFF rungs
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
     # Slice 116: tools.stream is a tool surface over the L5 stream
     # organ — it IS the production caller for both stream clients

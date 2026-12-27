@@ -383,6 +383,20 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/devon-canary", "devon_canary"),
     ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/verify-fabric", "devon_verify_fabric"),
+    ("GET", "/v1/devon/surface-utilities", "devon_surface_utilities"),
+    ("POST", "/v1/devon/surface-utilities", "devon_surface_utilities"),
+    ("GET", "/v1/devon/format-studio", "devon_format_studio"),
+    ("POST", "/v1/devon/format-studio", "devon_format_studio"),
+    ("GET", "/v1/devon/living-world", "devon_living_world"),
+    ("POST", "/v1/devon/living-world", "devon_living_world"),
+    ("GET", "/v1/devon/creativity-chain", "devon_creativity_chain"),
+    ("POST", "/v1/devon/creativity-chain", "devon_creativity_chain"),
+    ("GET", "/v1/devon/commerce-builder", "devon_commerce_builder"),
+    ("POST", "/v1/devon/commerce-builder", "devon_commerce_builder"),
+    ("GET", "/v1/devon/anticipatory-presence", "devon_anticipatory_presence"),
+    ("POST", "/v1/devon/anticipatory-presence", "devon_anticipatory_presence"),
+    ("GET", "/v1/devon/ocean-food", "devon_ocean_food"),
+    ("POST", "/v1/devon/ocean-food", "devon_ocean_food"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -749,6 +763,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/learn", "devon_learn"),
     ("GET", "/v1/devon/craft", "devon_craft"),
     ("POST", "/v1/devon/craft", "devon_craft"),
+    ("GET", "/v1/devon/toolbirth", "devon_toolbirth"),
+    ("POST", "/v1/devon/toolbirth", "devon_toolbirth"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -788,8 +804,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs)",
-    "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface)",
+    "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs; action=canary_runbook|canary_preflight host runbook/preflight reads, receipt intake and canary-bearing seed plan are POST-only)",
+    "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface; {action:canary_runbook|canary_preflight|canary_seed_plan|canary_receipt_intake, step, receipt, expiry_hours} host canary runbook organ, intake re-derives live criteria, raw canary/token never echoed, bearer_present server-derived)",
     "GET /v1/devon/septorch": "Septorch reads; ?action=help lists all dynamically, ?action=catalog&query=btc searches hundreds catalog (play NGN, live named rungs, down named)",
     "POST /v1/devon/septorch": "Septorch writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours}; NGX/bulk/seasons/clans/clan-wars/alliances/tournaments/ranked; leverage cap 5x refused, op_id scoped dedupe, real_money=false)",
     "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
@@ -805,6 +821,20 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/planetary-observatory": "Earth-systems observatory earthquakes/air_quality/climate/species/sky/place_brief/ask (JSON {action, q, text, latitude, longitude, radius_km, days, min_magnitude, limit, offset, start, end, baseline_start, baseline_end, on}; coordinates in body, strict numeric casting refuses bool/non-integral, schema-drift rungs fail named)",
     "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
     "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
+    "GET /v1/devon/surface-utilities": "Surface utilities age/apps/dev/github/npm/pypi/random/roman/timezone/catalog (?action=npm&q=react)",
+    "POST /v1/devon/surface-utilities": "Surface utilities with a body payload (password check/generate: text in body, never query)",
+    "GET /v1/devon/format-studio": "Format studio color/fancytext/emoji/voices (?action=color&q=%23ff8800)",
+    "POST /v1/devon/format-studio": "Format studio with a body payload (pdf/image/apk base64, maker/tts text in body)",
+    "GET /v1/devon/living-world": "Wave-4 persistent living world status/list/feed/snapshot (?action=status&world=lagos-2 | ?action=snapshot&world=lagos-2; local simulation)",
+    "POST /v1/devon/living-world": "Living world create/tick/spawn/move/event/delete (JSON {action, world, name, seed, steps, entity, kind, x, y, text, request_id})",
+    "GET /v1/devon/creativity-chain": "Creativity chain invent/evolve/convert/chain/measure/status deterministic local (?action=invent&q=lighthouse,library,tide | ?action=chain&q=clock,garden&target=spec; novelty measured vs caller corpus only)",
+    "POST /v1/devon/creativity-chain": "Creativity chain (JSON {action, q, text, corpus, target, count, population, generations})",
+    "GET /v1/devon/commerce-builder": "Wave-4 commerce builder status/catalog/product/cart/checkout_plan/receipt/verify_receipt/builder (?action=catalog&q=ankara; catalog/cart as JSON query params; plans only, no real money)",
+    "POST /v1/devon/commerce-builder": "Wave-4 commerce builder (JSON {action, catalog, cart, receipt, shop_name, payment_rungs, provided_fields, discount_bps, tax_bps, shipping_minor, limit, offset}; no charge/order/deploy)",
+    "GET /v1/devon/anticipatory-presence": "Wave-3 presence/policy/receipts reads (?action=presence|policy|receipts&host_id=...; payload JSON in ?payload=)",
+    "POST /v1/devon/anticipatory-presence": "Wave-3 signal/propose/consent/authorize (JSON {action, host_id, actor_id, payload}; consent host-only, authorize never executes)",
+    "GET /v1/devon/ocean-food": "Ocean waves/swell/SST, NOAA station tides, computed ephemeris, recipe/nutrition search, coastal brief (?action=ocean&latitude=6.45&longitude=3.39 | ?action=tides&station=9414290 | ?action=recipe&q=chicken | ?action=ask&text=waves+at+6.45,+3.39; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/ocean-food": "Ocean/tides/ephemeris/recipe/nutrition/meal-plan (JSON {action, q, text, latitude, longitude, station, days, limit, ingredient, meal_id, barcode, meal_ids, factor, on})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -1114,6 +1144,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/learn": 'Learn outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/grade/diagnose/fsrs scoped reads (JSON {action, text, args, contains, query, name, detail, expected, rating, reps, score, stability, difficulty, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and score/passed/total 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied values - never stores caller content or echoes paths/ids)',
     "GET /v1/devon/craft": "Craft status/home/actions/help/specialists/capabilities reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance craft organ, no path/content/record echoed)",
     "POST /v1/devon/craft": "Craft outcome_record/proof/command/dispatch + department/health/backends/learning/qa/doctor/store/levels/level/derive/seed_domains/seed_domain/occupations/occupation/presets/preset/compose scoped reads (JSON {action, text, contains, query, name, detail, goal, preset, domain, occupation, level, writes, live_knowledge, draft_knowledge, produced, tool_executed, operated, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; goal/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt ledger refused/unavailable never emptied or overwritten, no records earn no level, compose is a preview that opens nothing)",
+    "GET /v1/devon/toolbirth": "Toolbirth status/home/actions/help catalog reads paged (?action=actions&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance toolbirth organ, no path/id echoed)",
+    "POST /v1/devon/toolbirth": "Toolbirth record_need/submit_spec/record_receipt/resolve_need/command + needs/need/specs/receipts/verify scoped reads (JSON {action, text, capability, evidence, source, lane, priority, tenant_id, owner_id, need_id, spec, stage, subject, details, resolution, status_filter, limit, offset}; capability/spec/tenant content POST-only never a query string, tenant+owner scoping fail-closed, spec gate six graph dimensions zero unknowns tap-walk required, garbage/false/bare-string types named, falsy-zero kept, symlinked/damaged ledger refused/unavailable never emptied, receipt chain tamper-evident)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -2884,8 +2916,9 @@ class DevonEndpoints:
         params = dict(request.query)
         if request.handler.command == "POST":
             body = request.json()
-            params.update({k: v if isinstance(v, (bool, int)) else str(v)
-                           for k, v in body.items()})
+            params.update({k: v if isinstance(
+                v, (bool, int, dict, list)) else str(v)
+                for k, v in body.items()})
         numbers: dict[str, int] = {}
         for name, default in (("limit", 10), ("offset", 0),
                               ("deadline_s", 30)):
@@ -2911,9 +2944,27 @@ class DevonEndpoints:
         audience = _search_everything_http_audience(
             self.config.token,
             request.headers.get("Authorization") or "")
+        action = str(params.get("action") or "status").strip()
+        # Receipt intake and a canary-bearing seed plan are
+        # POST-only: neither a receipt nor a canary ever rides a
+        # query string into logs.
+        if request.handler.command != "POST" and (
+                action == "canary_receipt_intake" or (
+                    action == "canary_seed_plan"
+                    and str(params.get("canary") or "").strip())):
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only so the canary/receipt "
+                "stays out of URLs and logs")
+        try:
+            expiry_hours = int(params.get("expiry_hours") or 24)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "expiry_hours must be an integer") \
+                from None
         out = search_tool.search_everything(
             audience=audience,
-            action=str(params.get("action") or "status").strip(),
+            action=action,
             query=str(params.get("q") or params.get("query") or "").strip(),
             text=str(params.get("text") or "").strip(),
             sources=params.get("sources") or "",
@@ -2925,7 +2976,14 @@ class DevonEndpoints:
             before=str(params.get("before") or "").strip(),
             parallel=flag("parallel"), diversify=flag("diversify"),
             deadline_s=numbers["deadline_s"],
-            canary=str(params.get("canary") or "").strip())
+            canary=str(params.get("canary") or "").strip(),
+            step=str(params.get("step") or "").strip(),
+            receipt=params.get("receipt") or "",
+            transport="http",
+            # Server-derived from the matched bearer header,
+            # never a caller claim in the body/query.
+            bearer_present=audience == "private",
+            expiry_hours=expiry_hours)
         if not out.get("ok"):
             status = {"bad_input": 400,
                       "audience_restricted": 403}.get(
@@ -3375,6 +3433,196 @@ class DevonEndpoints:
                             str(out.get("error") or "canary failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+    def h_devon_living_world(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import living_world as world_tool
+    def h_devon_creativity_chain(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import creativity_chain as chain_tool
+    def h_devon_ocean_food(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import ocean_food as ocean_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+        numbers: dict[str, int | None] = {}
+        for name in ("seed", "steps", "x", "y", "limit", "offset"):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") else None
+            except ValueError:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        out = world_tool.living_world(
+            action=(params.get("action") or "status").strip(),
+            world=(params.get("world") or "").strip(),
+            name=(params.get("name") or "").strip(),
+            seed=numbers["seed"],
+            steps=numbers["steps"] if numbers["steps"] is not None else 1,
+            entity=(params.get("entity") or "").strip(),
+            kind=(params.get("kind") or "").strip(),
+            x=numbers["x"], y=numbers["y"],
+            text=(params.get("text") or "").strip(),
+            request_id=(params.get("request_id") or "").strip(),
+            limit=numbers["limit"] if numbers["limit"] is not None else 20,
+            offset=numbers["offset"] or 0)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "living_world_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "living world failed")[:400])
+        numbers: dict[str, int] = {}
+        for name, default in (("count", 8), ("population", 12),
+                              ("generations", 4)):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw else default
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}") from None
+        out = chain_tool.creativity_chain(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or params.get("concepts") or "").strip(),
+            text=params.get("text") or "",
+            corpus=params.get("corpus") or "",
+            target=(params.get("target") or "spec").strip(),
+            count=numbers["count"], population=numbers["population"],
+            generations=numbers["generations"])
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "creativity_chain_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "creativity chain failed")[:400])
+    def h_devon_commerce_builder(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import commerce_builder as cb_tool
+
+        params: dict = dict(request.query)
+        if request.handler.command == "POST":
+            params.update(request.json())
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 20), ("offset", 0),
+                              ("discount_bps", 0), ("tax_bps", 0),
+                              ("shipping_minor", 0)):
+            raw = params.get(name, default)
+            try:
+                numbers[name] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}") from None
+        out = cb_tool.commerce_builder(
+            action=str(params.get("action") or "status").strip(),
+            query=str(params.get("q") or params.get("query")
+                      or "").strip(),
+            catalog_json=params.get("catalog")
+            or params.get("catalog_json") or "",
+            cart_json=params.get("cart")
+            or params.get("cart_json") or "",
+            product_id=str(params.get("product_id") or "").strip(),
+            category=str(params.get("category") or "").strip(),
+            shop_name=str(params.get("shop_name")
+                          or "Devon shop").strip(),
+            payment_rungs=str(params.get("payment_rungs")
+                              or "").strip(),
+            provided_fields=str(params.get("provided_fields")
+                                or "").strip(),
+            receipt_json=params.get("receipt")
+            or params.get("receipt_json") or "",
+            discount_bps=numbers["discount_bps"],
+            tax_bps=numbers["tax_bps"],
+            shipping_minor=numbers["shipping_minor"],
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "commerce_builder_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "commerce builder failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_anticipatory_presence(
+            self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import anticipatory_presence as organ
+
+        # POST carries consent/proposal payloads in the JSON body;
+        # GET is reads (presence/policy/receipts). Consent still
+        # requires actor_id == host_id inside the organ — the route
+        # grants nothing by itself.
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            if not isinstance(body, dict):
+                raise HttpError(400, "bad_input",
+                                "body must be a JSON object")
+        action = str(body.get("action") or params.get("action")
+                     or "presence").strip()
+        if request.handler.command == "GET" and action in (
+                "consent", "propose", "signal", "authorize"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only; GET is "
+                            "presence/policy/receipts reads")
+        payload = body.get("payload", params.get("payload", ""))
+        if not payload and body:
+            payload = {k: v for k, v in body.items()
+                       if k not in ("action", "host_id", "actor_id")}
+        out = organ.anticipatory_presence(
+            action=action, payload=payload,
+            host_id=str(body.get("host_id")
+                        or params.get("host_id") or ""),
+            actor_id=str(body.get("actor_id")
+                         or params.get("actor_id") or ""))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "presence_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+
+        def _num(name, cast, default):
+            raw = params.get(name)
+            if raw in (None, ""):
+                return default
+            try:
+                return cast(raw)
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number, got {raw!r}") from None
+
+        out = ocean_tool.ocean_food(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or "").strip(),
+            text=(params.get("text") or "").strip(),
+            latitude=_num("latitude", float, None),
+            longitude=_num("longitude", float, None),
+            station=(params.get("station") or "").strip(),
+            days=_num("days", int, 3),
+            limit=_num("limit", int, 10),
+            ingredient=(params.get("ingredient") or "").strip(),
+            meal_id=(params.get("meal_id") or "").strip(),
+            barcode=(params.get("barcode") or "").strip(),
+            meal_ids=(params.get("meal_ids") or "").strip(),
+            factor=_num("factor", float, 1),
+            on=(params.get("on") or "").strip())
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "ocean_food_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "ocean food failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 114: composed anime query surface (paged
         # lines/picks, status/home); read actions only —
@@ -3407,6 +3655,87 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "anime_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "anime failed"))
+        return 200, "application/json", _json_bytes(out)
+
+    def _partial_parity(self, request: Request, tool_name: str) -> tuple[int, str, bytes]:
+        from nomorals.tools import partial_parity
+
+        # GET carries read actions in the query; POST carries body
+        # payloads (password candidates, base64 media) so secrets
+        # and payloads never ride a query string / access log.
+        query_params = dict(request.query)
+        body_params = {}
+        if request.handler.command == "POST":
+            for k, v in request.json().items():
+                if v is None:
+                    body_params[k] = ""
+                elif isinstance(v, (str, int, float, bool)):
+                    body_params[k] = str(v)
+                else:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"parameter {k!r} must be a scalar")
+        action_name = str(body_params.get("action")
+                          or query_params.get("action")
+                          or "").strip().lower()
+        query_action = str(query_params.get("action")
+                           or "").strip().lower()
+        body_action = str(body_params.get("action")
+                          or "").strip().lower()
+        if tool_name == "surface_utilities" and (
+                action_name == "password"
+                or query_action == "password"
+                or body_action == "password"):
+            # Case-insensitive, POST-only, and ANY query key
+            # besides action is refused: a candidate could ride
+            # variant/limit/any invented key into an access log,
+            # not just text/query/q/value. The action itself is
+            # pinned into params so ?action=password + body
+            # payload runs password, not the catalog default.
+            if request.handler.command != "POST" or any(
+                    k != "action" for k in query_params) or (
+                    query_action and body_action
+                    and query_action != body_action):
+                raise HttpError(400, "bad_input",
+                                "password actions are POST-only "
+                                "(body, never query)")
+            params = {**body_params, "action": "password"}
+        else:
+            params = {**query_params, **body_params}
+        raw_limit = params.get("limit")
+        if raw_limit and len(str(raw_limit).strip()) > 18:
+            raise HttpError(400, "bad_input",
+                            "limit integer is too large")
+        try:
+            limit = int(raw_limit) if raw_limit else 10
+        except (ValueError, OverflowError):
+            raise HttpError(
+                400, "bad_input",
+                f"limit must be an integer, got {raw_limit!r}"
+            ) from None
+        tool = getattr(partial_parity, tool_name)
+        out = tool(
+            action=(params.get("action") or "").strip()
+            or ("catalog" if tool_name == "surface_utilities"
+                else "color"),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            text=params.get("text") or "",
+            value=(params.get("value") or "").strip(),
+            variant=(params.get("variant") or "").strip(),
+            limit=limit)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "provision_required": 503}.get(
+                          str(out.get("error_kind")), 502)
+            if status == 503:
+                # Provision honesty rides the body: formats matrix
+                # and retrieved_at must not be dropped.
+                return status, "application/json", _json_bytes(out)
+            code = "bad_input" if status == 400 else f"{tool_name}_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or f"{tool_name} failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_shows(self, request: Request) -> tuple[int, str, bytes]:
@@ -13450,6 +13779,61 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "reviews_failed"), str(out.get("error") or "reviews failed")[:400])
         return 200, "application/json", _json_bytes(_reviews_public(out, include_content=is_post))
 
+    def h_devon_toolbirth(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.toolbirth.query import (GET_READS, toolbirth_is_write,
+                                              toolbirth_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","capability","evidence","source","lane","priority","tenant_id","owner_id","actor_id","need_id","spec","stage","subject","details","resolution","status_filter","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if toolbirth_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"toolbirth {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        raw_priority = src.get("priority")
+        if raw_priority is not None and raw_priority != "":
+            if isinstance(raw_priority, bool) or isinstance(raw_priority, str):
+                raise HttpError(400, "bad_input", "priority must be a finite number")
+            try: fields["priority"] = float(raw_priority)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", "priority must be a finite number") from None
+            if fields["priority"] != fields["priority"] or abs(fields["priority"]) == float("inf"):
+                raise HttpError(400, "bad_input", "priority must be a finite number")
+        for name_ in allowed - {"action","limit","offset","priority"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = toolbirth_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "toolbirth_failed"), str(out.get("error") or "toolbirth failed")[:400])
+        return 200, "application/json", _json_bytes(_toolbirth_public(out, include_content=is_post))
+
 
     def h_devon_learning(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 240: composed learning query; GET reads only,
@@ -16163,6 +16547,12 @@ class DevonEndpoints:
                                 or "offline failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+    def h_devon_surface_utilities(self, request: Request) -> tuple[int, str, bytes]:
+        return self._partial_parity(request, "surface_utilities")
+
+    def h_devon_format_studio(self, request: Request) -> tuple[int, str, bytes]:
+        return self._partial_parity(request, "format_studio")
+
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 99: compose the translation ladder organ instead of a
         # raw chat-router bypass; legacy no-action shape kept.
@@ -17394,6 +17784,21 @@ def _storage_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_storage_public(item, include_content=include_content) for item in value]
+    return value
+def _toolbirth_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "store_path", "store", "home", "root",
+                       "tenant_id", "owner_id", "dedupe_key"):
+                continue
+            if not include_content and key in ("reply", "items", "need",
+                    "receipt"):
+                continue
+            out[key] = _toolbirth_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_toolbirth_public(item, include_content=include_content) for item in value]
     return value
 def _family_public(value: Any, *, include_content: bool) -> Any:
     """Endpoint view: paths/secrets never leave; on GET content

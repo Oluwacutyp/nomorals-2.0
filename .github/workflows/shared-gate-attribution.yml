@@ -1,0 +1,83 @@
+name: Shared gate attribution
+
+on:
+  workflow_call:
+    inputs:
+      head-sha:
+        required: true
+        type: string
+      base-sha:
+        required: true
+        type: string
+      allow-pending:
+        required: false
+        default: "false"
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+  actions: read
+
+jobs:
+  attribute:
+    name: "gate-attribution (failing-vs-base)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.head-sha }}
+      - uses: ./.github/actions/ci-setup
+        with:
+          python-version: "3.12"
+          dev-deps: "false"
+          with-ffmpeg: "false"
+      - name: Fetch head and base check-run snapshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/commits/${{ inputs.head-sha }}/check-runs?per_page=100" --paginate --slurp > head-checks.json
+          gh api "repos/${{ github.repository }}/commits/${{ inputs.base-sha }}/check-runs?per_page=100" --paginate --slurp > base-checks.json
+      - name: Attribute failing gates against base
+        id: compare
+        continue-on-error: true
+        run: |
+          extra=""
+          if [ "${{ inputs.allow-pending }}" = "true" ]; then
+            extra="--allow-pending"
+          fi
+          python3 -m nomorals.tools.gate_attribution compare \
+            --head head-checks.json \
+            --base base-checks.json \
+            --debt docs/gate-debt.json \
+            --head-sha "${{ inputs.head-sha }}" \
+            --base-sha "${{ inputs.base-sha }}" \
+            --exclude-prefix "attribute /" \
+            --exclude-prefix "gate-attribution /" \
+            --out gate-attribution.json \
+            --markdown gate-attribution.md \
+            $extra
+      - name: Publish attribution summary
+        if: always()
+        run: |
+          if [ -f gate-attribution.md ]; then
+            cat gate-attribution.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Gate attribution produced no report; see the compare step." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gate-attribution
+          path: |
+            gate-attribution.json
+            gate-attribution.md
+            head-checks.json
+            base-checks.json
+          if-no-files-found: warn
+      - name: Fail when attribution blocks
+        if: steps.compare.outcome == 'failure'
+        run: |
+          echo "Gate attribution blocked: new, unattributed, pending, or unrecorded/expired debt. See the summary and artifact."
+          exit 1

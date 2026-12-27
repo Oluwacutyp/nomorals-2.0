@@ -113,8 +113,15 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # drain run (registry-measurement.txt). Needs-brain 84 measured:
 # general_agent declared True (brain-directed), derived-True back
 # to ceiling 75, cost/latency unknown back to ceilings.
+# Wave-1 partial parity rebase onto main a5062276 (1196 names,
+# pin 7aa4b796a875...) + surface_utilities + format_studio = 1198 names;
+# needs-brain hash unchanged (declared False).
+# Drain batch4 union + living_world, creativity_chain,
+# commerce_builder, anticipatory_presence, ocean_food = 1203 names,
+# measured live register_builtins (0 failed modules);
+# needs-brain hash unchanged (all declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "7aa4b796a8756877f397d2970f9ff49b1c797d35d4a64d0ebe02d01ca651640a")
+    "a206801ee1e831925dac8d76d522d852cee30d756a022da99c2cce210cf34260")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 
