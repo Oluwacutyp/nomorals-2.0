@@ -166,7 +166,7 @@ from __future__ import annotations
 #: 1222 after merge_gate (536/545/558 wiring door,
 #: declared needs_brain=False, graph author-declared;
 #: direct-main, measured exact tree eb7ba593 + slice).
-TOOL_CENSUS = 1222
+TOOL_CENSUS = 1223
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -244,7 +244,9 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: 1151 -> 1149 (1221 - 26 - 46). Pin was 44, stale.
 #: Merge-gate wiring: +1 declared-False (46 -> 47 at 1222
 #: tools), undeclared ceiling unchanged (1222 - 26 - 47).
-NEEDS_BRAIN_DECLARED_FALSE = 47
+#: Office door: +1 declared-False (47 -> 48 at 1223 tools),
+#: undeclared ceiling unchanged (1223 - 26 - 48).
+NEEDS_BRAIN_DECLARED_FALSE = 48
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
 NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
@@ -347,13 +349,15 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 #: Merge-gate wiring: merge_gate declares every dimension,
 #: so declared +1 per dimension at 1222 tools; unknown
 #: ceilings unchanged (declared tool adds no unknown).
+#: Office door: office declares every dimension, declared
+#: +1 per dimension at 1223 tools; unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 33,
-    "outputs": 36,
-    "cost": 36,
-    "latency": 36,
-    "idempotency": 49,
-    "surfaces": 33,
+    "inputs": 34,
+    "outputs": 37,
+    "cost": 37,
+    "latency": 37,
+    "idempotency": 50,
+    "surfaces": 34,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 0,

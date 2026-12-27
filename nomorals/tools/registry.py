@@ -4409,6 +4409,7 @@ class ToolRegistry:
             # above — not double-registered (duplicate fix 2026-12-27).
             "code_review",  # deterministic reviewer port: selection/grouping/rules/anchoring receipts, measured before gating
             "merge_gate",  # coding-loop gate door: seat-verdict synthesis (536) + merge packet + semantic merge (545) + debt markers (558), read-only
+            "office",  # 3D office truth floor: desk animated only claim+fresh receipt+verified performer, board/GitHub feed adapter, read-only
             "parity_missing",  # pakidev missing slices: url plans/snapinfo/fdroid/shoob-native (live-list recovery)
             "parity_probes",  # quality/reliability/speed parity probes (Wave-1)
             "memory_recall",  # funes memory port: supersession graph, scope, recall receipts

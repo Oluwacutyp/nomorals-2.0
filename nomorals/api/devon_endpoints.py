@@ -390,6 +390,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
     ("POST", "/v1/devon/devon-canary", "devon_canary"),
+    ("GET", "/v1/devon/office", "devon_office"),
+    ("POST", "/v1/devon/office", "devon_office"),
     ("GET", "/v1/devon/hot-patch", "devon_hot_patch"),
     ("POST", "/v1/devon/hot-patch", "devon_hot_patch"),
     ("GET", "/v1/devon/agent", "devon_agent"),
@@ -866,6 +868,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/measure/connectors/settings/github_issues (?action=recall&owner=<user>&include_superseded=true for history; recall current-only default, measure fixture canary P/R gating never authorized, owner memory scope-aware, unified settings have-all ON by default per user, GitHub read uses only this user's connector else public — production account never rides for another user)",
     "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/onboard/learn/connector_set/settings_set/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded, field, connector, account, present}; each user learned never hardcoded, per-user namespace+connectors+settings, credential never accepted; settings_set field=<setting> present=true/false or text=on/off/reset, have-all defaults, commands stay; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+this-user-connector or refused named, secrets refused no echo)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
+    "GET /v1/devon/office": "3D office truth floor reads (?action=status|floor|walk|inspect|html&agent_id=striker; animated only claim+fresh receipt+verified performer, fake/stale/unknown named still, sender/asserted refused)",
+    "POST /v1/devon/office": "3D office read door with JSON payloads {action, roster, board_log, board_claims, github_commits, login_map, agent_id, now_s, stale_after_s}; writes none, performer only verified actor, relayed_by never performer",
     "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify/audit_watch_delivery/audit_watch_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick/watch/watch_delivery_policy/previous_watch_delivery POST-only, never in query; no sender over HTTP, deliveries sealed, watch sends nothing)",
     "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
     "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch/escalate_audit_watch/verify_escalation/ack_escalation, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
@@ -7734,6 +7738,20 @@ class DevonEndpoints:
                       "refused": 403}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind")),
                             str(out.get("error") or "canary failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_office(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.office import office_query
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update(request.json())
+        out = office_query(params)
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error")
+                                or "office failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hot_patch(self, request: Request) -> tuple[int, str, bytes]:
