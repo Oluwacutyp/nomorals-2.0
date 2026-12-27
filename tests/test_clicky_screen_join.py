@@ -449,6 +449,32 @@ class TestWindowsLiveExactBuild:
         assert out["ok"] is True, out
         assert out["audit"]["build_sha"] == self._A
 
+    def test_prefix_demand_and_prefix_stamp_never_ready(
+            self, tmp_path):
+        svc = self._svc(tmp_path)
+        out = windows_live_preflight(
+            svc, "sess-1", expected_build_sha=self._A[:8], env={})
+        assert out["code"] == "bad_input"
+        assert out["ready"] is False
+        assert svc.manager.calls == []
+        svc = self._svc(tmp_path, build=self._A[:8])
+        out = windows_live_preflight(
+            svc, "sess-1", expected_build_sha=self._A, env={})
+        assert out["code"] == "build_sha_mismatch"
+        assert out["ready"] is False
+        assert out["live_allowed"] is False
+        assert out["green"] is False
+        svc = self._svc(tmp_path)
+        out = screenshot_to_overlay(
+            svc, expected_build_sha=self._A[:8], env={})
+        assert out["code"] == "bad_input"
+        svc = self._svc(tmp_path)
+        out = click_point(
+            svc, "sess-1", x=0.5, y=0.5,
+            expected_build_sha=self._A[:8], env={})
+        assert out["code"] == "bad_input"
+        assert svc.manager.calls == []
+
     def test_garbage_secret_expected_bad_input_no_echo(
             self, tmp_path):
         for verb in ("preflight", "overlay", "click"):

@@ -254,14 +254,23 @@ _SECRET_BUILD = re.compile(
     r"(?i)^(sk-|ghp_|gho_|github_pat_|xox[baprs]-|bearer|akia)")
 
 
-def _clean_expected(raw: Any) -> str | None:
-    """Expected build: None absent, '' garbage, else lower hex."""
-    if raw is None:
-        return None
+def _clean_build(raw: Any) -> str:
+    """Configured build stamp: '' garbage, else lower hex 7-40.
+    A prefix stamp stays readable so it can be named mismatch
+    against a full-40 demand, never a match."""
     if (not isinstance(raw, str) or _SECRET_BUILD.match(raw.strip())
             or not _BUILD_HEX.match(raw.strip())):
         return ""
     return raw.strip().lower()
+
+
+def _clean_expected(raw: Any) -> str | None:
+    """Expected build demand: None absent, '' garbage, else
+    full-40 lower hex only — a prefix demand proves no head."""
+    if raw is None:
+        return None
+    cleaned = _clean_build(raw)
+    return cleaned if len(cleaned) == 40 else ""
 
 
 def _build_identity(service: Any, expected: str | None,
@@ -279,7 +288,7 @@ def _build_identity(service: Any, expected: str | None,
             continue
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             continue
-        cleaned = _clean_expected(raw)
+        cleaned = _clean_build(raw)
         if cleaned:
             build, source = cleaned, f"service.{attr}"
             break
@@ -295,7 +304,7 @@ def _build_identity(service: Any, expected: str | None,
             if raw is None or (isinstance(raw, str)
                                and not raw.strip()):
                 continue
-            cleaned = _clean_expected(raw)
+            cleaned = _clean_build(raw)
             if cleaned:
                 build, source = cleaned, f"env.{name}"
                 break
@@ -304,15 +313,14 @@ def _build_identity(service: Any, expected: str | None,
               else "invalid" if findings else "unconfigured")
     match = None
     if expected:
-        match = bool(build) and (
-            build == expected or build.startswith(expected)
-            or expected.startswith(build))
+        match = bool(build) and build == expected
     return {"build_sha": build or None,
             "build_identity_status": status,
             "build_source": source or None,
             "build_identity_findings": findings,
             "expected_build_sha": expected,
-            "build_sha_match": match}
+            "build_sha_match": match,
+            "live_allowed": False, "green": False}
 
 
 def _expected_gate(service: Any, expected_raw: Any,
