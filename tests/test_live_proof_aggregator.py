@@ -54,10 +54,22 @@ def _preflight(**over):
     return pre
 
 
+def _sequence():
+    steps = ("update", "canary", "wa", "sparks", "tg", "media",
+             "doctor")
+    return [{"step": step, "seat": "stephanie", "repo": REPO,
+             "head_sha": HEAD, "ok": True,
+             "checked_at": NOW - 600 + index * 60,
+             "evidence_sha256": hashlib.sha256(
+                 step.encode()).hexdigest()}
+            for index, step in enumerate(steps)]
+
+
 def _agg(**over):
     args = {"repo": REPO, "head_sha": HEAD, "ci_runs": _runs(),
             "probe_records": _records(), "stephanie_tap": _tap(),
-            "operator_preflight": _preflight(), "now": NOW}
+            "operator_preflight": _preflight(),
+            "live_order_receipts": _sequence(), "now": NOW}
     args.update(over)
     return aggregate_live_proof_evidence(**args)
 

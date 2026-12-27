@@ -309,6 +309,7 @@ def aggregate_live_proof_evidence(
         *, repo: Any, head_sha: Any, ci_runs: Any,
         probe_records: Any = None, stephanie_tap: Any = None,
         operator_preflight: Any = None,
+        live_order_receipts: Any = None,
         required_workflows: Any = ("ci", "Registry measurement"),
         now: float | None = None) -> dict[str, Any]:
     """Bind every live-proof leg to one repo + full head, or name
@@ -322,6 +323,7 @@ def aggregate_live_proof_evidence(
                          ("probe_records", probe_records),
                          ("stephanie_tap", stephanie_tap),
                          ("operator_preflight", operator_preflight),
+                         ("live_order_receipts", live_order_receipts),
                          ("required_workflows", required_workflows)):
         if _secret_scan(value, field):
             return _agg_bad(field)
@@ -488,6 +490,19 @@ def aggregate_live_proof_evidence(
     if pre_state != "ready":
         missing.append(f"operator_preflight_{pre_state}")
 
+    # Leg 5: Stephanie log180 sequence, exact order, same head.
+    # Doctor-only evidence never completes it.
+    sequence = evaluate_live_order_sequence(
+        repo=repo, head_sha=head, receipts=live_order_receipts,
+        now=now)
+    if sequence["verdict"] == "bad_input":
+        return _agg_bad("live_order_receipts")
+    legs["live_order"] = {"verdict": sequence["verdict"],
+                          "steps": sequence["steps"]}
+    if not sequence["sequence_complete"]:
+        missing.extend(f"live_order_{item}"
+                       for item in sequence["missing"])
+
     live = not missing
     return {
         "schema": AGGREGATOR_SCHEMA,
@@ -502,4 +517,141 @@ def aggregate_live_proof_evidence(
         "note": ("landed/queued/pending/cancelled/stale-head evidence "
                  "is never live proof; every leg must bind the same "
                  "repo + full head"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stephanie live-order sequence (board log180).
+#
+# update -> canary -> WA -> Sparks -> TG -> media -> doctor, in that
+# exact order, stop-on-fail.  The aggregator alone minted
+# ``live_proven`` from a doctor-only tap with no sequence receipts, so
+# this evaluator binds one fresh Stephanie receipt per step to the
+# same repo + full head with non-decreasing timestamps.  A later step
+# without an earlier verified step is ``sequence_broken`` named, never
+# a partial pass.  ``sequence_complete`` alone is never
+# ``live_proven`` and ``live_allowed`` is always False.
+# ---------------------------------------------------------------------------
+
+LIVE_ORDER_SCHEMA = "nomorals.live_order/v1"
+LIVE_ORDER_STEPS = ("update", "canary", "wa", "sparks", "tg",
+                    "media", "doctor")
+
+
+def _order_bad(field: str) -> dict[str, Any]:
+    return {"schema": LIVE_ORDER_SCHEMA, "verdict": "bad_input",
+            "sequence_complete": False, "live_proven": False,
+            "live_allowed": False, "reasons": [f"bad_input:{field}"],
+            "missing": [], "steps": {}}
+
+
+def evaluate_live_order_sequence(
+        *, repo: Any, head_sha: Any, receipts: Any,
+        now: float | None = None) -> dict[str, Any]:
+    """Verdict the log180 sequence from per-step receipts, or name
+    exactly which step is missing/broken.  Pure; garbage/secret input
+    is ``bad_input`` with no echo."""
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))):
+        return _order_bad("now")
+    now = time.time() if now is None else float(now)
+    for field, value in (("repo", repo), ("head_sha", head_sha),
+                         ("receipts", receipts)):
+        if _secret_scan(value, field):
+            return _order_bad(field)
+    if not isinstance(repo, str) or not _REPO_RE.match(repo):
+        return _order_bad("repo")
+    if not isinstance(head_sha, str) \
+            or not _FULL_SHA_RE.match(head_sha.lower()):
+        return _order_bad("head_sha")
+    head = head_sha.lower()
+    if receipts is None:
+        receipts = []
+    if not isinstance(receipts, (list, tuple)):
+        return _order_bad("receipts")
+    by_step: dict[str, list[Mapping[str, Any]]] = {
+        step: [] for step in LIVE_ORDER_STEPS}
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            return _order_bad("receipts")
+        if receipt.get("live_allowed") is True:
+            return _order_bad("live_allowed")
+        step = receipt.get("step")
+        if not isinstance(step, str) \
+                or step.lower() not in LIVE_ORDER_STEPS:
+            return _order_bad("receipts")
+        by_step[step.lower()].append(receipt)
+
+    steps: dict[str, str] = {}
+    checked: dict[str, float] = {}
+    for step in LIVE_ORDER_STEPS:
+        found = by_step[step]
+        if not found:
+            steps[step] = "missing"
+            continue
+        if len(found) > 1:
+            steps[step] = "duplicate"
+            continue
+        receipt = found[0]
+        at = receipt.get("checked_at")
+        evidence = str(receipt.get("evidence_sha256") or "")
+        if str(receipt.get("seat") or "").lower() != "stephanie":
+            state = "wrong_seat"
+        elif receipt.get("repo") != repo:
+            state = ("cross_repo" if receipt.get("repo")
+                     else "repo_unbound")
+        elif str(receipt.get("head_sha") or "").lower() != head:
+            state = "stale_head"
+        elif receipt.get("ok") is not True:
+            state = "not_ok"
+        elif not _EVIDENCE_HASH.match(evidence):
+            state = "evidence_missing"
+        elif isinstance(at, bool) \
+                or not isinstance(at, (int, float)):
+            state = "checked_at_missing"
+        elif now - float(at) < -MAX_CLOCK_SKEW_SECONDS:
+            state = "checked_at_in_future"
+        elif now - float(at) > _TAP_FRESH_SECONDS:
+            state = "stale"
+        else:
+            state = "verified"
+            checked[step] = float(at)
+        steps[step] = state
+
+    missing: list[str] = []
+    verified = [s for s in LIVE_ORDER_STEPS
+                if steps[s] == "verified"]
+    for index, step in enumerate(LIVE_ORDER_STEPS):
+        if steps[step] == "verified":
+            continue
+        missing.append(f"{step}_{steps[step]}")
+        later = [s for s in verified
+                 if LIVE_ORDER_STEPS.index(s) > index]
+        if later:
+            missing.append(
+                f"sequence_broken:{step}_before_{later[0]}")
+    previous: float | None = None
+    for step in LIVE_ORDER_STEPS:
+        if step not in checked:
+            continue
+        if previous is not None and checked[step] < previous:
+            missing.append(f"sequence_broken:out_of_order:{step}")
+        previous = max(previous or checked[step], checked[step])
+    complete = not missing
+    return {
+        "schema": LIVE_ORDER_SCHEMA,
+        "verdict": "sequence_complete" if complete else "incomplete",
+        "sequence_complete": complete,
+        "live_proven": False,
+        "live_allowed": False,
+        "repo": repo,
+        "head_sha": head,
+        "order": list(LIVE_ORDER_STEPS),
+        "steps": steps,
+        "missing": missing,
+        "owed": [f"log180 step evidence: {item}"
+                 for item in missing],
+        "note": ("doctor-only or out-of-order taps never complete "
+                 "the sequence; sequence_complete alone is never "
+                 "live_proven"),
     }
