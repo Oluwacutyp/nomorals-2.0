@@ -65,11 +65,11 @@ class T(unittest.TestCase):
         from nomorals.tools.septorch import ux_card
         env = ux_card(out, surface="whatsapp",
                       actor="whatsapp:234800", scope="dm")
-        plan = septorch(
-            "ux_plan", player="whatsapp:234800",
-            actor="whatsapp:234800", query=json.dumps(env),
-            surface="whatsapp", scope="dm",
-            store_path=self.store, chat_key="whatsapp:234800")
+        from nomorals.tools.septorch import ux_host_plan
+        plan = ux_host_plan(
+            "whatsapp:234800", "whatsapp:234800",
+            json.dumps(env), "whatsapp", "dm",
+            self.store, chat_key="whatsapp:234800")
         self.assertTrue(plan["ok"], plan)
         bid = plan["shown_button_ids"][0]
         gw = FakeGateway()
@@ -151,11 +151,11 @@ class T(unittest.TestCase):
         from nomorals.tools.septorch import ux_card
         env = ux_card(out, surface="whatsapp",
                       actor="whatsapp:234800", scope="dm")
-        plan = septorch(
-            "ux_plan", player="whatsapp:234800",
-            actor="whatsapp:234800", query=json.dumps(env),
-            surface="whatsapp", scope="dm",
-            store_path=self.store, chat_key="whatsapp:234800")
+        from nomorals.tools.septorch import ux_host_plan
+        plan = ux_host_plan(
+            "whatsapp:234800", "whatsapp:234800",
+            json.dumps(env), "whatsapp", "dm",
+            self.store, chat_key="whatsapp:234800")
         q = json.dumps({"token": plan["activation_token"],
                         "button_ids": plan["shown_button_ids"]})
         off = ux_activation("whatsapp:234800", "whatsapp:234800", query=q,

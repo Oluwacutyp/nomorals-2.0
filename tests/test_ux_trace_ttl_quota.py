@@ -32,7 +32,8 @@ for _name, _attrs in {
 from nomorals.agents.partner.tool_loop import (  # noqa: E402
     ToolCall, ToolCallingLoop, ToolLoopTrace)
 from nomorals.tools.septorch import (  # noqa: E402
-    septorch, septorch_query, ux_activation, ux_card)
+    septorch, septorch_query, ux_activation, ux_card,
+    ux_host_plan)
 
 
 class FakeRegistry:
@@ -72,11 +73,10 @@ class T(unittest.TestCase):
             scope="dm", store_path=self.store)
         env = ux_card(out, surface="whatsapp",
                       actor="whatsapp:234800", scope="dm")
-        return septorch(
-            "ux_plan", player="whatsapp:234800",
-            actor="whatsapp:234800", query=json.dumps(env),
-            surface="whatsapp", scope="dm",
-            store_path=self.store, chat_key="whatsapp:234800")
+        return ux_host_plan(
+            "whatsapp:234800", "whatsapp:234800",
+            json.dumps(env), "whatsapp", "dm",
+            self.store, chat_key="whatsapp:234800")
 
     def _age_pending(self, seconds):
         state = json.loads(Path(self.store).read_text())

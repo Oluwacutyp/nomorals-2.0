@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import hmac as _hmac
+import secrets as _secrets_mod
 import json
 import logging
 import re
@@ -46,6 +48,14 @@ from ...core.limits import register_cap
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
+
+#: Process secret for parked-job scope labels: HMAC, not a
+#: bare hash of a low-entropy phone/chat id (dictionary
+#: reversible in job snapshots). Labels only need in-process
+#: equality; the registry is process-wide.
+_SCOPE_SECRET = _secrets_mod.token_bytes(32)
+#: Shared/anonymous sender ids are never a person (ux_host).
+_SHARED_SENDER_IDS = frozenset({"1087968824", "136817688"})
 
 #: Default max characters of a tool result shown to the model in one
 #: observation (partner.tool_loop_observation_chars; 0 = no truncation).
@@ -774,15 +784,87 @@ class ToolCallingLoop:
         except Exception as exc:  # noqa: BLE001
             return f"[tool error] '{call.name}' result unreadable: {exc}"
 
-    def _job_labels(self) -> dict[str, str]:
-        """Labels tying a job to this loop's current correlated run."""
+    @staticmethod
+    def _scope_hash(kind: str, value: Any) -> str:
+        return _hmac.new(
+            _SCOPE_SECRET,
+            f"parked-scope:{kind}:{value or ''}".encode(),
+            hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _norm_sender(value: Any) -> str:
+        # WhatsApp forms: bare / phone JID / device-suffixed
+        # are one sender (ux_host.actor_for parity).
+        return str(value or "").strip().split(
+            "@", 1)[0].split(":", 1)[0].strip()
+
+    def _job_labels(self, actor: str = "",
+                    loop_ctx: dict[str, Any] | None = None,
+                    ) -> dict[str, str]:
+        """Labels tying a job to its run AND harvest scope.
+
+        Parked results harvest on a later turn from a
+        process-wide registry: owner-only filtering handed
+        one chat's result to whichever chat ran next. Scope
+        is chat + normalized sender (+platform), HMAC'd.
+        Fail closed: partial identity (chat or sender
+        missing), shared/anonymous sender, or ctx-less
+        console runs get an unscoped label that harvest
+        never matches — result stays listed, never leaked
+        (console identity owed, named). Actor tier flips
+        for the same person, so it never scopes a real
+        chat+sender job.
+        """
         try:
             from ...core.correlation import current_correlation
             run_id = current_correlation().get("run_id", "") or ""
         except Exception as e:
             record_failure("tool_loop.ToolCallingLoop._job_labels", e)
             run_id = ""
-        return {"owner": "loop", "run_id": run_id}
+        ctx = loop_ctx or {}
+        chat = str(ctx.get("chat_key") or "").strip()
+        sender = self._norm_sender(ctx.get("sender_id"))
+        platform = str(ctx.get("platform") or "").strip().lower()
+        if not chat or not sender or sender in _SHARED_SENDER_IDS:
+            return {"owner": "loop", "run_id": run_id,
+                    "chat_scope": "unscoped",
+                    "sender_scope": "unscoped",
+                    "actor_scope": "unscoped"}
+        return {"owner": "loop", "run_id": run_id,
+                "chat_scope": self._scope_hash(
+                    "chat", f"{platform}:{chat}"),
+                "sender_scope": self._scope_hash(
+                    "sender", f"{platform}:{sender}"),
+                "actor_scope": self._scope_hash(
+                    "actor", "")}
+
+    def _harvest_ready(self, actor: str = "",
+                       loop_ctx: dict[str, Any] | None = None,
+                       ) -> list:
+        """Parked jobs for THIS chat+sender only, fail closed.
+
+        Unscoped current identity harvests nothing. Belt
+        check re-verifies every scope label post-collect;
+        a mismatch is dropped, never surfaced. Legacy
+        pre-scope jobs match nothing and stay listed
+        (expiry/surfacing owed, named).
+        """
+        scope = self._job_labels(actor, loop_ctx)
+        if scope["chat_scope"] == "unscoped":
+            return []
+        out = []
+        for job in self._jobs.collect_ready(labels={
+                "owner": "loop",
+                "chat_scope": scope["chat_scope"],
+                "sender_scope": scope["sender_scope"],
+                "actor_scope": scope["actor_scope"]}):
+            labels = getattr(job, "labels", {}) or {}
+            if any(labels.get(k) != scope[k] for k in (
+                    "chat_scope", "sender_scope",
+                    "actor_scope")):
+                continue
+            out.append(job)
+        return out
 
     def _submit_job(self, call: ToolCall, *, actor: str,
                     capabilities: Any = None,
@@ -795,9 +877,9 @@ class ToolCallingLoop:
                 loop_ctx=loop_ctx,
                 _structured_sink=_structured_sink)
 
-        return self._jobs.submit(_run, tool=call.name,
-                                 args=dict(call.args),
-                                 labels=self._job_labels())
+        return self._jobs.submit(
+            _run, tool=call.name, args=dict(call.args),
+            labels=self._job_labels(actor, loop_ctx))
 
     def _job_observation(self, call: ToolCall, job) -> str | None:
         """Observation text for a finished job; None when still running."""
@@ -1187,7 +1269,7 @@ class ToolCallingLoop:
             # Background harvest: jobs parked on earlier turns (or earlier
             # runs) that finished since. Each job is harvested exactly once;
             # the model gets the result on this turn and can act on it.
-            for _job in self._jobs.collect_ready(labels={"owner": "loop"}):
+            for _job in self._harvest_ready(actor, loop_ctx):
                 messages.append(Message.system(self._harvest_message(_job)))
 
             self._emit("turn_start", iteration=iteration)

@@ -2995,7 +2995,7 @@ def _ux_expire_pending(reg, now):
 
 
 def _ux_plan(player, actor, query, surface, scope,
-             store_path, chat_key=""):
+             store_path, chat_key="", *, _host_token=False):
     try:
         env = json.loads(str(query or ""))
     except (TypeError, ValueError):
@@ -3076,114 +3076,121 @@ def _ux_plan(player, actor, query, surface, scope,
             surface = "plain"
             _reg_buttons = []
             _wa_collision = True
-    path = _store_path(store_path)
-    with _LOCK, _store_lock(path):
-        state = _load(path)
-        if state.get("_corrupt"):
-            return _err("store_corrupt", "septorch store corrupt")
-        reg = state.setdefault("ux_buttons", {})
-        now = _now()
-        for bid in [k for k, v in reg.items()
-                    if isinstance(v, dict)
-                    and v.get("expires_at")
-                    and float(v["expires_at"]) < now - 3600]:
-            del reg[bid]
-        if _ux_expire_pending(reg, now):
-            _save(path, state)  # sweep persists even
-            # if quota then refuses the plan
-        # Pending quota gate, before any registration mutation:
-        # only genuinely new ids count (re-plan of an existing
-        # pending/active id adds nothing).
-        _new_ids = [str(b["id"]) for b in _reg_buttons
-                    if str(b["id"]) not in reg]
-        if _new_ids:
-            _pending = [v for v in reg.values()
+    _act_token = ""
+    if _host_token:
+        path = _store_path(store_path)
+        with _LOCK, _store_lock(path):
+            state = _load(path)
+            if state.get("_corrupt"):
+                return _err("store_corrupt", "septorch store corrupt")
+            reg = state.setdefault("ux_buttons", {})
+            now = _now()
+            for bid in [k for k, v in reg.items()
                         if isinstance(v, dict)
-                        and v.get("state") == "pending"]
-            _mine = [v for v in _pending
-                     if _alias_resolved(
-                         store_path, str(
-                             (v.get("payload") or {}).get(
-                                 "actor") or ""))
-                     == _alias_resolved(store_path, who)]
-            if len(_mine) + len(_new_ids) \
-                    > UX_PENDING_PER_ACTOR:
-                return _err(
-                    "refused", "pending card quota for this "
-                    "person reached — tap or let a card expire "
-                    "first, nothing registered")
-            _mine_total = [v for v in reg.values()
-                           if isinstance(v, dict)
-                           and v.get("state") in (
-                               "pending", "active")
-                           and _alias_resolved(
-                               store_path, str(
-                                   (v.get("payload") or {}
-                                    ).get("actor") or ""))
-                           == _alias_resolved(
-                               store_path, who)]
-            if len(_mine_total) + len(_new_ids) > UX_TOTAL_PER_ACTOR:
-                return _err(
-                    "refused", "card quota for this person "
-                    "reached - tap or let a card expire "
-                    "first, nothing registered")
-            if len(_pending) + len(_new_ids) \
-                    > UX_PENDING_GLOBAL:
-                return _err(
-                    "refused", "pending card quota reached — "
-                    "try again shortly, nothing registered")
-        # Two-phase activation: buttons register PENDING and
-        # are not tappable until the host proves the card send
-        # verdict via ux_activate with this plan's token (only
-        # its hash is stored; the token never rides the chat).
-        # A card that never landed can never be tapped by a
-        # typed/guessed id; overflow/plain buttons never shown
-        # stay pending forever.
-        import secrets as _secrets
-        _act_token = _secrets.token_hex(16)
-        _act_hash = hashlib.sha256(
-            _act_token.encode()).hexdigest()
-        for b in _reg_buttons:
-            _existing = reg.get(str(b["id"]))
-            if isinstance(_existing, dict) and _existing.get(
-                    "payload") != b["payload"]:
-                return _err("refused", "button id already "
-                            "registered to a different payload")
-            if isinstance(_existing, dict):
-                # Re-plan CAS: inactive terminal, active never
-                # demotes, host_chat immutable, pending retry
-                # rotates token.
-                if _existing.get("state") == "inactive":
-                    return _err("refused", "button was "
-                                "deactivated - tap a fresh card")
-                if str(_existing.get("host_chat") or "") and str(chat_key or "") and str(_existing.get("host_chat")) != str(chat_key):
-                    return _err("refused", "button belongs to another chat")
-                if _existing.get("state") == "active":
-                    continue
-                if _existing.get("state") == "pending":
-                    _existing["activation_hash"] = _act_hash
-                    _existing["registered_at"] = int(now)
-                    continue
-            reg[str(b["id"])] = {
-                "payload": b["payload"], "label": b.get("label", ""),
-                "surface": surface, "scope": scope,
-                "host_chat": str(chat_key or ""),
-                "expires_at": b.get("expires_at"),
-                "state": "pending",
-                "activation_hash": _act_hash,
-                "registered_at": int(now)}
-        while len(reg) > 1000:
-            _evict = next(
-                (k for k, v in reg.items()
-                 if not isinstance(v, dict)
-                 or v.get("state") == "inactive"
-                 or (v.get("expires_at")
-                     and float(v["expires_at"]) < now)),
-                None)
-            if _evict is None:
-                break  # never evict live pending/active
-            del reg[_evict]
-        _save(path, state)
+                        and v.get("expires_at")
+                        and float(v["expires_at"]) < now - 3600]:
+                del reg[bid]
+            if _ux_expire_pending(reg, now):
+                _save(path, state)  # sweep persists even
+                # if quota then refuses the plan
+            # Pending quota gate, before any registration mutation:
+            # only genuinely new ids count (re-plan of an existing
+            # pending/active id adds nothing).
+            _new_ids = [str(b["id"]) for b in _reg_buttons
+                        if str(b["id"]) not in reg]
+            if _new_ids:
+                _pending = [v for v in reg.values()
+                            if isinstance(v, dict)
+                            and v.get("state") == "pending"]
+                _mine = [v for v in _pending
+                         if _alias_resolved(
+                             store_path, str(
+                                 (v.get("payload") or {}).get(
+                                     "actor") or ""))
+                         == _alias_resolved(store_path, who)]
+                if len(_mine) + len(_new_ids) \
+                        > UX_PENDING_PER_ACTOR:
+                    return _err(
+                        "refused", "pending card quota for this "
+                        "person reached — tap or let a card expire "
+                        "first, nothing registered")
+                _mine_total = [v for v in reg.values()
+                               if isinstance(v, dict)
+                               and v.get("state") in (
+                                   "pending", "active")
+                               and _alias_resolved(
+                                   store_path, str(
+                                       (v.get("payload") or {}
+                                        ).get("actor") or ""))
+                               == _alias_resolved(
+                                   store_path, who)]
+                if len(_mine_total) + len(_new_ids) > UX_TOTAL_PER_ACTOR:
+                    return _err(
+                        "refused", "card quota for this person "
+                        "reached - tap or let a card expire "
+                        "first, nothing registered")
+                if len(_pending) + len(_new_ids) \
+                        > UX_PENDING_GLOBAL:
+                    return _err(
+                        "refused", "pending card quota reached — "
+                        "try again shortly, nothing registered")
+            # Two-phase activation: buttons register PENDING and
+            # are not tappable until the host proves the card send
+            # verdict via ux_activate with this plan's token (only
+            # its hash is stored; the token never rides the chat).
+            # A card that never landed can never be tapped by a
+            # typed/guessed id; overflow/plain buttons never shown
+            # stay pending forever.
+            import secrets as _secrets
+            _act_token = _secrets.token_hex(16)
+            _act_hash = hashlib.sha256(
+                _act_token.encode()).hexdigest()
+            for b in _reg_buttons:
+                _existing = reg.get(str(b["id"]))
+                if isinstance(_existing, dict) and _existing.get(
+                        "payload") != b["payload"]:
+                    return _err("refused", "button id already "
+                                "registered to a different payload")
+                if isinstance(_existing, dict):
+                    # Re-plan CAS: inactive terminal, active never
+                    # demotes, host_chat immutable, pending retry
+                    # rotates token.
+                    if _existing.get("state") == "inactive":
+                        return _err("refused", "button was "
+                                    "deactivated - tap a fresh card")
+                    if str(_existing.get("host_chat") or "") and str(chat_key or "") and str(_existing.get("host_chat")) != str(chat_key):
+                        return _err("refused", "button belongs to another chat")
+                    if _existing.get("state") == "active":
+                        continue
+                    if _existing.get("state") == "pending":
+                        if not _host_token:
+                            # Tool-door re-plan must not rotate
+                            # (kill) a host plan's token or refresh
+                            # its pending clock.
+                            continue
+                        _existing["activation_hash"] = _act_hash
+                        _existing["registered_at"] = int(now)
+                        continue
+                reg[str(b["id"])] = {
+                    "payload": b["payload"], "label": b.get("label", ""),
+                    "surface": surface, "scope": scope,
+                    "host_chat": str(chat_key or ""),
+                    "expires_at": b.get("expires_at"),
+                    "state": "pending",
+                    "activation_hash": _act_hash,
+                    "registered_at": int(now)}
+            while len(reg) > 1000:
+                _evict = next(
+                    (k for k, v in reg.items()
+                     if not isinstance(v, dict)
+                     or v.get("state") == "inactive"
+                     or (v.get("expires_at")
+                         and float(v["expires_at"]) < now)),
+                    None)
+                if _evict is None:
+                    break  # never evict live pending/active
+                del reg[_evict]
+            _save(path, state)
     lines = [str(x) for x in env["lines"]][:UX_CARD_MAX_LINES]
     quote = env.get("quote_context") or {}
     if isinstance(quote, dict) and quote.get("state") == "shown" \
@@ -3255,12 +3262,23 @@ def _ux_plan(player, actor, query, surface, scope,
         if surface in ("whatsapp", "telegram") else []
     return {"ok": True, "action": "ux_plan", "surface": surface,
             "scope": scope, "sends": sends,
-            "buttons_registered": len(_reg_buttons),
+            "buttons_registered": len(_reg_buttons)
+            if _host_token else 0,
+            "dry_run": not _host_token,
             "buttons_shown": len(shown),
             "button_ids": [str(b["id"])
-                           for b in _reg_buttons],
+                           for b in _reg_buttons]
+            if _host_token else [],
             "shown_button_ids": _shown_ids,
-            "activation_token": _act_token,
+            # Host-only secret: the model-callable septorch
+            # tool door (action ux_plan) must never see the
+            # token — it would ride the tool observation into
+            # model context. Only ux_host_plan (host code)
+            # receives it; tool-door plans stay pending and
+            # untappable until a host re-plans.
+            "activation_token": _act_token if _host_token
+            else "",
+            "activation_token_host_only": not _host_token,
             "activation": "pending — host must ux_activate "
                           "shown ids after card send verdict, "
                           "ux_deactivate on failure",
@@ -3350,6 +3368,15 @@ def _ux_activation(player, actor, query, store_path,
                 continue
             bound = str((entry.get("payload") or {})
                         .get("actor") or "")
+            if activate and entry.get("state") == "active" \
+                    and who and _alias_resolved(
+                        store_path, bound) == _alias_resolved(
+                            store_path, who) and not (
+                        chat_key and str(
+                            entry.get("host_chat") or "")
+                        != str(chat_key)):
+                flipped.append(bid)  # resend: already armed
+                continue
             if entry.get("activation_hash") != tok_hash \
                     or not who or _alias_resolved(
                         store_path, bound) != _alias_resolved(
@@ -3399,7 +3426,14 @@ def ux_activation(player, actor, query, store_path="",
                           chat_key=chat_key, activate=activate)
 
 
-ux_host_plan = _ux_plan
+def ux_host_plan(player, actor, query, surface, scope,
+                 store_path, chat_key=""):
+    """Host-internal plan door: the ONLY caller that receives
+    activation_token. NOT a septorch action; absent from
+    SEPTORCH_ACTIONS/dispatch/tool schema."""
+    return _ux_plan(player, actor, query, surface, scope,
+                    _host_token=True, store_path=store_path,
+                    chat_key=chat_key)
 
 
 def septorch_is_write(action: str) -> bool:

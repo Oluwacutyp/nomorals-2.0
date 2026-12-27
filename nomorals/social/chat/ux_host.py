@@ -138,7 +138,8 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
     receipt names every send verdict; a failed ack never blocks
     the material card, a failed card makes the receipt not-ok.
     """
-    from ...tools.septorch import septorch, ux_card
+    from ...tools.septorch import septorch, ux_card, \
+        ux_host_plan
 
     surface = surface_for_platform(platform)
     if scope is None:
@@ -165,10 +166,12 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
             _settings = None
     envelope = ux_card(result, surface=surface, actor=actor,
                        scope=scope, settings=_settings)
-    plan = septorch("ux_plan", player=actor, actor=actor,
-                    query=json.dumps(envelope), surface=surface,
-                    scope=scope, store_path=store_path,
-                    chat_key=str(getattr(chat, "key", "") or ""))
+    # Host door, not the model-callable septorch action:
+    # only this path receives activation_token.
+    plan = ux_host_plan(actor, actor, json.dumps(envelope),
+                        surface, scope, store_path,
+                        chat_key=str(getattr(chat, "key", "")
+                                     or ""))
     if not plan.get("ok"):
         return {"ok": False, "action": "send_ux_card",
                 "plan": plan, "sends": [], "live": False,
@@ -211,7 +214,14 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
     # undelivered card can never be tapped by typed id.
     _activation = None
     _token = str(plan.get("activation_token") or "")
-    if _card_held:
+    if not _token and (plan.get("shown_button_ids")
+                       or plan.get("button_ids")):
+        # Shown buttons but no host token: receipt must not
+        # read ok with untappable buttons (breaker).
+        _activation = {"ok": False, "action": "ux_activate",
+                       "error": "activation token missing - "
+                                "buttons untappable"}
+    elif _card_held:
         _activation = {"ok": False, "action": "ux_activate",
                        "state": "held_pending",
                        "note": "card queued/delivery-unknown - "

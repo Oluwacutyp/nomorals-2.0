@@ -3,7 +3,7 @@ import json, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nomorals.tools.septorch import (
-    septorch, septorch_query, ux_activation)
+    septorch, septorch_query, ux_activation, ux_host_plan)
 
 class T(unittest.TestCase):
     def setUp(self):
@@ -13,10 +13,9 @@ class T(unittest.TestCase):
         out = septorch_query("shop", player="ada", actor="ada",
                              surface="whatsapp", scope="dm",
                              store_path=self.store)
-        plan = septorch("ux_plan", player="ada", actor="ada",
-                        query=json.dumps(out["ux"]),
-                        surface="whatsapp", scope="dm",
-                        store_path=self.store)
+        plan = ux_host_plan("ada", "ada",
+                        json.dumps(out["ux"]),
+                        "whatsapp", "dm", self.store)
         self.assertTrue(plan["ok"], plan)
         self.assertEqual(plan["sends"][0]["kind"], "ack")
         card = plan["sends"][1]["payload"]["interactive"]
