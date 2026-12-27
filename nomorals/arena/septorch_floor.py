@@ -1291,6 +1291,14 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "travel", [m.group(1)]
     if low.startswith("support "):
         return "support", raw.split()[1:]
+    if low in ("my tickets", "tickets", "show my tickets",
+               "floor:tickets"):
+        return "tickets", []
+    m = re.search(r"\brate\s+(?:ticket\s+)?(sup-\w+)\s+([1-5])\b",
+                  low)
+    if m:
+        return "support", ["rate", m.group(1).upper(),
+                           m.group(2)]
     if re.search(r"\b(show|open|check)\b.*\b(shop|market|"
                  r"crypto|portfolio|wallet)\b", low):
         for word in ("shop", "crypto", "portfolio", "wallet"):
@@ -1621,6 +1629,11 @@ class Floor:
             if not args:
                 args = [p for p in command.split(":")[2:] if p]
             command = "safe"
+        if command.startswith("floor:") and \
+                command.split(":")[1] in FLOOR_COMMANDS:
+            if not args:
+                args = [p for p in command.split(":")[2:] if p]
+            command = command.split(":")[1]
         if command == "mod":
             command, args = "apk", args + ["mod"]
         command = FLOOR_ALIASES.get(command, command)
@@ -3212,9 +3225,145 @@ class Floor:
                 "icu": player["icu_until"] > 0,
                 "positions": len(player["positions"])}
 
+    # ── wave14 support: diagnosis, compensation, thread ─────
+    @staticmethod
+    def _issue_amount(low: str) -> int:
+        best = 0
+        for num, unit in re.findall(
+                r"([\d][\d,]*\.?\d*)\s*(billion|million|bn|m|k)?\b",
+                low):
+            try:
+                value = float(num.replace(",", ""))
+            except ValueError:
+                continue
+            mult = {"billion": 10**9, "bn": 10**9,
+                    "million": 10**6, "m": 10**6,
+                    "k": 10**3}.get(unit or "", 1)
+            if mult == 1 and value < 1000:
+                continue
+            best = max(best, int(value * mult))
+        return best
+
+    def _support_diagnose(self, state, player, member, issue,
+                          now):
+        """Instant state-aware diagnosis. Proven bug only when
+        live state itself proves it — then compensation is
+        owed, never on a bare claim."""
+        low = issue.lower()
+        snap = self._state_snapshot(player)
+        evidence = [
+            f"wallet ₦{snap['wallet']:,} · bank "
+            f"₦{snap['bank']:,} · safe ₦{snap['safe']:,} · "
+            f"land {snap['land_plots']} plots"]
+        verdict, comp = "unproven", None
+        pending = player.get("pending_game") or {}
+        game_words = re.search(
+            r"math|challenge|game|answer|solved|register|table|"
+            r"quiz|riddle", low)
+        if game_words and pending:
+            kind = str(pending.get("kind") or "game")
+            secret = pending.get("secret")
+            given = pending.get("answer_given")
+            solved = bool(pending.get("solved")) or (
+                given is not None and secret is not None
+                and str(given).lower() == str(secret).lower())
+            paid = bool(pending.get("paid")
+                        or pending.get("reward_paid"))
+            expires = float(pending.get("expires_at")
+                            or pending.get("deadline") or 0)
+            status = str(pending.get("status") or "open")
+            evidence.append(
+                f"pending {kind}: status {status}, solved "
+                f"{solved}, paid {paid}"
+                + (f", expired {int(now - expires)}s ago"
+                   if expires and expires < now else ""))
+            if solved and not paid:
+                cash = int(pending.get("reward")
+                           or pending.get("prize") or 0)
+                xp = int(pending.get("xp_reward")
+                         or pending.get("xp") or 0)
+                if not cash:
+                    cash = 100000 if re.search(
+                        r"impossible|challenge", low) else 5000
+                if not xp:
+                    xp = 2500 if cash >= 100000 else 5
+                verdict = "proven_bug"
+                comp = {"cash": cash, "xp": xp,
+                        "reason": f"solved {kind} challenge "
+                                  "never registered/paid; "
+                                  "table left open"}
+                evidence.append(
+                    f"correct answer on record, reward "
+                    f"₦{cash:,} + {xp} XP unpaid — bug proven "
+                    "by live state")
+            elif paid:
+                verdict = "no_bug_found"
+                evidence.append("reward already paid")
+        locks = []
+        if player.get("icu_until", 0) > now:
+            locks.append("ICU")
+        if player.get("jailed_until", 0) > now:
+            locks.append("jail")
+        if player.get("watchlist_until", 0) > now:
+            locks.append("watchlist")
+        if player.get("frozen"):
+            locks.append("frozen")
+        if locks:
+            evidence.append("active locks: " + ", ".join(locks))
+        if player.get("property_tax_due"):
+            evidence.append(
+                f"property tax due "
+                f"₦{int(player['property_tax_due']):,}")
+        if player.get("fbi_fines"):
+            evidence.append(
+                f"FBI fines ₦{int(player['fbi_fines']):,}")
+        return {"verdict": verdict, "evidence": evidence,
+                "compensation": comp, "state": snap,
+                "locks": locks}
+
+    @staticmethod
+    def _ticket_tokens(text: str) -> set:
+        stop = {"the", "a", "an", "my", "is", "it", "to",
+                "and", "not", "did", "does", "that", "this",
+                "was", "are", "on", "in", "of", "i"}
+        return {w for w in re.findall(r"[a-z]+", text.lower())
+                if w not in stop and len(w) > 2}
+
+    def _support_duplicate(self, state, member, issue):
+        tokens = self._ticket_tokens(issue)
+        for t in state["tickets"]:
+            if t["member"] != member:
+                continue
+            if t.get("status") not in ("open", "resolved",
+                                       "closed"):
+                continue
+            other = self._ticket_tokens(t.get("issue", ""))
+            if not tokens or not other:
+                continue
+            overlap = len(tokens & other)
+            if overlap >= 3 and overlap / min(
+                    len(tokens), len(other)) >= 0.6:
+                return t
+        return None
+
+    @staticmethod
+    def _sla_left(ticket, now) -> float:
+        return float(ticket.get("sla_due") or 0) - now
+
+    def _ticket_view(self, ticket, now):
+        view = dict(ticket)
+        view["sla_remaining"] = self._sla_left(ticket, now)
+        view["sla_breached"] = bool(
+            ticket.get("status") == "open"
+            and view["sla_remaining"] < 0)
+        return view
+
     def _cmd_support(self, state, player, member, args, *, role,
                      now):
         issue = " ".join(args).strip()
+        low_issue = issue.lower()
+        admin = role in ("admin", "group_owner", "owner",
+                         "warden")
         if issue.lower() in ("help", "catalog") or \
                 issue.lower().startswith("catalog "):
             q = issue[8:].strip() if issue.lower().startswith(
@@ -3226,53 +3375,193 @@ class Floor:
                 + f"\n{total} matches",
                 {"catalog_counts": CATALOG_COUNTS, "rows": rows,
                  "total": total})
-        low_issue = issue.lower()
         if low_issue in ("triage", "queue"):
             queue = [t for t in state["tickets"]
                      if t.get("status") == "open"]
             queue.sort(key=lambda t: (
-                t.get("priority", "P3"), t.get("at", 0)))
-            lines = ["🎫 Triage queue (priority, oldest first)"]
+                t.get("priority", "P3"),
+                -int(t.get("impact") or 0), t.get("at", 0)))
+            lines = ["🎫 Triage queue (priority, impact, oldest)"]
             lines += [
                 f"• {t['id']} {t.get('priority', 'P3')} "
+                f"impact ₦{int(t.get('impact') or 0):,} "
                 f"{t.get('category', 'general')} @{t['member']} "
-                f"SLA {int(t.get('sla_due', 0))}: {t['issue']}"
+                f"SLA {self._fmt_left(self._sla_left(t, now))} "
+                f"left: {t['issue']}"
                 for t in queue] or ["• empty"]
             return self._ok("support", "\n".join(lines),
-                            {"queue": queue})
+                            {"queue": [self._ticket_view(t, now)
+                                       for t in queue]})
         if low_issue == "sla":
             open_t = [t for t in state["tickets"]
                       if t.get("status") == "open"]
             breached = [t for t in open_t
-                        if float(t.get("sla_due") or 0) < now]
+                        if self._sla_left(t, now) < 0]
             return self._ok(
                 "support",
                 f"⏱️ SLA: {len(open_t)} open, "
                 f"{len(breached)} breached"
                 + (": " + ", ".join(t["id"] for t in breached)
                    if breached else " — all within SLA"),
-                {"open": len(open_t), "breached": breached})
-        if low_issue.startswith("resolve "):
-            if role not in ("admin", "group_owner", "owner",
-                            "warden"):
-                return self._no("support", "resolve is admin")
-            parts = issue.split()
-            tid = parts[1].upper() if len(parts) > 1 else ""
-            ticket = next((t for t in state["tickets"]
-                           if t["id"] == tid), None)
+                {"open": len(open_t),
+                 "breached": [self._ticket_view(t, now)
+                              for t in breached]})
+        parts = issue.split()
+        verb = parts[0].lower() if parts else ""
+
+        def _find(tid):
+            return next((t for t in state["tickets"]
+                         if t["id"] == tid.upper()), None)
+
+        if verb == "reply" and len(parts) >= 3:
+            ticket = _find(parts[1])
             if ticket is None:
-                return self._no("support", f"no ticket {tid}")
-            ticket["status"] = "resolved"
-            ticket["resolution"] = " ".join(parts[2:])
-            ticket["resolved_at"] = now
+                return self._no("support", f"no ticket {parts[1]}")
+            if ticket["member"] != member and not admin:
+                return self._no(
+                    "support", "only the ticket owner or admin "
+                    "can reply on this thread")
+            if ticket.get("status") == "merged":
+                return self._no(
+                    "support", f"{ticket['id']} merged into "
+                    f"{ticket.get('merged_into')}")
+            text = " ".join(parts[2:])
+            ticket.setdefault("thread", []).append(
+                {"by": member, "at": now, "text": text,
+                 "admin": admin and ticket["member"] != member})
+            ticket["awaiting"] = "user" if (
+                admin and ticket["member"] != member) else "dev"
             return self._ok(
                 "support",
-                f"✅ {tid} resolved: {ticket['resolution']}",
-                {"ticket": tid, "status": "resolved"})
+                f"💬 {ticket['id']} thread updated — awaiting "
+                f"{ticket['awaiting']}",
+                {"ticket": ticket["id"],
+                 "thread": ticket["thread"],
+                 "awaiting": ticket["awaiting"],
+                 "status": ticket.get("status")})
+        if verb == "rate" and len(parts) >= 3:
+            ticket = _find(parts[1])
+            if ticket is None:
+                return self._no("support", f"no ticket {parts[1]}")
+            if ticket["member"] != member:
+                return self._no("support",
+                                "only the ticket owner can rate")
+            if ticket.get("status") not in ("resolved", "closed"):
+                return self._no(
+                    "support", "rate after resolution — ticket "
+                    f"is {ticket.get('status')}")
+            if ticket.get("rating"):
+                return self._no(
+                    "support", f"already rated "
+                    f"{ticket['rating']}/5")
+            try:
+                rating = int(parts[2])
+            except ValueError:
+                rating = 0
+            if not 1 <= rating <= 5:
+                return self._no("support", "rate 1-5")
+            ticket["rating"] = rating
+            ticket["rated_at"] = now
+            return self._ok(
+                "support",
+                f"⭐ {ticket['id']} rated {rating}/5 — thank you",
+                {"ticket": ticket["id"], "rating": rating})
+        if verb == "merge" and len(parts) >= 3:
+            if not admin:
+                return self._no("support", "merge is admin")
+            src, dst = _find(parts[1]), _find(parts[2])
+            if src is None or dst is None:
+                return self._no("support", "no such ticket")
+            if src["id"] == dst["id"]:
+                return self._no("support", "same ticket")
+            dst.setdefault("thread", []).append(
+                {"by": member, "at": now, "admin": True,
+                 "text": f"merged {src['id']} "
+                         f"(@{src['member']}): {src['issue']}"})
+            dst["merged_count"] = int(
+                dst.get("merged_count") or 0) + 1
+            dst["impact"] = int(dst.get("impact") or 0) + int(
+                src.get("impact") or 0)
+            src["status"] = "merged"
+            src["merged_into"] = dst["id"]
+            return self._ok(
+                "support",
+                f"🧩 {src['id']} merged into {dst['id']} "
+                f"(@{dst['member']})",
+                {"ticket": src["id"], "merged_into": dst["id"],
+                 "status": "merged"})
+        if verb == "resolve" and len(parts) >= 2:
+            if not admin:
+                return self._no("support", "resolve is admin")
+            ticket = _find(parts[1])
+            if ticket is None:
+                return self._no("support", f"no ticket {parts[1]}")
+            note = " ".join(parts[2:]).strip()
+            if not note:
+                return self._no(
+                    "support", "resolve needs a proof note: "
+                    ".support resolve <id> <what was done>")
+            owner = self._player(state, ticket["member"])
+            ticket["status"] = "resolved"
+            ticket["resolution"] = note
+            ticket["resolved_at"] = now
+            ticket["awaiting"] = "user"
+            ticket["proof"] = {
+                "note": note, "by": member, "at": now,
+                "state_after": self._state_snapshot(owner),
+                "compensation": ticket.get("compensation")}
+            notify = {"tag": ticket["member"],
+                      "channel": "here",
+                      "message": f"@{ticket['member']} ✅ "
+                                 f"{ticket['id']} resolved: "
+                                 f"{note}"}
+            ticket["notify"] = notify
+            return self._ok(
+                "support",
+                f"@{ticket['member']} ✅ {ticket['id']} "
+                f"resolved: {note}\n🔎 Proof: wallet "
+                f"₦{owner['wallet']:,} · bank "
+                f"₦{owner['bank']:,} · safe "
+                f"₦{owner['safe']:,}\n⭐ Rate: "
+                f".support rate {ticket['id']} <1-5>",
+                {"ticket": ticket["id"], "status": "resolved",
+                 "proof": ticket["proof"], "notify": notify},
+                menu=_menu("Support", [
+                    {"id": f"floor:support:rate:{ticket['id']}:5",
+                     "label": "⭐⭐⭐⭐⭐"},
+                    {"id": "floor:tickets",
+                     "label": "📋 My Tickets"}]))
         if not issue:
-            return self._no("support", ".support <issue> | "
-                            "triage | sla | resolve <id> <note>")
+            return self._no(
+                "support", ".support <issue> | reply <id> <msg> "
+                "| rate <id> <1-5> | triage | sla | "
+                "resolve <id> <proof> | merge <id> <id>")
+        # duplicate report merges into the live ticket — no
+        # second queue entry, no double compensation
+        dup = self._support_duplicate(state, member, issue)
+        if dup is not None:
+            dup.setdefault("thread", []).append(
+                {"by": member, "at": now,
+                 "text": f"duplicate report merged: {issue}"})
+            dup["merged_count"] = int(
+                dup.get("merged_count") or 0) + 1
+            return self._ok(
+                "support",
+                f"🧩 Already on it — merged into {dup['id']} "
+                f"({dup.get('status')}). No double ticket, "
+                "no double payout.",
+                {"ticket": dup["id"], "merged_into": dup["id"],
+                 "status": dup.get("status"),
+                 "wallet": player["wallet"],
+                 "compensation": dup.get("compensation")},
+                menu=_menu("Support", [
+                    {"id": "floor:tickets",
+                     "label": "📋 My Tickets"},
+                    {"id": "floor:shop",
+                     "label": "🛒 Games Hub"}]))
         snap = self._state_snapshot(player)
+        diag = self._support_diagnose(state, player, member,
+                                      issue, now)
         ticket_id = "SUP-" + hashlib.sha256(
             f"{member}:{now}:{issue}".encode()
         ).hexdigest()[:4].upper()
@@ -3304,58 +3593,154 @@ class Floor:
                       f"₦{snap['safe']:,}, {snap['land_plots']} "
                       "land plots. If a leg still looks wrong, "
                       "reply with the command and time.")
-        # brain triage: category + priority + SLA from the
-        # issue text and the player's real state
-        if re.search(r"disappeared|gone|stolen|hacked|urgent|"
-                     r"locked|banned", low):
-            priority, sla_hours = "P1", 4
-        elif re.search(r"balance|money|wallet|tax|fine|"
-                       r"heist|land", low):
-            priority, sla_hours = "P2", 24
+        # priority by impact: amount at stake first, then
+        # lockout/security, then category
+        impact = self._issue_amount(low)
+        if diag["compensation"]:
+            impact = max(impact, diag["compensation"]["cash"])
+        if impact >= 1_000_000 or re.search(
+                r"hacked|stolen|banned|locked|urgent", low):
+            priority, sla_hours = "P1", 1
+        elif impact >= 50_000 or re.search(
+                r"disappeared|gone|balance|money|wallet|tax|"
+                r"fine|heist|land|rent", low):
+            priority, sla_hours = "P2", 8
         else:
-            priority, sla_hours = "P3", 72
+            priority, sla_hours = "P3", 24
         category = ("money" if re.search(
-            r"balance|money|wallet|tax|fine", low) else
+            r"balance|money|wallet|tax|fine|rent", low) else
             "security" if re.search(r"hacked|stolen|banned", low)
             else "gameplay" if re.search(
-                r"heist|land|quest|work", low) else "general")
+                r"heist|land|quest|work|math|game|challenge|"
+                r"slots", low) else "general")
         ticket = {"id": ticket_id, "member": member,
                   "issue": issue, "decision": decision,
                   "reason": reason, "state": snap, "at": now,
                   "priority": priority, "category": category,
+                  "impact": impact,
+                  "sla_hours": sla_hours,
                   "sla_due": now + sla_hours * 3600,
+                  "diagnosis": {"verdict": diag["verdict"],
+                                "evidence": diag["evidence"]},
+                  "thread": [{"by": member, "at": now,
+                              "text": issue}],
+                  "awaiting": "dev", "rating": None,
+                  "compensation": None,
                   "status": "closed" if decision == "declined"
                   else "open"}
+        notify = None
+        if diag["verdict"] == "proven_bug" and \
+                diag["compensation"]:
+            comp = dict(diag["compensation"])
+            player["wallet"] += comp["cash"]
+            player["xp"] = int(player.get("xp") or 0) \
+                + comp["xp"]
+            pending = player.get("pending_game") or {}
+            pending["paid"] = True
+            pending["status"] = "closed"
+            pending["compensated_ticket"] = ticket_id
+            player["pending_game"] = pending
+            comp["paid_at"] = now
+            ticket["compensation"] = comp
+            ticket["status"] = "resolved"
+            ticket["decision"] = "auto-compensated"
+            ticket["resolved_at"] = now
+            ticket["awaiting"] = "user"
+            ticket["resolution"] = (
+                f"bug proven by live state; compensated "
+                f"₦{comp['cash']:,} + {comp['xp']} XP, "
+                "table closed")
+            ticket["proof"] = {
+                "note": ticket["resolution"], "by": "devon",
+                "at": now,
+                "state_after": self._state_snapshot(player),
+                "compensation": comp}
+            notify = {"tag": member, "channel": "here",
+                      "message": f"@{member} ✅ {ticket_id} "
+                                 "resolved with compensation"}
+            ticket["notify"] = notify
+            reason = (f"Bug proven — compensated "
+                      f"₦{comp['cash']:,} + {comp['xp']} XP "
+                      f"now. Wallet ₦{player['wallet']:,}. "
+                      "Table closed; no waiting on devs.")
         state["tickets"].append(ticket)
-        reply = (f"🎫 SUPPORT TICKET {ticket_id}\n"
-                 f"👤 @{member} · {decision.upper()}\n"
-                 f"📝 \"{issue}\"\n💬 {reason}\n"
-                 f"📊 State: wallet ₦{snap['wallet']:,} · bank "
-                 f"₦{snap['bank']:,} · safe ₦{snap['safe']:,} · "
-                 f"land {snap['land_plots']} plots · insurance "
+        reply = (f"🎫 SUPPORT TICKET {ticket_id} "
+                 f"{'SUBMITTED' if ticket['status'] == 'open' else ticket['status'].upper()}\n"
+                 f"👤 @{member} · {ticket['status'].upper()}\n"
+                 f"📝 \"{issue}\"\n"
+                 f"🔍 Instant diagnosis: {diag['verdict']}\n"
+                 + "\n".join(f"• {e}" for e in diag["evidence"])
+                 + f"\n💬 {reason}\n"
+                 f"📊 State: wallet ₦{player['wallet']:,} · "
+                 f"bank ₦{snap['bank']:,} · safe "
+                 f"₦{snap['safe']:,} · land "
+                 f"{snap['land_plots']} plots · insurance "
                  f"{snap['insurance_claims']} claims\n"
-                 f"⏱️ {priority} · {category} · SLA "
-                 f"{sla_hours}h")
-        return self._ok("support", reply,
-                        {"ticket": ticket_id, "decision": decision,
-                         "priority": priority,
-                         "category": category,
-                         "sla_due": ticket["sla_due"],
-                         "state": snap},
+                 f"⏱️ {priority} · {category} · impact "
+                 f"₦{impact:,} · SLA {sla_hours}h "
+                 f"({self._fmt_left(sla_hours * 3600)} left)\n"
+                 f"🧵 Reply: .support reply {ticket_id} <msg>")
+        return self._ok(
+            "support", reply,
+            {"ticket": ticket_id, "decision": ticket["decision"],
+             "status": ticket["status"],
+             "priority": priority, "category": category,
+             "impact": impact, "sla_hours": sla_hours,
+             "sla_due": ticket["sla_due"],
+             "sla_remaining": ticket["sla_due"] - now,
+             "diagnosis": ticket["diagnosis"],
+             "compensation": ticket["compensation"],
+             "wallet": player["wallet"],
+             "notify": notify, "state": snap},
+            menu=_menu("Support", [
+                {"id": "floor:tickets",
+                 "label": "📋 My Tickets"},
+                {"id": "floor:shop", "label": "🛒 Games Hub"}]))
+
+    def _cmd_tickets(self, state, player, member, args, *, role,
+                     now):
+        admin = role in ("admin", "group_owner", "owner",
+                         "warden")
+        if args:
+            tid = args[0].upper()
+            ticket = next((t for t in state["tickets"]
+                           if t["id"] == tid), None)
+            if ticket is None:
+                return self._no("tickets", f"no ticket {tid}")
+            if ticket["member"] != member and not admin:
+                return self._no("tickets",
+                                "not your ticket")
+            view = self._ticket_view(ticket, now)
+            thread = "\n".join(
+                f"• @{m['by']}: {m['text']}"
+                for m in ticket.get("thread", []))
+            return self._ok(
+                "tickets",
+                f"🎫 {tid} {ticket.get('status')} · "
+                f"{ticket.get('priority', 'P3')} · SLA "
+                f"{self._fmt_left(view['sla_remaining'])} left"
+                + (" (BREACHED)" if view["sla_breached"]
+                   else "")
+                + f"\n📝 {ticket['issue']}\n🧵\n{thread}",
+                {"ticket": view,
+                 "sla_remaining": view["sla_remaining"]})
+        mine = [self._ticket_view(t, now)
+                for t in state["tickets"]
+                if t["member"] == member]
+        lines = [
+            f"🎫 {t['id']} {t['status']} "
+            f"{t.get('priority', 'P3')} SLA "
+            f"{self._fmt_left(t['sla_remaining'])} left: "
+            f"{t['issue']}"
+            for t in mine] or ["🎫 No tickets yet."]
+        return self._ok("tickets", "\n".join(lines),
+                        {"tickets": mine},
                         menu=_menu("Support", [
                             {"id": "floor:tickets",
                              "label": "📋 My Tickets"},
                             {"id": "floor:shop",
                              "label": "🛒 Games Hub"}]))
 
-    def _cmd_tickets(self, state, player, member, args, *, role,
-                     now):
-        mine = [t for t in state["tickets"]
-                if t["member"] == member]
-        lines = [f"🎫 {t['id']} {t['status']}: {t['issue']}"
-                 for t in mine] or ["🎫 No tickets yet."]
-        return self._ok("tickets", "\n".join(lines),
-                        {"tickets": mine})
     # ── wave5 census: help/economy/family/federation ────────
     def _cmd_help(self, state, player, member, args, *, role, now):
         return _help_reply(args)
