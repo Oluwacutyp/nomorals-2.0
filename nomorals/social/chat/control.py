@@ -2133,7 +2133,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "reactwipe": (0, None),   # /reactwipe @member — admin: wipe a member's recent reactions in this chat (§16 P5)
     "boosters": (0, 1),       # /boosters [@member] — the room's boost board, or one member's boosts (§16 P5)
     "notion": (0, None),      # /notion dbs|query|add — Notion reads + page writes
-    "gcal": (0, None),        # /gcal [agenda] | add — Google Calendar
+    "gcal": (0, None),        # /gcal [status|agenda [days]|search <words>|calendars|get <id>] | add — Google Calendar (owner-only)
     "trello": (0, None),      # /trello boards|lists|cards|add — Trello
     "exness": (0, None),      # /exness balance|positions|price|buy|sell|close — Exness trading
     "stripe": (0, None),      # /stripe balance|customers|charges|link — Stripe payments
@@ -2208,6 +2208,11 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "pump": (0, None),       # /pump board [filters] | /pump open | /pump status|watch|study|dossier <mint>|calls|wallet <addr>|graph|attention <mint>|learn|shelf <q>|sources|watch dev|smart <wallet>|watch mint <mint>|unwatch <wallet|mint>|provision — the pump.fun intelligence desk (signals only)
     "finance": (0, None),    # /finance quote|analyze|signal|idea|backtest|strategies|compare|watch|doctor
     "weather": (0, None),    # /weather [place]|now|forecast [days] <place>|hourly [hours] <place>|alerts <place>|places <name>|compare <a> vs <b>|usa|status [metric|imperial] — live weather
+    "places": (0, None),     # /places [status|home] | /places food|cafe|hotel|grocery|pharmacy|place [query] [in <near>] [--limit N] [--offset N] | /places <query> [in <near>] — food/hotels/places search, owner-only, booking refuses spend_gate
+    "food": (0, None),       # /food [query] [in <near>] — restaurants search (alias door of /places food, owner-only)
+    "hotels": (0, None),     # /hotels [query] [in <near>] — hotels search (alias door of /places hotel, owner-only; booking refuses spend_gate)
+    "personal_health": (0, None),  # /personal_health [status] | summary|timeline|readiness|week|patterns|costs|gate|burnout|failures|caps|help [--days N] [--limit N] | search|ask|prep <words> — read-only health organ, owner-only; writes refuse write_gate (logging is /health), tracking only never diagnosis, path/exercise never suppliable
+    "personal_finance": (0, None),  # /personal_finance [status] | summary [--period P] [--category C] | budgets|goals|alerts|mandates | recurring|upcoming|subscriptions|insights [--days N] | search <words> [--limit N] | mandate <id> — read-only personal ledger, owner-only, distinct from /finance market + bank linking; writes write_gate, send/trade/unlock spend_gate
     "tz": (0, None),         # /tz [time] — timezone conversion, labeled in owner tz
     "map": (0, None),        # /map packs | /map view <lat,lon> [zoom] | /map view <w,s,e,n> [zoom] | /map view <mark label> | /map find <name> | /map near <lat,lon> | /map route <from> to <to> | /map share <chat> <minutes> [precision] | /map share stop [chat] | /map share status | /map overlay list | /map overlay show <name> | /map overlay add <name> <lat,lon> [label] | /map overlay drop <name> | /map mark <label> | /map marks | /map unmark <label> — Devon Atlas: renders the owner's installed packs as photos; find/near answer from the local gazetteer; route runs the local road graph; share runs the consent-gated LiveLocationBroker; overlay is the owner's own saved layers; mark saves where he's standing under his own label (owner-only)
     "task": (1, None),       # /task add <instruction>|run [id]|list
@@ -7545,8 +7550,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/notion dbs [query] | /notion query <db> [text] | /notion add <page-id> <title> [| <body>]",
             "example": "/notion add <page-id> Shopping list | milk | eggs",
             "related": "/connectors /gcal /trello"},
-    "gcal": {"what": "Google Calendar: today's agenda, upcoming days, create events — through your connected Google account.",
-            "usage": "/gcal | /gcal agenda [days] | /gcal add <summary> | <YYYY-MM-DD HH:MM> | <end or minutes>",
+    "gcal": {"what": "Google Calendar: today's agenda, upcoming days, search, calendars, create events — through your connected Google account. Reads delegate to the personal-calendar composition (attendee addresses never echoed, not-connected named); /calendar is the content calendar and the household calendar is separate.",
+            "usage": "/gcal | /gcal agenda [days] [--limit n] | /gcal search <words> | /gcal calendars | /gcal get <event-id> | /gcal status | /gcal add <summary> | <YYYY-MM-DD HH:MM> | <end or minutes>",
             "example": "/gcal add Dentist | 2026-10-10 14:00 | 60",
             "related": "/connectors /notion /trello"},
     "trello": {"what": "Trello: boards, lists, cards — create cards, through your connected Trello account.",
@@ -7753,6 +7758,26 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/weather [place] | /weather forecast [days] <place> | /weather hourly [hours] <place> | /weather alerts <place> | /weather places <name> (which Cambridge?) | /weather compare <place> vs <place> | /weather usa | /weather status — add metric or imperial at the end for units",
                 "example": "/weather compare Lagos vs Accra metric",
                 "related": "/tz /briefing"},
+    "places": {"what": "food, hotels and places search over the keyless OpenStreetMap federation (Nominatim/Overpass), owner-only and only when owner policy NM_MAPS_GEOCODE_FEDERATION permits the federation — policy off refuses by name. Every answer names its source rung; rating, price, opening hours and availability are unknown from OSM and stay unknown, never invented. Search only: booking, reserving and ordering refuse spend_gate (separate claim with the finance gate and a confirm flow). No silent default city.",
+                "usage": "/places [status|home] | /places food|cafe|hotel|grocery|pharmacy|place [query] [in <near>] [--limit N] [--offset N] | /places <query> [in <near>]",
+                "example": "/places food in Lekki",
+                "related": "/food /hotels /map /weather"},
+    "food": {"what": "restaurants search — the /places food door under its plain name, owner-only, same OpenStreetMap federation, policy gate and unknown fields.",
+                "usage": "/food [query] [in <near>] [--limit N] [--offset N]",
+                "example": "/food suya in Lekki",
+                "related": "/places /hotels /map"},
+    "hotels": {"what": "hotels search — the /places hotel door under its plain name, owner-only, same OpenStreetMap federation, policy gate and unknown fields. Search only: booking refuses spend_gate.",
+                "usage": "/hotels [query] [in <near>] [--limit N] [--offset N]",
+                "example": "/hotels in Lagos",
+                "related": "/places /food /map"},
+    "personal_health": {"what": "your health organ, read-only — status, summary, timeline, readiness, week, patterns, costs, recovery gate, burnout, failures, caps, and search/ask/prep over your own log, delegating to the same personal_query composition as the HTTP/brain/CLI doors (identical answers). Owner-only, personal scope: strangers never reach it and the reply private-lanes out of groups. Tracking/coaching only, never diagnosis or prescription. Writes refuse write_gate by name before any store is touched — logging, meals, form and exercise stay on the owner's /health door, unchanged; path/exercise are never suppliable here.",
+                "usage": "/personal_health [status] | /personal_health summary|timeline|readiness|week|patterns|costs|gate|burnout|failures|caps|help [--days N] [--limit N] | /personal_health search|ask|prep <words>",
+                "example": "/personal_health summary --days 7",
+                "related": "/health /personal_finance"},
+    "personal_finance": {"what": "your personal finance ledger, read-only — status, summary, budgets, goals, alerts, mandates, recurring/upcoming/subscriptions, insights and search, delegating to the same personal_query composition as the HTTP/brain/CLI doors (identical answers). Owner-only, personal scope: strangers never reach it and the reply private-lanes out of groups. Distinct from /finance (market prices) and bank linking. Writes refuse write_gate and send/trade/unlock/issue refuse spend_gate by name before any store is touched — logging stays on /spend and /budget, unchanged.",
+                "usage": "/personal_finance [status] | /personal_finance summary [--period P] [--category C] | /personal_finance budgets|goals|alerts|mandates | /personal_finance recurring|upcoming|subscriptions|insights [--days N] | /personal_finance search <words> [--limit N] | /personal_finance mandate <id>",
+                "example": "/personal_finance budgets",
+                "related": "/spending /budget /finance /personal_health"},
     "tz": {"what": "timezone utilities: your local time labeled, and conversions between zones with DST handling.",
            "usage": "/tz | /tz 2026-10-02 14:00 [from-zone] [to-zone]",
            "example": "/tz 2026-10-02 14:00 America/New_York Africa/Lagos",
@@ -8528,7 +8553,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
-                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
+                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "places", "food", "hotels", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "jobs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
@@ -8883,7 +8908,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation",
      ["schedule", "db", "storage", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "syshealth", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
-      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
+      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "places", "food", "hotels", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt",
       "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
       "trello", "exness", "stripe", "sec", "security", "av", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
@@ -9612,6 +9637,11 @@ LIST_ONELINERS: dict[str, str] = {
     "re": "Reverse engineering: evidence-led static inspection of binaries",
     "pump": "pump.fun intelligence desk: dossiers, de-rug gate, graded signal calls, ranked board + open-call tracking",
     "weather": "live weather: now, forecast, hourly, alerts, places, compare, USA overview",
+    "places": "food/hotels/places search (OSM federation, owner policy; booking spend-gated)",
+    "food": "restaurants search — /places food",
+    "hotels": "hotels search — /places hotel (booking spend-gated)",
+    "personal_health": "your health organ read-only: status, summary, readiness, week, search (owner-only; logging is /health)",
+    "personal_finance": "your personal ledger read-only: summary, budgets, goals, search (owner-only; not /finance market)",
     "tz": "timezone conversion + your labeled local time",
     "map": "Devon Atlas: render installed map packs as photos, find places locally, route on the local road graph, share your live location under consent, draw your own saved overlays, save where you're standing as a personal mark — /map packs | /map find <name> | /map view <lat,lon> [zoom] | /map route <from> to <to> | /map share <chat> <minutes> | /map overlay show <name> | /map mark <label> | /map marks",
     "stt": "transcribe an audio file",
@@ -9684,7 +9714,7 @@ LIST_ONELINERS: dict[str, str] = {
     "trend": "what's hot: trending videos for any topic, ranked by views-per-hour",
     "trendops": "trend-driven video editing: cut footage to a trending format",
     "notion": "Notion databases, rows, and page creation",
-    "gcal": "Google Calendar agenda and event creation",
+    "gcal": "Google Calendar agenda, search and event creation",
     "trello": "Trello boards, lists, cards — create cards",
     "proxy": "proxy lab: status|test|set|scrape|refresh|health|pool|pick|affinity|rotate|rotate-probe|rotate-pick|schedule|ssh",
     "record": "capture actions into a macro",

@@ -4038,6 +4038,10 @@ class ToolRegistry:
             "commerce_builder",  # Wave-4 commerce/builder: catalog/cart/checkout-plan/receipt/storefront plan, no real money
             "anticipatory_presence",  # Wave-3 signals/proposals/host consent receipts (never self-authorizes)
             "ocean_food",  # ocean/tides/ephemeris + recipe/nutrition/meal-plan (universal expansion)
+            "calendar_query",  # personal Google Calendar brain tool personal_calendar (6b slice 3)
+            # places brain door (6b): module already in the list above
+            # (map/places/macros line) — not double-registered.
+            "personal_query",  # read-only personal_health + personal_finance brain doors over the HTTP composition
             "federated_search",  # federated search + retrieval spine brain tools
             "plain_word",  # universal plain-word intent compiler over registry/graph, surface parity
             "search_everything",  # federated search Devon plain-word surface, provenance per hit

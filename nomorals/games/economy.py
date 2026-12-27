@@ -286,9 +286,11 @@ class GameEconomy:
         Every item delivers: loot_reroll reforges the newest loot
         piece's affixes, streak_freeze banks a missed-day forgive,
         name_glow lights the name on leaderboards for 30 days, and
-        myth_charm doubles the next raid drop (spent when it pays).
+        myth_charm doubles the next raid drop (spent when it pays),
+        and laser_upgrade banks one ship upgrade for /game laser.
         A buy whose effect has nothing to land on refuses BEFORE
-        the gems move.
+        the gems move; a delivery that fails after the spend
+        refunds the gems — never charged for nothing.
         """
         slug = (slug or "").strip().lower()
         costs = {s: c for s, _d, c in GEM_SHOP}
@@ -314,7 +316,11 @@ class GameEconomy:
                                "bosses and arena wins drop loot.")
             if not spend_gems(db, player.key, cost, "gem:loot_reroll"):
                 return False, "the gems moved — try again."
-            inst = self.gear.reroll_latest_loot(player.key)
+            try:
+                inst = self.gear.reroll_latest_loot(player.key)
+            except Exception:  # noqa: BLE001 — delivery failed: refund
+                grant_gems(db, player.key, cost, "refund:loot_reroll")
+                return False, "the reroll failed — gems refunded."
             if inst is None:  # the piece vanished mid-buy: refund
                 grant_gems(db, player.key, cost, "refund:loot_reroll")
                 return False, "the loot piece vanished — gems refunded."
@@ -324,20 +330,30 @@ class GameEconomy:
                           f"{affixes}.")
         if not spend_gems(db, player.key, cost, f"gem:{slug}"):
             return False, "the gems moved — try again."
-        if slug == "streak_freeze":
-            from .daily import grant_freeze
-            n = grant_freeze(db, player.key, 1)
-            return True, (f"🧊 streak freeze banked — you now hold {n}. "
-                          "the next missed day is forgiven automatically.")
-        if slug == "name_glow":
-            grant_gem_effect(db, player.key, "name_glow", days=30)
-            return True, ("✨ your name glows on the leaderboards for "
-                          "30 days.")
-        if slug == "myth_charm":
-            self.store.grant_item(player, "myth_charm")
-            return True, ("💫 myth charm — your next raid drop rolls "
-                          "at double luck. it is spent when it pays off.")
-        return False, f"no such gem item {slug!r}."
+        try:
+            if slug == "streak_freeze":
+                from .daily import grant_freeze
+                n = grant_freeze(db, player.key, 1)
+                return True, (f"🧊 streak freeze banked — you now hold {n}. "
+                              "the next missed day is forgiven automatically.")
+            if slug == "name_glow":
+                grant_gem_effect(db, player.key, "name_glow", days=30)
+                return True, ("✨ your name glows on the leaderboards for "
+                              "30 days.")
+            if slug == "myth_charm":
+                self.store.grant_item(player, "myth_charm")
+                return True, ("💫 myth charm — your next raid drop rolls "
+                              "at double luck. it is spent when it pays off.")
+            if slug == "laser_upgrade":
+                self.store.grant_item(player, "laser_upgrade")
+                return True, ("🔫 laser upgrade banked — spend it in "
+                              "/game laser with upgrade laser.")
+        except Exception:  # noqa: BLE001 — delivery failed: refund
+            grant_gems(db, player.key, cost, f"refund:{slug}")
+            return False, f"couldn't deliver {slug} — gems refunded."
+        # Catalog slug with no delivery branch: never keep the gems.
+        grant_gems(db, player.key, cost, f"refund:{slug}")
+        return False, f"no such gem item {slug!r}. gems refunded."
 
     def count(self, player: Player, slug: str) -> int:
         return int(self.store.get_for(player).items.get(slug) or 0)
@@ -604,7 +620,9 @@ def grant_gems(db: Any, player_key: str, amount: int,
     """Award gems (achievements, seasons, championships). Returns the new
     balance. Logs to the ledger as a source."""
     _ensure_gems(db)
-    amount = max(0, int(amount))
+    if isinstance(amount, bool) or not isinstance(amount, int):
+        return gem_balance(db, player_key)
+    amount = max(0, amount)
     if not amount:
         return gem_balance(db, player_key)
     try:
@@ -614,7 +632,8 @@ def grant_gems(db: Any, player_key: str, amount: int,
             "gems = game_gems.gems + excluded.gems",
             (player_key, amount))
     except Exception:  # noqa: BLE001
-        pass
+        # Grant never landed: no ledger source row claiming it did.
+        return gem_balance(db, player_key)
     record_ledger(db, player_key, "source", amount,
                   f"gems:{reason or 'grant'}")
     return gem_balance(db, player_key)
@@ -624,12 +643,17 @@ def spend_gems(db: Any, player_key: str, amount: int,
                reason: str = "") -> bool:
     """Spend gems. False when the balance is too low. Logs the sink."""
     _ensure_gems(db)
-    amount = max(0, int(amount))
-    if gem_balance(db, player_key) < amount:
+    if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
         return False
     try:
-        db.execute("UPDATE game_gems SET gems = gems - ? "
-                   "WHERE player_key = ?", (amount, player_key))
+        # One conditional UPDATE: check and debit are the same
+        # statement, so concurrent spends cannot overdraw.
+        cur = db.execute(
+            "UPDATE game_gems SET gems = gems - ? "
+            "WHERE player_key = ? AND gems >= ?",
+            (amount, player_key, amount))
+        if getattr(cur, "rowcount", None) != 1:
+            return False
     except Exception:  # noqa: BLE001
         return False
     record_ledger(db, player_key, "sink", amount,

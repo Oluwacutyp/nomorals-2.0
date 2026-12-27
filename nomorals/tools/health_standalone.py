@@ -52,8 +52,37 @@ def register(registry: Any) -> None:
     )
     def health(action: str = "status", text: str = "",
                days: int = 30, limit: int = 50, path: str = "",
-               exercise: str = "") -> dict[str, Any]:
-        return health_action(action, text=text, days=int(days or 0)
-                             if days is not None else 30,
-                             limit=int(limit or 0), path=path,
+               exercise: str = "", **extra: Any) -> dict[str, Any]:
+        # Input-laundering guard (6b D3): garbage must refuse by
+        # name, never widen (days=0 is the documented all-time
+        # value, so a falsy/garbage days must not silently become
+        # it), never crash (non-str action .strip() downstream),
+        # and never coerce bool (True -> 1 day).
+        def bad(field: str, value: Any) -> dict[str, Any]:
+            return {"ok": False, "error": "bad_input",
+                    "detail": f"{field} must be a valid value, "
+                              f"got {value!r}"}
+
+        if extra:
+            return bad("unknown argument(s)",
+                       ", ".join(sorted(extra)))
+        for field, value in (("action", action), ("text", text),
+                             ("path", path), ("exercise", exercise)):
+            if not isinstance(value, str):
+                return bad(field, value)
+        parsed: dict[str, int] = {}
+        for field, value, default in (("days", days, 30),
+                                      ("limit", limit, 50)):
+            if value is None:
+                parsed[field] = default
+            elif isinstance(value, bool):
+                return bad(field, value)
+            elif isinstance(value, int) and value >= 0:
+                parsed[field] = value
+            elif isinstance(value, str) and value.strip().isdigit():
+                parsed[field] = int(value.strip())
+            else:
+                return bad(field, value)
+        return health_action(action, text=text, days=parsed["days"],
+                             limit=parsed["limit"], path=path,
                              exercise=exercise)

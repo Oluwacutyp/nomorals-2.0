@@ -102,6 +102,7 @@ _LAZY_HANDLERS: dict[str, tuple[str, str]] = {
     "_cmd_build": ("commands.builders", "_cmd_build"),
     "_cmd_burn": ("commands.burn", "_cmd_burn"),
     "_cmd_camwall": ("commands.camwall", "_cmd_camwall"),
+    "_cmd_calendar": ("commands.calendar", "_cmd_calendar"),
     "_cmd_captcha": ("commands.captcha", "_cmd_captcha"),
     "_cmd_cards": ("commands.cards", "_cmd_cards"),
     "_cmd_characters": ("commands.characters", "_cmd_characters"),
@@ -174,6 +175,8 @@ _LAZY_HANDLERS: dict[str, tuple[str, str]] = {
     "_cmd_hardware": ("commands.hardware", "_cmd_hardware"),
     "_cmd_heal": ("commands.heal", "_cmd_heal"),
     "_cmd_health": ("commands.health", "_cmd_health"),
+    "_cmd_personal_health": ("commands.personal", "_cmd_personal_health"),
+    "_cmd_personal_finance": ("commands.personal", "_cmd_personal_finance"),
     "_cmd_help": ("commands.meta", "_cmd_help"),
     "_cmd_host": ("commands.host", "_cmd_host"),
     "_cmd_household": ("commands.household", "_cmd_household"),
@@ -228,6 +231,7 @@ _LAZY_HANDLERS: dict[str, tuple[str, str]] = {
     "_cmd_partner": ("commands.partner", "_cmd_partner"),
     "_cmd_pattern": ("commands.pattern", "_cmd_pattern"),
     "_cmd_people": ("commands.people", "_cmd_people"),
+    "_cmd_places": ("commands.places", "_cmd_places"),
     "_cmd_plan": ("commands.plan", "_cmd_plan"),
     "_cmd_planning": ("commands.planning", "_cmd_planning"),
     "_cmd_plugin": ("commands.plugin", "_cmd_plugin"),
@@ -1332,6 +1336,10 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "verify-matrix": _CommandSpec("_cmd_verify_matrix", needs_context=False),
     "deep-eval": _CommandSpec("_cmd_deep_eval", needs_context=False),
     "ladder": _CommandSpec("_cmd_ladder", needs_context=False),
+    # Read-only personal doors: composition resolves its own
+    # home from env (NM_HOME), like nm health — no context boot.
+    "personal-health": _CommandSpec("_cmd_personal_health", needs_context=False),
+    "personal-finance": _CommandSpec("_cmd_personal_finance", needs_context=False),
     "wiki": _CommandSpec("_cmd_wiki", needs_context=False),
     "recruit": _CommandSpec("_cmd_recruit", needs_context=False),
     # Wave-14 department commands run standalone like the studios.
@@ -1376,6 +1384,12 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "craft": _CommandSpec("_cmd_craft"),
     "webgame": _CommandSpec("_cmd_webgame"),
     "weather": _CommandSpec("_cmd_weather", needs_context=False),
+    # Calendar needs context: the vault resolves from it
+    # exactly as the service bridge / brain door resolve it.
+    "calendar": _CommandSpec("_cmd_calendar"),
+    # Places search needs no context boot: the composition reads
+    # owner policy from the environment, like weather/health.
+    "places": _CommandSpec("_cmd_places", needs_context=False),
     "why": _CommandSpec("_cmd_why"),
     "agency": _CommandSpec("_cmd_agency"),
     "vision": _CommandSpec("_cmd_vision"),

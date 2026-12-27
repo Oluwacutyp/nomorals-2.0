@@ -405,8 +405,12 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/shows", "devon_shows"),
     ("GET", "/v1/devon/map", "devon_map"),
     ("GET", "/v1/devon/finance", "devon_finance"),
+    ("GET", "/v1/devon/personal-health", "devon_personal_health"),
+    ("GET", "/v1/devon/personal-finance", "devon_personal_finance"),
     ("GET", "/v1/devon/travel", "devon_travel"),
     ("POST", "/v1/devon/travel", "devon_travel"),
+    ("GET", "/v1/devon/calendar", "devon_calendar"),
+    ("GET", "/v1/devon/places", "devon_places"),
     ("GET", "/v1/devon/flight", "devon_flight"),
     ("POST", "/v1/devon/flight", "devon_flight"),
     ("GET", "/v1/devon/artist", "devon_artist"),
@@ -844,8 +848,12 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
     "POST /v1/devon/shows": "Devon shows create/episode/publish/delete/remove/schedule/tick (JSON {action, target, title, text, approve, limit, offset}; publish needs approve=true)",
     "GET /v1/devon/finance": "Finance price/sources/health/analyze/signal/backtest/macro/status paged sources (?symbol=BTC | ?action=sources&limit=5&offset=5 | ?action=signal&symbol=XAUUSD&market=forex | ?action=status; freshness + source named)",
+    "GET /v1/devon/personal-health": "Health organ reads status/caps/timeline/summary/search/ask/readiness/week/patterns/costs/prep/gate/burnout/failures/help (?action=summary&days=30 | ?q=sleep | ?action=status; tracking/coaching only, never diagnosis; read-only, log/meal/form/path writes 403, garbage 400)",
+    "GET /v1/devon/personal-finance": "Personal finance reads status/summary/budgets/search/recurring/upcoming/subscriptions/insights/goals/alerts/mandates/mandate (?action=summary&period=month | ?q=netflix | ?action=budgets; ledger/budgets, distinct from market /v1/devon/finance; read-only, log/send/trade/issue writes 403, garbage 400)",
     "GET /v1/devon/travel": "Travel visa/airport/airports/watches/trips/clients/templates/status paged lines (?action=visa&origin=NG&destination=GH&passport=NG | ?action=airport&code=LOS | ?action=watches&limit=5&offset=5 | ?action=status; prices advisory, visa curated-only unknown stays unknown)",
     "POST /v1/devon/travel": "Travel watch/grid/check/trip/client mutations (JSON {action, sub, origin, destination, date, id, text, name, kind, limit, offset})",
+    "GET /v1/devon/calendar": "Personal calendar status/home/agenda/search/calendars/get reads (?action=agenda&days=7&limit=20&offset=0 | ?q=Dentist | ?action=get&event_id=<id> | ?action=calendars | ?action=status; canonical Google Calendar gcalendar only, household/content calendars named separate in status, attendee addresses never echoed, writes write-gated 403, not-connected 503)",
+    "GET /v1/devon/places": "Places food/cafe/hotel/grocery/pharmacy/place search + status/home, paged (?action=food&near=Lekki | ?category=hotel&near=Lagos&limit=5&offset=5 | ?q=Eko&near=Lagos | ?action=status; OpenStreetMap federation Nominatim/Overpass, owner-policy gated, rating/price/hours/availability unknown by name, booking/order spend-gated)",
     "GET /v1/devon/flight": "Flight track/area/watches/feed/status live ADS-B paged (?flight=BA249 | ?action=area&near=LOS&limit=5&offset=5 | ?action=status; never schedule-filled)",
     "POST /v1/devon/flight": "Flight watch/unwatch mutations (JSON {action, flight, destination, expect_at, limit, offset})",
     "GET /v1/devon/artist": "Artist IDE status/list/show/capabilities paged scenes+collections (?action=list&limit=5&offset=5 | ?id=<scene_id> | ?action=status; ArtCraft port, own rungs)",
@@ -3921,6 +3929,81 @@ class DevonEndpoints:
                             str(out.get("error") or "finance failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+    def _personal_door(self, request: Request, allowed: tuple,
+                       query_fn: Any, implied: str,
+                       text_field: str) -> tuple[int, str, bytes]:
+        # Shared strict door for health + personal-finance reads:
+        # unknown parameters named, q aliases the text field and
+        # implies search, integers must be integers, and the
+        # composition's error kinds map onto honest statuses.
+        q = dict(request.query)
+        unknown = sorted(set(q) - set(allowed))
+        if unknown:
+            raise HttpError(400, "bad_input",
+                            "unknown parameter(s): "
+                            + ", ".join(unknown))
+        if q.get("q") and q.get(text_field) \
+                and q["q"] != q[text_field]:
+            raise HttpError(400, "bad_input",
+                            f"q and {text_field} disagree")
+        kwargs: dict[str, Any] = {}
+        for name in allowed:
+            if name in ("action", "q"):
+                continue
+            raw = q.get(name)
+            if raw in (None, ""):
+                continue
+            if name in ("days", "limit"):
+                try:
+                    kwargs[name] = int(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be an integer") from None
+                if isinstance(raw, bool) or str(kwargs[name]) != str(raw).strip().lstrip("+"):
+                    raise HttpError(400, "bad_input",
+                                    f"{name} must be an integer")
+            else:
+                kwargs[name] = str(raw)
+        text = q.get(text_field) or q.get("q") or ""
+        if text:
+            kwargs[text_field] = str(text)
+        action = str(q.get("action") or
+                     (implied if text else "status"))
+        out = query_fn(action=action, **kwargs)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "write_gate": 403,
+                      "spend_gate": 403,
+                      "not_configured": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "door_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "request failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_personal_health(
+            self, request: Request) -> tuple[int, str, bytes]:
+        # 6b: health organ HTTP door (read-only; main's
+        # /v1/devon/health door owns that route, so this
+        # personal_query door rides personal-health beside
+        # personal-finance). Delegates to personal_query.
+        from nomorals.tools.personal_query import health_query
+        return self._personal_door(
+            request, ("action", "text", "q", "days", "limit"),
+            health_query, "search", "text")
+
+    def h_devon_personal_finance(self, request: Request) -> tuple[int, str, bytes]:
+        # 6b: personal-finance HTTP door (read-only; market
+        # prices stay on /v1/devon/finance).
+        from nomorals.tools.personal_query import (
+            personal_finance_query)
+        return self._personal_door(
+            request,
+            ("action", "period", "category", "query", "q",
+             "days", "limit", "mandate_id"),
+            personal_finance_query, "search", "query")
+
     def h_devon_travel(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 118: composed travel query over control_travel.
         from nomorals.tools.travel import travel_query
@@ -3962,6 +4045,117 @@ class DevonEndpoints:
             code = str(out.get("error_kind") or "travel_failed")
             raise HttpError(status, code,
                             str(out.get("error") or "travel failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_calendar(self, request: Request) -> tuple[int, str, bytes]:
+        # 6b calendar slice 2: HTTP door over calendar_query
+        # (slice 1, PR #434). Read-only personal-calendar reads;
+        # write actions refuse write_gate in the composition and
+        # map to 403 here. No POST route rides along.
+        from nomorals.tools.calendar_query import calendar_query
+
+        q = dict(request.query)
+        allowed = {"action", "query", "q", "days", "limit",
+                   "offset", "calendar_id", "event_id"}
+        unknown = sorted(set(q) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input",
+                            "unknown parameter(s): "
+                            + ", ".join(unknown))
+        query = q.get("query") or ""
+        alias = q.get("q") or ""
+        if query and alias and query != alias:
+            raise HttpError(400, "bad_input",
+                            "query and q disagree — send one")
+        query = query or alias
+        kwargs: dict[str, Any] = {}
+        for name in ("days", "limit", "offset"):
+            raw = q.get(name)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, str) \
+                    and re.fullmatch(r"-?\d+", raw):
+                kwargs[name] = int(raw)
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+        if query:
+            kwargs["query"] = query
+        for name in ("calendar_id", "event_id"):
+            if q.get(name):
+                kwargs[name] = q[name]
+        action = (q.get("action") or "").strip()
+        if not action:
+            if query:
+                action = "search"
+            elif kwargs.get("event_id"):
+                action = "get"
+            elif kwargs:
+                action = "agenda"
+            else:
+                action = "status"
+        out = calendar_query(action=action, **kwargs)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "write_gate": 403,
+                      "not_configured": 503,
+                      "provider_unavailable": 502}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind")
+                       or "calendar_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "calendar failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_places(self, request: Request) -> tuple[int, str, bytes]:
+        # 6b places slice 2: HTTP door over places_query (slice 1,
+        # PR #424). Read-only search; booking/order actions refuse
+        # spend_gate in the composition and map to 403 here.
+        from nomorals.tools.places import places_query
+
+        q = dict(request.query)
+        allowed = {"action", "query", "q", "category", "near",
+                   "limit", "offset"}
+        unknown = sorted(set(q) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input",
+                            "unknown parameter(s): "
+                            + ", ".join(unknown))
+        query = q.get("query") or ""
+        alias = q.get("q") or ""
+        if query and alias and query != alias:
+            raise HttpError(400, "bad_input",
+                            "query and q disagree — send one")
+        query = query or alias
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0)):
+            raw = q.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+            elif isinstance(raw, str) \
+                    and re.fullmatch(r"-?\d+", raw):
+                numbers[name] = int(raw)
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+        action = (q.get("action") or "").strip()
+        if not action:
+            action = "search" if (query or q.get("category")
+                                  or q.get("near")) else "status"
+        out = places_query(
+            action=action, query=query,
+            category=q.get("category") or "",
+            near=q.get("near") or "",
+            limit=numbers["limit"], offset=numbers["offset"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "spend_gate": 403,
+                      "not_configured": 503,
+                      "provider_unavailable": 502}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "places_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "places failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_flight(self, request: Request) -> tuple[int, str, bytes]:

@@ -123,6 +123,14 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # commerce_builder, anticipatory_presence, ocean_food = 1203 names,
 # measured live register_builtins (0 failed modules);
 # needs-brain hash unchanged (all declared False).
+# Land-branches batch (422/407/503/509/504) adds exactly
+# personal_calendar + personal_health + personal_finance
+# (1204 -> 1207): hash recompute from the measured name-list
+# artifact is owed (helper cannot fetch the artifact zip;
+# inventing a hash would fake the identity pin). Owed: run
+# measurement, diff (only those three additions), update from
+# the measured 1207 list. Needs-brain hash unchanged (all
+# three declare needs_brain=False).
 EXPECTED_TOOL_NAMES_SHA256 = (
     "59d9312c16931623d91ad12a896d7b689281431c1f1917dc720fa72c3ccd8a85")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
