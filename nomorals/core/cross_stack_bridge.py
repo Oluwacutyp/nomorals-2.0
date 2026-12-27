@@ -330,6 +330,55 @@ def verify_bridge_receipt(envelope: Any, *,
             or envelope.get("schema") != _SCHEMA:
         return {"ok": False,
                 "reason": "bridge_envelope_legacy_or_bad"}
+    # Internal consistency before hash: the hash is unkeyed,
+    # so a rehashed envelope must still cohere -- exact key
+    # set, basis/cross_stack/registry agreement, bridge_key
+    # derived from the claimed registry canonical, and
+    # mint-shaped action/op/detail/prev fields.  Anything
+    # else is inconsistent, never verified.
+    _keys = {"schema", "stack", "bridge_key", "basis",
+             "registry_canonical", "cross_stack", "action",
+             "op_id", "op_scope", "detail_hash", "prev_hash",
+             "at", "authenticity", "bridge_hash"}
+    if set(envelope) - {"ok"} != _keys \
+            or envelope.get("authenticity") != \
+            "unkeyed_sha256_tamper_evidence_only" \
+            or not _ACTION_RE.match(str(
+                envelope.get("action") or "")) \
+            or not _HEX64_RE.match(str(
+                envelope.get("detail_hash") or "")) \
+            or not re.fullmatch(r"bridge:[0-9a-f]{32}", str(
+                envelope.get("bridge_key") or "")) \
+            or not isinstance(envelope.get("at"), str) \
+            or not isinstance(envelope.get("op_id"), str) \
+            or any(ord(c) < 33 or ord(c) == 127 for c in
+                   envelope.get("op_id", "")) \
+            or (envelope.get("prev_hash") not in
+                ("", "genesis", "GENESIS") and not
+                _HEX64_RE.match(str(
+                    envelope.get("prev_hash") or ""))):
+        return {"ok": False, "reason": "bridge_inconsistent"}
+    if envelope.get("basis") == "registry_m":
+        _reg = str(envelope.get("registry_canonical") or "")
+        if envelope.get("cross_stack") is not True \
+                or not _M_RE.match(_reg) \
+                or envelope.get("bridge_key") != "bridge:" + \
+                _sha(f"registry|{_reg}")[:32]:
+            return {"ok": False,
+                    "reason": "bridge_inconsistent"}
+    elif envelope.get("registry_canonical") != "" \
+            or envelope.get("cross_stack") is not False:
+        return {"ok": False, "reason": "bridge_inconsistent"}
+    if envelope.get("op_id"):
+        # Empty scope keeps its own named refusal below
+        # (bridge_op_unscoped); garbage scope is inconsistent.
+        if envelope.get("op_scope") != "" and \
+                not _HEX64_RE.match(str(
+                    envelope.get("op_scope") or "")):
+            return {"ok": False,
+                    "reason": "bridge_inconsistent"}
+    elif envelope.get("op_scope") != "":
+        return {"ok": False, "reason": "bridge_inconsistent"}
     body = {k: v for k, v in envelope.items()
             if k not in ("bridge_hash", "ok")}
     if envelope.get("bridge_hash") != _sha(_canon(body)):
@@ -354,6 +403,11 @@ def verify_bridge_receipt(envelope: Any, *,
     if op_id and not envelope.get("op_scope"):
         return {"ok": False, "reason": "bridge_op_unscoped"}
     if op_id and seen_scopes is not None:
+        if not isinstance(seen_scopes, dict) or not all(
+                isinstance(k, str) and isinstance(v, str)
+                for k, v in seen_scopes.items()):
+            return {"ok": False,
+                    "reason": "bridge_seen_scopes_bad"}
         seen = dict(seen_scopes)
         if op_id in seen:
             if seen[op_id] != envelope["op_scope"]:

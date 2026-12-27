@@ -217,3 +217,36 @@ def test_link_remint_does_not_reset_attempt_cap(tmp_path):
         target="whatsapp:123", store_path=sp)
     assert not begin["ok"]
     assert "does not" in begin["error"]
+
+
+def test_verify_refuses_rehashed_inconsistency():
+    from nomorals.core.cross_stack_bridge import _canon, _sha
+    env = bridge_receipt(
+        "gang", "ada", "grant", op_id="g1",
+        detail={"n": 5}, registry_canonical="m_abc12345")
+    assert verify_bridge_receipt(env)["ok"]
+    for mut in (
+            {"registry_canonical": "m_victim999"},
+            {"basis": "local_only"},
+            {"cross_stack": False},
+            {"action": "BAD ACTION"},
+            {"op_scope": "nothex"},
+            {"detail_hash": "zz"},
+            {"extra_field": "x"},
+            {"authenticity": "keyed"}):
+        forged = dict(env, **mut)
+        body = {k: v for k, v in forged.items()
+                if k not in ("bridge_hash", "ok")}
+        forged["bridge_hash"] = _sha(_canon(body))
+        out = verify_bridge_receipt(forged)
+        assert out["ok"] is False, (mut, out)
+        assert out["reason"] == "bridge_inconsistent"
+
+
+def test_verify_seen_scopes_garbage_named():
+    env = bridge_receipt(
+        "gang", "ada", "grant", op_id="g1", detail={})
+    for bad in ("g1", [("g1", "x")], {"g1": 5}, {5: "x"}):
+        out = verify_bridge_receipt(env, seen_scopes=bad)
+        assert out == {"ok": False,
+                       "reason": "bridge_seen_scopes_bad"}, bad

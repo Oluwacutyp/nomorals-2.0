@@ -400,3 +400,30 @@ def test_duplicate_top_tier_owners_ambiguous(tmp_path):
     assert reg.merge_identities(ada, bea)["ok"]
     assert reg.canonical_for(
         "telegram", "99", phone="15550102030") == ada
+
+
+def test_merge_refused_executing_plan_malformed_naming(
+        tmp_path):
+    # Malformed executing candidates naming the identity
+    # fail closed; naming neither does not block.
+    for cands in ('{"DROP": true}', '"DROP"', '[["DROP"]]',
+                  '{not json DROP'):
+        reg = MemberRegistry(data_dir=tmp_path / cands[:4])
+        keep, drop = _two(reg)
+        _plan(reg, "plan_x", cands.replace("DROP", drop),
+              status="executing")
+        out = reg.merge_identities(keep, drop)
+        assert out["ok"] is False, (cands, out)
+        assert "executing_removal_plan" in out["error"]
+    reg = MemberRegistry(data_dir=tmp_path / "unrelated")
+    keep, drop = _two(reg)
+    _plan(reg, "plan_y", "{not json", status="executing")
+    assert reg.merge_identities(keep, drop)["ok"]
+
+
+def test_unicode_phone_digits_fold_to_ascii_key():
+    assert strong_phone_digits("+١٥٥٥٠١٠٢٠٣٠") == \
+        "15550102030"
+    assert strong_phone_digits("+１５５５０１０２０３０") == \
+        "15550102030"
+    assert strong_phone_digits("＋15550102030") == ""

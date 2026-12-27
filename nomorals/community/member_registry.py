@@ -314,9 +314,15 @@ def strong_phone_digits(value: Any, *,
     raw = str(value or "").strip()
     if "@" in raw:
         raw = raw.split("@", 1)[0]
-    if not re.fullmatch(r"\+?[\d\s().-]+", raw):
+    # Fold Unicode decimal digits to ASCII: the same number
+    # typed in Arabic-Indic/fullwidth digits is the same
+    # strong key, never a second HMAC identity.
+    raw = "".join(
+        str(unicodedata.decimal(ch)) if ch.isdecimal() else ch
+        for ch in raw)
+    if not re.fullmatch(r"\+?[0-9\s().-]+", raw):
         return ""
-    digits = re.sub(r"\D", "", raw)
+    digits = re.sub(r"[^0-9]", "", raw)
     if platform_jid:
         return digits if 10 <= len(digits) <= 15 \
             and not digits.startswith("0") else ""
@@ -1716,13 +1722,23 @@ class MemberRegistry:
             for plan in self._db.execute(
                     "SELECT candidates_json FROM removal_plans"
                     " WHERE status='executing'").fetchall():
+                raw_cands = plan["candidates_json"] or "[]"
                 try:
-                    cands = json.loads(
-                        plan["candidates_json"] or "[]")
+                    cands = json.loads(raw_cands)
                 except (TypeError, ValueError):
-                    continue
-                if isinstance(cands, list) and (
-                        keep in cands or drop in cands):
+                    cands = None
+                # Fail closed on malformed executing candidates
+                # naming either identity (dict/string/nested/
+                # unparseable): the executor holds a snapshot,
+                # so merging under it breaks exactly-once.
+                # A malformed plan naming neither identity does
+                # not block an unrelated merge.
+                if (isinstance(cands, list) and (
+                        keep in cands or drop in cands)) or (
+                        not (isinstance(cands, list) and all(
+                            isinstance(c, str) for c in cands))
+                        and (keep in raw_cands
+                             or drop in raw_cands)):
                     self._db.execute(
                         "RELEASE merge_identities")
                     return {"ok": False,
