@@ -18,6 +18,8 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.parse
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
@@ -304,9 +306,21 @@ def _check_single_shape(info: dict[str, Any]) -> None:
             "resume semantics do not apply")
 
 
+def _segmented_kind(protocol: str, file_url: str) -> str:
+    """'hls'/'dash' when the stream is a segmented manifest, else ''."""
+    proto = protocol.lower()
+    path = urllib.parse.urlsplit(file_url).path.lower()
+    if proto.startswith("m3u8") or path.endswith(".m3u8"):
+        return "hls"
+    if "dash" in proto or path.endswith(".mpd"):
+        return "dash"
+    return ""
+
+
 def _stream_from_format(info: dict[str, Any],
                         chosen: dict[str, Any],
-                        role: str = "") -> dict[str, Any]:
+                        role: str = "",
+                        segmented_ok: bool = False) -> dict[str, Any]:
     """One extractor-chosen stream, with everything guarded fetch needs.
 
     ``http_headers`` may carry Cookie/Authorization — secret: never
@@ -316,8 +330,8 @@ def _stream_from_format(info: dict[str, Any],
     file_url = str(chosen.get("url") or "")
     protocol = str(chosen.get("protocol")
                    or info.get("protocol") or "")
-    if protocol.lower().startswith("m3u8") \
-            or file_url.lower().endswith((".m3u8", ".mpd")):
+    segmented = _segmented_kind(protocol, file_url)
+    if segmented and not segmented_ok:
         raise MediaError(
             "shape_segmented: a segmented playlist (HLS/DASH), not "
             "a single file — yt-dlp speaks those natively")
@@ -351,6 +365,7 @@ def _stream_from_format(info: dict[str, Any],
         "vcodec": str(chosen.get("vcodec") or ""),
         "acodec": str(chosen.get("acodec") or ""),
         "role": role,
+        "segmented": segmented if segmented_ok else "",
     }
 
 
@@ -452,15 +467,16 @@ def _pick_merged_streams(info: dict[str, Any]) -> dict[str, Any]:
 
 
 def _pick_download_plan(info: dict[str, Any]) -> dict[str, Any]:
-    """Pick a single-file or merged-stream guarded download plan."""
+    """Pick a single, merged, or segmented guarded download plan."""
     _check_single_shape(info)
     candidates = _requested_candidates(info)
     if not candidates:
         raise MediaError(
             "shape_no_url: the extractor returned no file URL")
     if len(candidates) == 1:
-        plan = _stream_from_format(info, candidates[0])
-        plan["kind"] = "single"
+        plan = _stream_from_format(info, candidates[0],
+                                   segmented_ok=True)
+        plan["kind"] = "segmented" if plan.get("segmented") else "single"
         return plan
     return _pick_merged_streams(info)
 
@@ -1025,6 +1041,503 @@ def _download_guarded_merged(
     raise MediaError("guarded_extract_failed: unreachable")  # pragma: no cover
 
 
+class _SegmentedUnsupported(MediaError):
+    """Segmented shape we name but do not fetch guarded (yet).
+
+    Raised only from manifest parsing, before any segment byte is
+    fetched, so the caller may keep yt-dlp's internal route with
+    this residual named — the same pre-fetch exception class as
+    ``ffmpeg_missing``.  Guarded refusals (SSRF, cap) and guarded
+    fetch failures are plain MediaError and stay terminal.
+    """
+
+
+_SEGMENT_LIMIT = 10000
+_MANIFEST_LIMIT = 16 * 1024 * 1024
+
+
+def _unsupported(code: str, detail: str) -> _SegmentedUnsupported:
+    return _SegmentedUnsupported(f"{code}: {detail}")
+
+
+def _hls_attrs(text: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    for match in re.finditer(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', text):
+        attrs[match.group(1)] = match.group(2).strip('"')
+    return attrs
+
+
+def _parse_hls(text: str, manifest_url: str) -> dict[str, Any]:
+    """HLS manifest -> variant URL or ordered segment URLs.
+
+    Master playlists pick the highest-BANDWIDTH variant (first on
+    a tie); separate audio renditions, encryption, byte ranges
+    and live (no ENDLIST) playlists are named unsupported, never
+    silently downgraded.  EXT-X-MAP init segment leads the list.
+    """
+    lines = [line.strip() for line in text.splitlines()
+             if line.strip()]
+    if not lines or lines[0] != "#EXTM3U":
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            "manifest is not an HLS playlist")
+    variants: list[tuple[int, str]] = []
+    segments: list[str] = []
+    pending_bandwidth: int | None = None
+    ended = False
+    for line in lines[1:]:
+        if line.startswith("#EXT-X-STREAM-INF"):
+            attrs = _hls_attrs(line.split(":", 1)[1]
+                               if ":" in line else "")
+            try:
+                pending_bandwidth = int(attrs.get("BANDWIDTH") or 0)
+            except ValueError:
+                pending_bandwidth = 0
+        elif line.startswith("#EXT-X-MEDIA"):
+            attrs = _hls_attrs(line.split(":", 1)[1]
+                               if ":" in line else "")
+            if attrs.get("TYPE") == "AUDIO" and attrs.get("URI"):
+                raise _unsupported(
+                    "shape_segmented_audio_rendition",
+                    "separate HLS audio rendition needs a merge "
+                    "the guarded segmented route does not do")
+        elif line.startswith("#EXT-X-KEY"):
+            attrs = _hls_attrs(line.split(":", 1)[1]
+                               if ":" in line else "")
+            if attrs.get("METHOD", "NONE") != "NONE":
+                raise _unsupported(
+                    "shape_segmented_encrypted",
+                    "encrypted HLS segments are not fetched "
+                    "guarded")
+        elif line.startswith("#EXT-X-BYTERANGE"):
+            raise _unsupported(
+                "shape_segmented_byterange",
+                "byte-range HLS segments are not fetched guarded")
+        elif line.startswith("#EXT-X-MAP"):
+            attrs = _hls_attrs(line.split(":", 1)[1]
+                               if ":" in line else "")
+            if attrs.get("BYTERANGE"):
+                raise _unsupported(
+                    "shape_segmented_byterange",
+                    "byte-range HLS init segment is not fetched "
+                    "guarded")
+            if attrs.get("URI"):
+                segments.append(urllib.parse.urljoin(
+                    manifest_url, attrs["URI"]))
+        elif line.startswith("#EXT-X-ENDLIST"):
+            ended = True
+        elif line.startswith("#"):
+            continue
+        elif pending_bandwidth is not None:
+            variants.append((pending_bandwidth,
+                             urllib.parse.urljoin(manifest_url,
+                                                  line)))
+            pending_bandwidth = None
+        else:
+            segments.append(urllib.parse.urljoin(manifest_url,
+                                                 line))
+    if variants:
+        variants.sort(key=lambda item: -item[0])
+        return {"variant": variants[0][1], "segments": []}
+    if not segments:
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            "HLS playlist carries no segments")
+    if not ended:
+        raise _unsupported(
+            "shape_live",
+            "HLS playlist has no ENDLIST — a live stream has no "
+            "finite file")
+    if len(segments) > _SEGMENT_LIMIT:
+        raise _unsupported(
+            "shape_segmented_too_many",
+            f"HLS playlist carries {len(segments)} segments, "
+            f"over the guarded limit {_SEGMENT_LIMIT}")
+    return {"variant": "", "segments": segments}
+
+
+def _dash_template(template: str, values: dict[str, Any]) -> str:
+    def _sub(match: re.Match[str]) -> str:
+        name, fmt = match.group(1), match.group(2) or ""
+        value = values.get(name, "")
+        if fmt.startswith("%") and isinstance(value, int):
+            return fmt % value
+        return str(value)
+
+    return re.sub(r"\$([A-Za-z]+)(%[^$]*)?\$", _sub, template)
+
+
+def _iso8601_seconds(text: str) -> float:
+    match = re.fullmatch(
+        r"P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?",
+        text or "")
+    if not match:
+        return 0.0
+    days, hours, minutes, seconds = match.groups()
+    return (int(days or 0) * 86400 + int(hours or 0) * 3600
+            + int(minutes or 0) * 60 + float(seconds or 0))
+
+
+def _parse_dash(text: str, manifest_url: str) -> dict[str, Any]:
+    """DASH MPD (single-rendition subset) -> segment URLs.
+
+    SegmentTemplate (timeline or duration) and SegmentList are
+    fetched guarded; separate audio/video adaptation sets,
+    ContentProtection, dynamic (live) MPDs and SegmentBase are
+    named unsupported.  Highest-bandwidth representation wins.
+    """
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            "manifest is not a DASH MPD") from None
+
+    def _local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    def _children(elem: Any, name: str) -> list[Any]:
+        return [child for child in elem if _local(child.tag) == name]
+
+    def _base(elem: Any, parent_base: str) -> str:
+        bases = _children(elem, "BaseURL")
+        if bases and (bases[0].text or "").strip():
+            return urllib.parse.urljoin(
+                parent_base, bases[0].text.strip())
+        return parent_base
+
+    if root.get("type") == "dynamic":
+        raise _unsupported(
+            "shape_live",
+            "dynamic DASH manifest is a live stream with no "
+            "finite file")
+    periods = _children(root, "Period")
+    if len(periods) != 1:
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            f"DASH manifest carries {len(periods)} periods")
+    period = periods[0]
+    adaptations = _children(period, "AdaptationSet")
+    if len(adaptations) != 1:
+        raise _unsupported(
+            "shape_segmented_audio_rendition",
+            "separate DASH adaptation sets need a merge the "
+            "guarded segmented route does not do")
+    adaptation = adaptations[0]
+    for elem in root.iter():
+        if _local(elem.tag) == "ContentProtection":
+            raise _unsupported(
+                "shape_segmented_encrypted",
+                "ContentProtection DASH segments are not fetched "
+                "guarded")
+    representations = _children(adaptation, "Representation")
+    if not representations:
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            "DASH adaptation set carries no representation")
+
+    def _bandwidth(rep: Any) -> int:
+        try:
+            return int(rep.get("bandwidth") or 0)
+        except ValueError:
+            return 0
+
+    rep = max(representations, key=_bandwidth)
+    base = _base(rep, _base(adaptation, _base(
+        period, _base(root, manifest_url))))
+    values = {"RepresentationID": rep.get("id") or "",
+              "Bandwidth": _bandwidth(rep)}
+    segments: list[str] = []
+
+    def _add(template: str, extra: dict[str, Any]) -> None:
+        segments.append(urllib.parse.urljoin(
+            base, _dash_template(template, {**values, **extra})))
+
+    template_elem = None
+    for holder in (rep, adaptation, period):
+        found = _children(holder, "SegmentTemplate")
+        if found:
+            template_elem = found[0]
+            break
+    list_elem = None
+    for holder in (rep, adaptation, period):
+        found = _children(holder, "SegmentList")
+        if found:
+            list_elem = found[0]
+            break
+    if template_elem is not None:
+        media = template_elem.get("media") or ""
+        if not media:
+            raise _unsupported(
+                "shape_segmented_unsupported",
+                "DASH SegmentTemplate carries no media template")
+        if template_elem.get("initialization"):
+            _add(template_elem.get("initialization") or "", {})
+        try:
+            start = int(template_elem.get("startNumber") or 1)
+            timescale = int(template_elem.get("timescale") or 1)
+            duration = int(template_elem.get("duration") or 0)
+        except ValueError:
+            raise _unsupported(
+                "shape_segmented_unsupported",
+                "DASH SegmentTemplate numbers are not integers"
+            ) from None
+        timelines = _children(template_elem, "SegmentTimeline")
+        if timelines:
+            number = start
+            clock = 0
+            for entry in _children(timelines[0], "S"):
+                try:
+                    repeat = int(entry.get("r") or 0)
+                    seg_duration = int(entry.get("d") or 0)
+                    if entry.get("t"):
+                        clock = int(entry.get("t") or 0)
+                except ValueError:
+                    raise _unsupported(
+                        "shape_segmented_unsupported",
+                        "DASH SegmentTimeline numbers are not "
+                        "integers") from None
+                if repeat < 0:
+                    raise _unsupported(
+                        "shape_live",
+                        "open-ended DASH SegmentTimeline is a "
+                        "live stream")
+                for _ in range(repeat + 1):
+                    _add(media, {"Number": number, "Time": clock})
+                    number += 1
+                    clock += seg_duration
+        elif duration > 0 and timescale > 0:
+            total = _iso8601_seconds(
+                root.get("mediaPresentationDuration") or "")
+            if total <= 0:
+                raise _unsupported(
+                    "shape_segmented_unsupported",
+                    "DASH duration template without a presentation "
+                    "duration")
+            count = int(-(-total * timescale // duration))
+            for offset in range(count):
+                _add(media, {"Number": start + offset,
+                             "Time": offset * duration})
+        else:
+            raise _unsupported(
+                "shape_segmented_unsupported",
+                "DASH SegmentTemplate carries neither timeline "
+                "nor duration")
+    elif list_elem is not None:
+        for init in _children(list_elem, "Initialization"):
+            if init.get("sourceURL"):
+                segments.append(urllib.parse.urljoin(
+                    base, init.get("sourceURL") or ""))
+        for seg in _children(list_elem, "SegmentURL"):
+            if seg.get("mediaRange"):
+                raise _unsupported(
+                    "shape_segmented_byterange",
+                    "byte-range DASH segments are not fetched "
+                    "guarded")
+            if seg.get("media"):
+                segments.append(urllib.parse.urljoin(
+                    base, seg.get("media") or ""))
+    else:
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            "DASH manifest carries neither SegmentTemplate nor "
+            "SegmentList")
+    if not segments:
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            "DASH manifest carries no segments")
+    if len(segments) > _SEGMENT_LIMIT:
+        raise _unsupported(
+            "shape_segmented_too_many",
+            f"DASH manifest carries {len(segments)} segments, "
+            f"over the guarded limit {_SEGMENT_LIMIT}")
+    return {"variant": "", "segments": segments}
+
+
+def _fetch_guarded_bytes(
+    url: str, dest: Path, *, cap: int | None, proxy: str,
+    headers: dict[str, str],
+) -> int:
+    """One guarded-kit fetch to *dest*; named terminal refusals."""
+    from ..media.download_kit import ResumeDownloader
+
+    report = ResumeDownloader().download(
+        url, dest, headers=headers or None, proxy=proxy,
+        max_bytes=cap)
+    if report.ok and dest.is_file() and dest.stat().st_size:
+        return dest.stat().st_size
+    code = str(getattr(report, "error_code", "") or "")
+    error = str(getattr(report, "error", "") or "guarded fetch failed")
+    if code in ("ssrf_block", "size_cap", "invalid_cap"):
+        raise MediaError(f"{code}: {error}")
+    if "403" in error or "410" in error:
+        raise _SignedUrlExpired(error)
+    raise MediaError(
+        f"guarded_extract_failed: {error} — no unguarded "
+        "fallback after a guarded fetch failure")
+
+
+def _download_guarded_segmented(
+    url: str, target_dir: Path, plan: dict[str, Any], *,
+    cap: int | None, proxy: str, started: float,
+    progress_event: Callable[[int, int | None], None] | None,
+    progress_segments: Callable[[int, int], None] | None = None,
+    reresolve: Callable[[], dict[str, Any]],
+    label: str = "",
+) -> dict[str, Any]:
+    """Guarded HLS/DASH: manifest + every segment via the kit.
+
+    Slice 5: yt-dlp resolved only the manifest URL.  The manifest
+    (and HLS variant) and every segment ride ResumeDownloader
+    with extractor headers/proxy threaded (values never logged or
+    returned); every segment URL is SSRF-guarded before the first
+    segment fetch, the named cap is a remaining-bytes budget
+    across segments, and parts concatenate locally in order
+    (init segment first — TS and fMP4 both concatenate).  Named
+    unsupported shapes (encrypted, live, byte-range, separate
+    audio rendition) raise before segment bytes so the caller
+    may keep the internal route residual-named; SSRF/cap/fetch
+    failures are terminal.  A 403/410 re-resolves once.
+    """
+    kind = str(plan.get("segmented") or "")
+    if kind not in ("hls", "dash"):
+        raise MediaError(
+            "shape_segmented: segmented plan must name hls or dash")
+    exact = plan.get("filesize")
+    if cap and isinstance(exact, int) and exact > cap:
+        raise MediaError(
+            f"size_cap: resolved file is {exact} bytes, over the "
+            f"named cap {cap} — refused before fetch")
+    stem = str(plan.get("title") or "media")
+    if label:
+        stem = f"{stem} - {label}"
+    base = _clean(stem)
+    current = plan
+    for attempt in (1, 2):
+        headers = current.get("http_headers") or {}
+        manifest_url = str(current.get("url") or "")
+        manifest_dest = target_dir / f"{base}.manifest-part"
+        part_dest = target_dir / f"{base}.segmented-part"
+        try:
+            _fetch_guarded_bytes(
+                manifest_url, manifest_dest,
+                cap=_MANIFEST_LIMIT, proxy=proxy, headers=headers)
+            text = manifest_dest.read_text(
+                encoding="utf-8", errors="replace")
+            parsed = (_parse_hls(text, manifest_url)
+                      if kind == "hls"
+                      else _parse_dash(text, manifest_url))
+            if parsed["variant"]:
+                variant_url = parsed["variant"]
+                try:
+                    validate_public_url(variant_url)
+                except Exception as exc:  # noqa: BLE001
+                    raise MediaError(
+                        f"ssrf_block: resolved_url[variant]: {exc}"
+                    ) from exc
+                _fetch_guarded_bytes(
+                    variant_url, manifest_dest,
+                    cap=_MANIFEST_LIMIT, proxy=proxy,
+                    headers=headers)
+                text = manifest_dest.read_text(
+                    encoding="utf-8", errors="replace")
+                parsed = _parse_hls(text, variant_url)
+                if parsed["variant"]:
+                    raise _unsupported(
+                        "shape_segmented_unsupported",
+                        "nested HLS master playlists are not "
+                        "fetched guarded")
+            segment_urls = parsed["segments"]
+            for segment_url in segment_urls:
+                try:
+                    validate_public_url(segment_url)
+                except Exception as exc:  # noqa: BLE001
+                    raise MediaError(
+                        f"ssrf_block: resolved_url[segment]: {exc}"
+                    ) from exc
+            fetched = 0
+            with part_dest.open("wb") as out:
+                for index, segment_url in enumerate(
+                        segment_urls, 1):
+                    if _cancel_requested():
+                        raise MediaError(CANCELLED_MESSAGE)
+                    remaining = None
+                    if cap:
+                        remaining = cap - fetched
+                        if remaining <= 0:
+                            raise MediaError(
+                                "size_cap: segmented download "
+                                f"reached the named cap {cap} "
+                                f"before segment {index} — part "
+                                f"kept: {part_dest}")
+                    seg_dest = target_dir / f"{base}.segment-part"
+                    size = _fetch_guarded_bytes(
+                        segment_url, seg_dest, cap=remaining,
+                        proxy=proxy, headers=headers)
+                    with seg_dest.open("rb") as seg:
+                        shutil.copyfileobj(seg, out)
+                    seg_dest.unlink(missing_ok=True)
+                    fetched += size
+                    if cap and fetched > cap:
+                        raise MediaError(
+                            "size_cap: segmented download "
+                            f"exceeded the named cap {cap} — part "
+                            f"kept: {part_dest}")
+                    if progress_event is not None:
+                        progress_event(fetched, exact
+                                       if isinstance(exact, int)
+                                       else None)
+                    if progress_segments is not None:
+                        progress_segments(index,
+                                          len(segment_urls))
+        except _SignedUrlExpired as exc:
+            manifest_dest.unlink(missing_ok=True)
+            part_dest.unlink(missing_ok=True)
+            if attempt == 2:
+                raise MediaError(
+                    "guarded_extract_failed: signed segmented URL "
+                    f"expired again ({exc}) — no unguarded "
+                    "fallback") from exc
+            current = reresolve()
+            if current.get("kind") != "segmented":
+                raise MediaError(
+                    "guarded_extract_failed: re-resolved shape "
+                    "changed away from segmented — no unguarded "
+                    "fallback") from exc
+            continue
+        except BaseException:
+            manifest_dest.unlink(missing_ok=True)
+            raise
+        manifest_dest.unlink(missing_ok=True)
+        ext = re.sub(r"[^A-Za-z0-9]", "",
+                     str(current.get("ext") or ""))[:8].lower()
+        if ext in ("", "m3u8", "mpd"):
+            first_path = urllib.parse.urlsplit(
+                segment_urls[0]).path.lower()
+            if first_path.endswith((".m4s", ".mp4", ".m4v")):
+                ext = "mp4"
+            elif first_path.endswith(".aac"):
+                ext = "aac"
+            else:
+                ext = "ts" if kind == "hls" else "mp4"
+        dest = target_dir / f"{base}.{ext}"
+        part_dest.replace(dest)
+        return {
+            "url": url, "path": str(dest), "paths": [str(dest)],
+            "bytes": dest.stat().st_size,
+            "title": str(current.get("title") or ""),
+            "extractor": str(current.get("extractor") or "yt_dlp"),
+            "seconds": round(time.perf_counter() - started, 2),
+            "fetch_route": "guarded_extract_segmented",
+            "segmented": kind,
+            "segments": len(segment_urls),
+            "format_id": str(current.get("format_id") or ""),
+            "reresolved": attempt == 2,
+            "restarted": False,
+        }
+    raise MediaError("guarded_extract_failed: unreachable")  # pragma: no cover
+
+
 def _download_guarded_playlist(
     url: str, target_dir: Path, *, format_spec: str,
     cap: int | None, proxy: str, started: float, timeout: float,
@@ -1087,7 +1600,14 @@ def _download_guarded_playlist(
             plan = resolve_download_plan(
                 entry_url, format_spec=format_spec,
                 cookies_file=cookies_file, proxy=proxy)
-            if plan.get("kind") == "merged":
+            if plan.get("kind") == "segmented":
+                result = _download_guarded_segmented(
+                    entry_url, target_dir, plan, cap=cap, proxy=proxy,
+                    started=started,
+                    progress_event=_progress if progress_event else None,
+                    reresolve=lambda: _reresolve("segmented"),
+                    label=label)
+            elif plan.get("kind") == "merged":
                 result = _download_guarded_merged(
                     entry_url, target_dir, plan, cap=cap, proxy=proxy,
                     started=started, timeout=timeout,
@@ -1245,7 +1765,20 @@ def download(
                         "unguarded fallback")
                 return fresh
 
-            if plan.get("kind") == "merged":
+            if plan.get("kind") == "segmented":
+                try:
+                    return _download_guarded_segmented(
+                        url, target_dir, plan, cap=cap, proxy=proxy,
+                        started=started,
+                        progress_event=progress_event,
+                        progress_segments=progress_segments,
+                        reresolve=lambda: _reresolve("segmented"))
+                except _SegmentedUnsupported as exc:
+                    residual = _failure_code(exc)
+                    _log.info("yt-dlp segmented guarded route "
+                              "unavailable (%s) — internal route, "
+                              "residual named", residual)
+            elif plan.get("kind") == "merged":
                 try:
                     return _download_guarded_merged(
                         url, target_dir, plan, cap=cap, proxy=proxy,
@@ -1259,7 +1792,7 @@ def download(
                     _log.info("yt-dlp merged guarded route "
                               "unavailable (%s) — internal route, "
                               "residual named", residual)
-            else:
+            elif plan.get("kind") != "segmented":
                 return _download_guarded_extract(
                     url, target_dir, plan, cap=cap, proxy=proxy,
                     started=started, progress_event=progress_event,
