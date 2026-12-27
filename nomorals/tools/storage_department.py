@@ -5,7 +5,9 @@ verbs preserved; parity verbs delegate to
 nomorals.storage.query via run_storage_department.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

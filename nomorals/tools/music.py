@@ -106,7 +106,6 @@ def register(registry: Any) -> None:
         },
     )
     def dj(action: str = "mix", text: str = "") -> str:
-        from ..media import dj_mixdrop
 
         action = (action or "mix").strip().lower()
         if action == "mix":
@@ -1694,7 +1693,6 @@ def _video_board(song: str, ctx: Any) -> str:
 
 def _collab(text: str, key: str, ctx: Any) -> str:
     """A character writes a verse/hook for the active draft."""
-    from ..media.song_draft import render_notebook
 
     draft = _ACTIVE_DRAFTS.get(key)
     if draft is None:

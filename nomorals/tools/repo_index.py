@@ -45,9 +45,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.lanes import work_kind
 from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
-from ..core.lanes import work_kind
 
 __all__ = [
     "CHARS_PER_TOKEN",

@@ -20,8 +20,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..core.policy import Capability
 from .. import native as _native
+from ..core.policy import Capability
 
 __all__ = ["register", "native", "native_sync"]
 

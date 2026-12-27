@@ -40,13 +40,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..core.policy import Capability
 from ..triage import github as _github_mod
 from ..triage import prassess as _prassess
 from ..triage import urgency as _urgency
 from ..triage.engine import TriageEngine
 from ..triage.jobs import TRIAGE_SYNC_TOOL
 from ..triage.store import TriageStore, triage_path
-from ..core.policy import Capability
 
 __all__ = ["register"]
 

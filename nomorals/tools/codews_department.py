@@ -5,7 +5,9 @@ health|metrics|learning|qa shapes preserved with no kwargs;
 parity verbs delegate to nomorals.codews.query.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

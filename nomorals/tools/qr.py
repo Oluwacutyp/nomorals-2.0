@@ -170,8 +170,7 @@ def qr_query(action="make", *, text="", kind="text",
             return _err("decode needs image bytes")
         fn = read_fn
         if fn is None:
-            from nomorals.social.chat.makers import \
-                read_qr_codes as fn
+            from nomorals.social.chat.makers import read_qr_codes as fn
         try:
             codes = fn(bytes(image))
         except Exception as exc:  # noqa: BLE001 - rung absent

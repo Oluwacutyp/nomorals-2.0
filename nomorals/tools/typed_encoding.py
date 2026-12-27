@@ -17,7 +17,6 @@ import decimal
 import importlib
 from typing import Any
 
-
 _TYPED_EXACT_KEYS = {
     "tuple": {"__type__", "items"},
     "set": {"__type__", "items"},

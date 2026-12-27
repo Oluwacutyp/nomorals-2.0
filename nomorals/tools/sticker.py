@@ -103,8 +103,7 @@ def sticker_query(action="make", *, image=None, text="",
             if value and not _HEX.fullmatch(value):
                 return _err(f"{name} must be #RRGGBB, "
                             f"got {value!r}")
-        from nomorals.community.media_tools import (
-            make_sticker, render_sticker_svg)
+        from nomorals.community.media_tools import make_sticker, render_sticker_svg
         spec = make_sticker(words, str(emoji or "").strip())
         use_bg, use_fg = bg or spec.bg, fg or spec.fg
         svg = render_sticker_svg(words, spec.emoji,

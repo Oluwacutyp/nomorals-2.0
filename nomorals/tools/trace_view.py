@@ -71,12 +71,12 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import ToolError
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.limits import register_cap, take
 from ..core.paths import nm_path
 from ..core.policy import Capability
 from ..storage.conversations import ConversationLog
 from ..storage.rowstore import attached_rows
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "READ_ONLY_CAPABILITIES",

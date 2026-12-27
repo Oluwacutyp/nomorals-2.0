@@ -107,8 +107,7 @@ def _bad(msg):
 def translate_query(action="translate", *, text="", target="en",
                     source="auto", limit=20, offset=0,
                     translator=None, translate_fn=None):
-    from ..llm.languages import (LANGUAGES, detect_language,
-                                 language_name, normalize_code)
+    from ..llm.languages import LANGUAGES, detect_language, language_name, normalize_code
     act = str(action or "translate").strip().lower()
     if act not in _ACTIONS:
         return _bad(f"unknown action {action!r}; use one of {_ACTIONS}")

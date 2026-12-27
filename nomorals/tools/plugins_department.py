@@ -6,7 +6,9 @@ one validated query (nomorals.plugins.query) under the local
 tool scope.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 _LEGACY = ("health", "metrics", "learning", "qa")
@@ -39,8 +41,7 @@ def register(registry: Any) -> Any:
             if action == "qa":
                 qa = _d.qa_self_check()
                 return {"ok": bool(qa.get("ok", True)), "qa": qa}
-        from ..plugins.query import (PLUGINS_QUERY_ACTIONS,
-                                     plugins_query)
+        from ..plugins.query import PLUGINS_QUERY_ACTIONS, plugins_query
         act = action.strip().lower().replace("-", "_")
         if act in PLUGINS_QUERY_ACTIONS:
             kw.setdefault("tenant_id", "local-tool")

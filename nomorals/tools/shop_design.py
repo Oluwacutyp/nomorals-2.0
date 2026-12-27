@@ -82,8 +82,8 @@ def register(registry: Any) -> None:
                      watermark: str = "", logo: str = "",
                      price_text: str = "",
                      grade_preset: str = "vibrant") -> dict[str, Any]:
-        from ..media_edit.productshot import (
-            PhotoLibrary, default_photo_library_path, product_shot as _shot)
+        from ..media_edit.productshot import PhotoLibrary, default_photo_library_path
+        from ..media_edit.productshot import product_shot as _shot
 
         src = Path(str(image_path or "")).expanduser()
         if not src.exists():
@@ -129,10 +129,13 @@ def register(registry: Any) -> None:
                    offer: str = "", size: str = "instagram_portrait",
                    art_prompt: str = "", photo_path: str = "") -> dict[str, Any]:
         from ..media.promo import (
-            BrandKit, default_brand_kit_path, find_product_candidates,
-            make_flyer as _flyer, resolve_product)
-        from ..media_edit.productshot import (
-            PhotoLibrary, default_photo_library_path)
+            BrandKit,
+            default_brand_kit_path,
+            find_product_candidates,
+            resolve_product,
+        )
+        from ..media.promo import make_flyer as _flyer
+        from ..media_edit.productshot import PhotoLibrary, default_photo_library_path
 
         home = _home_of(context)
         products = _shop_products(home)
@@ -218,8 +221,7 @@ def register(registry: Any) -> None:
     def photo_library(action: str = "list", *, sku: str = "",
                       path: str = "", platform: str = "",
                       note: str = "") -> dict[str, Any]:
-        from ..media_edit.productshot import (
-            PhotoLibrary, default_photo_library_path)
+        from ..media_edit.productshot import PhotoLibrary, default_photo_library_path
 
         lib = PhotoLibrary(default_photo_library_path(_home_of(context)))
         verb = (action or "list").strip().lower()

@@ -7,7 +7,9 @@ corporation, ``nomorals.partner.department`` — persona/mood/
 relationship/style. Two departments, two tools, one own file.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

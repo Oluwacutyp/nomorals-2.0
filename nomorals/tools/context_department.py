@@ -6,7 +6,9 @@ other parity verb delegates to the one validated query
 (nomorals.context.query) under the local tool scope.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 
@@ -27,8 +29,7 @@ def register(registry: Any) -> Any:
             if action == "qa":
                 qa = _d.qa_self_check()
                 return {"ok": bool(qa.get("ok", True)), "qa": qa}
-        from ..context.query import CONTEXT_QUERY_ACTIONS
-        from ..context.query import context_query
+        from ..context.query import CONTEXT_QUERY_ACTIONS, context_query
 
         act = action.strip().lower().replace("-", "_")
         if act in CONTEXT_QUERY_ACTIONS:

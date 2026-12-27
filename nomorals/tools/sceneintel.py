@@ -50,9 +50,8 @@ def register(registry: Any) -> None:
         capability=Capability.NET_DOWNLOAD,
     )
     def film_download(candidate: dict[str, Any]) -> dict[str, Any]:
-        from ..media.film_sources import (
-            FilmCandidate, resolve_film_url)
         from ..media.downloader import MediaDownloader
+        from ..media.film_sources import FilmCandidate, resolve_film_url
         cand = FilmCandidate(**{k: v for k, v in candidate.items()
                                 if k in FilmCandidate.__dataclass_fields__})
         url = resolve_film_url(cand, context=context)
@@ -101,7 +100,7 @@ def register(registry: Any) -> None:
     )
     def movie_analyze(path: str, *, top_n: int = 20,
                       with_tracking: bool = True) -> dict[str, Any]:
-        from ..media.scene_intel import analyze_movie, ModelUnavailable
+        from ..media.scene_intel import ModelUnavailable, analyze_movie
         try:
             a = analyze_movie(path, with_tracking=with_tracking, top_n=top_n)
         except ModelUnavailable as exc:
@@ -143,8 +142,7 @@ def register(registry: Any) -> None:
     def highlight_reel(path: str, *, target_s: float = 60.0) -> dict[str, Any]:
         import os as _os
 
-        from ..media.scene_intel.score import (assemble_highlight_reel,
-                                               reel_report)
+        from ..media.scene_intel.score import assemble_highlight_reel, reel_report
         if not _os.path.isfile(path):
             # assemble_highlight_reel degrades to an empty reel on any
             # failure — a missing file must not come back as ok=True
@@ -170,8 +168,8 @@ def register(registry: Any) -> None:
     )
     def character_reel(path: str, char_id: str, *,
                        top_n: int = 10) -> dict[str, Any]:
-        from ..media.scene_intel import (
-            analyze_movie, character_reel as _reel)
+        from ..media.scene_intel import analyze_movie
+        from ..media.scene_intel import character_reel as _reel
         a = analyze_movie(path, with_tracking=True, top_n=50)
         scenes = _reel(a.profiles, char_id, top_n=top_n)
         if not scenes and char_id not in a.profiles:
@@ -220,7 +218,6 @@ def register(registry: Any) -> None:
             for c in clips:
                 inputs += ["-i", str(c)]
             # probe durations
-            import json as _json
             durs = []
             for c in clips:
                 p = subprocess.run(

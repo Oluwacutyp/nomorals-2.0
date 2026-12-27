@@ -112,8 +112,7 @@ def register(registry: Any) -> Any:
             "offset": "int — page offset",
         })
     def _tool(action: str = "health", **fields: Any) -> dict[str, Any]:
-        from ..system_profile.query import (
-            system_profile_is_write, system_profile_query)
+        from ..system_profile.query import system_profile_is_write, system_profile_query
 
         if isinstance(action, str) and action.strip().lower() \
                 .replace("-", "_") in _LEGACY and not fields:

@@ -123,8 +123,7 @@ def register(registry: Any) -> None:
                              "are not reachable from this audience",
                     "notes": ["books skipped: audience_restricted",
                               "wisdom skipped: audience_restricted"]}
-        from ..retrieval.spine import (
-            RetrievalSpine, adapt_corpus, adapt_library)
+        from ..retrieval.spine import RetrievalSpine, adapt_corpus, adapt_library
 
         corpora: list[Any] = []
         notes: list[str] = []

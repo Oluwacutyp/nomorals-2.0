@@ -47,20 +47,29 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from ..core.policy import Capability
+from ..media.edit_engine.keyframes import list_easings
 from ..media.effects import effects as fx_effects
 from ..media.effects.camera import Camera3D
 from ..media.effects.composition import (
-    BLEND_MODES, LAYER_KINDS, Composition, Layer,
-    render_composition, render_composition_video)
+    BLEND_MODES,
+    LAYER_KINDS,
+    Composition,
+    Layer,
+    render_composition,
+    render_composition_video,
+)
 from ..media.effects.keyframes import PropertyTrack
 from ..media.effects.store import CompositionStore, effects_path
 from ..media.film.project import (
-    CLIP_KINDS, TRANSITION_ALIGNS, TRANSITION_KINDS, FilmError,
-    FilmProject)
+    CLIP_KINDS,
+    TRANSITION_ALIGNS,
+    TRANSITION_KINDS,
+    FilmError,
+    FilmProject,
+)
 from ..media.film.render import export_srt, render_project
 from ..media.film.store import FilmStore, film_path
-from ..core.policy import Capability
-from ..media.edit_engine.keyframes import list_easings
 
 __all__ = ["register", "filmcraft_query",
            "format_filmcraft_query", "FILMCRAFT_QUERY_ACTIONS"]

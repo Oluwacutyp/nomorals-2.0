@@ -39,8 +39,8 @@ from ..core.policy import Capability
 from ..mesh import (
     AuthError,
     CircuitOpen,
-    HubUnreachable,
     HttpTransport,
+    HubUnreachable,
     LocalTransport,
     MeshError,
     NodeSuspect,

@@ -30,13 +30,13 @@ from __future__ import annotations
 import random
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 from dataclasses import dataclass
 from typing import Any
 
 from ..core.errors import ToolError
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.http import HttpClient
+from ..core.lanes import work_kind
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from .proxy import ProxyManager, _mask_proxy_url, parse_proxy_url

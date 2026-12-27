@@ -51,9 +51,9 @@ from ..commerce.price_history import (
     parse_price_request,
     trend_stats,
 )
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["register", "build_fetcher", "init_price_history_tool",
            "price_watch", "PRICE_HISTORY_QUERY_ACTIONS",

@@ -24,7 +24,6 @@ pipes.
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from ..core.logging_setup import get_logger
@@ -324,8 +323,7 @@ def register(registry: Any) -> None:
         ws_dir = getattr(settings, "workspace_dir", None)
         if ws_dir:
             try:
-                from ..social.chat.group_surface import \
-                    default_surface
+                from ..social.chat.group_surface import default_surface
 
                 return default_surface(ws_dir)
             except Exception as exc:  # noqa: BLE001
@@ -1063,7 +1061,6 @@ def register(registry: Any) -> None:
     )
     def tgbot_group_info(chat_key: str) -> dict[str, Any]:
         from ..social.render import render_group_card
-        from ..social.chat.base import ChatRef
         gw = _require_gateway()
         platform, _, rest = chat_key.partition(":")
         if platform != "telegram-bot":

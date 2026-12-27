@@ -41,7 +41,7 @@ from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree
 
-from ..core.errors import ParseError, UnsupportedFormat
+from ..core.errors import ParseError
 from ..core.policy import Capability
 from ..core.text import normalize_text
 

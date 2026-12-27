@@ -391,8 +391,7 @@ def _run_studio(context: Any, action: str, **p: Any) -> dict[str, Any]:
         from ..media.studio_color import scopes_for_media
         return scopes_for_media(p["path"], at=p["at"])
     if action == "keyframe":
-        from ..media.edit_engine.keyframes import (
-            KeyframeTrack, track_to_filter)
+        from ..media.edit_engine.keyframes import KeyframeTrack, track_to_filter
         track = KeyframeTrack(clip_id=p["clip_id"], effect=p["effect"],
                               param=p["param"])
         for k in p["keys"]:
@@ -444,8 +443,7 @@ def _run_studio(context: Any, action: str, **p: Any) -> dict[str, Any]:
                               f"{sorted(data['effects'])}"}
         return {"ok": True, **data}
     if action == "formats":
-        from ..media.edit_engine.formats import (
-            FormatError, formats_data, resolve_format)
+        from ..media.edit_engine.formats import FormatError, formats_data, resolve_format
         if p.get("format"):
             try:
                 resolved = resolve_format(p["format"])
@@ -478,8 +476,7 @@ def _run_studio(context: Any, action: str, **p: Any) -> dict[str, Any]:
         return apply_effect(str(path), p["effect"], out=str(out),
                             **(p.get("params") or {}))
     if action == "edit_template":
-        from ..media.edit_engine.templates import (
-            apply_template, list_templates)
+        from ..media.edit_engine.templates import apply_template, list_templates
         name = str(p.get("template") or "").strip()
         if not name:
             return {"ok": True, "templates": list_templates()}
@@ -1007,8 +1004,7 @@ def studio_query(action="status", *, context=None, confine_root=None,
         if err:
             return _sq_err(err, action=action)
     if action == "formats" and p["format"]:
-        from ..media.edit_engine.formats import (
-            FormatError, resolve_format)
+        from ..media.edit_engine.formats import FormatError, resolve_format
         try:
             resolve_format(p["format"])
         except FormatError as exc:
@@ -1073,8 +1069,7 @@ def studio_query(action="status", *, context=None, confine_root=None,
                   "formats", "templates", "easings"):
         from shutil import which
 
-        from ..media.edit_engine.effects import (
-            effect_properties, list_effects)
+        from ..media.edit_engine.effects import effect_properties, list_effects
         from ..media.edit_engine.formats import formats_data
         from ..media.edit_engine.keyframes import list_easings
         from ..media.edit_engine.templates import list_templates

@@ -150,8 +150,7 @@ def register(registry: Any) -> None:
             except KeyError as exc:
                 return {"error": str(exc)}
         if action == "metrics":
-            from ..workspace.spawn import (
-                spawn_metrics_summary, spawn_prometheus)
+            from ..workspace.spawn import spawn_metrics_summary, spawn_prometheus
 
             return {"metrics": spawn_metrics_summary(),
                     "prometheus": spawn_prometheus()}
