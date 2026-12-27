@@ -318,20 +318,41 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 #: Composition (1208 tools): author-declares every graph
 #: dimension, each declared count +1 (idempotency 34 -> 35),
 #: unknown ceilings unchanged.
+#: Scene/expansion/agent-society grafts (1209 -> 1211 tools):
+#: each author-declares every graph dimension, declared
+#: 22/25/25/25/38/22 at agent-society; unknown ceilings
+#: unchanged. The pins below then went stale: board-decision
+#: graft (+ self_evolving_dev) and the nine author-declaring
+#: tools since (code_review, hot_patch, memory_supersession,
+#: parity_missing, parity_probes, plain_word_census,
+#: space_observatory, universal_devon, world_render) each
+#: declare every dimension, so declared +10 per dimension.
+#: Graph-pins fix 2026-12-27, measured exact tree main
+#: c3deb4b6 (1221 tools, 0 failed, duplicates []): declared
+#: inputs 32 / outputs 35 / cost 35 / latency 35 /
+#: idempotency 48 / surfaces 32 (derived 1189/994/1042/
+#: 1020/496/1189); unknown measured 0/192/144/166/677/0,
+#: so unknown ceilings tightened to measured (inputs
+#: 129 -> 0, cost 884 -> 144, latency 873 -> 166,
+#: idempotency 1169 -> 677; outputs 192 and surfaces 0
+#: unchanged) — downward only, no ceiling raised. The
+#: unknown drop is derivation rules (capability-local/read/
+#: send, parameters-schema, registry-membership) covering
+#: tools the 1182-tool ceilings left unknown.
 GRAPH_DECLARED = {
-    "inputs": 22,
-    "outputs": 25,
-    "cost": 25,
-    "latency": 25,
-    "idempotency": 38,
-    "surfaces": 22,
+    "inputs": 32,
+    "outputs": 35,
+    "cost": 35,
+    "latency": 35,
+    "idempotency": 48,
+    "surfaces": 32,
 }
 GRAPH_UNKNOWN_CEILING = {
-    "inputs": 129,
+    "inputs": 0,
     "outputs": 192,
-    "cost": 884,
-    "latency": 873,
-    "idempotency": 1169,
+    "cost": 144,
+    "latency": 166,
+    "idempotency": 677,
     "surfaces": 0,
 }
 
