@@ -478,18 +478,18 @@ def test_smoke_expected_build_rejects_package_and_mismatch():
          "build_source": "package",
          "build_identity_status": "unconfigured",
          "live_claim": "not_attested_here"},
-        "{}", expected_build="dc895074")
+        "{}", expected_build="dc89507452d9219b0cf115ead6764a8e83d8384e")
     assert results.ok is False
     assert "package" in results.rows[-1]["detail"]
     results2 = smoke._Results()
     smoke._check_version_shape(
         results2, 200,
-        {"ok": True, "version": "aaaa1111",
+        {"ok": True, "version": "aaaa111111111111111111111111111111111111",
          "package_version": "1.0",
          "build_source": "env.NM_BUILD_SHA",
          "build_identity_status": "configured",
          "live_claim": "not_attested_here"},
-        "{}", expected_build="dc895074")
+        "{}", expected_build="dc89507452d9219b0cf115ead6764a8e83d8384e")
     assert results2.ok is False
     assert "mismatch" in results2.rows[-1]["detail"]
     assert smoke.main(
@@ -546,25 +546,25 @@ def test_attach_gateway_exact_build_and_refusals():
         def resolve_notification_unknown(self, *a, **k):
             return {}
 
-    context = SimpleNamespace(build_sha="dc895074", gateway=None)
+    context = SimpleNamespace(build_sha="dc89507452d9219b0cf115ead6764a8e83d8384e", gateway=None)
     report = attach_gateway(context, _Gateway(),
-                            expected_build="dc895074", env={})
+                            expected_build="dc89507452d9219b0cf115ead6764a8e83d8384e", env={})
     assert report["attached"] is True
     assert report["verdict"] == "ready"
     assert report["build_match"] is True
     attached = context.gateway
     secret = "sk-" + "B" * 20
     refused = attach_gateway(context, secret,
-                             expected_build="dc895074", env={})
+                             expected_build="dc89507452d9219b0cf115ead6764a8e83d8384e", env={})
     assert refused["verdict"] == "refused"
     assert context.gateway is attached
     assert secret not in json.dumps(refused)
     mismatch = attach_gateway(context, _Gateway(),
-                              expected_build="aaaa1111", env={})
+                              expected_build="aaaa111111111111111111111111111111111111", env={})
     assert mismatch["findings"] == ["build_mismatch"]
     assert context.gateway is attached
     assert gateway_attachment(
-        context, expected_build="dc895074",
+        context, expected_build="dc89507452d9219b0cf115ead6764a8e83d8384e",
         env={})["verdict"] == "ready"
 
 
@@ -592,9 +592,9 @@ def test_gateway_attachment_raising_and_partial_named():
         def send(self, *a, **k):
             return True
 
-    context = SimpleNamespace(build_sha="dc895074", gateway=None)
+    context = SimpleNamespace(build_sha="dc89507452d9219b0cf115ead6764a8e83d8384e", gateway=None)
     partial = attach_gateway(context, _Partial(),
-                             expected_build="dc895074", env={})
+                             expected_build="dc89507452d9219b0cf115ead6764a8e83d8384e", env={})
     assert partial["attached"] is True
     assert partial["verdict"] == "incomplete"
     assert len(partial["missing_doors"]) == 3
@@ -607,11 +607,11 @@ def test_smoke_secret_expected_and_synthetic_refused(capsys):
          "--expected-build", secret]) == 2
     assert secret not in capsys.readouterr().err
     assert smoke.main(
-        ["--synthetic", "--expected-build", "dc895074"]) == 2
+        ["--synthetic", "--expected-build", "dc89507452d9219b0cf115ead6764a8e83d8384e"]) == 2
     results = smoke._Results()
     smoke._check_version_shape(
         results, 200,
-        {"ok": True, "version": "aaaa1111",
+        {"ok": True, "version": "aaaa111111111111111111111111111111111111",
          "package_version": "1.0",
          "build_source": "env.NM_BUILD_SHA",
          "build_identity_status": "configured",
@@ -619,7 +619,47 @@ def test_smoke_secret_expected_and_synthetic_refused(capsys):
         "{}", expected_build=secret)
     assert secret not in json.dumps(results.rows)
     refused = smoke.run_base_url(
-        "http://127.0.0.1:9", {}, "dc895074")
+        "http://127.0.0.1:9", {}, "dc89507452d9219b0cf115ead6764a8e83d8384e")
     assert refused.ok is False
     assert any("HTTP 0" in row["detail"]
                for row in refused.rows)
+
+
+def test_gateway_prefix_expected_build_refused_no_mutation():
+    from nomorals.api.deployment_routes import (
+        attach_gateway, gateway_attachment)
+    full = "dc89507452d9219b0cf115ead6764a8e83d8384e"
+
+    class _Gateway:
+        def send(self, *a, **k):
+            return SimpleNamespace(ok=True, message_id="m")
+
+        def broadcast(self, *a, **k):
+            return {}
+
+        def escalate_stale_notifications(self, *a, **k):
+            return {}
+
+        def resolve_notification_unknown(self, *a, **k):
+            return {}
+
+    context = SimpleNamespace(build_sha=full, gateway=None)
+    refused = attach_gateway(context, _Gateway(),
+                            expected_build="dc895074", env={})
+    assert refused["verdict"] == "refused"
+    assert refused["findings"] == ["bad_input: expected_build"]
+    assert context.gateway is None
+    assert refused["live_allowed"] is False
+    assert refused["green"] is False
+    report = gateway_attachment(
+        context, _Gateway(), expected_build="dc895074", env={})
+    assert report["verdict"] == "incomplete"
+    assert "bad_input: expected_build" in report["findings"]
+    prefix_ctx = SimpleNamespace(build_sha="dc895074", gateway=None)
+    mismatch = attach_gateway(prefix_ctx, _Gateway(),
+                              expected_build=full, env={})
+    assert mismatch["findings"] == ["build_mismatch"]
+    assert prefix_ctx.gateway is None
+    assert smoke.main(
+        ["--base-url", "http://127.0.0.1:9",
+         "--expected-build", "dc895074"]) == 2

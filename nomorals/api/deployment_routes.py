@@ -128,6 +128,7 @@ SCHEMA = "nomorals.deployment/v1"
 #: unknown) rather than echoed to an authenticated caller.
 _BUILD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_FULL40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _ENV_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 #: Secret-shaped values are never a build identity, even when they
@@ -149,6 +150,15 @@ _RECORDS_MAX = 64
 def _clean_build(value: Any) -> str:
     text = str(value or "").strip()
     if not _BUILD_RE.match(text) or _SECRET_BUILD_RE.match(text):
+        return ""
+    return text
+
+
+def _clean_expected_build(value: Any) -> str:
+    """Exact-head demand is full-40 hex only: a prefix matching a
+    prefix-stamped build cannot prove the deployed head."""
+    text = str(value or "").strip()
+    if not _FULL40_RE.match(text) or _SECRET_BUILD_RE.match(text):
         return ""
     return text
 
@@ -479,7 +489,7 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
     expected = str(expected_build or "").strip()
     build_match: bool | None = None
     if expected:
-        if not _clean_build(expected):
+        if not _clean_expected_build(expected):
             findings.append("bad_input: expected_build")
             build_match = False
         elif identity["build_identity_status"] != "configured":
@@ -511,6 +521,8 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
         "build_identity_status": identity["build_identity_status"],
         "build_source": identity["build_source"],
         "build_match": build_match,
+        "live_allowed": False,
+        "green": False,
         "live_claim": "not_attested_here",
     }
 
@@ -544,7 +556,7 @@ def attach_gateway(context: Any, gateway: Any, *,
             gateway, (str, bytes, bytearray, Mapping, list, tuple, set)):
         return refused(["bad_input: gateway"])
     expected = str(expected_build or "").strip()
-    if not expected or not _clean_build(expected):
+    if not expected or not _clean_expected_build(expected):
         return refused(["bad_input: expected_build"])
     identity = build_identity(context, environ)
     if identity["build_identity_status"] != "configured":

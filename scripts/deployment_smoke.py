@@ -203,7 +203,10 @@ def _check_version_shape(results: _Results, status: int,
         problems.append(
             "build_identity_status=invalid findings="
             f"{payload.get('build_identity_findings')}")
-    if expected_build:
+    if expected_build and not re.match(
+            r"^[0-9a-fA-F]{40}$", expected_build):
+        problems.append("bad_input: expected_build")
+    elif expected_build:
         # Exact deploy proof: package fallback or a different
         # build is a stale/unconfigured deploy, not a pass.
         if payload.get("build_source") == "package":
@@ -495,7 +498,7 @@ def main(argv: list[str] | None = None,
     args = parser.parse_args(argv)
     expected_build = str(args.expected_build or "").strip()
     if expected_build and (not re.match(
-            r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$",
+            r"^[0-9a-fA-F]{40}$",
             expected_build)
             or _SECRET_SHAPED.search(expected_build)
             or re.match(r"(?i)^(sk-|ghp_|gho_|github_pat_|"
