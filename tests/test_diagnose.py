@@ -11,8 +11,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from nomorals.agents.diagnose import (
-    diagnose, evaluate, format_report, generate_hypotheses)
+from nomorals.agents.diagnose import diagnose, format_report, generate_hypotheses
 from nomorals.agents.failure import FailureAnalyzer, FailureCase
 from nomorals.storage.db import Database
 

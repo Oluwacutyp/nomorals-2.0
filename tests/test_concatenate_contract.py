@@ -1,5 +1,8 @@
 import unittest
-from nomorals.agents.concatenate_contract import scan, check_ratchet, KINDS
+
+from nomorals.agents.concatenate_contract import KINDS, check_ratchet, scan
+
+
 def S(src, **kw): return scan({"a.py": src}, **kw)
 def kinds(r): return [v["kind"] for v in r["violations"]]
 IMP="from typing import Concatenate, Callable, ParamSpec\nP=ParamSpec('P')\n"

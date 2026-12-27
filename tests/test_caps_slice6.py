@@ -638,8 +638,7 @@ def test_layout_columns_knob(monkeypatch):
 
 
 def test_taste_min_examples_knob(monkeypatch):
-    from nomorals.media.upgrade.taste_model import (
-        TasteModel, keep_or_discard)
+    from nomorals.media.upgrade.taste_model import TasteModel, keep_or_discard
 
     model = TasteModel()
     warm = {"warmth": 1.0}
@@ -670,8 +669,8 @@ def test_telemetry_min_fights_knob(monkeypatch):
 
 def test_new_media_and_games_knobs_registered(monkeypatch):
     """The finish-work knobs show up in the registry + _ENV_MAP."""
-    import nomorals.media.caps  # noqa: F401
     import nomorals.games.limits  # noqa: F401
+    import nomorals.media.caps  # noqa: F401
     from nomorals.core.config import _ENV_MAP
     from nomorals.core.limits import registered_caps
 

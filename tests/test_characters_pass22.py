@@ -15,7 +15,7 @@ from pathlib import Path
 
 from nomorals.characters import Character, CharacterStore, converse
 from nomorals.characters.ensemble import Beat, DramaDirector, Scene
-from nomorals.characters.relationships import RelationshipGraph, BRAIN_ID
+from nomorals.characters.relationships import BRAIN_ID, RelationshipGraph
 
 
 def _distinguishing_suggest(prompt: str) -> str:

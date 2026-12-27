@@ -3,7 +3,12 @@ import itertools
 import json
 import unittest
 
-from nomorals.agents.deterministic_review import anchor_comments, group_key, plan_review, resolve_rule
+from nomorals.agents.deterministic_review import (
+    anchor_comments,
+    group_key,
+    plan_review,
+    resolve_rule,
+)
 
 BASE, HEAD = "a" * 40, "b" * 40
 RULES = [

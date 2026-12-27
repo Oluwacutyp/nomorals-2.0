@@ -22,7 +22,6 @@ from nomorals.browser.devon_browser import (
     mask_proxy_url,
 )
 
-
 # -- fingerprints -------------------------------------------------------------
 
 def test_fingerprint_deterministic_per_seed():
@@ -133,8 +132,7 @@ def test_store_delete_guards_live_tabs_and_clears_estate(tmp_path):
     layer), and delete_with_cleanup() removes the profile's
     storage state/downloads plus exactly its own estate rows
     — another source's rows survive."""
-    from nomorals.storage.cookie_estate import (
-        CookieEstate, devon_profile_source)
+    from nomorals.storage.cookie_estate import CookieEstate, devon_profile_source
     from nomorals.storage.db import open_database
 
     store = DevonBrowserStore(str(tmp_path))

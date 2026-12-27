@@ -8,8 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.craftlibs import (
-    craftlibs_action, craftlibs_query, format_craftlibs_query)
+from nomorals.tools.craftlibs import craftlibs_action, craftlibs_query, format_craftlibs_query
 
 
 def test_catalogue_paged_nothing_touched():

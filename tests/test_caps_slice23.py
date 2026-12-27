@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.core.limits import cap_value, registered_caps, take, tail
+from nomorals.core.limits import cap_value, registered_caps, tail, take
 from nomorals.tools.core_surfaces import CAP_OWNER_MODULES, caps_data
 
 # (module, attribute, env key, default, protective)
@@ -404,8 +404,7 @@ def test_group_tag_max_zero_accepts_long_tag(monkeypatch):
 
 def test_cross_relay_cap_zero_relays_all(monkeypatch):
     from nomorals.social import cross_relay
-    from nomorals.social.cross_relay import (
-        RelayRefused, RelaySource, RelayTarget, plan_relay)
+    from nomorals.social.cross_relay import RelayRefused, RelaySource, RelayTarget, plan_relay
 
     source = RelaySource(platform="telegram", chat_key="c1",
                          message_id="7")
@@ -420,8 +419,7 @@ def test_cross_relay_cap_zero_relays_all(monkeypatch):
 
 def test_deliver_report_caps_zero_keep_all(monkeypatch):
     from nomorals.tools import deliver_report
-    from nomorals.tools.deliver_report import (
-        ReportSection, _apply_size_caps)
+    from nomorals.tools.deliver_report import ReportSection, _apply_size_caps
 
     topic = "t" * 300
     title = "T" * 300

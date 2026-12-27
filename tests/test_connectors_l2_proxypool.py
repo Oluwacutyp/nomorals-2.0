@@ -13,9 +13,9 @@ import http.server
 import json
 import os
 import socket
-import time
 import socketserver
 import threading
+import time
 import unittest
 from unittest import mock
 

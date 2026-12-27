@@ -3,7 +3,6 @@
 All offline: the timeline is a real SQLite HealthTimeline on a tmp path,
 HRV/activity come from injected callables.
 """
-import re
 import time
 
 import pytest

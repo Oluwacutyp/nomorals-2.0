@@ -356,8 +356,8 @@ class ExecutePlanCheckpointTests(unittest.TestCase):
             os.environ["NM_PLAN_STORE"] = self._old_env
 
     def test_execute_plan_auto_checkpoints(self):
-        from nomorals.agents.plan_mode import PlanStore
         from nomorals.agents.coding import CodingResult
+        from nomorals.agents.plan_mode import PlanStore
 
         plan = PlanStore.new(
             "bump X",

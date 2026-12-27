@@ -15,7 +15,6 @@ from nomorals.connectors.checkpoints import (
     CheckpointKind,
     CheckpointState,
     CheckpointStore,
-    HumanCheckpointPending,
 )
 from nomorals.connectors.mono import MonoConnector, MonoError
 from nomorals.connectors.plaid import PlaidConnector, PlaidError

@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 
+from nomorals.core import text as textmod
 from nomorals.core.config import Settings, load_settings
 from nomorals.core.errors import (
     CapabilityDenied,
@@ -30,8 +31,6 @@ from nomorals.core.retry import (
     retry,
     retry_call,
 )
-from nomorals.core import text as textmod
-
 
 # ── result ─────────────────────────────────────────────────────────────────────
 

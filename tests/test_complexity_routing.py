@@ -28,7 +28,6 @@ from nomorals.llm.router import (
     total_spend,
 )
 
-
 # ── fakes ────────────────────────────────────────────────────────────────────
 
 def _router_two() -> LLMRouter:
@@ -285,8 +284,8 @@ class CostLogTests(_CostLogHome):
         self.assertEqual(rows[-1]["tier"], "medium")
 
     def test_cost_log_to_explicit_path(self):
-        import tempfile
         import os
+        import tempfile
         path = os.path.join(tempfile.mkdtemp(), "c.jsonl")
         log = CostLog(path)
         log.record(provider="groq", model="m", tier="hard",
@@ -351,7 +350,10 @@ class ArchitectEditorTests(_CostLogHome):
 class BudgetTrueUpTests(_CostLogHome):
     def test_measured_cheaper_than_estimate_refunds(self):
         from nomorals.research.pipeline import (
-            COST_TABLE, ResearchBudget, _budgeted_llm, _router_llm_fn)
+            ResearchBudget,
+            _budgeted_llm,
+            _router_llm_fn,
+        )
         r = _router_two()
         llm_fn = _router_llm_fn(r)
         budget = ResearchBudget(10.0)
@@ -362,8 +364,7 @@ class BudgetTrueUpTests(_CostLogHome):
         self.assertFalse(budget.exhausted)
 
     def test_measured_pricier_than_estimate_charges_delta(self):
-        from nomorals.research.pipeline import (
-            COST_TABLE, ResearchBudget, _budgeted_llm)
+        from nomorals.research.pipeline import ResearchBudget, _budgeted_llm
         usage = SimpleNamespace(prompt_tokens=1_000_000,
                                 completion_tokens=1_000_000)
         resp = SimpleNamespace(provider="groq",
@@ -381,8 +382,7 @@ class BudgetTrueUpTests(_CostLogHome):
         self.assertAlmostEqual(budget.spent, 0.75)
 
     def test_no_usage_keeps_flat_estimate(self):
-        from nomorals.research.pipeline import (
-            COST_TABLE, ResearchBudget, _budgeted_llm)
+        from nomorals.research.pipeline import COST_TABLE, ResearchBudget, _budgeted_llm
 
         def llm_fn(prompt: str) -> str:
             return "ok"  # no last_response attribute at all
@@ -400,8 +400,7 @@ class BudgetTrueUpTests(_CostLogHome):
         self.assertEqual(b.spent, 0.0)
 
     def test_exhaustion_still_guards(self):
-        from nomorals.research.pipeline import (
-            ResearchBudget, _BudgetExhausted, _budgeted_llm)
+        from nomorals.research.pipeline import ResearchBudget, _budgeted_llm, _BudgetExhausted
         budget = ResearchBudget(0.0001)  # can't afford even the estimate
         bllm = _budgeted_llm(lambda p: "ok", budget)
         with self.assertRaises(_BudgetExhausted):
@@ -448,8 +447,8 @@ class JevClassifierTests(unittest.TestCase):
         self.assertEqual(c.complexity, "hard")
 
     def test_classify_kinds_are_known(self):
-        from nomorals.agents.jev import TASK_KINDS, jev
         from nomorals.agents.complexity import COMPLEXITIES
+        from nomorals.agents.jev import TASK_KINDS, jev
         c = jev.classify("some random text about nothing")
         self.assertIn(c.kind, TASK_KINDS)
         self.assertIn(c.complexity, COMPLEXITIES)
@@ -563,6 +562,7 @@ class JevClassifierTests(unittest.TestCase):
         # graph must not touch the LLM stack.
         import ast
         from pathlib import Path
+
         import nomorals.agents.jev as jev_mod
         tree = ast.parse(Path(jev_mod.__file__).read_text(encoding="utf-8"))
         imports: set[str] = set()

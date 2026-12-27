@@ -1,7 +1,5 @@
 """Wiring tests for the shorts empire: CLI dispatch, chat dispatch, registry."""
 
-import argparse
-import importlib
 
 
 def test_cli_shorts_registered():
@@ -27,7 +25,7 @@ def test_cli_shorts_parses():
 
 
 def test_cmd_shorts_importable():
-    from nomorals.cmdline.commands.shorts import cmd_shorts, HANDLERS
+    from nomorals.cmdline.commands.shorts import HANDLERS, cmd_shorts
 
     assert callable(cmd_shorts)
     assert {"make", "queue", "status", "resume", "post",

@@ -100,7 +100,6 @@ from tests.caps_census import (  # noqa: E402
     EXPECTED_AREAS,
 )
 
-
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice29():
@@ -243,9 +242,9 @@ def test_typography_preview_size_at_zero(monkeypatch, tmp_path):
     from PIL import ImageFont
 
     from nomorals.media.typography import service as typo_service
+    from nomorals.media.typography import shaping
     from nomorals.media.typography.fontparse import FontFace
     from nomorals.media.typography.selection import Selection
-    from nomorals.media.typography import shaping
 
     seen: list[int] = []
     real_load = shaping.load_font
@@ -333,7 +332,8 @@ def test_codews_subst_depth_at_zero(monkeypatch):
 def test_codews_excerpt_and_output_cap_at_zero(monkeypatch):
     """Excerpts truncate at 600 and runner output at 20000 by
     default; both stay whole at 0."""
-    from nomorals.codews import man_corpus, run as codews_run
+    from nomorals.codews import man_corpus
+    from nomorals.codews import run as codews_run
 
     long = "x" * 1000
     assert len(man_corpus._excerpt(long)) == 600
@@ -778,8 +778,7 @@ def test_deleted_dead_constants_are_gone():
     # above. Any other file using a deleted name still fails.
     # Cached word presence (wave 68): re-reading the whole tree
     # to word-grep 102 names was this file's recorded 187 s.
-    from nomorals.core.source_index import (
-        cached_word_presence, python_files)
+    from nomorals.core.source_index import cached_word_presence, python_files
 
     presence = cached_word_presence(
         "caps29-deleted", repo, python_files(repo),
@@ -878,8 +877,7 @@ def _truly_unused_dead_constants() -> set[tuple[str, str]]:
     indexing and re-parsing the whole tree per run: candidate
     constants per file, then word presence of just those names.
     """
-    from nomorals.core.source_index import (
-        cached_file_facts, cached_word_presence, python_files)
+    from nomorals.core.source_index import cached_file_facts, cached_word_presence, python_files
 
     repo = Path(__file__).resolve().parent.parent / "nomorals"
     files = python_files(repo)

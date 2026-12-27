@@ -21,8 +21,12 @@ from nomorals.core.config import load_settings
 from nomorals.partner import chat_modes
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.social.chat.control import (
-    COMMAND_DETAILS, CONTROL_COMMANDS, LIST_GROUPS, LIST_ONELINERS,
-    parse_control)
+    COMMAND_DETAILS,
+    CONTROL_COMMANDS,
+    LIST_GROUPS,
+    LIST_ONELINERS,
+    parse_control,
+)
 
 
 def _msg(text: str, *, chat_key: str = "telegram:999",

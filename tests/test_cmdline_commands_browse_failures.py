@@ -28,8 +28,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.cmdline.commands import browse as browse_mod
 
 

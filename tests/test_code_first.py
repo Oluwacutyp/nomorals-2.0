@@ -2,7 +2,7 @@
 
 import unittest
 
-from nomorals.agents.orchestration.code_exec import SafeCodeRunner, CodeSafetyError
+from nomorals.agents.orchestration.code_exec import SafeCodeRunner
 
 
 def _tools():
@@ -86,6 +86,7 @@ class SafeRunnerTests(unittest.TestCase):
 class CodeAdapterTests(unittest.TestCase):
     def test_namespace_and_describe(self):
         from unittest.mock import MagicMock
+
         from nomorals.agents.orchestration.tools import CodeAdapter
         adapter = MagicMock()
         adapter._schemas.return_value = [

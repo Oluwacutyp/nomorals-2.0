@@ -5,8 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.codews.query import (
-    codews_is_write, codews_query, format_codews_query)
+from nomorals.codews.query import codews_is_write, codews_query, format_codews_query
 
 WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
 DIFF = ("--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n"
@@ -170,9 +169,15 @@ def test_garbage_named_before_touch(tmp_path):
     assert not os.path.exists(tmp_path / "home")
     # Sibling strictness in the organ itself.
     from nomorals.codews.department import (
-        batch_jobs, codews_sizing, record_codews_outcome,
-        run_codews_department, run_job, speed_proof,
-        synthetic_jobs, workspace_snapshot)
+        batch_jobs,
+        codews_sizing,
+        record_codews_outcome,
+        run_codews_department,
+        run_job,
+        speed_proof,
+        synthetic_jobs,
+        workspace_snapshot,
+    )
     with pytest.raises(ValueError):
         record_codews_outcome("compute", "false")
     with pytest.raises(ValueError):
@@ -265,8 +270,7 @@ def test_command_main_legacy_tool_and_endpoint(tmp_path,
     from nomorals.core.paths import nm_home
     assert nm_home().name == ".nomorals"
     monkeypatch.setenv("NM_HOME", home)
-    from nomorals.api.devon_endpoints import (
-        ROUTE_DOCS, DevonEndpoints, HttpError)
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, DevonEndpoints, HttpError
     from nomorals.api.devon_endpoints import ROUTES as EP_ROUTES
     assert ("GET", "/v1/devon/codews", "devon_codews") in EP_ROUTES
     assert "GET /v1/devon/codews" in ROUTE_DOCS

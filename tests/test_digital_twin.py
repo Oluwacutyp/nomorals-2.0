@@ -1,12 +1,12 @@
 """Tests for the home digital twin (#64). All offline."""
 
-import os
 import time
 
 import pytest
 
 from nomorals.integrations.digital_twin import (
-    HomeTwin, MIN_RHYTHM_DAYS,
+    MIN_RHYTHM_DAYS,
+    HomeTwin,
 )
 
 DAY = 86400

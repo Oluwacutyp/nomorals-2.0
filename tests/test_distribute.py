@@ -12,6 +12,7 @@ import tempfile
 
 import pytest
 
+from nomorals.finance.ledger import Ledger
 from nomorals.media import distribute as dist
 from nomorals.media.distribute import (
     AI_DISCLOSURE,
@@ -31,7 +32,6 @@ from nomorals.media.distribute import (
     submission_checklist,
     validate_splits,
 )
-from nomorals.finance.ledger import Ledger
 
 
 @pytest.fixture()

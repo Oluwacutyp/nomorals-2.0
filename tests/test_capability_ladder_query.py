@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.capability_ladder.query import (
-    capability_ladder_is_write, capability_ladder_query,
-    format_capability_ladder_query)
+    capability_ladder_is_write,
+    capability_ladder_query,
+    format_capability_ladder_query,
+)
 
 WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
 
@@ -235,13 +237,10 @@ def test_garbage_named_before_touch(tmp_path):
             action, fields, out)
     # Sibling strictness in the organ itself.
     from nomorals.capability_ladder.core import provider_gate
-    from nomorals.capability_ladder.evolution import (
-        default_state_dir, velocity_report)
-    from nomorals.capability_ladder.live_proof import (
-        validate_live_proof)
+    from nomorals.capability_ladder.evolution import default_state_dir, velocity_report
+    from nomorals.capability_ladder.live_proof import validate_live_proof
     from nomorals.capability_ladder.runner import run_ladder
-    from nomorals.capability_ladder.schedule import (
-        build_daily_job_spec, install_schedule)
+    from nomorals.capability_ladder.schedule import build_daily_job_spec, install_schedule
     assert provider_gate(
         {"ok": "false", "provider": "p", "model": "m",
          "checked_at": 9999999999})["status"] == "unverified"
@@ -336,8 +335,7 @@ def test_command_main_legacy_shapes_and_endpoint(
     from nomorals.core.paths import nm_home
     assert nm_home().name == ".nomorals"
     # Endpoint wiring.
-    from nomorals.api.devon_endpoints import (
-        ROUTES, ROUTE_DOCS, DevonEndpoints, HttpError)
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES, DevonEndpoints, HttpError
     assert ("GET", "/v1/devon/capability-ladder",
             "devon_capability_ladder") in ROUTES
     assert "GET /v1/devon/capability-ladder" in ROUTE_DOCS

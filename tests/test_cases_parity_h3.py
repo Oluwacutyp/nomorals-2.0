@@ -15,7 +15,6 @@ import nomorals.games.games.case_bank.constants as constants
 import nomorals.games.games.case_bank.logic as logic
 import nomorals.games.games.cases as cases
 
-
 PUBLIC_NAMES = [
     "BANK_SIZE", "CASES", "HINT_COST", "HISTORY_VERSION", "TIER_BASE_SCORE",
     "TIERS", "TIME_LIMITS", "TIME_BONUS_MAX",

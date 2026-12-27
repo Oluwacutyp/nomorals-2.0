@@ -19,11 +19,16 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.characters import (
-    Character, CharacterStore, AgentSeat, run_agent_match,
+    AgentSeat,
+    Character,
+    CharacterStore,
+    run_agent_match,
 )
 from nomorals.characters.learn import (
-    LearnStore, attach, get_handle,
-    DEFAULT_WEIGHTS, DECIDE_OUTCOMES,
+    DECIDE_OUTCOMES,
+    DEFAULT_WEIGHTS,
+    LearnStore,
+    attach,
 )
 from nomorals.characters.match import _grade_match_decides
 

@@ -9,11 +9,8 @@ import pytest
 from PIL import Image
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.media.imggen.codecard import (CodeCardError,
-                                           render_code_image)
-from nomorals.tools.codecard import (codecard_is_write,
-                                     codecard_query,
-                                     format_codecard_query)
+from nomorals.media.imggen.codecard import CodeCardError, render_code_image
+from nomorals.tools.codecard import codecard_is_write, codecard_query, format_codecard_query
 
 PY = "def greet(name):\n    return f'Hello, {name}!'\n"
 
@@ -205,7 +202,7 @@ def test_endpoint_reads_post_only_and_brain_parity(tmp_path,
         svc.h_devon_codecard(req({"action": "plan",
                                   "file": "ghost.py"}))
     assert exc.value.status == 404
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/codecard", "devon_codecard") in ROUTES
     assert ("POST", "/v1/devon/codecard",
             "devon_codecard") in ROUTES

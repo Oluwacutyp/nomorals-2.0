@@ -19,13 +19,12 @@ import unittest
 import unittest.mock
 
 from nomorals.agents.coremind import (
-    CoreMind,
-    fast_path,
     CODING_JOB_TIMEOUT_S,
     MODEL_CHECK_TIMEOUT_S,
+    CoreMind,
+    fast_path,
 )
 from nomorals.agents.planner import AgentPlanner
-
 
 # ── fakes ──────────────────────────────────────────────────────────────────
 

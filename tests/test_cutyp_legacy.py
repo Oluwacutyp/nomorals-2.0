@@ -26,7 +26,6 @@ from nomorals.games.players import Player, PlayerStore
 from nomorals.games.skills import SKILL_CATALOG, SkillStore, resolve_skill
 from nomorals.storage.db import Database
 
-
 ADA = Player.from_sender("telegram", "456", "Ada")
 
 

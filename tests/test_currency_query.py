@@ -2,10 +2,8 @@
 paging, status, honest errors. Fake FX organ — no network."""
 import unittest
 
-from nomorals.finance.fx_rates import (Conversion, FxUnavailable,
-                                       RatesTable)
-from nomorals.tools.currency import (currency_query,
-                                     format_currency_query)
+from nomorals.finance.fx_rates import Conversion, FxUnavailable, RatesTable
+from nomorals.tools.currency import currency_query, format_currency_query
 
 
 class FakeFx:

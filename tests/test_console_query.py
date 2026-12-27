@@ -5,8 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.console.query import (
-    console_is_write, console_query, format_console_query)
+from nomorals.console.query import console_is_write, console_query, format_console_query
 
 WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
 SNAPSHOT = {"uptime_s": 3660, "adapters": {"telegram": {
@@ -342,8 +341,7 @@ def test_cli_legacy_tool_and_endpoint(tmp_path, capsys):
     assert run_console_tool("themes")["ok"]
     assert run_console_tool("status")["ok"]
 
-    from nomorals.api.devon_endpoints import (
-        ROUTES, ROUTE_DOCS, DevonEndpoints, HttpError)
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES, DevonEndpoints, HttpError
     assert ("GET", "/v1/devon/console", "devon_console") in ROUTES
     assert ("POST", "/v1/devon/console", "devon_console") in ROUTES
     assert "GET /v1/devon/console" in ROUTE_DOCS

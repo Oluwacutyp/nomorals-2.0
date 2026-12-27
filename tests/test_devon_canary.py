@@ -4,7 +4,10 @@ import unittest
 from pathlib import Path
 
 from nomorals.tools.devon_canary import (
-    devon_canary, devon_canary_is_write, format_devon_canary_query)
+    devon_canary,
+    devon_canary_is_write,
+    format_devon_canary_query,
+)
 
 
 class TestDevonCanary(unittest.TestCase):

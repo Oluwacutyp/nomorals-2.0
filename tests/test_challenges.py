@@ -7,14 +7,7 @@ import os
 import tempfile
 import time
 
-import pytest
-
 from nomorals.health.challenges import (
-    CHALLENGE_TYPES,
-    PROOF_METHODS,
-    SQUAD_MAX,
-    SQUAD_MIN,
-    Challenge,
     ChallengeStore,
     control_challenge,
     verify_proof_photo,

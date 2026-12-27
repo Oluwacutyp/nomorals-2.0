@@ -12,18 +12,24 @@ from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.media.cloudcam import peek_session, reset_sessions
 from nomorals.media.cloudcam.errors import CloudCamError
 from nomorals.media.cloudcam.protocol import (
-    CloudCamPoint, decode_data_packet, encode_data_packet,
-    encode_length_packet)
+    CloudCamPoint,
+    decode_data_packet,
+    encode_data_packet,
+    encode_length_packet,
+)
 from nomorals.media.cloudcam.registry import load_session
 from nomorals.media.cloudcam.render import write_ply
 from nomorals.media.cloudcam.ring import RingBuffer
 from nomorals.media.cloudcam.session import CloudCamSession
-from nomorals.media.cloudcam.sources import (
-    CallableSource, FileSource, StoreSource, depth_shade)
+from nomorals.media.cloudcam.sources import CallableSource, FileSource, StoreSource, depth_shade
 from nomorals.media.cloudcam.stage import stage_frame
 from nomorals.tools.cloudcam import (
-    CLOUDCAM_QUERY_ACTIONS, cloudcam_is_write, cloudcam_query,
-    format_cloudcam_query, register)
+    CLOUDCAM_QUERY_ACTIONS,
+    cloudcam_is_write,
+    cloudcam_query,
+    format_cloudcam_query,
+    register,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -372,7 +378,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
             svc.h_devon_cloudcam(req(query, body=body,
                                     command=command))
         assert exc.value.status == code, (query, body)
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/cloudcam",
             "devon_cloudcam") in ROUTES
     assert ("POST", "/v1/devon/cloudcam",
@@ -423,8 +429,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
 
 
 def test_cli_and_chat_parity(tmp_path, monkeypatch):
-    from nomorals.agents.partner.runtime_mocap import (
-        RuntimeMocapMixin)
+    from nomorals.agents.partner.runtime_mocap import RuntimeMocapMixin
     from nomorals.cmdline.dispatch import main
 
     cloud = _frames_file(tmp_path, count=6)

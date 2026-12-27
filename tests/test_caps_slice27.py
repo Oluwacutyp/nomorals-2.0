@@ -230,7 +230,6 @@ from tests.caps_census import (  # noqa: E402
     EXPECTED_AREAS,
 )
 
-
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice27():
@@ -399,8 +398,7 @@ def test_personal_originals_prune_unlimited_at_zero(monkeypatch, tmp_path):
 def test_archive_unzip_send_zero_sends_all(monkeypatch, tmp_path):
     """max_files=0 sends every extracted file and lists nothing
     under skipped (the old files[max_files:] listed everything)."""
-    from nomorals.tools import archive
-    from nomorals.tools import filesend
+    from nomorals.tools import archive, filesend
 
     dest = tmp_path / "extracted"
     dest.mkdir()

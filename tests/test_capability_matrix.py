@@ -1,11 +1,11 @@
 """Tests for the public/private capability matrix (social_gate)."""
 
 from nomorals.partner.social_gate import (
-    ACTOR_OWNER,
     ACTOR_OUTSIDER,
+    ACTOR_OWNER,
     CAPABILITY_MATRIX,
-    PUBLIC_CATEGORIES,
     PRIVATE_CATEGORIES,
+    PUBLIC_CATEGORIES,
     PUBLIC_GROUP_TOOLS,
     audit_matrix,
     check_tool_call,

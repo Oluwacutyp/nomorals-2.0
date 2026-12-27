@@ -1,19 +1,26 @@
 """Tests for dual-cast combos, RPG stats, and title battle effects."""
-import random
 import unittest
 
 from nomorals.games.skills import (
-    SKILL_CATALOG, COMBO_CATALOG, find_combo, combo_success_chance,
-    resolve_skill, effective_def,
+    COMBO_CATALOG,
+    SKILL_CATALOG,
+    combo_success_chance,
+    find_combo,
 )
-from nomorals.social.chat.design import number as styled_number
 from nomorals.games.stats import (
-    StatBlock, StatStore, apply_stats_to_fighter, gear_stat_bonuses,
-    describe_stats, POINTS_PER_LEVEL,
+    POINTS_PER_LEVEL,
+    StatBlock,
+    StatStore,
+    apply_stats_to_fighter,
+    describe_stats,
+    gear_stat_bonuses,
 )
 from nomorals.games.titles import (
-    TITLE_CATALOG, title_battle_effects, describe_title_effects,
+    TITLE_CATALOG,
+    describe_title_effects,
+    title_battle_effects,
 )
+from nomorals.social.chat.design import number as styled_number
 
 
 class ComboCatalogTests(unittest.TestCase):

@@ -4,8 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.compat.query import (compat_is_write, compat_query,
-                                   format_compat_query)
+from nomorals.compat.query import compat_is_write, compat_query, format_compat_query
 
 
 def test_status_and_catalog_absent_create_nothing(tmp_path):
@@ -235,8 +234,7 @@ def test_health_metrics_learning_qa_shapes(tmp_path):
 def test_endpoint_post_only_cli_and_brain_shapes(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_HOME", str(tmp_path))
     monkeypatch.delenv("NM_COMPAT_SNAPSHOT", raising=False)
-    from nomorals.api.devon_endpoints import (ROUTES, ROUTE_DOCS,
-                                              DevonEndpoints, HttpError)
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES, DevonEndpoints, HttpError
     assert ("GET", "/v1/devon/compat", "devon_compat") in ROUTES
     assert "GET /v1/devon/compat" in ROUTE_DOCS
     assert "POST /v1/devon/compat" in ROUTE_DOCS

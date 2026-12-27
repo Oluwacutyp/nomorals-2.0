@@ -32,10 +32,7 @@ from __future__ import annotations
 import argparse
 import builtins
 import json
-from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 from nomorals.cmdline.commands import doctor as doc
 

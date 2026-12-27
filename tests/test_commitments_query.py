@@ -9,12 +9,15 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.commitments.ledger import CommitmentLedger
-from nomorals.commitments.service import (
-    CommitmentService, handle_commitments_command)
+from nomorals.commitments.service import CommitmentService, handle_commitments_command
 from nomorals.tools.commitments_standalone import (
-    COMMITMENTS_QUERY_ACTIONS, commitments_is_write,
-    commitments_query, commitments_tool, format_commitments_query,
-    register)
+    COMMITMENTS_QUERY_ACTIONS,
+    commitments_is_write,
+    commitments_query,
+    commitments_tool,
+    format_commitments_query,
+    register,
+)
 
 
 def _ctx(tmp_path):

@@ -16,7 +16,6 @@ import unittest
 import zipfile
 from types import SimpleNamespace
 from unittest import mock
-from xml.etree import ElementTree as ET
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -31,13 +30,11 @@ from nomorals.documents import (
     keywords,
     ocr_available,
     parse_bytes,
-    parse_path,
     summarize,
     summarize_text,
 )
 from nomorals.documents.ocr import ocr_image, ocr_pdf
 from nomorals.documents.parsers import _pdf_info, _rtf_to_text
-
 
 # ── fixtures ────────────────────────────────────────────────────────────────
 

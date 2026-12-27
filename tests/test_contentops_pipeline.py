@@ -27,8 +27,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from nomorals.media.contentops.pipeline import (  # noqa: E402
     STAGES,
-    ContentCalendar,
-    Job,
     ShortPipeline,
     StageError,
     parse_script,

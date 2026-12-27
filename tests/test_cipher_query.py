@@ -1,8 +1,7 @@
 """Wave 122: cipher_query composition over classic/HMAC/core AES."""
 from __future__ import annotations
 
-from nomorals.tools.cipher import (cipher_query, cipher_tool,
-                                   format_cipher_query)
+from nomorals.tools.cipher import cipher_query, cipher_tool, format_cipher_query
 
 
 def test_status_algorithms_paged():

@@ -5,8 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.computer.query import (
-    computer_is_write, computer_query, format_computer_query)
+from nomorals.computer.query import computer_is_write, computer_query, format_computer_query
 
 WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
 
@@ -227,8 +226,7 @@ def test_garbage_named_before_touch(tmp_path):
     assert not computer_query("nope", home=home)["ok"]
     assert not os.path.exists(tmp_path / "home")
     # Sibling strictness in the organ itself.
-    from nomorals.computer.department import (
-        record_computer_outcome, resolve_workers, speed_proof)
+    from nomorals.computer.department import record_computer_outcome, resolve_workers, speed_proof
     from nomorals.computer.failures import recent_failures
     from nomorals.computer.loop import parse_action_reply
     from nomorals.computer.protocol import DriverClient
@@ -347,8 +345,7 @@ def test_endpoint_get_catalog_post_scoped_gate(tmp_path,
     from nomorals.core.paths import nm_home
     assert nm_home().name == ".nomorals"
     monkeypatch.setenv("NM_HOME", str(home))
-    from nomorals.api.devon_endpoints import (
-        ROUTE_DOCS, DevonEndpoints, HttpError)
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, DevonEndpoints, HttpError
     from nomorals.api.devon_endpoints import ROUTES as EP_ROUTES
     assert ("GET", "/v1/devon/computer",
             "devon_computer") in EP_ROUTES

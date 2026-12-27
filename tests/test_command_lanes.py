@@ -16,8 +16,13 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.agents.partner.command_lanes import (
-    BRAIN, DETERMINISTIC, CommandLaneDispatcher, _saturation_proof,
-    classify_command_lane, command_lane_sizing)
+    BRAIN,
+    DETERMINISTIC,
+    CommandLaneDispatcher,
+    _saturation_proof,
+    classify_command_lane,
+    command_lane_sizing,
+)
 from nomorals.core.lanes import BACKGROUND, PriorityLaneExecutor
 from nomorals.core.profile import EnvironmentProfile, LiveSignals
 from nomorals.core.runtune import build_tune

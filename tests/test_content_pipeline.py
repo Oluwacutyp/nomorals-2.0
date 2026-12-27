@@ -6,11 +6,11 @@ from datetime import datetime, timedelta
 import pytest
 
 from nomorals.social.content_pipeline import (
-    optimal_windows,
-    weekly_content,
-    install_weekly_content_job,
     FALLBACK_WINDOWS,
     _engagement_of,
+    install_weekly_content_job,
+    optimal_windows,
+    weekly_content,
 )
 from nomorals.social.drafts import DraftQueue
 

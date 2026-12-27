@@ -8,8 +8,13 @@ import time
 import unittest
 
 from nomorals.marketing.competitor import (
-    CompetitorStore, Post, analyze_pillars, analyze_cadence,
-    analyze_engagement, aeo_compare, control_competitor,
+    CompetitorStore,
+    Post,
+    aeo_compare,
+    analyze_cadence,
+    analyze_engagement,
+    analyze_pillars,
+    control_competitor,
 )
 
 

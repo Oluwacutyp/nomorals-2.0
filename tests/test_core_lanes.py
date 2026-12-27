@@ -5,7 +5,10 @@ import time
 import pytest
 
 from nomorals.core.lanes import (
-    BACKGROUND, INTERACTIVE, STANDARD, LaneFull, PriorityLaneExecutor,
+    BACKGROUND,
+    INTERACTIVE,
+    LaneFull,
+    PriorityLaneExecutor,
 )
 
 

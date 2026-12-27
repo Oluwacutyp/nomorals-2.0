@@ -5,8 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.cognition.query import (
-    cognition_is_write, cognition_query, format_cognition_query)
+from nomorals.cognition.query import cognition_is_write, cognition_query, format_cognition_query
 
 WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
 
@@ -269,8 +268,7 @@ def test_command_main_legacy_tool_and_endpoint(tmp_path,
     assert tool("failures")["ok"]
     assert not tool("trajectory_record")["ok"]
     assert not tool(123)["ok"]
-    from nomorals.api.devon_endpoints import (
-        ROUTES, ROUTE_DOCS, DevonEndpoints, HttpError)
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES, DevonEndpoints, HttpError
     assert ("GET", "/v1/devon/cognition",
             "devon_cognition") in ROUTES
     assert "GET /v1/devon/cognition" in ROUTE_DOCS

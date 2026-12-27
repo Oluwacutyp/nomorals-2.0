@@ -1,8 +1,5 @@
 """Tests for nomorals/media/cookies.py — YouTube cookie discovery for yt-dlp."""
 
-import os
-from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 

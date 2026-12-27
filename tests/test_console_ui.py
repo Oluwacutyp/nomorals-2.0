@@ -342,7 +342,6 @@ class WatchCommandTests(unittest.TestCase):
         return ConsoleCommands(lambda: {"uptime_s": 5})
 
     def test_watch_without_tty_returns_hint(self):
-        import io as _io
         import unittest.mock as mock
 
         cmds = self._cmds()
@@ -579,8 +578,8 @@ class TruncateVisibleTests(unittest.TestCase):
 
     def test_ansi_width_ignored_and_reset_added(self):
         from nomorals.console.palette import (
-            RESET,
             CYAN,
+            RESET,
             paint,
             truncate_visible,
             visible_width,
@@ -813,7 +812,7 @@ class DebugViewTests(unittest.TestCase):
     def test_render_debug_view_sections(self):
         import logging
 
-        from nomorals.console import render_debug_view, render_view
+        from nomorals.console import render_debug_view
         from nomorals.console.palette import strip_ansi
 
         log = logging.getLogger("test.view")
@@ -973,7 +972,6 @@ class ScreenGuardTests(unittest.TestCase):
             DebugHub.uninstall()
 
     def test_debug_capture_handler_never_muted(self):
-        import logging
 
         from nomorals.console.debug import DebugHub
         from nomorals.console.widgets import WatchHub, _ScreenGuard
@@ -1034,7 +1032,7 @@ class GodScreenLayoutTests(unittest.TestCase):
         import io as _io
 
         from nomorals.console.palette import strip_ansi
-        from nomorals.console.widgets import GodScreen, WATCH_VIEW_KEYS
+        from nomorals.console.widgets import WATCH_VIEW_KEYS, GodScreen
 
         for key, view in WATCH_VIEW_KEYS.items():
             out = _io.StringIO()

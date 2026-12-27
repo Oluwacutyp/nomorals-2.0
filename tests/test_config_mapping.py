@@ -175,7 +175,6 @@ class TestNeverEmptyErrors(unittest.TestCase):
 
 class TestTradingEnabledGate(unittest.TestCase):
     def test_disabled_trading_refuses(self):
-        import types
         from nomorals.core.config import TradingSettings
 
         class FakeSettings:

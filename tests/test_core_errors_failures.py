@@ -29,7 +29,6 @@ from types import SimpleNamespace
 
 from nomorals.core.errors import NoMoralsError, retry_after_of
 
-
 # ── 117: header .get crash -> extraction continues ───────────────
 
 class _BadHeaders:

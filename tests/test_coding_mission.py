@@ -24,7 +24,9 @@ from unittest import mock
 
 from nomorals.agents.bisect import BisectError, bisect_regression
 from nomorals.agents.coding import (
-    CodingAgent, _parse_patch_block, build_repo_map,
+    CodingAgent,
+    _parse_patch_block,
+    build_repo_map,
 )
 from nomorals.agents.patch import apply_unified_diff, parse_unified_diff
 

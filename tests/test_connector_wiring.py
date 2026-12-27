@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import base64
 import io
-import os
 import sys
 from types import SimpleNamespace
 from unittest import mock
@@ -897,8 +896,7 @@ class TestPaidBackendFactoryInjection:
 
     def test_no_factory_raises_honest_error(self):
         import nomorals.media_edit.generate as gen
-        from nomorals.media_edit.generate import (
-            GenerativeEditError, get_backend)
+        from nomorals.media_edit.generate import GenerativeEditError, get_backend
 
         old = gen._CONNECTOR_FACTORY
         gen._CONNECTOR_FACTORY = None

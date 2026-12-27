@@ -15,7 +15,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 # ── limits helper ────────────────────────────────────────────────────
 
 def test_env_limit_zero_is_unlimited(monkeypatch):

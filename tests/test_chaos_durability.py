@@ -15,7 +15,6 @@ vandalism.
 
 import shutil
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 

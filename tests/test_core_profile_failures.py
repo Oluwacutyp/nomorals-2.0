@@ -30,7 +30,6 @@ from unittest import mock
 from nomorals.core import profile
 from nomorals.core.profile import KNOWN_CLOUDS, detect_cloud, is_termux, memory_mb
 
-
 # ── 98: detection crash -> the documented "none" bucket ──────────
 
 def test_98_detect_cloud_crash_returns_none():

@@ -43,8 +43,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.social.chat.base import ChatRef
-from nomorals.social.chat.group_surface import GroupStore, \
-    GroupSurface
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
 NOW = time.time()
 G = "telegram-bot:-100111"          # the discussion group
@@ -540,8 +539,7 @@ def test_userbot_discussion_link_marks_id(fake_telethon_types):
 # ── bot adapter verbs (Bot API shapes) ──────────────────────────
 
 def _bot_adapter(canned):
-    from nomorals.social.chat.telegram import \
-        TelegramBotAdapter
+    from nomorals.social.chat.telegram import TelegramBotAdapter
 
     adapter = TelegramBotAdapter.__new__(TelegramBotAdapter)
     adapter.name = "telegram-bot"
@@ -610,8 +608,7 @@ def test_bot_edit_and_discussion_link():
 
 # ── runtime: drive transports + the console ─────────────────────
 
-from nomorals.agents.partner.runtime_group import \
-    RuntimeGroupMixin
+from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 from nomorals.social.chat.group_surface import default_surface
 
 

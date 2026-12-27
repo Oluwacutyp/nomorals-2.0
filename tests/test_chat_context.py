@@ -14,7 +14,6 @@ import unittest
 
 from nomorals.partner.chat_profile import (
     build_context_lines,
-    get_profile,
     refresh_profile,
 )
 
@@ -128,6 +127,7 @@ class ChatProfileTest(unittest.TestCase):
 class DoubleReplyTest(unittest.TestCase):
     def _brain(self):
         from unittest import mock
+
         from nomorals.agents.partner.brain import PartnerBrain
         ctx = mock.MagicMock()
         db = _FakeDB(_db())
@@ -179,6 +179,7 @@ class DoubleReplyTest(unittest.TestCase):
 class OwnerSenderTest(unittest.TestCase):
     def test_from_owner_meta_flag(self):
         from unittest import mock
+
         from nomorals.agents.partner.brain import PartnerBrain
         from nomorals.social.chat.base import ChatMessage, ChatRef
         brain = PartnerBrain.__new__(PartnerBrain)
@@ -196,6 +197,7 @@ class OwnerSenderTest(unittest.TestCase):
 
     def test_owner_sender_id_allowlist(self):
         from unittest import mock
+
         from nomorals.agents.partner.brain import PartnerBrain
         from nomorals.social.chat.base import ChatMessage, ChatRef
         brain = PartnerBrain.__new__(PartnerBrain)

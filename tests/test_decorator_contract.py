@@ -1,5 +1,6 @@
 import unittest
-from nomorals.agents.decorator_contract import scan, check_ratchet
+
+from nomorals.agents.decorator_contract import check_ratchet, scan
 
 IMP = "from functools import wraps, update_wrapper\n"
 GOOD = ("def dec(func):\n @wraps(func)\n def wrapper(*a, **k):\n"

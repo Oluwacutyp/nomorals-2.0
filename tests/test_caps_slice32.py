@@ -65,10 +65,9 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import zipfile
 from collections import Counter
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -181,7 +180,6 @@ from tests.caps_census import (  # noqa: E402
     CAPS_UNLIMITED,
     EXPECTED_AREAS,
 )
-
 
 # ── registry completeness ────────────────────────────────────────────
 
@@ -527,8 +525,7 @@ def test_biometric_denials_at_zero(monkeypatch):
 def test_scheduler_backfill_cap_at_zero():
     """Scheduler backfill: an interval job every 60s over 1000s has
     16 missed firings; cap 2 keeps 2, cap 0 keeps all 16."""
-    from nomorals.scheduler.unified_scheduler import (
-        UnifiedJob, missed_firings)
+    from nomorals.scheduler.unified_scheduler import UnifiedJob, missed_firings
 
     job = UnifiedJob(job_id="j", name="tick",
                      recurrence={"type": "interval", "spec": 60},
@@ -660,8 +657,7 @@ def test_voice_bundle_lengths_at_zero(monkeypatch):
     passes at 0 — but a token with illegal characters still fails
     at 0 (the regex is validation, not the length knob)."""
     from nomorals.voice import model_bundle as vb_mod
-    from nomorals.voice.model_bundle import (
-        ModelBundleError, _validate_fast_fields)
+    from nomorals.voice.model_bundle import ModelBundleError, _validate_fast_fields
 
     monkeypatch.setattr(vb_mod, "_MAX_NAME_LEN", 255)
     with pytest.raises(ModelBundleError):

@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -42,7 +41,7 @@ from nomorals.media.contentops import (
     words_to_beat_ass,
 )
 from nomorals.media.contentops.beats import _beats_numpy, detect_beats_full
-from nomorals.media.contentops.edit import EFFECTS, _effect_filter
+from nomorals.media.contentops.edit import EFFECTS
 from nomorals.media_edit.captions import Word
 from nomorals.media_edit.videos import MediaEditError, ffmpeg_path, video_probe
 

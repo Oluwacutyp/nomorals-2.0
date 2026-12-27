@@ -9,7 +9,6 @@
 - structured stage logging
 """
 
-import logging
 import os
 import tempfile
 import unittest
@@ -621,9 +620,8 @@ class FetchBytesTests(unittest.TestCase):
     opener (cookies/proxy intact)."""
 
     def test_fetch_bytes_writes_file(self):
-        import io
-        import urllib.request
         from unittest.mock import MagicMock
+
         from nomorals.tools.browser import BrowserSession
 
         session = BrowserSession.__new__(BrowserSession)

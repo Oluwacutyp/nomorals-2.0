@@ -16,11 +16,11 @@ from pathlib import Path
 
 from nomorals.llm.cost_display import (
     CostDisplay,
+    control_cost,
     format_cost,
     get_display,
     maybe_cost_footer,
     parse_budget_nl,
-    control_cost,
 )
 
 
