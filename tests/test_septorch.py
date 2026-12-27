@@ -1238,6 +1238,30 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
         self.assertEqual(out["ux"]["quote_context"]["state"],
                          "off_by_user")
 
+    def test_federation_kick_disband_no_founder_loot(self):
+        for n in ("Anu", "Bello", "Chidi"):
+            self.run_("join", player=n)
+        self.run_("clan_create", player="Anu", clan="Alpha")
+        self.run_("clan_create", player="Bello", clan="Beta")
+        self.run_("clan_deposit", player="Anu", amount=500_000)
+        self.run_("clan_deposit", player="Bello", amount=500_000)
+        self.run_("alliance_create", player="Anu", clan="Fed")
+        self.run_("alliance_invite", player="Anu", clan="Beta")
+        self.run_("alliance_accept", player="Bello", clan="Fed")
+        self.run_("alliance_deposit", player="Bello",
+                  amount=300_000)
+        kicked = self.run_("alliance_kick", player="Anu",
+                           clan="Beta")
+        self.assertTrue(kicked["ok"], kicked)
+        self.assertEqual(kicked["vault_refund_ngn"], 300_000)
+        beta = self.run_("clan", player="Bello", clan="Beta")
+        self.assertEqual(beta["treasury_ngn"], 500_000)
+        dis = self.run_("alliance_disband", player="Anu")
+        self.assertTrue(dis["ok"], dis)
+        alpha = self.run_("clan", player="Anu", clan="Alpha")
+        # 500k deposit - 250k founding cost, no loot added.
+        self.assertEqual(alpha["treasury_ngn"], 250_000)
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -3036,6 +3036,17 @@ def septorch(action: str = "status", *, player: str = "",
                                 "is not disbandable")
                 if not is_leader:
                     return _err("refused", "leader only")
+                # Federation net deposits refund into the gang
+                # treasury before the member split — disbanding
+                # a gang never forfeits its vault money.
+                _al = state.get("alliances", {}).get(
+                    c.get("alliance", ""), {})
+                _refund = (_al.get("deposits", {}) or {}).pop(
+                    mine, 0)
+                _refund = min(_refund, _al.get("vault_kobo", 0))
+                if _refund:
+                    _al["vault_kobo"] -= _refund
+                    c["treasury_kobo"] += _refund
                 share = c["treasury_kobo"] // len(c["members"])
                 rest = c["treasury_kobo"] - share * len(c["members"])
                 for m in c["members"]:
@@ -3219,13 +3230,19 @@ def septorch(action: str = "status", *, player: str = "",
                 if founder:
                     return _err("refused", "founding clan — "
                                 "alliance_disband instead")
+                # Net deposits refund to the departing gang
+                # treasury — leaving/kicking is never a loot
+                # path for the founder (conservation).
+                refund = al.get("deposits", {}).pop(mine, 0)
+                refund = min(refund, al.get("vault_kobo", 0))
+                al["vault_kobo"] = al.get("vault_kobo", 0) - refund
+                c["treasury_kobo"] += refund
                 al["clans"].remove(mine); c["alliance"] = ""
-                al.get("deposits", {}).pop(mine, None)
                 _ex_ally_mark(state, al["clans"] + [mine])
                 return finish({"alliance": al["name"],
                                "left": True,
-                               "vault_share": "forfeited to "
-                               "vault — leaving is not a payout"})
+                               "vault_refund_ngn": _ngn(refund)},
+                              {"vault_refund_ngn": _ngn(refund)})
             if action == "alliance_kick":
                 if not (founder and is_leader):
                     return _err("refused", "founding clan "
@@ -3234,13 +3251,18 @@ def septorch(action: str = "status", *, player: str = "",
                 if tkey == mine or tkey not in al["clans"]:
                     return _err("not_found", "clan not in "
                                 "alliance (or is founder)")
-                al["clans"].remove(tkey)
+                refund = al.get("deposits", {}).pop(tkey, 0)
+                refund = min(refund, al.get("vault_kobo", 0))
+                al["vault_kobo"] = al.get("vault_kobo", 0) - refund
                 if tkey in clans:
                     clans[tkey]["alliance"] = ""
-                al.get("deposits", {}).pop(tkey, None)
+                    clans[tkey]["treasury_kobo"] += refund
+                al["clans"].remove(tkey)
                 _ex_ally_mark(state, al["clans"] + [tkey])
                 return finish({"alliance": al["name"],
-                               "kicked_clan": tkey})
+                               "kicked_clan": tkey,
+                               "vault_refund_ngn": _ngn(refund)},
+                              {"vault_refund_ngn": _ngn(refund)})
             if action == "alliance_deposit":
                 if not (is_leader or is_officer):
                     return _err("refused", "leader/officer only")
@@ -3280,16 +3302,31 @@ def septorch(action: str = "status", *, player: str = "",
                                 "leader only")
                 members = [k for k in al["clans"] if k in clans]
                 vault = al.get("vault_kobo", 0)
-                share = vault // len(members) if members else 0
-                rest = vault - share * len(members)
+                deps = al.get("deposits", {}) or {}
+                # Split by net deposits, never equally: equal
+                # split of forfeited deposits was a founder
+                # loot path. Unattributed legacy remainder is
+                # split equally and named.
+                paid = 0
+                refunds = {}
                 for k in members:
-                    clans[k]["treasury_kobo"] += share
+                    amt = min(int(deps.get(k, 0) or 0),
+                              vault - paid)
+                    refunds[k] = amt; paid += amt
+                rest = vault - paid
+                share = rest // len(members) if members else 0
+                for k in members:
+                    clans[k]["treasury_kobo"] += refunds[k] + share
                     clans[k]["alliance"] = ""
-                c["treasury_kobo"] += rest
+                c["treasury_kobo"] += rest - share * len(members)
                 _ex_ally_mark(state, members)
                 name_ = al["name"]; del als[akey]
                 return finish({"alliance": name_,
-                               "vault_split_ngn": _ngn(share),
+                               "vault_refunds_ngn": {
+                                   k: _ngn(v) for k, v
+                                   in refunds.items()},
+                               "unattributed_split_ngn":
+                                   _ngn(share),
                                "clans": len(members)})
         if action.startswith("tourney_"):
             clans = state.setdefault("clans", {})
