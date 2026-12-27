@@ -986,6 +986,149 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
         self.assertTrue(any("more lines" in ln
                             for ln in parity["lines"]))
 
+    # ---- SUP-7Q84 quantity bulk buy
+    def test_bulk_quote_total_caps_confirm_atomic(self):
+        self.run_("join", player="Anu")
+        q = self.run_("shop_quote", player="Anu", item="medkit",
+                      qty=10)
+        self.assertTrue(q["ok"], q)
+        self.assertEqual(q["total_ngn"],
+                         q["unit_price_ngn"] * 10)
+        self.assertEqual(q["held_after"], 10)
+        self.assertTrue(q["atomic"])
+        self.assertFalse(q["partial_fill"])
+        self.assertFalse(septorch_is_write("shop_quote"))
+        out = self.run_("quick_buy", player="Anu", item="medkit",
+                        qty=10, amount=q["total_ngn"],
+                        op_id="bulk-1")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["qty"], 10)
+        self.assertEqual(out["inventory"]["medkit"], 10)
+        self.assertEqual(out["wallet_ngn"],
+                         1_000_000 - q["total_ngn"])
+        again = self.run_("quick_buy", player="Anu",
+                          item="medkit", qty=10,
+                          amount=q["total_ngn"], op_id="bulk-1")
+        self.assertTrue(again["deduped"])
+        conflict = self.run_("quick_buy", player="Anu",
+                             item="medkit", qty=5,
+                             op_id="bulk-1")
+        self.assertFalse(conflict["ok"])
+        self.assertEqual(
+            self.run_("balance", player="Anu")["inventory"]
+            ["medkit"], 10)
+        text = format_septorch_query(q)
+        self.assertIn("x10", text)
+        self.assertIn("total", text)
+
+    def test_bulk_qty_strict_caps_nonrepeatable(self):
+        self.run_("join", player="Anu")
+        for bad in (-1, 2.5, True, "5", float("nan"),
+                    float("inf")):
+            out = self.run_("quick_buy", player="Anu",
+                            item="medkit", qty=bad)
+            self.assertFalse(out["ok"], (bad, out))
+        over = self.run_("quick_buy", player="Anu",
+                         item="medkit", qty=51)
+        self.assertFalse(over["ok"])
+        self.assertIn("bulk cap 50", over["error"])
+        for slug in ("bunker", "bunker2", "icu", "insurance"):
+            out = self.run_("quick_buy", player="Anu",
+                            item=slug, qty=5)
+            self.assertFalse(out["ok"], slug)
+            self.assertIn("not quantity-repeatable",
+                          out["error"])
+        bal = self.run_("balance", player="Anu")
+        self.assertEqual(bal["wallet_ngn"], 1_000_000)
+        self.assertEqual(bal["inventory"], {})
+        # integral float qty (endpoint coercion) works
+        ok = self.run_("quick_buy", player="Anu", item="ticket",
+                       qty=3.0)
+        self.assertTrue(ok["ok"], ok)
+        self.assertEqual(ok["tickets"], 3)
+
+    def test_bulk_no_silent_partial_insufficient_stale(self):
+        self.run_("join", player="Anu")
+        q = self.run_("shop_quote", player="Anu", item="factory",
+                      qty=50)
+        self.assertFalse(q["affordable"])
+        out = self.run_("quick_buy", player="Anu",
+                        item="factory", qty=50,
+                        amount=q["total_ngn"])
+        self.assertFalse(out["ok"])
+        bal = self.run_("balance", player="Anu")
+        self.assertEqual(bal["wallet_ngn"], 1_000_000)
+        self.assertNotIn("factory", bal["inventory"])
+        stale = self.run_("quick_buy", player="Anu",
+                          item="medkit", qty=5, amount=1)
+        self.assertFalse(stale["ok"])
+        self.assertEqual(stale["error_kind"], "stale_quote")
+        self.assertIn("fresh_quote", stale)
+        bal = self.run_("balance", player="Anu")
+        self.assertEqual(bal["wallet_ngn"], 1_000_000)
+        self.assertNotIn("medkit", bal["inventory"])
+
+    def test_bulk_inventory_cap_and_xn_buttons_tap(self):
+        self.run_("join", player="Anu")
+        shop = septorch_query("shop", player="Anu",
+                              store_path=self.store,
+                              fetcher=fake_fetch)
+        labels = [b["label"] for b in shop["ux"]["buttons"]]
+        self.assertTrue(any("x5" in x for x in labels), labels)
+        self.assertTrue(any("x10" in x for x in labels), labels)
+        qbtn = [b for b in shop["ux"]["buttons"]
+                if b["action"] == "shop_quote"
+                and b["params"]["qty"] == 10][0]
+        card = self.run_("tap", player="Anu", actor="Anu",
+                         query=json.dumps(qbtn["payload"]))
+        self.assertTrue(card["executed"], card)
+        quote_out = card["result"]
+        self.assertEqual(quote_out["action"], "shop_quote")
+        ux = ux_card(quote_out, actor="Anu")
+        confirm = ux["buttons"][0]
+        self.assertIn("Confirm x10", confirm["label"])
+        self.assertEqual(confirm["params"]["amount"],
+                         quote_out["total_ngn"])
+        done = self.run_("tap", player="Anu", actor="Anu",
+                         query=json.dumps(confirm["payload"]))
+        self.assertTrue(done["executed"], done)
+        self.assertEqual(done["result"]["qty"], 10)
+        twice = self.run_("tap", player="Anu", actor="Anu",
+                          query=json.dumps(confirm["payload"]))
+        self.assertEqual(twice["state"], "already_done")
+        tampered = json.loads(json.dumps(confirm["payload"]))
+        tampered["params"]["qty"] = 50
+        bad = self.run_("tap", player="Anu", actor="Anu",
+                        query=json.dumps(tampered))
+        self.assertFalse(bad["ok"])
+        self.assertIn("tampered", bad["error"])
+        # holding cap: seed 495 tickets in store, x10 refused
+        # whole, x5 lands exactly at cap, next x1 refused
+        import json as _json
+        from pathlib import Path as _P
+        state = _json.loads(_P(self.store).read_text())
+        key = [k for k in state["players"]][0]
+        state["players"][key]["tickets"] = 495
+        _P(self.store).write_text(_json.dumps(state))
+        over = self.run_("quick_buy", player="Anu",
+                         item="ticket", qty=10)
+        self.assertFalse(over["ok"])
+        self.assertIn("inventory cap", over["error"])
+        self.assertEqual(
+            self.run_("balance", player="Anu")["tickets"], 495)
+        at = self.run_("quick_buy", player="Anu", item="ticket",
+                       qty=5)
+        self.assertTrue(at["ok"], at)
+        self.assertEqual(at["tickets"], 500)
+        over2 = self.run_("quick_buy", player="Anu",
+                          item="ticket", qty=1)
+        self.assertFalse(over2["ok"])
+        # shield bulk = days; bunker rebuy refused not charged
+        sh = self.run_("quick_buy", player="Anu", item="shield",
+                       qty=3)
+        self.assertTrue(sh["ok"], sh)
+        self.assertEqual(sh["held_after"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

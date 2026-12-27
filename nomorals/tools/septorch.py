@@ -68,6 +68,14 @@ MAX_QTY = 1_000_000
 SEASON_DAYS = 30
 SEASON_EPOCH = 1767225600  # 2026-01-01T00:00:00Z
 MAX_BULK_QUOTES = 50
+MAX_BULK_QTY = 50          # per bulk-buy order, refused not clamped
+MAX_INVENTORY_PER_ITEM = 500  # holding cap, refused not clamped
+BULK_QTY_BUTTONS = (1, 5, 10, 25)
+#: State-effect items are not quantity-repeatable: buying x5
+#: bunker/icu/insurance has no honest meaning. Everything else
+#: lands in inventory/tickets/shield-days, bulk-buys atomically.
+_NON_REPEATABLE = frozenset({"bunker", "bunker2",
+                             "icu", "insurance"})
 CLAN_MAX_MEMBERS = 50
 CLAN_CREATE_NGN = 100_000
 WAR_MIN_STAKE_NGN = 50_000
@@ -236,7 +244,7 @@ SEPTORCH_ACTIONS = (
     "ranked_challenge", "ranked_accept", "ranked_decline",
     "ranked_strike", "ranked_surrender", "ranked_settle",
     "ranked_queue", "ranked_queue_leave", "parity", "benchmark",
-    "tap",
+    "tap", "shop_quote",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -571,6 +579,10 @@ _UX_NEXT = {
     "help": [("Balance", "balance", {}), ("Shop", "shop", {}),
              ("Market", "market", {})],
     "status": [("Help", "help", {}), ("Balance", "balance", {})],
+    "shop_quote": [("Shop", "shop", {}),
+                   ("Balance", "balance", {})],
+    "quick_buy": [("Shop", "shop", {}),
+                  ("Balance", "balance", {})],
 }
 _UX_RECOVERY = {
     "not_joined": [("Join", "join", {}), ("Help", "help", {})],
@@ -580,6 +592,8 @@ _UX_RECOVERY = {
                  ("Balance", "balance", {})],
     "not_found": [("Catalog", "catalog", {}),
                   ("Help", "help", {})],
+    "stale_quote": [("Shop", "shop", {}),
+                    ("Balance", "balance", {})],
 }
 
 
@@ -675,12 +689,45 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                 ("Balance", "balance", {}),
                 ("Help", "help", {})]))
             if action == "shop":
-                cheap = sorted(out.get("items", []),
-                               key=lambda i: i.get("price_ngn", 0))
-                specs = [(f"Buy {i['slug']} "
-                          f"₦{i['price_ngn']:,}", "quick_buy",
-                          {"item": i["slug"]})
-                         for i in cheap[:3]] + specs
+                cheap = sorted(
+                    (i for i in out.get("items", [])
+                     if i.get("repeatable", True)),
+                    key=lambda i: i.get("price_ngn", 0))
+                specs = []
+                if cheap:
+                    i0 = cheap[0]
+                    # WhatsApp cap is 3: Buy x1 confirm first,
+                    # then x5/x10 total-quote cards.
+                    specs = [(
+                        f"Buy {i0['slug']} x1 "
+                        f"₦{i0['price_ngn']:,}", "quick_buy",
+                        {"item": i0["slug"], "qty": 1,
+                         "amount": i0["price_ngn"]})] + [
+                        (f"{i0['slug']} x{n} "
+                         f"₦{i0['price_ngn'] * n:,}",
+                         "shop_quote",
+                         {"item": i0["slug"], "qty": n})
+                        for n in (5, 10, 25)] + [
+                        (f"Buy {i['slug']} "
+                         f"₦{i['price_ngn']:,}", "quick_buy",
+                         {"item": i["slug"], "qty": 1,
+                          "amount": i["price_ngn"]})
+                        for i in cheap[1:3]]
+                specs = specs + list(_UX_NEXT.get("shop", []))
+            if action == "shop_quote" and out.get("item"):
+                unit = int(out.get("unit_price_ngn") or 0)
+                specs = [(
+                    f"Confirm x{out.get('qty', 1)} "
+                    f"₦{int(out.get('total_ngn') or 0):,}",
+                    "quick_buy",
+                    {"item": out["item"],
+                     "qty": int(out.get("qty") or 1),
+                     "amount": int(out.get("total_ngn")
+                                   or 0)})] + [
+                    (f"x{n} ₦{unit * n:,}", "shop_quote",
+                     {"item": out["item"], "qty": n})
+                    for n in BULK_QTY_BUTTONS
+                    if n != out.get("qty")] + specs
             if action in ("catalog", "market", "history") \
                     and out.get("has_more"):
                 specs = [("Next page", action,
@@ -769,6 +816,24 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
                 "note": "this card expired \u2014 nothing was "
                         "charged; here is the current version",
                 "fresh": fresh, "real_money": False}
+    # Payload integrity: id is the hash of the issued body, so a
+    # tampered qty/amount/actor cannot ride a genuine button.
+    body = {"action": action, "params": params,
+            "actor": str(payload.get("actor") or ""),
+            "scope": payload.get("scope"),
+            "issued_at": payload.get("issued_at")}
+    expect = "uxb_" + hashlib.sha256(json.dumps(
+        body, sort_keys=True).encode()).hexdigest()[:16]
+    if payload.get("id") != expect:
+        return _err("refused", "button payload tampered — "
+                    "tap a fresh card, nothing charged")
+    if action in _WRITE_ACTIONS:
+        issued = payload.get("issued_at")
+        if not isinstance(issued, (int, float)) \
+                or payload.get("expires_at") != \
+                int(issued) + UX_BUTTON_TTL_S:
+            return _err("refused", "button expiry tampered — "
+                        "tap a fresh card, nothing charged")
     call = dict(params)
     call.setdefault("player", player or bound)
     if action in _WRITE_ACTIONS:
@@ -1708,6 +1773,67 @@ def nigeria_cpi(*, fetcher: Any = None) -> dict[str, Any]:
             "note": "annual CPI, not a daily tick"}
 
 
+def _bulk_qty(qty: Any) -> int | dict[str, Any]:
+    """Strict quantity: absent/0 = legacy single. Integral float
+    accepted (endpoint coerces numbers); bool/str/fraction/NaN/
+    negative/over-cap refused by name, never clamped."""
+    if qty is None or qty == 0:
+        return 1
+    if isinstance(qty, bool) or not isinstance(qty, (int, float)) \
+            or (isinstance(qty, float)
+                and (not math.isfinite(qty)
+                     or qty != int(qty))):
+        return _err("bad_input", "quantity must be a whole number")
+    qty = int(qty)
+    if qty < 1:
+        return _err("bad_input", "quantity must be at least 1")
+    if qty > MAX_BULK_QTY:
+        return _err("refused",
+                    f"bulk cap {MAX_BULK_QTY} per order — "
+                    "refused, not clamped")
+    return qty
+
+
+def _shop_quote(state: dict[str, Any], slug: str, qty: int,
+                player_key: str = "") -> dict[str, Any]:
+    """Total quote for qty units at the current inflation index.
+    Flat unit price for the whole order (bulk does not reprice
+    mid-order); inflation/sales advance by qty after, named here
+    so confirm can bind the exact total."""
+    unit = _shop_price(state, slug)
+    total = unit * qty
+    held = 0
+    wallet = None
+    if player_key and player_key in state["players"]:
+        pl = state["players"][player_key]
+        held = (pl["tickets"] if slug == "ticket"
+                else int(max(0.0, pl["shield_until"] - _now())
+                         // 86400) if slug == "shield"
+                else pl["inventory"].get(slug, 0))
+        wallet = _ngn(pl["wallet_kobo"])
+    return {
+        "item": slug, "name": SHOP[slug]["name"],
+        "repeatable": slug not in _NON_REPEATABLE,
+        "qty": qty, "unit_price_ngn": unit,
+        "total_ngn": total,
+        "inflation_index": state["inflation_index"],
+        "inflation_after": round(min(
+            3.0, state["inflation_index"] * 1.001 ** qty), 6),
+        "caps": {"max_qty_per_order": MAX_BULK_QTY,
+                 "max_inventory_per_item":
+                 MAX_INVENTORY_PER_ITEM,
+                 "max_order_ngn": MAX_ORDER_NGN},
+        "held_now": held, "held_after": held + qty,
+        "wallet_ngn": wallet,
+        "affordable": (None if wallet is None
+                       else wallet >= total),
+        "within_caps": qty <= MAX_BULK_QTY
+        and held + qty <= MAX_INVENTORY_PER_ITEM
+        and total <= MAX_ORDER_NGN,
+        "atomic": True, "partial_fill": False,
+        "real_money": False}
+
+
 def _shop_price(state: dict[str, Any], slug: str) -> int:
     item = SHOP[slug]
     return int(round(item["base_ngn"] * state["inflation_index"]))
@@ -1756,6 +1882,8 @@ def septorch(action: str = "status", *, player: str = "",
                          "max_order_ngn": MAX_ORDER_NGN},
                 "examples": ["help", "catalog query=btc",
                     "market kind=crypto page=2", "shop query=war",
+                    "shop_quote item=medkit qty=10",
+                    "quick_buy item=medkit qty=10",
                     "long btc 50000 5x", "buy land in ghana"],
                 "next": "catalog search, then quote, then trade",
                 "real_money": False}
@@ -2031,6 +2159,9 @@ def septorch(action: str = "status", *, player: str = "",
             if action == "shop":
                 rows = [{"slug": s, "name": v["name"],
                          "kind": v["kind"],
+                         "repeatable":
+                         s not in _NON_REPEATABLE,
+                         "max_qty": MAX_BULK_QTY,
                          "price_ngn": _shop_price(state, s)}
                         for s, v in sorted(SHOP.items())]
                 rows, meta = _page(rows, query, page, limit)
@@ -2044,6 +2175,37 @@ def septorch(action: str = "status", *, player: str = "",
             rows, meta = _page(rows, query, page, limit)
             return {"ok": True, "action": action, "countries": rows,
                     **meta}
+    if action == "shop_quote":
+        slug = str(item or symbol or "").strip().lower()
+        if slug not in SHOP:
+            return _err("bad_input",
+                        f"unknown shop item {slug!r} — "
+                        "search action=shop")
+        qty_n = _bulk_qty(qty)
+        if isinstance(qty_n, dict):
+            return qty_n
+        if slug in _NON_REPEATABLE and qty_n > 1:
+            return _err("refused",
+                        f"{slug} is not quantity-repeatable "
+                        "(state effect, one at a time) — "
+                        "refused, not clamped")
+        with _LOCK, _store_lock(_store_path(store_path)):
+            state = _load(_store_path(store_path))
+            if state.get("_corrupt"):
+                return _err("store_corrupt",
+                            "septorch store corrupt — "
+                            "named, not reset")
+            pkey = _canon(player) if player else ""
+            if pkey and pkey not in state["players"]:
+                return _err("not_joined",
+                            f"{player} has not joined — "
+                            "action=join first")
+            q = _shop_quote(state, slug, qty_n, pkey)
+        return {"ok": True, "action": action, **q,
+                "confirm": "quick_buy item=" + slug
+                + f" qty={qty_n} amount={q['total_ngn']} "
+                "(amount binds the quoted total; a moved "
+                "price refuses stale, charges nothing)"}
     if action == "tap":
         return _ux_tap(player, actor, query, kind, op_id,
                        store_path, fetcher)
@@ -2157,6 +2319,9 @@ def septorch(action: str = "status", *, player: str = "",
                     "inflation_index": state["inflation_index"],
                     "items": _page([{"slug": s, "name": v["name"],
                                "kind": v["kind"],
+                               "repeatable":
+                               s not in _NON_REPEATABLE,
+                               "max_qty": MAX_BULK_QTY,
                                "price_ngn": _shop_price(state, s)}
                               for s, v in sorted(SHOP.items())],
                               query, page, limit)[0]}
@@ -2331,6 +2496,27 @@ def septorch(action: str = "status", *, player: str = "",
                 return _err("bad_input",
                             f"unknown shop item {slug!r} — one of "
                             f"{', '.join(sorted(SHOP))}")
+            qty_n = _bulk_qty(qty)
+            if isinstance(qty_n, dict):
+                return qty_n
+            if slug in _NON_REPEATABLE and qty_n > 1:
+                return _err("refused",
+                            f"{slug} is not quantity-"
+                            "repeatable (state effect, one "
+                            "at a time) — refused, not "
+                            "clamped; nothing charged")
+            if slug == "bunker" and p["bunker_level"] >= 1:
+                return _err("refused",
+                            "bunker already owned — "
+                            "not charged again")
+            if slug == "bunker2" and p["bunker_level"] >= 2:
+                return _err("refused",
+                            "bunker level 2 already owned "
+                            "— not charged again")
+            if slug == "icu" and not p["icu"] and p["hp"] >= 100:
+                return _err("refused",
+                            "already at full HP — ICU "
+                            "not charged")
             if slug == "insurance":
                 premium = int(p["bank_kobo"] *
                               INSURANCE_PREMIUM_PCT / 100)
@@ -2338,7 +2524,8 @@ def septorch(action: str = "status", *, player: str = "",
                 bad = spend("wallet_kobo", premium)
                 if bad:
                     return bad
-                p["insurance_until"] = _now() + 7 * 86400
+                p["insurance_until"] = max(_now(),
+                    p["insurance_until"]) + 7 * 86400
                 return finish({"item": slug,
                                "premium_ngn": _ngn(premium),
                                "cap_ngn": INSURANCE_CAP_NGN,
@@ -2346,28 +2533,61 @@ def septorch(action: str = "status", *, player: str = "",
             if slug == "bunker2" and p["bunker_level"] < 1:
                 return _err("refused",
                             "bunker level 1 required first")
-            price = _shop_price(state, slug) * 100
+            # SUP-7Q84 quantity bulk buy: validate EVERYTHING
+            # before spending — atomic, no silent partial fill.
+            quote_q = _shop_quote(state, slug, qty_n, key)
+            if quote_q["held_after"] > MAX_INVENTORY_PER_ITEM:
+                return _err("refused",
+                            f"inventory cap "
+                            f"{MAX_INVENTORY_PER_ITEM} per "
+                            f"item: hold {quote_q['held_now']}, "
+                            f"x{qty_n} would exceed — "
+                            "refused whole, nothing charged")
+            if amount:
+                # Confirm binds the quoted total: a moved
+                # price refuses stale instead of charging
+                # a different total than the card showed.
+                if isinstance(amount, bool) or not isinstance(
+                        amount, (int, float)) or not math.isfinite(
+                        float(amount)) \
+                        or float(amount) != quote_q["total_ngn"]:
+                    return {**_err(
+                        "stale_quote",
+                        "quoted total moved — nothing "
+                        "charged; fresh quote attached"),
+                        "fresh_quote": quote_q}
+            price = quote_q["total_ngn"] * 100
             bad = spend("wallet_kobo", price)
             if bad:
                 return bad
-            state["shop_sales"] += 1
-            state["inflation_index"] = round(
-                min(3.0, state["inflation_index"] * 1.001), 6)
+            state["shop_sales"] += qty_n
+            state["inflation_index"] = quote_q["inflation_after"]
             if slug == "ticket":
-                p["tickets"] += 1
+                p["tickets"] += qty_n
             elif slug == "bunker":
                 p["bunker_level"] = max(p["bunker_level"], 1)
             elif slug == "bunker2":
                 p["bunker_level"] = 2
             elif slug == "shield":
-                p["shield_until"] = max(p["shield_until"], _now()) + 86400
+                p["shield_until"] = max(p["shield_until"], _now()) \
+                    + qty_n * 86400
             elif slug == "icu":
                 p["icu"], p["hp"] = False, 100
             else:
-                p["inventory"][slug] = p["inventory"].get(slug, 0) + 1
-            return finish({"item": slug, "price_ngn": _ngn(price),
-                           "inflation_index":
-                           state["inflation_index"]})
+                p["inventory"][slug] = \
+                    p["inventory"].get(slug, 0) + qty_n
+            return finish(
+                {"item": slug, "qty": qty_n,
+                 "unit_price_ngn": quote_q["unit_price_ngn"],
+                 "total_ngn": quote_q["total_ngn"],
+                 "price_ngn": _ngn(price),
+                 "held_after": quote_q["held_after"],
+                 "atomic": True, "partial_fill": False,
+                 "inflation_index": state["inflation_index"]},
+                {"qty": qty_n,
+                 "unit_price_ngn": quote_q["unit_price_ngn"],
+                 "total_ngn": quote_q["total_ngn"],
+                 "held_after": quote_q["held_after"]})
         if action in ("land_buy", "land_sell", "rent"):
             ctry = str(country or item or "").strip().lower() \
                 .replace(" ", "-")
@@ -3549,6 +3769,26 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"🎟 Tickets: {out['tickets']} · "
                 f"Bunker L{out['bunker_level']} · "
                 f"HP {out['hp']}{' · ICU 🏥' if out['icu'] else ''}")
+    if action == "shop_quote":
+        return (f"🧾 {out['item']} x{out['qty']} — "
+                f"₦{out['unit_price_ngn']:,} each, "
+                f"total ₦{out['total_ngn']:,}\n"
+                f"Hold {out['held_now']} → "
+                f"{out['held_after']} "
+                f"(cap {out['caps']['max_inventory_per_item']}, "
+                f"max x{out['caps']['max_qty_per_order']}/order)"
+                + ("\n⚠ wallet short of the total"
+                   if out.get("affordable") is False else "")
+                + "\nTap Confirm — whole order or nothing, "
+                "never a silent partial (play ₦)")
+    if action == "quick_buy" and out.get("qty"):
+        return (f"✅ {out.get('item', 'item')} "
+                f"x{out['qty']} — "
+                f"₦{out['total_ngn']:,} total "
+                f"(₦{out['unit_price_ngn']:,} each), "
+                f"now hold {out['held_after']}\n"
+                f"Wallet ₦{out['wallet_ngn']:,.2f} · "
+                f"receipt {out['receipt_hash'][:12]}")
     if action == "shop":
         lines = [f"🛒 Shop (inflation x{out['inflation_index']})"]
         lines += [f"• {i['slug']}: ₦{i['price_ngn']:,} — {i['name']}"
