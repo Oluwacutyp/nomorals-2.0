@@ -316,6 +316,7 @@ FLOOR_KINDS: tuple[str, ...] = (
     'arena_floor_buybot', 'arena_floor_redeem', 'arena_floor_webdashboard',
     'arena_floor_slots', 'arena_floor_slotodds',
     'arena_floor_embassy', 'arena_floor_appeal', 'arena_floor_stamps', 'arena_floor_travelhistory',
+    'arena_floor_pres', 'arena_floor_referendum', 'arena_floor_impeach', 'arena_floor_debate',
 )
 FLOOR_MENU_KINDS: frozenset[str] = frozenset(FLOOR_KINDS)
 DESIGN_KINDS: tuple[str, ...] = (

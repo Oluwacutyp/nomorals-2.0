@@ -46,7 +46,8 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
-           "FLOOR_ALIASES", "WAVE6_COMMANDS", "WAVE7_COMMANDS", "WAVE10_COMMANDS",
+           "FLOOR_ALIASES", "WAVE6_COMMANDS", "WAVE7_COMMANDS",
+           "WAVE10_COMMANDS", "WAVE12_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
            "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
            "catalog_rows", "dynamic_help",
@@ -288,7 +289,10 @@ FLOOR_ALIASES = {
     "inventory": "wallet", "paytax2": "paytax",
     "forge": "modmake", "fines": "taxes",
     "sellland": "sellplot", "transferplot": "giftplot",
-    "buypass": "buypassport",
+    "buypass": "buypassport", "president": "pres",
+    "election": "pres", "elections": "pres",
+    "governor": "gov", "governors": "gov",
+    "recall": "impeach",
 }
 LOGO_STYLES = ("blackpink", "devil", "fire", "glitch", "hacker",
                "ice", "impressive", "leaves", "light", "matrix",
@@ -463,9 +467,15 @@ WAVE9_COMMANDS = ("buybot", "redeem", "webdashboard")
 WAVE10_COMMANDS = ("slots", "slotodds")
 WAVE11_COMMANDS = ("embassy", "appeal", "stamps",
                    "travelhistory")
+# Wave12 elections: Septorch voting centre beaten — all
+# 36+FCT governors, live tally bars, debates/polls,
+# campaign actions, manifesto tax enacted, referendum
+# laws, impeachment recall, term limits, history.
+WAVE12_COMMANDS = ("pres", "referendum", "impeach", "debate")
 FLOOR_COMMANDS = (FLOOR_COMMANDS + WAVE6_COMMANDS
                   + WAVE7_COMMANDS + WAVE8_COMMANDS
-                  + WAVE9_COMMANDS + WAVE10_COMMANDS + WAVE11_COMMANDS)
+                  + WAVE9_COMMANDS + WAVE10_COMMANDS
+                  + WAVE11_COMMANDS + WAVE12_COMMANDS)
 BOT_PLANS = {
     "starter": {"price": 500_000, "days": 30, "vip": False,
                 "blurb": "Arena bot for your group, 30 days"},
@@ -791,6 +801,15 @@ _HELP_DESC.update({
 _HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
     'slotodds': 'Slots odds + payout table disclosed'})
 _HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Maths game', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
+_HELP_CATS["federation"] = (_HELP_CATS["federation"][0],
+    _HELP_CATS["federation"][1] + WAVE12_COMMANDS)
+_HELP_DESC.update({
+    "pres": "Presidential election centre, live tally",
+    "referendum": "Referendum law poll, enacted on pass",
+    "impeach": "Impeachment signatures + recall vote",
+    "debate": "Candidate debate statements + poll",
+    "gov": "Governors all 36+FCT + federal government",
+    "vote": "One ballot: president / governor / tax"})
 _HELP_USAGE = {
     "crash": ".crash 5000 2.5x", "help": ".help [category|cmd|page]",
     "marry": ".marry @user", "loan": ".loan 20000",
@@ -805,6 +824,21 @@ _HELP_USAGE = {
     "deposit": ".deposit <amount|all|half|percent>",
     "withdraw": ".withdraw <amount|all|half|percent>",
 }
+_HELP_USAGE.update({
+    "pres": ".pres [run <tax%> <slogan>|endorse <n|@user>|"
+            "campaign rally|ad|townhall|history|close]",
+    "gov": ".gov [states|<state>|run <state> <tax%> <slogan>|"
+           "endorse <state> <n>|campaign <state> rally|close <state>]",
+    "vote": ".vote @user | .vote pres <n|@user> | "
+            ".vote gov <state> <n|@user> | .vote tax <pct>",
+    "referendum": ".referendum [propose tax <pct> <question>|"
+                  "yes|no|close]",
+    "impeach": ".impeach pres|gov <state> | .impeach vote yes|no",
+    "debate": ".debate [pres|gov <state>] say <statement> | "
+              ".debate poll [pres|gov <state>] <candidate>"})
+_HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
+    'slotodds': 'Slots odds + payout table disclosed'})
+_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Maths game', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
 _HELP_PAGE = 8
 
 
@@ -1092,6 +1126,9 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     if raw.lower().startswith("floor:appeal"):
         parts = raw.split(":")[2:]
         return "appeal", [p for p in parts if p]
+    if raw.lower().startswith("floor:vote:"):
+        parts = raw.split(":")[2:]
+        return "vote", [p for p in parts if p]
     if raw.lower().startswith("floor:safe"):
         parts = raw.split(":")[2:]
         return "safe", [p for p in parts if p]
@@ -1102,6 +1139,8 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
                 return "apk", parts[1:] + ["mod"]
             verb = FLOOR_ALIASES.get(parts[0].lower(),
                                      parts[0].lower())
+            if verb in ("campaign", "endorse"):
+                return "pres", [verb] + parts[1:]
             if verb in FLOOR_COMMANDS:
                 return verb, parts[1:]
         return None
@@ -1187,6 +1226,32 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
             return "embassy", [_EMBASSY_ALIASES.get(
                 m.group(1), m.group(1))]
         return "embassy", []
+    m = re.search(r"\brun for president\b\s*(.*)", raw, re.I)
+    if m:
+        return "pres", ["run"] + m.group(1).split()
+    m = re.search(r"\brun for governor(?: of)?\s+(\w+)\b\s*(.*)",
+                  raw, re.I)
+    if m and m.group(1).lower() in STATES:
+        return "gov", (["run", m.group(1).lower()]
+                       + m.group(2).split())
+    m = re.search(r"\bvote for\s+(@?\S+)(?:\s+for president)?\b",
+                  raw, re.I)
+    if m:
+        return "vote", ["pres", m.group(1).lstrip("@")]
+    m = re.search(r"\bendorse\s+(@?\S+)", raw, re.I)
+    if m:
+        return "pres", ["endorse", m.group(1).lstrip("@")]
+    m = re.search(r"\bcampaign\s+(rally|ad|townhall)\b", low)
+    if m:
+        return "pres", ["campaign", m.group(1)]
+    if re.search(r"\bimpeach\b.*\bpresident\b", low):
+        return "impeach", ["pres"]
+    m = re.search(r"\breferendum\s+(yes|no)\b", low)
+    if m:
+        return "referendum", [m.group(1)]
+    if low in ("election results", "voting centre",
+               "voting center", "elections"):
+        return "pres", []
     if low in ("beg for money", "beg"):
         return "beg", []
     if low in ("claim daily", "daily reward"):
@@ -1366,6 +1431,9 @@ class Floor:
                     data.setdefault("tax_votes", {})
                     data.setdefault("president", None)
                     data.setdefault("bot_entitlement", {})
+                    data.setdefault("elections", {})
+                    data.setdefault("governors", {})
+                    data.setdefault("state_tax_rates", {})
                     return data
             except (OSError, ValueError):
                 pass
@@ -1382,7 +1450,9 @@ class Floor:
                 "bridge_queue": [], "anti": {},
                 "council_ledger": [], "council_proposals": [],
                 "federal_tax_rate": 0.05, "tax_votes": {},
-                "president": None, "bot_entitlement": {}}
+                "president": None, "bot_entitlement": {},
+                "elections": {}, "governors": {},
+                "state_tax_rates": {}}
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
         path = self._path(tenant)
@@ -1538,6 +1608,12 @@ class Floor:
             if not args:
                 args = [p for p in command.split(":")[2:] if p]
             command = command.split(":")[1]
+        if command.startswith("floor:vote"):
+            if not args:
+                args = [p for p in command.split(":")[2:] if p]
+            command = "vote"
+        if command in ("campaign", "endorse"):
+            command, args = "pres", [command] + args
         if command == "floor:safe" or \
                 command.startswith("floor:safe:"):
             # Ìpamọ button taps dispatch into _cmd_safe with
@@ -1566,7 +1642,8 @@ class Floor:
                     "bail", "lockdown", "patrol", "ngx", "lands",
                     "paytax", "help", "menu", "states", "gov",
                     "lore", "map", "shards", "council",
-                    "family", "jobs", "odds"):
+                    "family", "jobs", "odds", "pres", "vote",
+                    "referendum", "impeach", "debate"):
                 return self._no(
                     command,
                     "🏥 You are in the ICU — games, trading, "
@@ -3424,7 +3501,9 @@ class Floor:
         gross = int(job["pay"] * count
                     * int(player.get("job_level") or 1)
                     * state_econ["work_mult"])
-        tax_rate = float(state.get("federal_tax_rate") or 0.05)
+        tax_rate = float(state["federal_tax_rate"]
+                         if state.get("federal_tax_rate")
+                         is not None else 0.05)
         fed_tax = int(gross * tax_rate)
         benefit_bonus = int(gross * self._benefits(player)
                             ["work_bonus_pct"] / 100)
@@ -3655,27 +3734,513 @@ class Floor:
                              "blurb": st["hub"]}
                             for sid, st in list(STATES.items())[:10]]))
 
+    # ── wave12 elections ────────────────────────────────────
+    _CAMPAIGN = {
+        "rally": {"cost": 50000, "clout": 10, "pop": 2,
+                  "cooldown": 7200, "cap": 3},
+        "ad": {"cost": 150000, "clout": 25, "pop": 5,
+               "cooldown": 21600, "cap": 3},
+        "townhall": {"cost": 20000, "clout": 6, "pop": 3,
+                     "cooldown": 3600, "cap": 3},
+    }
+    _TERM_LIMIT = 2
+
+    def _elections(self, state):
+        el = state.setdefault("elections", {})
+        el.setdefault("races", {})
+        el.setdefault("history", [])
+        el.setdefault("terms", {})
+        el.setdefault("referendum", None)
+        el.setdefault("impeach", None)
+        el.setdefault("laws", [])
+        return el
+
+    def _race(self, state, office, sid, now):
+        el = self._elections(state)
+        key = "pres" if office == "pres" else f"gov:{sid}"
+        race = el["races"].get(key)
+        if race is None:
+            incumbent = (state.get("president") if office == "pres"
+                         else (state.get("governors") or {}).get(sid))
+            race = {"office": office, "state": sid, "cycle": 1,
+                    "candidates": {}, "ballots": {},
+                    "debate_poll": {}, "phase": "nomination",
+                    "nomination_ends": now + 12 * 3600,
+                    "voting_ends": now + 24 * 3600,
+                    "incumbent": incumbent, "term_ends": 0,
+                    "seq": 0}
+            el["races"][key] = race
+        self._advance_race(state, race, now)
+        return race
+
+    def _advance_race(self, state, race, now):
+        if race["phase"] == "nomination" \
+                and now > race["nomination_ends"]:
+            race["phase"] = "voting"
+        if race["phase"] == "voting" and now > race["voting_ends"] \
+                and race["candidates"]:
+            self._close_race(state, race, now)
+
+    @staticmethod
+    def _cand_rows(race):
+        votes: dict[str, int] = {}
+        for target in race["ballots"].values():
+            votes[target] = votes.get(target, 0) + 1
+        rows = []
+        for member, cand in race["candidates"].items():
+            pop = len(cand.get("endorsements") or []) \
+                + int(cand.get("pop") or 0)
+            rows.append({
+                "member": member, "slogan": cand["slogan"],
+                "tax_pct": cand["tax_pct"],
+                "votes": votes.get(member, 0),
+                "endorsements": len(cand.get("endorsements") or []),
+                "pop_bonus": pop,
+                "clout": int(cand.get("clout") or 0),
+                "score": votes.get(member, 0) + pop,
+                "seq": cand.get("seq", 0),
+                "campaigns": dict(cand.get("campaigns") or {}),
+                "debate": cand.get("debate", "")})
+        rows.sort(key=lambda r: (-r["score"], -r["votes"],
+                                 r["seq"]))
+        return rows
+
+    def _resolve_cand(self, race, arg):
+        cands = sorted(race["candidates"].items(),
+                       key=lambda kv: kv[1].get("seq", 0))
+        if str(arg).isdigit():
+            idx = int(arg) - 1
+            return cands[idx][0] if 0 <= idx < len(cands) else None
+        name = str(arg).lstrip("@")
+        return name if name in race["candidates"] else None
+
+    def _race_title(self, race):
+        if race["office"] == "pres":
+            return "👑 Federal President"
+        st = STATES[race["state"]]
+        return f"🏛️ {st['name']} Governor"
+
+    def _race_centre(self, state, race, now, command):
+        rows = self._cand_rows(race)
+        top = max([r["score"] for r in rows], default=0)
+        ordered = sorted(rows, key=lambda r: r["seq"])
+        numbers = {r["member"]: i + 1
+                   for i, r in enumerate(ordered)}
+        if race["phase"] == "nomination":
+            left = race["nomination_ends"] - now
+            phase = f"NOMINATION · {self._fmt_left(left)} left"
+        else:
+            left = race["voting_ends"] - now
+            phase = f"VOTING · {self._fmt_left(left)} left"
+        lines = [f"🗳️ {self._race_title(race)} election "
+                 f"({phase}) · cycle {race['cycle']}"]
+        if race.get("incumbent"):
+            lines.append(f"Incumbent: @{race['incumbent']}")
+        if not rows:
+            lines.append("No candidates yet — "
+                         + (".pres run <tax%> <slogan>"
+                            if race["office"] == "pres" else
+                            f".gov run {race['state']} <tax%> "
+                            "<slogan>"))
+        for r in rows:
+            filled = round(10 * r["score"] / top) if top else 0
+            bar = "█" * filled + "░" * (10 - filled)
+            lines.append(
+                f"{numbers[r['member']]}. @{r['member']} "
+                f"“{r['slogan']}” tax {r['tax_pct']}% · "
+                f"{bar} {r['score']} "
+                f"({r['votes']} votes + {r['pop_bonus']} pop · "
+                f"{r['endorsements']} endorsements · "
+                f"{r['clout']} clout)")
+        lines.append("Citizens vote — council votes too, "
+                     "one ballot each, movable until close.")
+        menu_rows = []
+        for r in ordered[:8]:
+            if race["office"] == "pres":
+                tid = f"floor:vote:pres:{r['member']}"
+            else:
+                tid = (f"floor:vote:gov:{race['state']}:"
+                       f"{r['member']}")
+            menu_rows.append({
+                "id": tid,
+                "label": f"🗳️ Vote @{r['member']}",
+                "blurb": f"{r['slogan']} · tax {r['tax_pct']}%"})
+        menu_rows += [
+            {"id": "floor:pres", "label": "👑 President"},
+            {"id": "floor:gov", "label": "🏛️ Governors 36+FCT"},
+            {"id": "floor:referendum",
+             "label": "📜 Referendum"},
+            {"id": "floor:debate", "label": "🎙️ Debate"}]
+        return self._ok(
+            command, "\n".join(lines),
+            {"office": race["office"], "state": race["state"],
+             "phase": race["phase"], "cycle": race["cycle"],
+             "candidates": rows,
+             "incumbent": race.get("incumbent"),
+             "nomination_ends": race["nomination_ends"],
+             "voting_ends": race["voting_ends"]},
+            menu=_menu("Voting Centre", menu_rows))
+
+    def _close_race(self, state, race, now):
+        el = self._elections(state)
+        rows = self._cand_rows(race)
+        key = ("pres" if race["office"] == "pres"
+               else f"gov:{race['state']}")
+        winner = rows[0]["member"] if rows else None
+        tax_pct = rows[0]["tax_pct"] if rows else None
+        if winner:
+            race["incumbent"] = winner
+            race["term_ends"] = now + 7 * 86400
+            terms = el["terms"].setdefault(key, {})
+            terms[winner] = int(terms.get(winner) or 0) + 1
+            if race["office"] == "pres":
+                state["president"] = winner
+                state["federal_tax_rate"] = tax_pct / 100.0
+                state["votes"] = {r["member"]: r["votes"]
+                                   for r in rows}
+            else:
+                state.setdefault("governors", {})[race["state"]] \
+                    = winner
+                state.setdefault("state_tax_rates", {})[
+                    race["state"]] = tax_pct / 100.0
+            el["history"].append({
+                "office": race["office"], "state": race["state"],
+                "cycle": race["cycle"], "winner": winner,
+                "tax_pct": tax_pct,
+                "score": rows[0]["score"],
+                "votes": rows[0]["votes"],
+                "slogan": rows[0]["slogan"], "at": now})
+        race["candidates"] = {}
+        race["ballots"] = {}
+        race["debate_poll"] = {}
+        race["cycle"] = int(race.get("cycle") or 1) + 1
+        race["phase"] = "nomination"
+        race["nomination_ends"] = now + 12 * 3600
+        race["voting_ends"] = now + 24 * 3600
+        return winner, tax_pct
+
+    def _running_elsewhere(self, state, member, office, sid, now):
+        el = self._elections(state)
+        for race in el["races"].values():
+            if member in race["candidates"] and not (
+                    race["office"] == office
+                    and race.get("state") == sid):
+                return self._race_title(race)
+        return None
+
+    def _election_run(self, state, player, member, office, sid,
+                      rest, *, role, now, command):
+        race = self._race(state, office, sid, now)
+        if role == "council":
+            return self._no(
+                command, "🏛️ Council members vote but cannot "
+                "run while seated (separation of powers)")
+        elsewhere = self._running_elsewhere(
+            state, member, office, sid, now)
+        if elsewhere:
+            return self._no(
+                command, f"⛔ ONE POSITION ONLY! You are already "
+                f"running for {elsewhere} — citizens can only "
+                "run for ONE position!")
+        el = self._elections(state)
+        key = "pres" if office == "pres" else f"gov:{sid}"
+        terms = int((el["terms"].get(key) or {}).get(member) or 0)
+        if terms >= self._TERM_LIMIT:
+            return self._no(
+                command, f"⛔ term limit: @{member} already "
+                f"served {terms} terms as "
+                f"{self._race_title(race)} (max "
+                f"{self._TERM_LIMIT})")
+        tax_pct = None
+        words = list(rest)
+        if words:
+            raw = words[0].rstrip("%")
+            try:
+                val = float(raw)
+            except ValueError:
+                val = None
+            if val is not None and 0 <= val <= 15:
+                tax_pct = int(val) if val == int(val) else val
+                words = words[1:]
+        if tax_pct is None:
+            cur = state.get("federal_tax_rate")
+            tax_pct = int(round((0.05 if cur is None else cur)
+                                * 100))
+        slogan = " ".join(words) or "Lower Taxes & Strong Naira"
+        existing = race["candidates"].get(member)
+        if existing:
+            existing["slogan"] = slogan
+            existing["tax_pct"] = tax_pct
+            cand = existing
+            verb = "Manifesto updated"
+        else:
+            race["seq"] = int(race.get("seq") or 0) + 1
+            cand = {"slogan": slogan, "tax_pct": tax_pct,
+                    "endorsements": [], "pop": 0, "clout": 0,
+                    "campaigns": {}, "cooldowns": {},
+                    "debate": "", "seq": race["seq"],
+                    "nominated_at": now}
+            race["candidates"][member] = cand
+            verb = "Nomination filed"
+        return self._ok(
+            command,
+            f"🗳️ {verb}: @{member} for "
+            f"{self._race_title(race)} — “{slogan}” · manifesto "
+            f"tax {tax_pct}% (enacted if you win) · campaign: "
+            ".pres campaign rally|ad|townhall",
+            {"candidate": {"member": member, **cand},
+             "office": office, "state": sid})
+
+    def _election_endorse(self, state, member, office, sid, arg,
+                          *, now, command):
+        race = self._race(state, office, sid, now)
+        target = self._resolve_cand(race, arg) if arg else None
+        if target is None:
+            names = ", ".join(
+                f"{i + 1}. @{m}" for i, m in enumerate(sorted(
+                    race["candidates"],
+                    key=lambda m: race["candidates"][m]["seq"])))
+            return self._no(
+                command, f"❌ Invalid candidate. Usage: "
+                f".{command} endorse <number|@user> — "
+                f"candidates: {names or 'none yet'}")
+        if target == member:
+            return self._no(
+                command, "😅 You cannot endorse yourself — run "
+                ".pres campaign <rally|ad|townhall> instead!")
+        cand = race["candidates"][target]
+        if member not in cand["endorsements"]:
+            cand["endorsements"].append(member)
+        pop = len(cand["endorsements"]) + int(cand.get("pop") or 0)
+        return self._ok(
+            command,
+            f"🤝 @{member} endorses @{target} — pop bonus "
+            f"+{pop} ({len(cand['endorsements'])} endorsements)",
+            {"candidate": target, "pop_bonus": pop,
+             "endorsements": len(cand["endorsements"])})
+
+    def _election_campaign(self, state, player, member, office,
+                           sid, action, pitch, *, now, command):
+        race = self._race(state, office, sid, now)
+        cand = race["candidates"].get(member)
+        if cand is None and office == "pres":
+            # NL "campaign rally" finds your governor race too
+            for other in self._elections(state)["races"].values():
+                if member in other["candidates"]:
+                    race, cand = other, other["candidates"][member]
+                    office, sid = other["office"], other["state"]
+                    break
+        if cand is None:
+            return self._no(
+                command, "🎙️ Campaign needs a candidacy — "
+                ".pres run <tax%> <slogan> first")
+        action = (action or "rally").lower()
+        spec = self._CAMPAIGN.get(action)
+        if spec is None:
+            return self._no(
+                command, "campaign actions: rally ₦50,000 · "
+                "ad ₦150,000 · townhall ₦20,000")
+        done = int((cand.get("campaigns") or {}).get(action) or 0)
+        if done >= spec["cap"]:
+            return self._no(
+                command, f"🎙️ {action} cap reached "
+                f"({done}/{spec['cap']} this cycle)")
+        ready = float((cand.get("cooldowns") or {}).get(action)
+                      or 0)
+        if ready > now:
+            return self._no(
+                command, f"⏳ Campaign {action} on cooldown! "
+                f"Wait {self._fmt_left(ready - now)} before "
+                "your next one.")
+        if player["wallet"] < spec["cost"]:
+            return self._no(
+                command, f"🎙️ {action} costs ₦{spec['cost']:,}, "
+                f"wallet ₦{player['wallet']:,}")
+        player["wallet"] -= spec["cost"]
+        cand.setdefault("campaigns", {})[action] = done + 1
+        cand.setdefault("cooldowns", {})[action] = \
+            now + spec["cooldown"]
+        cand["clout"] = int(cand.get("clout") or 0) + spec["clout"]
+        cand["pop"] = int(cand.get("pop") or 0) + spec["pop"]
+        pop = len(cand["endorsements"]) + cand["pop"]
+        return self._ok(
+            command,
+            f"📣 {self._race_title(race)} CAMPAIGN "
+            f"{action.upper()} ({done + 1}/{spec['cap']})\n"
+            f"• Candidate: @{member}\n"
+            f"• Manifesto: “{cand['slogan']}”\n"
+            f"• Cost: -₦{spec['cost']:,}\n"
+            f"• Boost: +{spec['pop']} pop (total {pop}) · "
+            f"+{spec['clout']} Clout (total {cand['clout']})",
+            {"action": action, "cost": spec["cost"],
+             "clout": cand["clout"], "pop_bonus": pop,
+             "count": done + 1, "cap": spec["cap"],
+             "wallet": player["wallet"]})
+
+    def _cmd_pres(self, state, player, member, args, *, role, now):
+        sub = args[0].lower() if args else ""
+        race = self._race(state, "pres", None, now)
+        if sub == "run":
+            return self._election_run(
+                state, player, member, "pres", None, args[1:],
+                role=role, now=now, command="pres")
+        if sub == "endorse":
+            return self._election_endorse(
+                state, member, "pres", None,
+                args[1] if len(args) > 1 else "",
+                now=now, command="pres")
+        if sub == "campaign":
+            return self._election_campaign(
+                state, player, member, "pres", None,
+                args[1] if len(args) > 1 else "rally",
+                args[2:], now=now, command="pres")
+        if sub == "close":
+            if role not in ("group_owner", "admin", "owner",
+                            "warden"):
+                return self._no(
+                    "pres", "election close is admin/warden — "
+                    "or wait for the voting deadline")
+            winner, tax_pct = self._close_race(state, race, now)
+            if not winner:
+                return self._no("pres", "no candidates to declare")
+            return self._ok(
+                "pres",
+                f"👑 Federal President declared: @{winner} — "
+                f"manifesto tax {tax_pct}% ENACTED (federal tax "
+                f"now {tax_pct}%, hits work/heist pay)",
+                {"winner": winner, "tax_pct": tax_pct,
+                 "federal_tax_rate": state["federal_tax_rate"]})
+        if sub == "history":
+            hist = [h for h in self._elections(state)["history"]
+                    if h["office"] == "pres"]
+            lines = ["📜 Presidential election history"] + [
+                f"• Cycle {h['cycle']}: @{h['winner']} "
+                f"“{h['slogan']}” tax {h['tax_pct']}% · "
+                f"{h['votes']} votes" for h in hist]
+            return self._ok("pres", "\n".join(lines),
+                            {"history": hist})
+        out = self._race_centre(state, race, now, "pres")
+        govs = state.get("governors") or {}
+        out["reply"] += (
+            f"\n🏛️ Governors seated: {len(govs)}/37 · "
+            "run: .pres run <tax%> <slogan> · "
+            ".gov run <state> <tax%> <slogan> · "
+            "endorse: .pres endorse <number|@user>")
+        out["result"]["governors"] = dict(govs)
+        return out
+
     def _cmd_gov(self, state, player, member, args, *, role, now):
-        votes = state.get("votes") or {}
-        president = state.get("president") or (
-            max(votes, key=votes.get) if votes
-            else "vacant — .vote @user")
-        rate = float(state.get("federal_tax_rate") or 0.05)
+        sub = args[0].lower() if args else ""
+        if sub == "states":
+            lines = ["🇳🇬 Federation — 36 states + FCT "
+                     "(Septorch has 6), every one elects a "
+                     "governor"]
+            govs = state.get("governors") or {}
+            for sid, st in STATES.items():
+                lines.append(
+                    f"• {st['name']} ({sid}) · {st['capital']} · "
+                    f"{st['sector']} · governor: "
+                    f"{'@' + govs[sid] if sid in govs else 'vacant'}")
+            return self._ok(
+                "gov", "\n".join(lines),
+                {"states": list(STATES),
+                 "governors": dict(govs),
+                 "economies": {k: dict(v)
+                               for k, v in STATES.items()}},
+                menu=_menu("Governors", [
+                    {"id": f"floor:gov:{sid}",
+                     "label": f"🏛️ {st['name']}",
+                     "blurb": st["hub"]}
+                    for sid, st in list(STATES.items())[:10]]))
+        if sub == "run":
+            sid = args[1].lower() if len(args) > 1 else ""
+            if sid not in STATES:
+                return self._no(
+                    "gov", "❌ Unknown state. Usage: .gov run "
+                    "<state> <tax%> <slogan> — states: "
+                    + ", ".join(STATES))
+            return self._election_run(
+                state, player, member, "gov", sid, args[2:],
+                role=role, now=now, command="gov")
+        if sub in ("endorse", "campaign", "close"):
+            sid = args[1].lower() if len(args) > 1 else ""
+            if sid not in STATES:
+                return self._no(
+                    "gov", f"usage: .gov {sub} <state> ... — "
+                    "states: " + ", ".join(STATES))
+            if sub == "endorse":
+                return self._election_endorse(
+                    state, member, "gov", sid,
+                    args[2] if len(args) > 2 else "",
+                    now=now, command="gov")
+            if sub == "campaign":
+                return self._election_campaign(
+                    state, player, member, "gov", sid,
+                    args[2] if len(args) > 2 else "rally",
+                    args[3:], now=now, command="gov")
+            if role not in ("group_owner", "admin", "owner",
+                            "warden"):
+                return self._no(
+                    "gov", "election close is admin/warden")
+            race = self._race(state, "gov", sid, now)
+            winner, tax_pct = self._close_race(state, race, now)
+            if not winner:
+                return self._no("gov", "no candidates to declare")
+            return self._ok(
+                "gov",
+                f"🏛️ {STATES[sid]['name']} Governor declared: "
+                f"@{winner} — state tax {tax_pct}% ENACTED",
+                {"winner": winner, "state": sid,
+                 "tax_pct": tax_pct,
+                 "state_tax_rate": tax_pct / 100.0})
+        if sub == "history":
+            hist = [h for h in self._elections(state)["history"]
+                    if h["office"] == "gov"]
+            lines = ["📜 Governor election history"] + [
+                f"• {STATES[h['state']]['name']} cycle "
+                f"{h['cycle']}: @{h['winner']} tax {h['tax_pct']}%"
+                for h in hist]
+            return self._ok("gov", "\n".join(lines),
+                            {"history": hist})
+        if sub in STATES:
+            race = self._race(state, "gov", sub, now)
+            return self._race_centre(state, race, now, "gov")
+        # federal overview (legacy shape kept)
+        race = self._race(state, "pres", None, now)
+        rows = self._cand_rows(race)
+        president = race.get("incumbent") or state.get("president") \
+            or (rows[0]["member"] if rows
+                else "vacant — .vote @user")
+        cur = state.get("federal_tax_rate")
+        rate = 0.05 if cur is None else float(cur)
+        govs = state.get("governors") or {}
         return self._ok(
             "gov",
             f"🏛️ Federal President: {president} · federal tax "
-            f"{rate * 100:.0f}% (voted: .vote tax <pct>) · "
+            f"{rate * 100:.0f}% (manifesto/referendum enacted) · "
             f"council pool ₦{state.get('council_pool', 0):,} · "
-            f"votes {votes}",
-            {"president": president, "votes": votes,
+            f"governors seated {len(govs)}/37 · "
+            f"presidential race: {len(rows)} candidates "
+            f"({race['phase']})",
+            {"president": president,
+             "votes": {r["member"]: r["votes"] for r in rows},
              "federal_tax_rate": rate,
              "tax_votes": dict(state.get("tax_votes") or {}),
-             "council_pool": state.get("council_pool", 0)},
+             "council_pool": state.get("council_pool", 0),
+             "governors": dict(govs),
+             "state_tax_rates": dict(
+                 state.get("state_tax_rates") or {}),
+             "candidates": rows},
             menu=_menu("Government", [
-                {"id": "floor:vote", "label": "🗳️ Vote president"},
+                {"id": "floor:pres",
+                 "label": "👑 Presidential election"},
+                {"id": "floor:gov:states",
+                 "label": "🏛️ Governors 36+FCT"},
+                {"id": "floor:referendum",
+                 "label": "📜 Referendum"},
                 {"id": "floor:councilspend",
-                 "label": "🏛️ Council pool spend"},
-                {"id": "floor:states", "label": "🇳🇬 36 states+FCT"}]))
+                 "label": "🏛️ Council pool spend"}]))
+
 
     @staticmethod
     def _citizen_level(player) -> int:
@@ -4519,11 +5084,63 @@ class Floor:
                  "label": "🏛️ Embassy"}]))
 
 
+    def _cast_ballot(self, state, member, office, sid, arg, *,
+                     now, command="vote"):
+        race = self._race(state, office, sid, now)
+        target = self._resolve_cand(race, arg)
+        if target is None:
+            name = str(arg).lstrip("@")
+            if name and not name.isdigit() \
+                    and race["phase"] == "nomination":
+                # legacy .vote @user nominates + ballots
+                race["seq"] = int(race.get("seq") or 0) + 1
+                cur = state.get("federal_tax_rate")
+                race["candidates"][name] = {
+                    "slogan": "Lower Taxes & Strong Naira",
+                    "tax_pct": int(round(
+                        (0.05 if cur is None else cur) * 100)),
+                    "endorsements": [], "pop": 0, "clout": 0,
+                    "campaigns": {}, "cooldowns": {},
+                    "debate": "", "seq": race["seq"],
+                    "nominated_at": now}
+                target = name
+            else:
+                names = ", ".join(
+                    f"{i + 1}. @{m}" for i, m in enumerate(sorted(
+                        race["candidates"],
+                        key=lambda m:
+                        race["candidates"][m]["seq"])))
+                return self._no(
+                    command, "❌ Invalid candidate. Candidates: "
+                    + (names or "none yet — .pres run <tax%> "
+                       "<slogan>"))
+        race["ballots"][member] = target
+        rows = self._cand_rows(race)
+        leader = rows[0]["member"] if rows else None
+        if office == "pres":
+            state["votes"] = {r["member"]: r["votes"]
+                               for r in rows}
+            state["president_ballots"] = dict(race["ballots"])
+            if not race.get("incumbent"):
+                state["president"] = leader
+        mine = next(r for r in rows if r["member"] == target)
+        return self._ok(
+            command,
+            f"🗳️ Ballot cast for @{target} "
+            f"({mine['votes']} votes, score {mine['score']}) · "
+            f"{self._race_title(race)} leader: @{leader} · "
+            "one ballot, movable until close",
+            {"votes": {r["member"]: r["votes"] for r in rows},
+             "candidates": rows, "ballot": target,
+             "office": office, "state": sid,
+             "president": state.get("president")})
+
     def _cmd_vote(self, state, player, member, args, *, role, now):
         if not args:
-            return self._no("vote", "usage: .vote @user | "
-                            ".vote tax <pct 0-15>")
-        if args[0].lower() == "tax":
+            return self._cmd_pres(state, player, member, [],
+                                  role=role, now=now)
+        head = args[0].lower()
+        if head == "tax":
             pct = _amount(args[1]) if len(args) > 1 else None
             if pct is None or not 0 <= pct <= 15:
                 return self._no("vote", ".vote tax <pct 0-15>")
@@ -4540,23 +5157,343 @@ class Floor:
                 f"{winner}% (tally {tally})",
                 {"tax_votes": dict(ballots),
                  "federal_tax_rate": state["federal_tax_rate"]})
-        target = args[0].lstrip("@")
-        votes = state.setdefault("votes", {})
-        # one citizen, one vote: move ballot
-        ballots = state.setdefault("president_ballots", {})
-        old = ballots.get(member)
-        if old and old != target and votes.get(old):
-            votes[old] -= 1
-        if old != target:
-            votes[target] = int(votes.get(target) or 0) + 1
-            ballots[member] = target
-        state["president"] = max(votes, key=votes.get)
+        if head == "pres":
+            if len(args) < 2:
+                return self._cmd_pres(state, player, member, [],
+                                      role=role, now=now)
+            return self._cast_ballot(
+                state, member, "pres", None, args[1], now=now)
+        if head == "gov":
+            sid = args[1].lower() if len(args) > 1 else ""
+            if sid not in STATES or len(args) < 3:
+                return self._no(
+                    "vote", "usage: .vote gov <state> "
+                    "<number|@user> — states: "
+                    + ", ".join(STATES))
+            return self._cast_ballot(
+                state, member, "gov", sid, args[2], now=now)
+        return self._cast_ballot(
+            state, member, "pres", None, args[0], now=now)
+
+    def _cmd_referendum(self, state, player, member, args, *,
+                        role, now):
+        el = self._elections(state)
+        ref = el.get("referendum")
+        sub = args[0].lower() if args else ""
+        if sub == "propose":
+            if ref and ref.get("open"):
+                return self._no(
+                    "referendum", "📜 A referendum is already "
+                    f"open: “{ref['question']}” — vote yes/no")
+            kind = args[1].lower() if len(args) > 1 else ""
+            if kind == "tax":
+                pct = _amount(args[2]) if len(args) > 2 else None
+                if pct is None or not 0 <= pct <= 15:
+                    return self._no(
+                        "referendum", "usage: .referendum propose "
+                        "tax <pct 0-15> <question>")
+                question = " ".join(args[3:]) or \
+                    f"Set federal tax to {pct}%?"
+                ref = {"kind": "tax", "value": pct,
+                       "question": question}
+            elif kind == "law":
+                question = " ".join(args[2:])
+                if not question:
+                    return self._no(
+                        "referendum", "usage: .referendum propose "
+                        "law <text>")
+                ref = {"kind": "law", "value": question,
+                       "question": question}
+            else:
+                return self._no(
+                    "referendum", "usage: .referendum propose "
+                    "tax <pct> <question> | propose law <text>")
+            ref.update({"proposer": member, "ballots": {},
+                        "open": True, "ends": now + 24 * 3600})
+            el["referendum"] = ref
+            return self._ok(
+                "referendum",
+                f"📜 Referendum open (24h): “{ref['question']}”\n"
+                "Vote: .referendum yes | .referendum no — "
+                "passes on majority, enacted immediately",
+                {"referendum": dict(ref)},
+                menu=_menu("Referendum", [
+                    {"id": "floor:referendum:yes",
+                     "label": "✅ Yes"},
+                    {"id": "floor:referendum:no",
+                     "label": "❌ No"}]))
+        if sub in ("yes", "no"):
+            if not ref or not ref.get("open"):
+                return self._no(
+                    "referendum", "📜 No referendum open — "
+                    ".referendum propose tax <pct> <question>")
+            ref["ballots"][member] = sub
+            yes = sum(1 for v in ref["ballots"].values()
+                      if v == "yes")
+            no = len(ref["ballots"]) - yes
+            return self._ok(
+                "referendum",
+                f"📜 Ballot {sub} cast — yes {yes} · no {no} "
+                f"on “{ref['question']}”",
+                {"yes": yes, "no": no,
+                 "question": ref["question"]})
+        if sub == "close":
+            if role not in ("group_owner", "admin", "owner",
+                            "warden"):
+                return self._no(
+                    "referendum", "referendum close is "
+                    "admin/warden — or wait for the deadline")
+            if not ref or not ref.get("open"):
+                return self._no("referendum",
+                                "no open referendum to close")
+            yes = sum(1 for v in ref["ballots"].values()
+                      if v == "yes")
+            no = len(ref["ballots"]) - yes
+            passed = yes > no
+            ref["open"] = False
+            ref["passed"] = passed
+            el["history"].append({
+                "office": "referendum", "state": None,
+                "cycle": len(el["history"]) + 1,
+                "winner": "yes" if passed else "no",
+                "tax_pct": ref["value"] if ref["kind"] == "tax"
+                else None,
+                "score": yes, "votes": yes + no,
+                "slogan": ref["question"], "at": now})
+            if passed and ref["kind"] == "tax":
+                state["federal_tax_rate"] = ref["value"] / 100.0
+            if passed and ref["kind"] == "law":
+                el["laws"].append(ref["value"])
+            cur = state.get("federal_tax_rate")
+            return self._ok(
+                "referendum",
+                f"📜 Referendum {'PASSED ✅' if passed else 'FAILED ❌'}"
+                f": “{ref['question']}” yes {yes} · no {no}"
+                + (f" — federal tax ENACTED at {ref['value']}%"
+                   if passed and ref["kind"] == "tax" else ""),
+                {"passed": passed, "yes": yes, "no": no,
+                 "federal_tax_rate":
+                     0.05 if cur is None else cur,
+                 "laws": list(el["laws"])})
+        if ref and ref.get("open"):
+            yes = sum(1 for v in ref["ballots"].values()
+                      if v == "yes")
+            no = len(ref["ballots"]) - yes
+            filled = round(10 * yes / max(1, yes + no))
+            bar = "█" * filled + "░" * (10 - filled)
+            return self._ok(
+                "referendum",
+                f"📜 Referendum: “{ref['question']}”\n"
+                f"Yes {bar} {yes} · No {no} · closes in "
+                f"{self._fmt_left(ref['ends'] - now)}",
+                {"referendum": dict(ref), "yes": yes, "no": no},
+                menu=_menu("Referendum", [
+                    {"id": "floor:referendum:yes",
+                     "label": "✅ Yes"},
+                    {"id": "floor:referendum:no",
+                     "label": "❌ No"}]))
         return self._ok(
-            "vote",
-            f"🗳️ Vote cast for @{target} ({votes[target]}) · "
-            f"Federal President: {state['president']}",
-            {"votes": dict(votes),
-             "president": state["president"]})
+            "referendum",
+            "📜 No referendum open. Weekly law poll — or "
+            "propose now: .referendum propose tax <pct> "
+            "<question> · enacted laws: "
+            + ("; ".join(el["laws"]) or "none yet"),
+            {"referendum": None, "laws": list(el["laws"])})
+
+    def _cmd_impeach(self, state, player, member, args, *,
+                     role, now):
+        el = self._elections(state)
+        imp = el.get("impeach")
+        sub = args[0].lower() if args else ""
+        if sub == "vote":
+            if not imp or not imp.get("recall_open"):
+                return self._no(
+                    "impeach", "⚖️ No recall vote open — "
+                    "collect signatures first: .impeach pres")
+            choice = args[1].lower() if len(args) > 1 else ""
+            if choice not in ("yes", "no"):
+                return self._no("impeach",
+                                "usage: .impeach vote yes|no")
+            imp.setdefault("ballots", {})[member] = choice
+            yes = sum(1 for v in imp["ballots"].values()
+                      if v == "yes")
+            no = len(imp["ballots"]) - yes
+            return self._ok(
+                "impeach",
+                f"⚖️ Recall ballot {choice} — remove "
+                f"@{imp['target']}: yes {yes} · no {no}",
+                {"yes": yes, "no": no,
+                 "recall_open": True,
+                 "threshold": imp["threshold"]})
+        if sub == "close":
+            if role not in ("group_owner", "admin", "owner",
+                            "warden"):
+                return self._no("impeach",
+                                "recall close is admin/warden")
+            if not imp or not imp.get("recall_open"):
+                return self._no("impeach",
+                                "no recall vote to close")
+            yes = sum(1 for v in imp.get("ballots", {}).values()
+                      if v == "yes")
+            no = len(imp.get("ballots", {})) - yes
+            removed = yes > no
+            target, office, sid = (imp["target"], imp["office"],
+                                   imp.get("state"))
+            if removed:
+                race = self._race(state, office, sid, now)
+                race["incumbent"] = None
+                if office == "pres":
+                    state["president"] = None
+                else:
+                    (state.get("governors") or {}).pop(sid, None)
+                el["history"].append({
+                    "office": office, "state": sid,
+                    "cycle": race["cycle"], "winner": None,
+                    "tax_pct": None, "score": yes,
+                    "votes": yes + no,
+                    "slogan": f"@{target} impeached",
+                    "at": now})
+            el["impeach"] = None
+            return self._ok(
+                "impeach",
+                f"⚖️ Recall {'PASSED — @' + target + ' REMOVED' if removed else 'FAILED — @' + target + ' stays'}"
+                f" (yes {yes} · no {no})",
+                {"removed": removed, "yes": yes, "no": no,
+                 "target": target})
+        # sign: .impeach pres | .impeach gov <state>
+        office = "pres"
+        sid = None
+        if sub == "gov":
+            office = "gov"
+            sid = args[1].lower() if len(args) > 1 else ""
+            if sid not in STATES:
+                return self._no(
+                    "impeach", "usage: .impeach gov <state> — "
+                    "states: " + ", ".join(STATES))
+        elif sub not in ("pres", ""):
+            return self._no(
+                "impeach", "usage: .impeach pres | .impeach gov "
+                "<state> | .impeach vote yes|no")
+        race = self._race(state, office, sid, now)
+        target = race.get("incumbent") or (
+            state.get("president") if office == "pres"
+            else (state.get("governors") or {}).get(sid))
+        if not target:
+            return self._no(
+                "impeach", f"⚖️ {self._race_title(race)} seat "
+                "is vacant — nobody to impeach")
+        if member == target:
+            return self._no(
+                "impeach", "⚖️ You cannot sign your own "
+                "impeachment")
+        citizens = max(1, len(state.get("players") or {}))
+        threshold = max(3, min(10, -(-citizens // 2)))
+        if not imp or imp.get("target") != target \
+                or imp.get("office") != office:
+            imp = {"office": office, "state": sid,
+                   "target": target, "signatures": [],
+                   "ballots": {}, "recall_open": False,
+                   "threshold": threshold}
+            el["impeach"] = imp
+        imp["threshold"] = threshold
+        if member not in imp["signatures"]:
+            imp["signatures"].append(member)
+        if len(imp["signatures"]) >= threshold:
+            imp["recall_open"] = True
+        return self._ok(
+            "impeach",
+            f"⚖️ Impeachment of @{target} "
+            f"({self._race_title(race)}): "
+            f"{len(imp['signatures'])}/{threshold} signatures"
+            + (" — RECALL VOTE OPEN: .impeach vote yes|no"
+               if imp["recall_open"] else ""),
+            {"target": target, "office": office, "state": sid,
+             "signatures": len(imp["signatures"]),
+             "threshold": threshold,
+             "recall_open": imp["recall_open"]})
+
+    def _cmd_debate(self, state, player, member, args, *,
+                    role, now):
+        # parse office prefix: [pres] | gov <state>
+        office, sid, rest = "pres", None, list(args)
+        if rest and rest[0].lower() == "gov":
+            sid = rest[1].lower() if len(rest) > 1 else ""
+            if sid not in STATES:
+                return self._no(
+                    "debate", "usage: .debate gov <state> ...")
+            office, rest = "gov", rest[2:]
+        elif rest and rest[0].lower() == "pres":
+            rest = rest[1:]
+        race = self._race(state, office, sid, now)
+        sub = rest[0].lower() if rest else ""
+        if sub == "say":
+            cand = race["candidates"].get(member)
+            if cand is None:
+                return self._no(
+                    "debate", "🎙️ Only candidates debate — "
+                    ".pres run <tax%> <slogan> first")
+            statement = " ".join(rest[1:])
+            if not statement:
+                return self._no(
+                    "debate", "usage: .debate say <statement>")
+            cand["debate"] = statement
+            return self._ok(
+                "debate",
+                f"🎙️ @{member} ({self._race_title(race)} "
+                f"debate): “{statement}”\n"
+                "Citizens: .debate poll <candidate> — who won?",
+                {"statement": statement, "candidate": member})
+        if sub == "poll":
+            # .debate poll [gov <state>] <candidate>
+            pargs = rest[1:]
+            if pargs and pargs[0].lower() == "gov":
+                sid2 = pargs[1].lower() if len(pargs) > 1 else ""
+                if sid2 not in STATES:
+                    return self._no(
+                        "debate", "usage: .debate poll gov "
+                        "<state> <candidate>")
+                office, sid, pargs = "gov", sid2, pargs[2:]
+                race = self._race(state, office, sid, now)
+            elif pargs and pargs[0].lower() == "pres":
+                pargs = pargs[1:]
+            if not pargs:
+                return self._no(
+                    "debate", "usage: .debate poll <candidate>")
+            target = self._resolve_cand(race, pargs[0])
+            if target is None:
+                return self._no(
+                    "debate", "❌ Invalid candidate for the "
+                    "debate poll")
+            race.setdefault("debate_poll", {})[member] = target
+            poll: dict[str, int] = {}
+            for v in race["debate_poll"].values():
+                poll[v] = poll.get(v, 0) + 1
+            return self._ok(
+                "debate",
+                f"🎙️ Debate poll: @{target} won your vote — "
+                f"tally {poll}",
+                {"poll": poll, "office": office, "state": sid})
+        rows = self._cand_rows(race)
+        poll = {}
+        for v in race.get("debate_poll", {}).values():
+            poll[v] = poll.get(v, 0) + 1
+        top = max(poll.values(), default=0)
+        lines = [f"🎙️ {self._race_title(race)} debate"]
+        for r in rows:
+            filled = round(10 * poll.get(r["member"], 0) / top) \
+                if top else 0
+            bar = "█" * filled + "░" * (10 - filled)
+            lines.append(
+                f"@{r['member']}: “{r['debate'] or 'no statement yet'}”"
+                f" · poll {bar} {poll.get(r['member'], 0)}")
+        if not rows:
+            lines.append("No candidates yet.")
+        lines.append("Speak: .debate say <statement> · "
+                     "Poll: .debate poll <candidate>")
+        return self._ok("debate", "\n".join(lines),
+                        {"poll": poll, "candidates": rows,
+                         "office": office, "state": sid})
+
 
     def _cmd_council(self, state, player, member, args, *, role, now):
         sub = args[0].lower() if args else "seats"
@@ -7409,8 +8346,9 @@ class Floor:
         if roll >= terms["bust_probability"]:
             loot = int(terms["loot_base"]
                        * (1 + self._roll(now, member, sid)))
+            _ftr = state.get("federal_tax_rate")
             fed_tax = int(loot * float(
-                state.get("federal_tax_rate") or 0.05))
+                0.05 if _ftr is None else _ftr))
             player["wallet"] += loot - fed_tax
             state["council_pool"] = int(
                 state.get("council_pool") or 0) + fed_tax

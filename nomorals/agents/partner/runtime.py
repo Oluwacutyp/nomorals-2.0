@@ -18527,6 +18527,10 @@ class PartnerRuntime(
                     "arena_floor_appeal",
                     "arena_floor_stamps",
                     "arena_floor_travelhistory",
+                    "arena_floor_pres",
+                    "arena_floor_referendum",
+                    "arena_floor_impeach",
+                    "arena_floor_debate",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
