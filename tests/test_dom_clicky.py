@@ -104,3 +104,129 @@ def test_webnav_steps_point_and_clicky_parse():
     assert steps == [{"action": "observe"},
                      {"action": "point", "target": "ref:e3"},
                      {"action": "clicky_click", "target": "ref:e3"}]
+
+
+# -- a11y grounding -------------------------------------------------------
+
+from nomorals.browser.dom_clicky import (  # noqa: E402
+    click_a11y_gated, ground_a11y, point_at_a11y, snap_point_to_a11y)
+
+
+def _node(role, name, ref, disabled=False, children=None):
+    return {"role": role, "name": name, "ref": ref,
+            "disabled": disabled, "children": children or []}
+
+
+class A11yDriver(FakeDriver):
+    def __init__(self, nodes, boxes, **kw):
+        super().__init__(**kw)
+        self._nodes, self._boxes = nodes, boxes
+
+    def observe(self):
+        self.observes += 1
+        return {"text": f"page {self.title}", "wall": self.wall,
+                "nodes": self._nodes}
+
+    def box_for_ref(self, ref):
+        if ref not in self._boxes:
+            raise ValueError("unknown ref")
+        return dict(self._boxes[ref])
+
+
+_BOX = {"x": 100.0, "y": 80.0, "width": 200.0, "height": 40.0,
+        "center_x": 200.0, "center_y": 100.0, "visible": True}
+
+
+def test_ground_exact_name_not_substring_trap():
+    nodes = [_node("button", "Save draft", "e1"),
+             _node("button", "Unsaved", "e2")]
+    out = ground_a11y(nodes, "Save", role="button")
+    assert out["code"] == "not_found" and out["near_misses"] == 2
+    ok = ground_a11y(nodes, " save   DRAFT ", role="button")
+    assert ok["ok"] and ok["node"]["ref"] == "ref:e1"
+
+
+def test_ground_ambiguous_refused_never_first():
+    nodes = [_node("button", "Delete", "e1"),
+             _node("button", "Delete", "e2"),
+             _node("link", "Delete", "e3")]
+    out = ground_a11y(nodes, "Delete", role="button")
+    assert out["code"] == "ambiguous" and out["candidate_count"] == 2
+    assert [c["ref"] for c in out["candidates"]] == ["ref:e1", "ref:e2"]
+
+
+def test_ground_disabled_and_no_ref_refused():
+    assert ground_a11y([_node("button", "Pay", "e1", disabled=True)],
+                       "Pay")["code"] == "disabled"
+    assert ground_a11y([_node("button", "Pay", "")],
+                       "Pay")["code"] == "no_ref"
+
+
+def test_point_at_a11y_snaps_box_no_actuation():
+    d = A11yDriver([_node("button", "Buy", "e3")], {"ref:e3": _BOX})
+    out = point_at_a11y(d, "Buy", role="button")
+    assert out["ok"] and out["actuated"] is False and d.clicks == []
+    assert out["grounding"]["match"] == "exact"
+    assert out["point_tag"].startswith("[POINT:0.2000,0.1250:")
+
+
+def test_click_a11y_gated_and_ambiguous_actuates_nothing():
+    d = A11yDriver([_node("button", "Buy", "e3")], {"ref:e3": _BOX})
+    out = click_a11y_gated(d, "Buy", role="button")
+    assert out["ok"] and out["verified"] and d.clicks == [(200.0, 100.0)]
+    dup = A11yDriver([_node("button", "Buy", "e3"),
+                      _node("button", "Buy", "e4")],
+                     {"ref:e3": _BOX, "ref:e4": _BOX})
+    out = click_a11y_gated(dup, "Buy", role="button")
+    assert out["code"] == "ambiguous" and dup.clicks == []
+
+
+def test_hidden_grounded_refused():
+    box = {**_BOX, "visible": False}
+    d = A11yDriver([_node("button", "Buy", "e3")], {"ref:e3": box})
+    assert point_at_a11y(d, "Buy")["code"] == "hidden"
+    assert click_a11y_gated(d, "Buy")["code"] == "hidden"
+    assert d.clicks == []
+
+
+def test_snap_smallest_containing_and_no_snap():
+    big = {"x": 0.0, "y": 0.0, "width": 500.0, "height": 300.0,
+           "center_x": 250.0, "center_y": 150.0, "visible": True}
+    d = A11yDriver([_node("generic", "Panel", "e1"),
+                    _node("button", "Buy", "e3")],
+                   {"ref:e1": big, "ref:e3": _BOX})
+    out = snap_point_to_a11y(d, 200, 100)
+    assert out["ok"] and out["snap"] == "containing"
+    assert out["node"]["ref"] == "ref:e3" and d.clicks == []
+    far = snap_point_to_a11y(d, 990, 790)
+    assert far["code"] == "no_snap" and far["actuated"] is False
+
+
+def test_snap_disabled_not_skipped_to_neighbour():
+    d = A11yDriver([_node("button", "Pay", "e3", disabled=True)],
+                   {"ref:e3": _BOX})
+    out = snap_point_to_a11y(d, 200, 100)
+    assert out["code"] == "disabled" and d.clicks == []
+
+
+def test_ground_garbage_bad_input():
+    for call in (lambda: ground_a11y([], ""),
+                 lambda: ground_a11y("nope", "Buy"),
+                 lambda: ground_a11y([], "Buy", role=3),
+                 lambda: snap_point_to_a11y(A11yDriver([], {}), "x", 1)):
+        with pytest.raises(DomClickyError) as exc:
+            call()
+        assert exc.value.code == "bad_input"
+
+
+def test_webnav_ground_snap_clicky_a11y_parse():
+    steps = parse_webnav_steps(
+        ["ground", "button", "Buy", "now", "snap", "200", "100",
+         "clicky-a11y", "button", "Buy", "now"])
+    assert steps == [{"action": "ground", "role": "button",
+                      "name": "Buy now"},
+                     {"action": "snap", "x": 200.0, "y": 100.0},
+                     {"action": "clicky_a11y", "role": "button",
+                      "name": "Buy now"}]
+    bad = parse_webnav_steps(["snap", "left", "100"])
+    assert bad[0]["action"] == "unknown"

@@ -2267,6 +2267,9 @@ SYNC_ACTIONS = frozenset(
         "box",
         "point",
         "clicky_click",
+        "ground",
+        "snap",
+        "clicky_a11y",
         "extract",
         "find",
         "save_state",
@@ -2376,8 +2379,11 @@ def dom_driver_sync(
         elif kind == "box":
             out = driver.box_for_ref(target)
             out = {"ok": True, **out}
-        elif kind in {"point", "clicky_click"}:
-            from .dom_clicky import click_ref_gated, point_at_ref
+        elif kind in {"point", "clicky_click", "ground", "snap",
+                      "clicky_a11y"}:
+            from .dom_clicky import (
+                click_a11y_gated, click_ref_gated, point_at_a11y,
+                point_at_ref, snap_point_to_a11y)
 
             if url:
                 driver.goto(url)
@@ -2387,6 +2393,21 @@ def dom_driver_sync(
             if kind == "point":
                 out = point_at_ref(driver, target, viewport=vp,
                                    label=str(kwargs.get("label", "") or ""))
+            elif kind == "ground":
+                out = point_at_a11y(
+                    driver, str(kwargs.get("name", "") or target),
+                    role=str(kwargs.get("role", "") or ""), viewport=vp)
+            elif kind == "snap":
+                out = snap_point_to_a11y(
+                    driver, kwargs.get("x"), kwargs.get("y"),
+                    max_distance=float(kwargs.get("max_distance", 48.0)),
+                    viewport=vp)
+            elif kind == "clicky_a11y":
+                out = click_a11y_gated(
+                    driver, str(kwargs.get("name", "") or target),
+                    role=str(kwargs.get("role", "") or ""), viewport=vp,
+                    degraded=bool(kwargs.get("degraded", False)),
+                    owner_stop=bool(kwargs.get("owner_stop", False)))
             else:
                 out = click_ref_gated(
                     driver, target, viewport=vp,

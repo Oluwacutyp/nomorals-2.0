@@ -19,7 +19,9 @@ import math
 import re
 from typing import Any, Callable
 
-__all__ = ["point_at_ref", "click_ref_gated", "DomClickyError"]
+__all__ = ["point_at_ref", "click_ref_gated", "DomClickyError",
+           "ground_a11y", "point_at_a11y", "click_a11y_gated",
+           "snap_point_to_a11y"]
 
 
 class DomClickyError(ValueError):
@@ -69,7 +71,10 @@ def _viewport(driver: Any, given: Any) -> tuple[float, float] | None:
 
 
 def _box(driver: Any, ref: str) -> dict[str, float]:
-    box = driver.box_for_ref(ref)
+    return _box_dict(driver.box_for_ref(ref))
+
+
+def _box_dict(box: Any) -> dict[str, float]:
     if not isinstance(box, dict):
         raise DomClickyError("box")
     out: dict[str, float] = {}
@@ -208,3 +213,223 @@ def _box_values(box: dict[str, Any]) -> dict[str, float]:
             raise DomClickyError("pointed_box")
         out[key] = float(val)
     return out
+
+# -- a11y grounding -------------------------------------------------------
+# DomDriver.find() is substring first-match: "Save" also matches
+# "Save draft" / "Unsaved", and duplicates silently pick the first.
+# Grounding is the strict twin for pointing/clicking: exact
+# accessible name (whitespace/case normalised), exact role when
+# given, and ambiguous / missing / disabled / ref-less targets are
+# refused by name — coordinates are never guessed.
+
+def _norm_name(raw: Any, field: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise DomClickyError(field)
+    return " ".join(raw.split()).casefold()
+
+
+def _node_field(node: Any, key: str) -> Any:
+    if isinstance(node, dict):
+        return node.get(key)
+    return getattr(node, key, None)
+
+
+def _flatten_nodes(nodes: Any) -> list[Any]:
+    if not isinstance(nodes, (list, tuple)):
+        raise DomClickyError("nodes")
+    out: list[Any] = []
+    stack = list(nodes)
+    while stack:
+        node = stack.pop(0)
+        out.append(node)
+        children = _node_field(node, "children") or []
+        if isinstance(children, (list, tuple)):
+            stack[0:0] = list(children)
+    return out
+
+
+def _node_summary(node: Any) -> dict[str, Any]:
+    ref = _node_field(node, "ref") or ""
+    return {"role": str(_node_field(node, "role") or ""),
+            "name": str(_node_field(node, "name") or "")[:80],
+            "ref": f"ref:{ref}" if ref and not str(ref).startswith("ref:") else str(ref),
+            "disabled": bool(_node_field(node, "disabled"))}
+
+
+def ground_a11y(nodes: Any, name: str, *, role: str = "") -> dict[str, Any]:
+    """Exact role+accessible-name grounding over an a11y node list.
+
+    Returns ``{ok: True, node, match: "exact", candidates: 1}`` or a
+    named refusal: ``not_found`` (substring near-misses counted,
+    never promoted), ``ambiguous`` (every exact candidate listed,
+    capped), ``disabled``, or ``no_ref`` (grounded in the tree but
+    no snapshot ref to snap a box to). Garbage is ``bad_input``.
+    """
+    want_name = _norm_name(name, "name")
+    want_role = ""
+    if role:
+        if not isinstance(role, str) or not role.strip():
+            raise DomClickyError("role")
+        want_role = role.strip().lower()
+    flat = _flatten_nodes(nodes)
+    exact, near = [], 0
+    for node in flat:
+        node_role = str(_node_field(node, "role") or "").lower()
+        if want_role and node_role != want_role:
+            continue
+        node_name = " ".join(str(_node_field(node, "name") or "").split()).casefold()
+        if node_name == want_name:
+            exact.append(node)
+        elif want_name in node_name:
+            near += 1
+    if not exact:
+        return {"ok": False, "refused": True, "code": "not_found",
+                "error": "no exact accessible-name match; substring "
+                         "near-misses are never promoted",
+                "near_misses": near, "actuated": False}
+    if len(exact) > 1:
+        return {"ok": False, "refused": True, "code": "ambiguous",
+                "error": f"{len(exact)} exact matches; refusing to "
+                         "pick the first — narrow by role or ref",
+                "candidates": [_node_summary(n) for n in exact[:10]],
+                "candidate_count": len(exact), "actuated": False}
+    node = exact[0]
+    summary = _node_summary(node)
+    if summary["disabled"]:
+        return {"ok": False, "refused": True, "code": "disabled",
+                "error": "grounded element is disabled; not pointed "
+                         "at as clickable, never clicked",
+                "node": summary, "actuated": False}
+    if not summary["ref"]:
+        return {"ok": False, "refused": True, "code": "no_ref",
+                "error": "grounded element has no snapshot ref to "
+                         "snap a box to; re-observe first",
+                "node": summary, "actuated": False}
+    return {"ok": True, "refused": False, "match": "exact",
+            "candidates": 1, "node": summary, "actuated": False}
+
+
+def _observed_nodes(driver: Any) -> list[Any]:
+    observed = driver.observe()
+    if not isinstance(observed, dict):
+        raise DomClickyError("nodes")
+    return observed.get("nodes") or []
+
+
+def _visible_box(driver: Any, ref: str) -> dict[str, float] | dict[str, Any]:
+    raw = driver.box_for_ref(ref)
+    if isinstance(raw, dict) and raw.get("visible") is False:
+        return {"ok": False, "refused": True, "code": "hidden",
+                "error": "grounded element has no visible box; "
+                         "refusing hidden target", "actuated": False}
+    return _box_dict(raw)
+
+
+def point_at_a11y(driver: Any, name: str, *, role: str = "",
+                  viewport: Any = None) -> dict[str, Any]:
+    """Ground by exact role/name, then point. Actuates nothing."""
+    grounded = ground_a11y(_observed_nodes(driver), name, role=role)
+    if not grounded["ok"]:
+        return grounded
+    node = grounded["node"]
+    box = _visible_box(driver, node["ref"])
+    if box.get("ok") is False:
+        return {**box, "node": node}
+    label = f"{node['role']} {node['name']}".strip()
+    return {"ok": True, "grounding": grounded,
+            **_overlay(node["ref"], box, _label(label),
+                       _viewport(driver, viewport))}
+
+
+def click_a11y_gated(driver: Any, name: str, *, role: str = "",
+                     viewport: Any = None, degraded: bool = False,
+                     owner_stop: bool = False,
+                     journal: Callable[[dict[str, Any]], Any] | None = None,
+                     ) -> dict[str, Any]:
+    """Ground exactly, then the gated click verb on the snapped ref.
+
+    The grounded box is passed as ``pointed_box`` so a target that
+    moved between grounding and clicking is ``stale_target``,
+    never chased. Grounding refusals actuate nothing.
+    """
+    grounded = ground_a11y(_observed_nodes(driver), name, role=role)
+    if not grounded["ok"]:
+        if journal is not None:
+            journal({"verb": "dom_clicky_a11y_click", "ok": False,
+                     "refused": True, "code": grounded["code"]})
+        return grounded
+    node = grounded["node"]
+    box = _visible_box(driver, node["ref"])
+    if box.get("ok") is False:
+        return {**box, "node": node}
+    out = click_ref_gated(
+        driver, node["ref"], label=f"{node['role']} {node['name']}",
+        viewport=viewport, pointed_box=box, degraded=degraded,
+        owner_stop=owner_stop, journal=journal)
+    out["grounding"] = grounded
+    return out
+
+
+def snap_point_to_a11y(driver: Any, x: Any, y: Any, *,
+                       max_distance: float = 48.0,
+                       viewport: Any = None) -> dict[str, Any]:
+    """Snap a raw (e.g. vision) point to an a11y element box.
+
+    Smallest containing enabled box wins; otherwise the nearest
+    centre within ``max_distance``; otherwise ``no_snap`` — the
+    raw point is never clicked as-is. Disabled containing boxes
+    are named ``disabled``, not silently skipped to a neighbour.
+    Points only; nothing is clicked.
+    """
+    for field, val in (("x", x), ("y", y), ("max_distance", max_distance)):
+        if (isinstance(val, bool) or not isinstance(val, (int, float))
+                or not math.isfinite(val) or (field == "max_distance" and val < 0)):
+            raise DomClickyError(field)
+    containing, nearest, disabled_hit = [], None, None
+    for node in _flatten_nodes(_observed_nodes(driver)):
+        summary = _node_summary(node)
+        if not summary["ref"]:
+            continue
+        try:
+            raw = driver.box_for_ref(summary["ref"])
+        except Exception:  # noqa: BLE001 - stale ref, named by absence
+            continue
+        if not isinstance(raw, dict) or raw.get("visible") is False:
+            continue
+        try:
+            box = _box_dict(raw)
+        except DomClickyError:
+            continue
+        inside = (box["x"] <= x < box["x"] + box["width"]
+                  and box["y"] <= y < box["y"] + box["height"])
+        if inside and summary["disabled"]:
+            disabled_hit = summary
+            continue
+        if summary["disabled"]:
+            continue
+        if inside:
+            containing.append((box["width"] * box["height"], summary, box))
+        dist = math.hypot(box["center_x"] - x, box["center_y"] - y)
+        if nearest is None or dist < nearest[0]:
+            nearest = (dist, summary, box)
+    if containing:
+        _, summary, box = min(containing, key=lambda t: t[0])
+        snap = "containing"
+    elif disabled_hit is not None:
+        return {"ok": False, "refused": True, "code": "disabled",
+                "error": "point lands on a disabled element; not "
+                         "snapped to a neighbour", "node": disabled_hit,
+                "actuated": False}
+    elif nearest is not None and nearest[0] <= max_distance:
+        _, summary, box = nearest
+        snap = "nearest_centre"
+    else:
+        return {"ok": False, "refused": True, "code": "no_snap",
+                "error": "no enabled a11y box contains the point or "
+                         "lies within max_distance; raw point refused",
+                "actuated": False}
+    label = f"{summary['role']} {summary['name']}".strip()
+    return {"ok": True, "snap": snap, "node": summary,
+            **_overlay(summary["ref"], box, _label(label),
+                       _viewport(driver, viewport))}
+

@@ -43,6 +43,7 @@ WEBNAV_VERBS = (
     "observe", "tree", "extract", "find", "click", "fill", "select",
     "check", "uncheck", "submit", "press", "hover", "scroll", "wait",
     "eval", "js", "back", "forward", "reload", "box", "point", "clicky",
+    "ground", "snap", "clicky-a11y",
 )
 
 #: Roles ``find`` / ``click`` / ``fill`` recognise as a leading word,
@@ -131,6 +132,10 @@ def parse_webnav_steps(words: list[str]) -> list[dict[str, Any]]:
         eval | js <js...>
         back | forward | reload
         box <ref>
+        point <ref> | clicky <ref>
+        ground [role] <name...>     (exact a11y name, point only)
+        clicky-a11y [role] <name...> (exact grounding + gated click)
+        snap <x> <y>                (raw point -> a11y box, point only)
 
     A bare word that is not a verb ends parsing with an ``unknown``
     step (the runner reports it instead of guessing).
@@ -211,6 +216,21 @@ def parse_webnav_steps(words: list[str]) -> list[dict[str, Any]]:
             i += 1 if i < len(words) else 0
             action = "clicky_click" if verb == "clicky" else verb
             steps.append({"action": action, "target": ref})
+        elif verb in ("ground", "clicky-a11y"):
+            rest, i = _take_until_verb(words, i)
+            role, name = _split_role_name(rest)
+            action = "ground" if verb == "ground" else "clicky_a11y"
+            steps.append({"action": action, "role": role, "name": name})
+        elif verb == "snap":
+            coords = words[i:i + 2]
+            i += len(coords)
+            try:
+                x, y = float(coords[0]), float(coords[1])
+            except (IndexError, ValueError):
+                steps.append({"action": "unknown", "verb": verb,
+                              "error": "snap needs numeric <x> <y>"})
+                break
+            steps.append({"action": "snap", "x": x, "y": y})
         else:
             steps.append({"action": "unknown", "verb": verb,
                           "error": f"unknown webnav step {verb!r} "
@@ -338,15 +358,29 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                 elif action == "box":
                     out = {"ok": True,
                            **driver.box_for_ref(str(step.get("target") or ""))}
-                elif action in ("point", "clicky_click"):
+                elif action in ("point", "clicky_click", "ground",
+                                "snap", "clicky_a11y"):
                     from ..browser.dom_clicky import (
-                        click_ref_gated, point_at_ref)
+                        click_a11y_gated, click_ref_gated,
+                        point_at_a11y, point_at_ref, snap_point_to_a11y)
                     page = driver._raw_page()
                     vp = getattr(page, "viewport_size", None)
                     if action == "point":
                         out = point_at_ref(
                             driver, str(step.get("target") or ""),
                             viewport=vp)
+                    elif action == "ground":
+                        out = point_at_a11y(
+                            driver, str(step.get("name") or ""),
+                            role=str(step.get("role") or ""), viewport=vp)
+                    elif action == "snap":
+                        out = snap_point_to_a11y(
+                            driver, step.get("x"), step.get("y"),
+                            viewport=vp)
+                    elif action == "clicky_a11y":
+                        out = click_a11y_gated(
+                            driver, str(step.get("name") or ""),
+                            role=str(step.get("role") or ""), viewport=vp)
                     else:
                         out = click_ref_gated(
                             driver, str(step.get("target") or ""),
@@ -364,7 +398,7 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                 # submit whose POST is still committing otherwise
                 # leaves the header on the old URL (seen live on
                 # httpbin: submit ok, header still /forms/post).
-                if action in ("click", "submit", "clicky_click") and out.get("ok"):
+                if action in ("click", "submit", "clicky_click", "clicky_a11y") and out.get("ok"):
                     with contextlib.suppress(Exception):
                         driver.wait_for_network_idle(timeout_ms=10000)
                     with contextlib.suppress(Exception):
@@ -438,10 +472,10 @@ def _step_text(entry: dict[str, Any]) -> str:
                     f"'{step.get('name')}' on this page")
         return (f"  ✓ find: {found.get('role')} "
                 f"'{found.get('name')}' [{found.get('ref')}]")
-    if action == "point":
-        return (f"  ✓ point {entry.get('point_tag', '')} "
+    if action in ("point", "ground", "snap"):
+        return (f"  ✓ {action} {entry.get('point_tag', '')} "
                 f"{entry.get('rect_tag', '')}").rstrip()
-    if action == "clicky_click":
+    if action in ("clicky_click", "clicky_a11y"):
         return (f"  ✓ clicky {entry.get('x')},{entry.get('y')} "
                 f"verified={entry.get('verified')} "
                 f"{entry.get('verification', '')}").rstrip()
@@ -491,7 +525,7 @@ def register(registry: Any) -> None:
             "hover / scroll by stable ref, selector or text, wait for "
             "a selector / text / URL, run JS, extract structured "
             "tables / headings / links / forms / text, and read a "
-            "control's viewport box, point at it ([POINT]/[RECT] overlay, no actuation), or gated pixel-click it (clicky_click: fresh box, bounds/wall refusals, re-observe verification). One "
+            "control's viewport box, point at it ([POINT]/[RECT] overlay, no actuation), ground it by exact accessible name (ground, ambiguous refused) or snap a raw point to its a11y box (snap), or gated pixel-click it (clicky_click / clicky_a11y: fresh box, bounds/wall refusals, re-observe verification). One "
             "call = one fresh browser session, so refs from one call "
             "are dead in the next — use `nm browse webnav` or "
             "`/webnav` for multi-step flows in one session. No login "
@@ -501,14 +535,16 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.NET_BROWSER,
         parameters={
-            "action": "str — observe|navigate|goto|click|fill|select|check|uncheck|submit|press|hover|scroll|wait_for|evaluate|back|forward|reload|box|point|clicky_click|extract|find|save_state|load_state|seed_estate (default observe)",
+            "action": "str — observe|navigate|goto|click|fill|select|check|uncheck|submit|press|hover|scroll|wait_for|evaluate|back|forward|reload|box|point|clicky_click|ground|snap|clicky_a11y|extract|find|save_state|load_state|seed_estate (default observe)",
             "url": "str — the page for navigate/goto/observe",
             "target": "str — ref (ref:…), CSS selector, link text or field name",
             "value": "str — fill / select value",
             "key": "str — press: the key (Enter, Tab, Escape, …)",
             "kind": "str — extract: tables|headings|links|forms|text (default tables)",
             "role": "str — find: the ARIA role (link, button, textbox, …)",
-            "name": "str — find: (substring of) the accessible name",
+            "name": "str — find: (substring of) the accessible name; ground/clicky_a11y: exact accessible name",
+            "x": "float — snap: raw point x (viewport pixels)",
+            "y": "float — snap: raw point y (viewport pixels)",
             "js": "str — evaluate: JavaScript to run in the page",
             "text": "str — wait_for: text to wait for",
             "state": "str — wait_for: visible|hidden|attached|detached (default visible)",
@@ -531,11 +567,13 @@ def register(registry: Any) -> None:
                     state: str = "visible",
                     timeout_ms: int = 10000,
                     scroll_reveal: bool = False,
+                    x: float = 0.0,
+                    y: float = 0.0,
                     proxy: str = "",
                     ignore_https_errors: bool = False) -> dict[str, Any]:
         return webnav_sync(
             action, url=url, target=target, value=value, key=key,
             kind=kind, role=role, name=name, js=js, text=text,
             state=state, timeout_ms=timeout_ms,
-            scroll_reveal=scroll_reveal, proxy=proxy or None,
+            scroll_reveal=scroll_reveal, x=x, y=y, proxy=proxy or None,
             ignore_https_errors=ignore_https_errors)
