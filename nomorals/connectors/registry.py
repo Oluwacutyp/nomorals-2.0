@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any
 
 from ..accounts.vault import CredentialVault
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 from .base import Connector, ConnectorError

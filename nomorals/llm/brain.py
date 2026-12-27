@@ -27,7 +27,6 @@ The brain never raises: the worst case is an ``LLMResponse`` whose
 from __future__ import annotations
 
 import threading
-import time
 from typing import Any, Sequence
 
 from ..core.logging_setup import get_logger
@@ -35,7 +34,7 @@ from .base import LLMResponse, Message, SamplingParams, Usage
 from .context_fit import DEFAULT_CONTEXT_TOKENS, fit_messages, fit_prompt
 from .failures import FailureClass, classify_failure
 from .guardrails import Guardrails
-from .prompts import render_prompt, system_prompt_for
+from .prompts import system_prompt_for
 from .swallow_failures import record_failure
 
 __all__ = [

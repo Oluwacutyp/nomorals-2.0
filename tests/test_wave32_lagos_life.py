@@ -6,9 +6,8 @@ No network, no live transport, no credentials.
 import copy
 import unittest
 
-from nomorals.arena.life_sim import (
-    GEM_RARITIES, LIFE_SIM_INTENTS, LifeSim, generate_life_world)
 from nomorals.arena.config import resolve_config
+from nomorals.arena.life_sim import GEM_RARITIES, LIFE_SIM_INTENTS, LifeSim, generate_life_world
 
 T = "whatsapp:120363000001@g.us"
 T2 = "telegram:-100200300"

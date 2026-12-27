@@ -15,7 +15,6 @@ import pytest
 import nomorals.builders_proxy as bp
 from nomorals.builders_proxy import department as dept
 
-
 # ── import compatibility ─────────────────────────────────────────────
 
 def test_original_surface_preserved():

@@ -15,8 +15,6 @@ import tempfile
 import types
 import wave
 
-import pytest
-
 from nomorals.social import failures as soc_fail
 from nomorals.social.profiles import ProfileStore
 

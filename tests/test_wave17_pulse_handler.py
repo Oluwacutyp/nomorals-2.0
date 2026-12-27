@@ -27,8 +27,10 @@ from nomorals.pulses.edit_flow import PulseEditFlow, parse_free_text
 from nomorals.social.chat import control
 from nomorals.social.chat.base import ChatKind, ChatRef, SendResult
 from nomorals.social.chat.handler_containment import (
-    AudienceFrame, frame_for_command, handler_audience,
-    route_side_send)
+    frame_for_command,
+    handler_audience,
+    route_side_send,
+)
 
 GROUP_KEY = "telegram-bot:-100123"
 GROUP_SCOPE = f"group:{GROUP_KEY}"

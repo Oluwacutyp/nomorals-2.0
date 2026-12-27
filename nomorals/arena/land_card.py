@@ -89,17 +89,20 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Iterable, Sequence
 
-from ..designux.card_atelier import (build_card_packet,
-                                      land_card_art)
-from ..designux.identity import (SEASONS, repair_contrast, season_for,
-                                 theme_family, theme_for_day,
-                                 theme_palette)
+from ..designux.card_atelier import build_card_packet, land_card_art
+from ..designux.identity import (
+    SEASONS,
+    repair_contrast,
+    season_for,
+    theme_family,
+    theme_for_day,
+    theme_palette,
+)
 from ..designux.typography import apply_font, coverage
 from .clock import local_date
 from .config import format_money
 from .land import LAND_DEFAULTS
-from .menus import Menu, MenuAction, parse_reply, render_numbered, \
-    render_telegram, render_whatsapp
+from .menus import Menu, MenuAction, parse_reply, render_telegram, render_whatsapp
 
 __all__ = [
     "StampDutyPolicy", "DEFAULT_POLICY", "duty_pct_for_share",

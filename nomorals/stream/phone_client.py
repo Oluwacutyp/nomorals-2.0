@@ -29,9 +29,9 @@ module is the other side of that wire, shaped for a phone browser:
 from __future__ import annotations
 
 import base64
+import codecs
 import hashlib
 import hmac
-import codecs
 import html
 import json
 import math
@@ -39,7 +39,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
 __all__ = [

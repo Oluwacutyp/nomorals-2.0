@@ -31,7 +31,6 @@ Sites:
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import types
 from pathlib import Path

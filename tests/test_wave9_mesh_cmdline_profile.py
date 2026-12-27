@@ -246,8 +246,8 @@ def test_mesh_orphan_retarget_after_prune():
 
 
 def test_mesh_circuit_single_probe_and_reachable():
-    from nomorals.mesh.http_transport import CircuitBreaker
     from nomorals.mesh import CircuitOpen
+    from nomorals.mesh.http_transport import CircuitBreaker
     circuit = CircuitBreaker(failure_threshold=1,
                              reset_timeout=0.01)
     circuit.after_failure()
@@ -321,8 +321,7 @@ def test_runtune_owner_false_and_zero_pins_win():
 
 
 def test_runtune_invalid_values_floored_not_design_down():
-    from nomorals.core.runtune import (
-        CAPABILITY_INVARIANTS, build_tune)
+    from nomorals.core.runtune import CAPABILITY_INVARIANTS, build_tune
     prof = _pc_profile()
     tune = build_tune(None, profile=prof, live=_calm(prof), environ={
         "NM_RUNTIME_HTTP_TIMEOUT": "-5",
@@ -358,8 +357,7 @@ def test_runtune_vcpu_notes_truthful():
 
 
 def test_profile_meanings_truthful_and_qa():
-    from nomorals.core.runtune import (
-        profile_department_gap, qa_self_check)
+    from nomorals.core.runtune import profile_department_gap, qa_self_check
     gap = profile_department_gap()
     ids = [m["id"] for m in gap["meanings"]]
     assert ids[:5] == ["environment_envelope", "per_chat_mined",

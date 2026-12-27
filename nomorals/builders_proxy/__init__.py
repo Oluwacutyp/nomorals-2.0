@@ -650,18 +650,32 @@ __all__ += ["verify_tls_cert", "route_request", "build_proxy_command",
 try:
     from .department import (  # noqa: E402,F401
         SPECIALISTS as BUILDERS_PROXY_SPECIALISTS,
+    )
+    from .department import (
         CircuitBreaker,
         DeploymentStore,
         ProxySupervisor,
         RouteTable,
         builders_proxy_health,
-        learning_stats as builders_proxy_learning_stats,
-        metrics as builders_proxy_metrics,
         parallel_probes,
         probe_backend,
+    )
+    from .department import (
+        learning_stats as builders_proxy_learning_stats,
+    )
+    from .department import (
+        metrics as builders_proxy_metrics,
+    )
+    from .department import (
         qa_self_check as builders_proxy_qa_self_check,
+    )
+    from .department import (
         register as register_builders_proxy_tools,
+    )
+    from .department import (
         resolve_workers as builders_proxy_resolve_workers,
+    )
+    from .department import (
         self_proof as builders_proxy_self_proof,
     )
     __all__ += ["BUILDERS_PROXY_SPECIALISTS", "CircuitBreaker",

@@ -23,6 +23,38 @@ QA, standalone proof — lives in ``department.py``;
 
 from __future__ import annotations
 
+from .department import (
+    SPECIALISTS as STUDIO_SPECIALISTS,
+)
+from .department import (
+    audit_batch,
+    audit_package,
+    install_batch,
+    recover_store,
+    studio_health,
+    verify_store,
+)
+from .department import (
+    department_action as studio_department_action,
+)
+from .department import (
+    learning_stats as studio_learning_stats,
+)
+from .department import (
+    metrics as studio_metrics,
+)
+from .department import (
+    parallel_map as studio_parallel_map,
+)
+from .department import (
+    qa_self_check as studio_qa_self_check,
+)
+from .department import (
+    resolve_workers as studio_resolve_workers,
+)
+from .department import (
+    self_proof as studio_self_proof,
+)
 from .ids import AppId, ExtensionId
 from .manifest import Kind, Manifest, ManifestError
 from .palette import Palette, Rgb, ThemeFile
@@ -38,24 +70,6 @@ from .store import (
     StudioStore,
     UnpackError,
     default_extensions_dir,
-)
-from .department import (
-    SPECIALISTS as STUDIO_SPECIALISTS,
-)
-from .department import (
-    audit_batch,
-    audit_package,
-    department_action as studio_department_action,
-    install_batch,
-    learning_stats as studio_learning_stats,
-    metrics as studio_metrics,
-    parallel_map as studio_parallel_map,
-    qa_self_check as studio_qa_self_check,
-    recover_store,
-    resolve_workers as studio_resolve_workers,
-    self_proof as studio_self_proof,
-    studio_health,
-    verify_store,
 )
 from .tier import Policy, Tier
 from .version import Version

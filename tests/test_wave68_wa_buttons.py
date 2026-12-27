@@ -266,8 +266,7 @@ class AuthoredInteractiveVerbTests(unittest.TestCase):
 
 class SiblingPathTests(unittest.TestCase):
     def test_gap_interactive_payload_migrates_to_verbs(self) -> None:
-        from nomorals.social.chat.transport_seams import (
-            RouteUnsupported, wa_gap_bridge_cmd)
+        from nomorals.social.chat.transport_seams import RouteUnsupported, wa_gap_bridge_cmd
 
         cmd = wa_gap_bridge_cmd("wa.send_text", {
             "chat_id": GROUP, "text": "Pick",
@@ -334,8 +333,7 @@ class SiblingPathTests(unittest.TestCase):
             self.assertIn(f"case {verb}:", go)
         main_go = (ROOT / "bridge/gobridge/main.go").read_text()
         self.assertIn('"interactive_verbs"', main_go)
-        from nomorals.social.chat.whatsapp_bridge_rebuild import (
-            CAPABILITIES)
+        from nomorals.social.chat.whatsapp_bridge_rebuild import CAPABILITIES
 
         self.assertIn("interactive_verbs", CAPABILITIES)
         self.assertIn("biz_node", CAPABILITIES)

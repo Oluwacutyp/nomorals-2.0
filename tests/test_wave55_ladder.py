@@ -32,8 +32,7 @@ import pytest
 from nomorals.capability_ladder import MISSIONS, WAVE55_MISSIONS
 from nomorals.capability_ladder.__main__ import main as ladder_main
 from nomorals.capability_ladder.runner import run_ladder, run_mission
-from nomorals.capability_ladder.variants import (
-    HELDOUT_OFFSET, VARIANT_BUILDERS)
+from nomorals.capability_ladder.variants import HELDOUT_OFFSET, VARIANT_BUILDERS
 
 ANT = "anticipation_composed_tail_curriculum"
 EVO = "self_evolution_gate_canary_velocity"

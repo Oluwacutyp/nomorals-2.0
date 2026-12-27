@@ -35,8 +35,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .extraction import (Paper, _int_or_none, _str_list,
-                         _str_list_or_empty, _str_or_empty)
+from .extraction import Paper, _int_or_none, _str_list, _str_list_or_empty, _str_or_empty
 
 _WORD = re.compile(r"[a-z0-9]+")
 

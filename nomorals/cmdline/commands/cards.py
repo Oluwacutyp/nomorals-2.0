@@ -8,8 +8,9 @@ __all__ = [
 
 import argparse
 from typing import Any
-from ..emit import _emit
+
 from ...core.logging_setup import get_logger
+from ..emit import _emit
 
 _log = get_logger(__name__)
 

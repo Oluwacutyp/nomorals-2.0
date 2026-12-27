@@ -121,8 +121,7 @@ def test_504_list_trips_failure_returns_none(tmp_path):
 
 
 def test_495_504_runtime_control_trip_unavailable(tmp_path):
-    from nomorals.agents.partner.runtime_memory import (
-        RuntimeMemoryMixin)
+    from nomorals.agents.partner.runtime_memory import RuntimeMemoryMixin
     b = _builder(tmp_path, "prt")
     b._save(I.Trip(id="trip_seedrt", name="SeededRT"))
     ex = _ExplodingDB()

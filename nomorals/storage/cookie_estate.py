@@ -55,7 +55,6 @@ above it and reaches the estate through here.
 
 from __future__ import annotations
 
-from contextlib import suppress
 import hashlib
 import json
 import os
@@ -63,6 +62,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 

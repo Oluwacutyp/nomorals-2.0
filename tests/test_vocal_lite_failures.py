@@ -9,7 +9,6 @@ they log with ``exc_info=True`` but the scanner's "uses" set lacks
 ``debug`` — honest, not convertible).
 """
 
-import ast
 import wave
 from array import array
 from pathlib import Path

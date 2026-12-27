@@ -42,9 +42,8 @@ import argparse
 import json
 import sys
 import time
-from typing import Any
 from pathlib import Path
-
+from typing import Any
 
 
 def _voice_data_dir(args: argparse.Namespace, settings: Any) -> str:
@@ -86,10 +85,11 @@ def _voice_think_runtime(context: Any, device: str) -> Any:
     (``voice:<device>``) for every turn — the conversation identity
     persists in memory/DB across sessions, exactly like a chat DM.
     """
+    from ...agents.partner_runtime import PartnerRuntime
     from ...os.resources import default_manager
     from ...social.chat.base import ChatMessage, ChatRef
     from ...social.chat.gateway import ChatGateway
-    from ...agents.partner_runtime import PartnerRuntime
+
     # CLI verb names injected (runtime is L5, may not import cmdline/L7).
     from ..dispatch import _COMMANDS
 
@@ -1317,8 +1317,7 @@ def _cmd_voice_listen(args: argparse.Namespace, context: Any) -> int:
     import time
     from pathlib import Path
 
-    from ...voice.session import (ConsentStore, EnergyVAD, MicCapture,
-                                default_mic, write_wav_bytes)
+    from ...voice.session import ConsentStore, EnergyVAD, MicCapture, default_mic, write_wav_bytes
 
     data_dir = _voice_data_dir(args, context.settings)
     consent = ConsentStore(data_dir)

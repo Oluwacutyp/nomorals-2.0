@@ -23,7 +23,7 @@ is the proof the system got smarter, not just bigger.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .engine import AnticipationEngine

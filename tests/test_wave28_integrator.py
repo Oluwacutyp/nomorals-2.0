@@ -124,8 +124,7 @@ class _FakeScheduler:
 
 class HomeTickJobTests(unittest.TestCase):
     def test_ensure_idempotent_and_off_retires(self):
-        from nomorals.integrations.home.jobs import (
-            HOME_TICK_JOB, ensure_home_jobs)
+        from nomorals.integrations.home.jobs import HOME_TICK_JOB, ensure_home_jobs
 
         sched = _FakeScheduler()
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -146,8 +145,7 @@ class HomeTickJobTests(unittest.TestCase):
         self.assertFalse(ensure_home_jobs(None)["ok"])
 
     def test_tick_tool_runs_both_halves_and_names_failures(self):
-        from nomorals.integrations.home.jobs import (
-            run_home_tick_tool)
+        from nomorals.integrations.home.jobs import run_home_tick_tool
 
         class FakeHub:
             def tick(self, now=None):

@@ -10,13 +10,23 @@ import json
 import pytest
 
 from nomorals.arena.careers import (
-    CAREER_COMMAND_INTENTS, CAREER_LADDER, CareerBook,
-    level_for_xp, resolve_career_policy, xp_for_level)
+    CAREER_COMMAND_INTENTS,
+    CAREER_LADDER,
+    CareerBook,
+    level_for_xp,
+    resolve_career_policy,
+    xp_for_level,
+)
 from nomorals.arena.config import JOB_LADDER, resolve_config
 from nomorals.arena.menus import parse_reply
 from nomorals.arena.quests import (
-    QUEST_COMMAND_INTENTS, QuestBook, generate_daily_quest,
-    generate_starter_quest, quest_menu, resolve_quest_policy)
+    QUEST_COMMAND_INTENTS,
+    QuestBook,
+    generate_daily_quest,
+    generate_starter_quest,
+    quest_menu,
+    resolve_quest_policy,
+)
 
 DAY = 1767225600.0 + 12 * 3600  # 2026-01-01 12:00 UTC (day window)
 T = "test:room-alpha"

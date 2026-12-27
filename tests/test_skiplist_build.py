@@ -6,23 +6,31 @@ by their own suites, not rebuilt here.
 """
 
 import json
-import sys
 
 import pytest
 
-from nomorals.games.extra_content import (
-    TRIVIA_PACKS, EmojiStory, MemoryMatch, PredictionMarket, RiddleHunt,
-    SpeedTyping, WordChain, trivia_pack, trivia_packs_for,
-)
 from nomorals.community.parties_quick import PartyQuick, build_playlist
-from nomorals.community.token_economy import TokenEconomy, TOKEN_DISCLAIMER
+from nomorals.community.token_economy import TOKEN_DISCLAIMER, TokenEconomy
 from nomorals.console.tui_facade import TUIFacade
-from nomorals.scheduler.facade import SchedulerFacade, parse_schedule_spec
-from nomorals.plugins.marketplace import Marketplace, PluginTestFailed
-from nomorals.media.fidelity import (
-    FidelityPipeline, QualityLadder, pick_best_model, route,
+from nomorals.games.extra_content import (
+    TRIVIA_PACKS,
+    EmojiStory,
+    MemoryMatch,
+    PredictionMarket,
+    RiddleHunt,
+    SpeedTyping,
+    WordChain,
+    trivia_pack,
+    trivia_packs_for,
 )
-
+from nomorals.media.fidelity import (
+    FidelityPipeline,
+    QualityLadder,
+    pick_best_model,
+    route,
+)
+from nomorals.plugins.marketplace import Marketplace, PluginTestFailed
+from nomorals.scheduler.facade import SchedulerFacade, parse_schedule_spec
 
 # ── 1. extra game content ────────────────────────────────────────────────────
 

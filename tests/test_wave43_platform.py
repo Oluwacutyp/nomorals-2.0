@@ -7,8 +7,7 @@ from types import SimpleNamespace
 from nomorals.social.chat.telegram import TelegramBotAdapter
 from nomorals.social.chat.transport_seams import GAP_WIRING
 from nomorals.social.chat.whatsapp import WhatsAppAdapter
-from nomorals.tech_radar.platform_parity import (
-    catalog, counts, verify_evidence)
+from nomorals.tech_radar.platform_parity import catalog, counts, verify_evidence
 
 PROMOTED = (
     "wa.list_messages", "wa.buttons",

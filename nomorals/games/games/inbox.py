@@ -22,8 +22,7 @@ from typing import Any
 
 from ..ai import GameMind, reversi_move
 from ..players import Player
-from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
-                   normalize_difficulty)
+from .base import DIFFICULTY_LEVELS, MultiGame, Room, normalize_difficulty
 
 __all__ = ["INBOX_GAMES"]
 

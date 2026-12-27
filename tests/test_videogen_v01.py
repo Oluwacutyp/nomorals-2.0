@@ -635,6 +635,7 @@ class TestSurfaces:
 
     def test_cli_generate_forwards_model_lora(self, monkeypatch):
         import argparse
+
         import nomorals.media.videogen as VG
         from nomorals.cmdline.commands import video as video_cmd
         seen = {}

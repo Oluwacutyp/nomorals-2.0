@@ -43,7 +43,6 @@ from nomorals.agents.partner.command_lanes import (
 from nomorals.agents.partner.group_runtime import GroupTurnRuntime
 from nomorals.core.lanes import (
     BACKGROUND,
-    IDLE,
     INTERACTIVE,
     STANDARD,
     PriorityLaneExecutor,

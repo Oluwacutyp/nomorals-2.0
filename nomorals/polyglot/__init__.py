@@ -9,18 +9,31 @@ hotpath (real C kernel + Python reference + benchmark).
 Docs: docs/POLYGLOT.md. Standalone: python -m nomorals.polyglot
 """
 from .buildcache import BuildCache, content_key
-from .contract import (CONTRACT, TOOL_CONTRACT_SCHEMA, WORK_KINDS,
-                       ContractError, ToolResult, make_request,
+from .contract import (
+                       CONTRACT,
+                       TOOL_CONTRACT_SCHEMA,
+                       WORK_KINDS,
+                       ContractError,
+                       ToolResult,
+                       make_request,
                        normalize_contract_work_kind,
-                       run_subprocess_tool, validate_request,
-                       validate_response)
-from .hotpath import (JsonlResult, ScanResult, benchmark, build_or_none,
-                      native, scan_jsonl, scan_jsonl_python, scan_text,
-                      scan_text_python)
-from .matrix import (MATRIX, MatrixRow, gaps, matrix_as_dicts,
-                     recommend, recommend_for_work_kind)
-from .toolchain import (ProvisionPlan, ToolchainStatus, detect, detect_all,
-                        provision, provision_plan)
+                       run_subprocess_tool,
+                       validate_request,
+                       validate_response,
+)
+from .hotpath import (
+                       JsonlResult,
+                       ScanResult,
+                       benchmark,
+                       build_or_none,
+                       native,
+                       scan_jsonl,
+                       scan_jsonl_python,
+                       scan_text,
+                       scan_text_python,
+)
+from .matrix import MATRIX, MatrixRow, gaps, matrix_as_dicts, recommend, recommend_for_work_kind
+from .toolchain import ProvisionPlan, ToolchainStatus, detect, detect_all, provision, provision_plan
 
 __all__ = [
     "CONTRACT", "MATRIX", "TOOL_CONTRACT_SCHEMA", "WORK_KINDS",

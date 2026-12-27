@@ -61,8 +61,8 @@ from .mission import (
     ACCEPTANCE_STATE_KEY,
     MISSION_TEMPLATES,
     Checkpoint,
-    MissionCheckpoint,
     Mission,
+    MissionCheckpoint,
     MissionStatus,
     MissionStore,
     list_mission_templates,
@@ -93,6 +93,7 @@ from .progress import (
     render_status_card,
     render_status_text,
 )
+from .query import MISSIONS_QUERY_ACTIONS, format_missions_query, missions_is_write, missions_query
 from .render_driver import (
     MAX_STAGE_FAILURES,
     RENDER_JOB,
@@ -120,8 +121,6 @@ from .runner import (
     render_plan_text,
 )
 from .wiring import mission_acceptance, preview_mission, set_acceptance, wired_runner
-from .query import (MISSIONS_QUERY_ACTIONS, format_missions_query,
-                    missions_is_write, missions_query)
 
 __all__ = [
     "ACCEPTANCE_STATE_KEY",

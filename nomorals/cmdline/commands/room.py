@@ -9,9 +9,8 @@ __all__ = [
 import argparse
 import json
 import sys
-from typing import Any
 from pathlib import Path
-
+from typing import Any
 
 
 def _room_obj(context: Any) -> Any:

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ..core.limits import register_cap
 from .favorites import FavoritesStore
 from .model import (
     AiringEntry,
@@ -38,7 +39,6 @@ from .sources import (
     SourceFailure,
     TraceMoeClient,
 )
-from ..core.limits import register_cap
 
 _log = logging.getLogger(__name__)
 

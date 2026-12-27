@@ -24,6 +24,7 @@ imported), so tests can inject fakes and assert passthrough equality:
 from __future__ import annotations
 
 from typing import Any, Callable, Sequence
+
 from .failures import record_failure
 
 __all__ = ["TUIFacade", "cmdline_commands", "create_godconsole"]

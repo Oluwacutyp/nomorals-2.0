@@ -49,19 +49,29 @@ from typing import Any, Iterable
 
 from ..designux.accessibility import audit_text
 from ..designux.cards import RichCard, audio_cue_spec, sticker_pack_spec
-from ..designux.delight import (CRITICAL_KINDS, DelightEngine, FunState,
-                                daily_surprise, seasonal_event)
+from ..designux.delight import (
+    CRITICAL_KINDS,
+    DelightEngine,
+    FunState,
+    daily_surprise,
+    seasonal_event,
+)
 from ..designux.formatting import Button
 from ..designux.icons import icon, kaomoji_for
-from ..designux.identity import (THEME_NAMES, RotationPolicy,
-                                 ThemeDecision, VisualIdentity,
-                                 audit_theme, rotation_schedule,
-                                 season_for, theme_family, theme_for_day)
+from ..designux.identity import (
+    THEME_NAMES,
+    RotationPolicy,
+    ThemeDecision,
+    VisualIdentity,
+    audit_theme,
+    rotation_schedule,
+    season_for,
+    theme_family,
+    theme_for_day,
+)
 from ..designux.motion import preset
-from ..designux.typography import (plain, readability,
-                                   style_text)
-from .menus import Menu, build_menu, render_numbered, render_telegram, \
-    render_whatsapp
+from ..designux.typography import plain, readability, style_text
+from .menus import Menu, build_menu, render_numbered, render_telegram, render_whatsapp
 
 __all__ = [
     "MINI_GAME_KINDS", "STREAK_MILESTONES", "FUN_COMMAND_INTENTS",

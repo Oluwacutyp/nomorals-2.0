@@ -9,8 +9,8 @@ __all__ = [
 import argparse
 import json
 from typing import Any
-from ..emit import _emit
 
+from ..emit import _emit
 
 
 def _cmd_queue(args: argparse.Namespace, context: Any) -> int:

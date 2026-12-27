@@ -68,8 +68,7 @@ class _ArenaCase(unittest.TestCase):
             kind, tail, ctx, arena=self.arena, now=now)
 
     def menu_text(self, text, ctx=None, now=NOW):
-        from nomorals.arena.binding import (
-            handle_arena_menu_text)
+        from nomorals.arena.binding import handle_arena_menu_text
         if ctx is None:
             self._seq += 1
             ctx = _ctx(message_id=f"m{self._seq}")
@@ -77,8 +76,7 @@ class _ArenaCase(unittest.TestCase):
             text, ctx, arena=self.arena, now=now)
 
     def hub(self):
-        from nomorals.arena.departments import (
-            resolve_departments)
+        from nomorals.arena.departments import resolve_departments
         return resolve_departments(arena=self.arena)
 
     def fund(self, member="ada", amount=50000, tenant=TENANT):
@@ -97,10 +95,8 @@ class _ArenaCase(unittest.TestCase):
 class CatalogPinningTests(_ArenaCase):
     def test_seasonal_catalog_pinned(self):
         from nomorals.arena import binding, departments
-        from nomorals.arena.seasonal import (
-            seasonal_integrator_bundle)
-        from nomorals.social.chat import control, parity
-        from nomorals.social.chat import wa_routes
+        from nomorals.arena.seasonal import seasonal_integrator_bundle
+        from nomorals.social.chat import control, parity, wa_routes
         bundle = seasonal_integrator_bundle()
         kinds = [e["command"] for e in bundle["catalog"]]
         self.assertEqual(len(kinds), 16)  # 9 w56 + 7 deep w57
@@ -159,8 +155,7 @@ class CatalogPinningTests(_ArenaCase):
             len(wa_routes.ARENA_WA_ALL_COMMANDS), 203)  # +7 deep seasonal w57
 
     def test_config_policy_key(self):
-        from nomorals.arena.config import (resolve_config,
-                                           validate_patch)
+        from nomorals.arena.config import resolve_config, validate_patch
         cfg = resolve_config(
             {"seasonal": {"traditions": ["christian"]}})
         self.assertEqual(

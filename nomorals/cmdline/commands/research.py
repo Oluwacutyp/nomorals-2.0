@@ -14,8 +14,8 @@ import argparse
 import sys
 import time
 from typing import Any
-from ..emit import _emit
 
+from ..emit import _emit
 
 
 def _cmd_research_loop(args: argparse.Namespace, context: Any) -> int:

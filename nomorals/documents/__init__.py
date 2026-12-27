@@ -24,125 +24,195 @@ lanes with owner reserve, metrics, learning, QA, standalone proof;
 
 from __future__ import annotations
 
-from .citations import (BibliographyEntry, Citation, CitationReport,
-                        format_citation_reply, verify_citations)
-from .compare import (DocumentComparison, compare_documents, diff_documents,
-                      render_html, render_markdown, render_terminal,
-                      similarity, word_diff)
-from .contracts import (contract_review_available,
-                        diff_document_contract, format_contract_reply,
-                        review_document_contract)
-from .convert import (to_csv, to_csv_all, to_docx, to_epub, to_html, to_json,
-                      to_markdown, to_pdf, to_pdf_embedded, to_pptx, to_text,
-                      to_xlsx)
-from .errors import DOCUMENT_ERROR_KINDS, DocumentError
-from .index import DocumentIndex
-from .limits import (max_group_depth, max_item_depth, max_json_depth,
-                     max_ocr_pages, max_package_bytes, max_part_bytes,
-                     max_sheet_cells, max_xml_depth, max_xml_elements,
-                     max_xml_parse_depth)
-from .model import Document, Section, Table, full_text, new_document
-from .ocr import (ocr_available, ocr_image, ocr_languages, ocr_pdf,
-                  ocr_pdf_hocr, ocr_pdf_words)
-from .pagewise import (
-    ArchiveOp,
-    CompressOp,
-    CropOp,
-    DeleteOp,
-    MergeOp,
-    PagewiseJob,
-    PagewiseResult,
-    ProtectOp,
-    RepairOp,
-    ReorderOp,
-    RotateOp,
-    ScanOp,
-    SelectOp,
-    SignOp,
-    StampOp,
-    UnlockOp,
-    archive_pdf,
-    extract_page_texts,
-    format_pagewise_reply,
-    pdf_info,
-    protect_pdf,
-    repair_pdf,
-    run_pagewise,
-    scan_to_pdf,
-    unlock_pdf,
+from .citations import (
+                        BibliographyEntry,
+                        Citation,
+                        CitationReport,
+                        format_citation_reply,
+                        verify_citations,
 )
-from .parsers import (artifact_body_text, detect_format, extract_text,
-                      parse_bytes, parse_path)
-from .pdf_tables import extract_text_tables, score_table
+from .compare import (
+                        DocumentComparison,
+                        compare_documents,
+                        diff_documents,
+                        render_html,
+                        render_markdown,
+                        render_terminal,
+                        similarity,
+                        word_diff,
+)
+from .contracts import (
+                        contract_review_available,
+                        diff_document_contract,
+                        format_contract_reply,
+                        review_document_contract,
+)
+from .convert import (
+                        to_csv,
+                        to_csv_all,
+                        to_docx,
+                        to_epub,
+                        to_html,
+                        to_json,
+                        to_markdown,
+                        to_pdf,
+                        to_pdf_embedded,
+                        to_pptx,
+                        to_text,
+                        to_xlsx,
+)
 from .decks import (
-    DeckDocument,
-    DeckEditor,
-    render_slide,
-    render_slide_to_png,
-    run_parity as run_deckcraft_parity,
-    verify_attribution as verify_deckcraft_attribution,
+                        DeckDocument,
+                        DeckEditor,
+                        render_slide,
+                        render_slide_to_png,
 )
-from .pdfcraft import (
-    PdfDocument,
-    PdfEditor,
-    run_parity as run_pdfcraft_parity,
-    verify_attribution as verify_pdfcraft_attribution,
+from .decks import (
+                        run_parity as run_deckcraft_parity,
 )
-from .word import (
-    WordCell,
-    WordDocument,
-    WordEditor,
-    WordParagraph,
-    WordRun,
-    WordStyle,
-    WordTable,
-    run_parity as run_wordcraft_parity,
-    verify_attribution as verify_wordcraft_attribution,
+from .decks import (
+                        verify_attribution as verify_deckcraft_attribution,
 )
-from .requirements import (
-    Requirement,
-    RequirementAnalysis,
-    RequirementGraph,
-    RequirementLink,
-    RequirementStore,
-    analyze_corpus,
-    analyze_document,
-    extract_requirements,
-    format_requirements_reply,
-    open_requirements_store,
-    render_report_markdown,
-    score_links,
-    verify_spans,
-    write_report,
-)
-from .sheets import (
-    Cell,
-    CellError,
-    CellStyle,
-    SheetEditor,
-    Workbook,
-    Worksheet,
-    run_parity as run_gridcraft_parity,
-    verify_attribution as verify_gridcraft_attribution,
-)
-from .summarize import (bullet_digest, keyphrases, keywords, summarize,
-                        summarize_abstractive, summarize_query,
-                        summarize_sections, summarize_text, tldr)
 from .department import (
-    capability_matrix as documents_capability_matrix,
+                        capability_matrix as documents_capability_matrix,
 )
 from .department import health as documents_department_health
 from .department import (
-    parse_batch,
-    qa_self_check as documents_qa_self_check,
-    run_documents_department,
-    self_proof as documents_self_proof,
-    specialist_registry as documents_specialist_registry,
+                        parse_batch,
+                        run_documents_department,
 )
-from .versions import (DocumentVersion, VersionStore, diff_versions,
-                       format_versions_reply, get_version, list_versions,
-                       open_version_store, prune_versions, restore_version,
-                       snapshot_document)
+from .department import (
+                        qa_self_check as documents_qa_self_check,
+)
+from .department import (
+                        self_proof as documents_self_proof,
+)
+from .department import (
+                        specialist_registry as documents_specialist_registry,
+)
+from .errors import DOCUMENT_ERROR_KINDS, DocumentError
+from .index import DocumentIndex
+from .limits import (
+                        max_group_depth,
+                        max_item_depth,
+                        max_json_depth,
+                        max_ocr_pages,
+                        max_package_bytes,
+                        max_part_bytes,
+                        max_sheet_cells,
+                        max_xml_depth,
+                        max_xml_elements,
+                        max_xml_parse_depth,
+)
+from .model import Document, Section, Table, full_text, new_document
+from .ocr import ocr_available, ocr_image, ocr_languages, ocr_pdf, ocr_pdf_hocr, ocr_pdf_words
+from .pagewise import (
+                        ArchiveOp,
+                        CompressOp,
+                        CropOp,
+                        DeleteOp,
+                        MergeOp,
+                        PagewiseJob,
+                        PagewiseResult,
+                        ProtectOp,
+                        ReorderOp,
+                        RepairOp,
+                        RotateOp,
+                        ScanOp,
+                        SelectOp,
+                        SignOp,
+                        StampOp,
+                        UnlockOp,
+                        archive_pdf,
+                        extract_page_texts,
+                        format_pagewise_reply,
+                        pdf_info,
+                        protect_pdf,
+                        repair_pdf,
+                        run_pagewise,
+                        scan_to_pdf,
+                        unlock_pdf,
+)
+from .parsers import artifact_body_text, detect_format, extract_text, parse_bytes, parse_path
+from .pdf_tables import extract_text_tables, score_table
+from .pdfcraft import (
+                        PdfDocument,
+                        PdfEditor,
+)
+from .pdfcraft import (
+                        run_parity as run_pdfcraft_parity,
+)
+from .pdfcraft import (
+                        verify_attribution as verify_pdfcraft_attribution,
+)
+from .requirements import (
+                        Requirement,
+                        RequirementAnalysis,
+                        RequirementGraph,
+                        RequirementLink,
+                        RequirementStore,
+                        analyze_corpus,
+                        analyze_document,
+                        extract_requirements,
+                        format_requirements_reply,
+                        open_requirements_store,
+                        render_report_markdown,
+                        score_links,
+                        verify_spans,
+                        write_report,
+)
+from .sheets import (
+                        Cell,
+                        CellError,
+                        CellStyle,
+                        SheetEditor,
+                        Workbook,
+                        Worksheet,
+)
+from .sheets import (
+                        run_parity as run_gridcraft_parity,
+)
+from .sheets import (
+                        verify_attribution as verify_gridcraft_attribution,
+)
+from .summarize import (
+                        bullet_digest,
+                        keyphrases,
+                        keywords,
+                        summarize,
+                        summarize_abstractive,
+                        summarize_query,
+                        summarize_sections,
+                        summarize_text,
+                        tldr,
+)
+from .versions import (
+                        DocumentVersion,
+                        VersionStore,
+                        diff_versions,
+                        format_versions_reply,
+                        get_version,
+                        list_versions,
+                        open_version_store,
+                        prune_versions,
+                        restore_version,
+                        snapshot_document,
+)
+from .word import (
+                        WordCell,
+                        WordDocument,
+                        WordEditor,
+                        WordParagraph,
+                        WordRun,
+                        WordStyle,
+                        WordTable,
+)
+from .word import (
+                        run_parity as run_wordcraft_parity,
+)
+from .word import (
+                        verify_attribution as verify_wordcraft_attribution,
+)
 
 __all__ = [
     "DOCUMENT_ERROR_KINDS",

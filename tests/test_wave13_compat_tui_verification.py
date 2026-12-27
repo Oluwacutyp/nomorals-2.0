@@ -262,9 +262,9 @@ def test_tui_paste_via_handle():
 
 
 def test_tui_draw_diff_repaints_only_changed():
+    import curses as real_curses
     from types import SimpleNamespace
     from unittest import mock
-    import curses as real_curses
 
     class Screen:
         def __init__(self):

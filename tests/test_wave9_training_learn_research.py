@@ -29,8 +29,11 @@ def _ex(text):
 class TrainingEvalHonestyTests(unittest.TestCase):
     def test_empty_batteries_unverified(self):
         from nomorals.training.evaluate import (
-            grade_golden_set, grade_multiturn_set, judge_golden_set,
-            pairwise_judge)
+            grade_golden_set,
+            grade_multiturn_set,
+            judge_golden_set,
+            pairwise_judge,
+        )
         self.assertIsNone(grade_golden_set([], lambda p: "x")["golden_score"])
         self.assertIsNone(
             grade_multiturn_set([], lambda p: "x")["multiturn_score"])
@@ -42,8 +45,7 @@ class TrainingEvalHonestyTests(unittest.TestCase):
         self.assertFalse(pair["verified"])
 
     def test_judge_crashes_do_not_inflate_mean(self):
-        from nomorals.training.evaluate import (
-            default_golden_cases, judge_golden_set)
+        from nomorals.training.evaluate import default_golden_cases, judge_golden_set
         calls = {"n": 0}
 
         def judge(prompt, text):
@@ -59,8 +61,7 @@ class TrainingEvalHonestyTests(unittest.TestCase):
         self.assertFalse(result["verified"])
 
     def test_judge_nan_is_failure_finite_clamps(self):
-        from nomorals.training.evaluate import (
-            default_golden_cases, judge_golden_set)
+        from nomorals.training.evaluate import default_golden_cases, judge_golden_set
         result = judge_golden_set(default_golden_cases()[:1],
                                   lambda p: "x",
                                   lambda p, t: (float("nan"), ""))
@@ -70,8 +71,7 @@ class TrainingEvalHonestyTests(unittest.TestCase):
         self.assertEqual(clamped["judge_score"], 1.0)
 
     def test_pairwise_verdict_parsing_strict(self):
-        from nomorals.training.evaluate import (
-            default_golden_cases, pairwise_judge)
+        from nomorals.training.evaluate import default_golden_cases, pairwise_judge
         cases = default_golden_cases()[:2]
         both = pairwise_judge(cases, lambda p: "a", lambda p: "b",
                               lambda p, a, b: "Both are equally good")
@@ -83,8 +83,7 @@ class TrainingEvalHonestyTests(unittest.TestCase):
         self.assertEqual(a_wins["wins_a"], 2)
 
     def test_multiturn_grades_followup_answer_alone(self):
-        from nomorals.training.evaluate import (
-            default_multiturn_cases, grade_multiturn_set)
+        from nomorals.training.evaluate import default_multiturn_cases, grade_multiturn_set
 
         def with_history(history, follow_up):
             return "I do not recall, sorry friend"
@@ -114,7 +113,10 @@ class TrainingEvalHonestyTests(unittest.TestCase):
 
     def test_contamination_and_fingerprint(self):
         from nomorals.training.evaluate import (
-            contamination_report, default_golden_cases, eval_fingerprint)
+            contamination_report,
+            default_golden_cases,
+            eval_fingerprint,
+        )
         cases = default_golden_cases()
         report = contamination_report(
             cases, ["What is 27 times 4? Answer with just the number. 108"])
@@ -158,8 +160,7 @@ class TrainingPreprocessTests(unittest.TestCase):
             self.assertEqual(simhash(text), ref(text))
 
     def test_dedupe_and_group_split_leakage_clean(self):
-        from nomorals.training.preprocess import (
-            check_leakage, dedupe, group_split)
+        from nomorals.training.preprocess import check_leakage, dedupe, group_split
         rows = [_ex(f"topic {i} subject {i % 9} detail {i * 3}")
                 for i in range(80)]
         kept = dedupe(rows + rows[:20])
@@ -268,8 +269,7 @@ class TrainingPreferenceContinualDistillTests(unittest.TestCase):
             split_held_out(self._pairs(), held_out_fraction=1.5)
 
     def test_production_gate_rejects_contamination(self):
-        from nomorals.training.preference import (
-            production_gate, train_preference_adapter)
+        from nomorals.training.preference import production_gate, train_preference_adapter
         pairs = self._pairs()
         adapter = train_preference_adapter(pairs)
         passed, report = production_gate(adapter, pairs[-10:],
@@ -290,8 +290,12 @@ class TrainingPreferenceContinualDistillTests(unittest.TestCase):
 
     def test_distillation_held_out_and_provenance(self):
         from nomorals.training.distillation import (
-            DistillationStore, capture, periodic_distill,
-            provenance_report, split_pairs)
+            DistillationStore,
+            capture,
+            periodic_distill,
+            provenance_report,
+            split_pairs,
+        )
         store = DistillationStore()
         for i in range(40):
             store.add(capture(f"question {i} about topic {i % 7}", "",
@@ -405,8 +409,7 @@ class ResearchTests(unittest.TestCase):
 
     def test_screening_keywords(self):
         from nomorals.research.extraction import Paper
-        from nomorals.research.screening import (
-            InclusionCriteria, screen_papers)
+        from nomorals.research.screening import InclusionCriteria, screen_papers
         papers = [Paper(title="Education outcomes",
                         abstract="A study of education policy.", year=2024),
                   Paper(title="Cat behaviour",

@@ -16,7 +16,6 @@ exactly the same fallback values.
 
 import ast
 import urllib.error
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest

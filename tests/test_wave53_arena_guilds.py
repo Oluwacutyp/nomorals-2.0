@@ -10,11 +10,22 @@ from datetime import datetime, timezone
 import pytest
 
 from nomorals.arena.guilds import (
-    GUILD_COMMAND_INTENTS, PERMISSIONS, ROLES, GuildHall,
-    allocate_exact, audit_guilds, catalog_entries,
-    control_entries, declared_guild_commands, generate_charter,
-    generate_quest_board, guild_integrator_bundle, parity_cells,
-    reputation_tier, resolve_guild_policy)
+    GUILD_COMMAND_INTENTS,
+    PERMISSIONS,
+    ROLES,
+    GuildHall,
+    allocate_exact,
+    audit_guilds,
+    catalog_entries,
+    control_entries,
+    declared_guild_commands,
+    generate_charter,
+    generate_quest_board,
+    guild_integrator_bundle,
+    parity_cells,
+    reputation_tier,
+    resolve_guild_policy,
+)
 
 T, T2 = "whatsapp:arena-a", "telegram:arena-b"
 NOW = datetime(2026, 1, 5, 12, tzinfo=timezone.utc).timestamp()

@@ -41,7 +41,7 @@ from ..core.errors import StorageError
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
-from ..storage.fts import FTSIndex, build_match_query, escape_fts
+from ..storage.fts import FTSIndex, escape_fts
 from .errors import DocumentError
 from .model import Document, Section, full_text
 

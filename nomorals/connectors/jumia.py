@@ -38,7 +38,6 @@ envelope (required keys) but does not invent schema.
 from __future__ import annotations
 
 import json
-import os
 import time
 from typing import Any
 
@@ -272,7 +271,7 @@ class JumiaConnector(Connector):
         context: Any = None,
     ) -> dict[str, Any]:
         """Continue the guided seller flow after the owner acts."""
-        from .checkpoints import CheckpointKind, CheckpointState
+        from .checkpoints import CheckpointState
 
         if checkpoint.state != CheckpointState.RESOLVED:
             raise ConnectorError(

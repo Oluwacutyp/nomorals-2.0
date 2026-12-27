@@ -278,8 +278,7 @@ def test_diagnostics_remedy_names_group_admins(tmp_path):
 # ── tracking since added / inactive honesty / companion ─────
 
 def test_inactive_means_last_seen_by_bot():
-    from nomorals.community.tenancy import (
-        TrackingCoverage, activity_verdict)
+    from nomorals.community.tenancy import TrackingCoverage, activity_verdict
     now = 1_800_000_000.0
     cov = TrackingCoverage(bot_added_ts=now - 90 * 86400)
     old = activity_verdict(now=now, inactive_days=30,
@@ -295,8 +294,7 @@ def test_inactive_means_last_seen_by_bot():
 
 
 def test_preexisting_silent_is_unknown_never_removable():
-    from nomorals.community.tenancy import (
-        TrackingCoverage, activity_verdict)
+    from nomorals.community.tenancy import TrackingCoverage, activity_verdict
     now = 1_800_000_000.0
     cov = TrackingCoverage(bot_added_ts=now - 90 * 86400)
     # Not known at all: Bot API cannot enumerate them.
@@ -321,8 +319,7 @@ def test_preexisting_silent_is_unknown_never_removable():
 
 
 def test_companion_optional_owner_consented_bot_only_complete():
-    from nomorals.community.tenancy import (
-        COMPANION_MTPROTO, companion_consent_valid)
+    from nomorals.community.tenancy import COMPANION_MTPROTO, companion_consent_valid
     assert COMPANION_MTPROTO["optional"] is True
     assert COMPANION_MTPROTO["required_for"] == []
     assert "Stephanie is not required" in \

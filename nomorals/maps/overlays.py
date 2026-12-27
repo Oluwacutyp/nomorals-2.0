@@ -53,10 +53,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .failures import record_failure
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .coords import BBox, validate_lat, validate_lon
+from .failures import record_failure
 from .geojson import validate_geojson
 from .vector_render import MapOverlay, OverlayPolygon, polygon_defects
 

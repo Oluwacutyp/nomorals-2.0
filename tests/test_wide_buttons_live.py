@@ -315,8 +315,6 @@ class ArenaTickTests(unittest.TestCase):
         from nomorals.games.engine import GameEngine
         from nomorals.games.games.base import MultiGame
         from nomorals.games.players import Player
-        from nomorals.social.chat.base import ChatRef
-        from nomorals.social.chat.living_cards import CardHost, CardStore
         from nomorals.storage.db import Database
 
         class DuelGame(MultiGame):

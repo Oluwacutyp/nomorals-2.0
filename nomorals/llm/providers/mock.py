@@ -20,7 +20,7 @@ import math
 import random
 import re
 import time
-from typing import Any, Iterator, Sequence
+from typing import Any, Sequence
 
 from ...core.text import approx_token_count, word_frequencies
 from ..base import (

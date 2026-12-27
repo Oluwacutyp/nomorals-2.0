@@ -42,8 +42,8 @@ from __future__ import annotations
 import math
 import random
 import struct
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from dataclasses import dataclass
+from typing import Iterable, Sequence
 
 __all__ = [
     "note_midi", "midi_note",

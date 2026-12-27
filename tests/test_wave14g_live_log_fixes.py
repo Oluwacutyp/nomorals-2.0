@@ -220,8 +220,7 @@ def _intel(monkeypatch):
 
 
 def test_sync_peer_not_configured_is_known_config_state(monkeypatch):
-    from nomorals.core.error_intelligence import (
-        ErrorCategory, ErrorSeverity)
+    from nomorals.core.error_intelligence import ErrorCategory, ErrorSeverity
     intel, learned = _intel(monkeypatch)
     exc = RuntimeError(
         "tool __sync_tick__ failed: no sync peer configured — set "

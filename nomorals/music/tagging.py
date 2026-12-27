@@ -291,9 +291,9 @@ def embed_art(path: str | os.PathLike[str], art_bytes: bytes,
                 return False
         return False
     try:
+        from mutagen.flac import Picture  # type: ignore[import-not-found]
         from mutagen.id3 import APIC, ID3  # type: ignore[import-not-found]
         from mutagen.mp4 import MP4Cover  # type: ignore[import-not-found]
-        from mutagen.flac import Picture  # type: ignore[import-not-found]
         if p.lower().endswith(".mp3"):
             try:
                 tags = ID3(p)

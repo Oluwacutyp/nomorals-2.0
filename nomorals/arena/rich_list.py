@@ -77,16 +77,14 @@ import hashlib
 import re
 import time
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Callable
 from xml.sax.saxutils import escape as _xml_escape
 
 from ..community.group_economy import canonical_member_key
-from ..designux.card_atelier import (build_card_packet,
-                                      rich_list_card_art)
+from ..designux.card_atelier import build_card_packet, rich_list_card_art
 from ..designux.identity import theme_family
-from .menus import Menu, MenuAction, render_numbered, render_telegram, \
-    render_whatsapp
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 
 __all__ = [
     "BADGE_CODES", "BADGE_META", "ARCHITECT_BUILDINGS",
@@ -754,8 +752,7 @@ def parse_rich_list_reply(text: Any, *, menu_open: bool = False
     ordinary chat numbers are never eaten.  ``None`` = not ours."""
     raw = str(text or "").strip()
     if raw.startswith("ix:"):
-        from ..social.chat.interactive import (
-            resolve_wire_action_id)
+        from ..social.chat.interactive import resolve_wire_action_id
         raw = resolve_wire_action_id(raw)
     elif raw.startswith("arena:"):
         raw = raw.split(":", 1)[1]

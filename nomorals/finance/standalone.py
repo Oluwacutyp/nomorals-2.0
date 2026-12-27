@@ -22,8 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from .budgets import (BudgetStore, budget_status, finance_dir,
-                      finance_paths, month_key)
+from .budgets import BudgetStore, budget_status, finance_dir, finance_paths, month_key
 from .ledger import Ledger, format_naira
 from .limits import cap_status
 

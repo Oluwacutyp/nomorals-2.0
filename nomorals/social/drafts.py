@@ -262,6 +262,7 @@ class DraftQueue:
                      platforms: list[str] | None = None,
                      *, metadata: dict[str, Any] | None = None) -> Draft:
         import json as _json
+
         from ..core.ids import new_id
         draft = Draft(id=new_id(), content=(content or "").strip(),
                       platforms=list(platforms or []),
@@ -543,7 +544,7 @@ def review_card(draft: Draft, *, platform: str = "telegram") -> str:
     Never raises.
     """
     try:
-        from .chat.style import section, stat_line, quote
+        from .chat.style import quote, section, stat_line
         from .voice import hook_type, virality_score
 
         preview = draft.content[:280] + ("…" if len(draft.content) > 280 else "")

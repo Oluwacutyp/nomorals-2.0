@@ -33,33 +33,14 @@ from .bundle import (
     verify_bundle,
 )
 from .core import (
-    Archivist,
-    ToolError,
     _MAX_EXTRACT_BYTES,
     _MAX_EXTRACT_FILES,
     _MAX_LIST,
     _MAX_NEST_DEPTH,
+    Archivist,
+    ToolError,
     extract_for_downloader,
     register,
-)
-from .digest import (
-    compare_manifests,
-    hash_files,
-    sha256_bytes,
-    sha256_file,
-    verify_manifest_files,
-)
-from .identify import (
-    MAGIC_SIGNATURES,
-    detect_file_magic,
-    detect_format,
-    detect_magic_bytes,
-)
-from .safety import (
-    audit_members,
-    is_safe_member_name,
-    validate_archive_members,
-    within_root,
 )
 from .department import (
     SPECIALISTS,
@@ -80,6 +61,25 @@ from .department import (
     self_proof,
     sha256_many,
     verify_many,
+)
+from .digest import (
+    compare_manifests,
+    hash_files,
+    sha256_bytes,
+    sha256_file,
+    verify_manifest_files,
+)
+from .identify import (
+    MAGIC_SIGNATURES,
+    detect_file_magic,
+    detect_format,
+    detect_magic_bytes,
+)
+from .safety import (
+    audit_members,
+    is_safe_member_name,
+    validate_archive_members,
+    within_root,
 )
 
 __all__ = [

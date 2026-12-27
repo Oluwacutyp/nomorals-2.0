@@ -94,8 +94,7 @@ def test_schema_validator_completeness():
 
 
 def test_generation_rollback_and_probe_isolation(tmp_path):
-    from nomorals.plugins import (PluginCapabilities, load_manifest_file,
-                                 load_plugin, unload_plugin)
+    from nomorals.plugins import PluginCapabilities, load_manifest_file, load_plugin, unload_plugin
     src = _plugin_dir(tmp_path)
     manifest = load_manifest_file(src)
     caps = PluginCapabilities(granted=frozenset())
@@ -118,11 +117,8 @@ def test_generation_rollback_and_probe_isolation(tmp_path):
 
 
 def test_parallel_loads_and_relative_imports(tmp_path):
-    from nomorals.plugins import (PluginCapabilities, load_manifest_file,
-                                 load_plugin, unload_plugin)
-    from nomorals.plugins.department import (PluginsPipeline,
-                                             probe_many,
-                                             synthetic_plugin)
+    from nomorals.plugins import PluginCapabilities, load_manifest_file, load_plugin, unload_plugin
+    from nomorals.plugins.department import PluginsPipeline, probe_many, synthetic_plugin
     paths = [synthetic_plugin(tmp_path, f"par{i:02d}", sleep_s=0.03)
              for i in range(8)]
     with PluginsPipeline(workers=8, owner_reserve=2) as pipe:
@@ -145,9 +141,13 @@ def test_parallel_loads_and_relative_imports(tmp_path):
 
 
 def test_hook_tiers_parallel_and_emit_first_short_circuits(tmp_path):
-    from nomorals.plugins import (PluginCapabilities, PluginHookBus,
-                                 load_manifest_file, load_plugin,
-                                 unload_plugin)
+    from nomorals.plugins import (
+        PluginCapabilities,
+        PluginHookBus,
+        load_manifest_file,
+        load_plugin,
+        unload_plugin,
+    )
     caps = PluginCapabilities(granted=frozenset())
     bus = PluginHookBus()
     loaded_plugins = []
@@ -200,9 +200,13 @@ def test_hook_tiers_parallel_and_emit_first_short_circuits(tmp_path):
 
 
 def test_hook_attach_atomic(tmp_path):
-    from nomorals.plugins import (PluginCapabilities, PluginHookBus,
-                                 load_manifest_file, load_plugin,
-                                 unload_plugin)
+    from nomorals.plugins import (
+        PluginCapabilities,
+        PluginHookBus,
+        load_manifest_file,
+        load_plugin,
+        unload_plugin,
+    )
     src = _plugin_dir(
         tmp_path, "atomichook",
         code="def good(caps):\n    return 1\n"
@@ -298,8 +302,7 @@ def test_registry_zip_symlink_escape_rejected(registry_env, tmp_path):
 
 
 def test_registry_health_does_not_purge_live(registry_env):
-    from nomorals.plugins import (PluginCapabilities, load_plugin,
-                                 unload_plugin)
+    from nomorals.plugins import PluginCapabilities, load_plugin, unload_plugin
     env = registry_env
     installed = env.reg.install(_plugin_dir(env.tmp, "healthplug"))
     live = load_plugin(installed.manifest, installed.path)
@@ -360,8 +363,7 @@ def test_marketplace_reviews_and_gate_honesty(tmp_path, monkeypatch):
 
 def test_shipping_forged_receipt_and_overwrite(tmp_path):
     from nomorals.plugins import ManifestError
-    from nomorals.plugins.shipping import (install_plugin, list_plugins,
-                                          uninstall)
+    from nomorals.plugins.shipping import install_plugin, list_plugins, uninstall
     home = tmp_path / "home"
     for name in ("shipa", "shipb"):
         src = tmp_path / name
@@ -399,8 +401,7 @@ def bridge_env(tmp_path, monkeypatch):
     bridge = PluginBridge(context, registry=reg)
     yield SimpleNamespace(tmp=tmp_path, db=db, context=context,
                           reg=reg, bridge=bridge)
-    from nomorals.social.chat.control import (
-        dynamic_commands, unregister_dynamic_command)
+    from nomorals.social.chat.control import dynamic_commands, unregister_dynamic_command
     for kind in list(dynamic_commands()):
         unregister_dynamic_command(kind)
 
@@ -658,9 +659,7 @@ def test_sse_framing_and_parsing():
 
 
 def test_grant_finite_and_future():
-    from nomorals.stream.phone_client import (TokenInvalid,
-                                              mint_stream_grant,
-                                              verify_stream_token)
+    from nomorals.stream.phone_client import TokenInvalid, mint_stream_grant, verify_stream_token
     with pytest.raises(ValueError):
         mint_stream_grant("s", ttl_s=float("inf"))
     grant = mint_stream_grant("s", ttl_s=60, now=time.time() + 10_000)

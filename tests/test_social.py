@@ -18,7 +18,14 @@ import unittest
 from nomorals.agents.context import build_context
 from nomorals.core.config import Settings
 from nomorals.core.errors import NotFound, ValidationError
-from nomorals.social import Account, PlatformAdapter, PostResult, PostStatus, SocialError, SocialManager
+from nomorals.social import (
+    Account,
+    PlatformAdapter,
+    PostResult,
+    PostStatus,
+    SocialError,
+    SocialManager,
+)
 
 
 class FakeAdapter(PlatformAdapter):

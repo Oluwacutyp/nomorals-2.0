@@ -31,6 +31,7 @@ from typing import Any
 
 from ..emit import _emit
 
+
 def _max_ring() -> int:
     """Grade-by-index window; NM_FAILURES_RING, 0 = unlimited (default)."""
     try:
@@ -196,8 +197,7 @@ def _cmd_grades(args: Any) -> int:
 
 
 def _cmd_status(args: Any, words: list[str]) -> int:
-    from ...core.failure_registry import (
-        failure_status, format_failure_status)
+    from ...core.failure_registry import failure_status, format_failure_status
 
     domain = ""
     limit = 20

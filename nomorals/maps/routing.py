@@ -145,12 +145,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from .failures import record_failure
-from .learning import record_outcome as _record_outcome
 from ..core.limits import register_cap
 from ..location.primitives import EARTH_RADIUS_M, LatLon, haversine_m
 from .coords import BBox
+from .failures import record_failure
 from .gazetteer import POSTURE_FEDERATED, POSTURE_LOCAL
+from .learning import record_outcome as _record_outcome
 from .manifest import PackManifest, tile_relpath
 from .mvt import GEOM_LINESTRING, MvtError, decode_mvt
 from .receipts import (

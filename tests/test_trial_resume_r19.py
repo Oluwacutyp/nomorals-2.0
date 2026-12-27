@@ -10,7 +10,6 @@ from unittest import mock
 from nomorals.accounts.creator import (
     AccountCreator,
     CheckpointKind,
-    CheckpointState,
 )
 from nomorals.accounts.vault import CredentialVault
 from nomorals.agents.trial.flow import TrialFlow

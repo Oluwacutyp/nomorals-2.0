@@ -13,14 +13,6 @@ from .journal import (
     DecisionJournal,
     OutcomeRevision,
 )
-from .service import (
-    DECISION_VERBS,
-    DecisionService,
-    buttons_for_decisions,
-    copyable,
-    handle_decisions_command,
-    render_frame,
-)
 from .query import (
     DECISIONS_QUERY_ACTIONS,
     decisions_is_write,
@@ -39,6 +31,14 @@ from .rfc import (
     RfcUsageError,
     handle_rfc,
     slugify,
+)
+from .service import (
+    DECISION_VERBS,
+    DecisionService,
+    buttons_for_decisions,
+    copyable,
+    handle_decisions_command,
+    render_frame,
 )
 
 __all__ = [

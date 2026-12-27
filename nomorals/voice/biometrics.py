@@ -15,7 +15,7 @@ import json
 import logging
 import os
 import time
-from typing import Any, Optional
+from typing import Any
 
 _log = logging.getLogger("nomorals.voice.biometrics")
 

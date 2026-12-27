@@ -28,9 +28,8 @@ Descriptors carry lifecycle metadata borrowed from production supervisors:
 from __future__ import annotations
 
 import threading
-from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 

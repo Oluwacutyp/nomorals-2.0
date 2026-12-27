@@ -73,7 +73,6 @@ from __future__ import annotations
 
 import hashlib
 import random
-import re
 from typing import Any, Callable
 
 from ..community.group_economy import canonical_member_key

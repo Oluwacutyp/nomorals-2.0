@@ -25,8 +25,7 @@ from nomorals.agents.context import build_context
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.core.config import load_settings
 from nomorals.partner import chat_modes
-from nomorals.social.chat.base import (
-    ChatKind, ChatMessage, ChatRef, MediaRef)
+from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef
 from nomorals.social.chat.control import COMMAND_DETAILS, detailed_help
 from nomorals.voice import pingpong as pp
 

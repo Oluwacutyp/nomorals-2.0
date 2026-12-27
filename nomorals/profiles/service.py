@@ -21,7 +21,6 @@ Stdlib + sibling imports only (profiles is layer L2).
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import time
@@ -29,7 +28,6 @@ from pathlib import Path
 from typing import Any
 
 from .store import (
-    DEFAULT_DEVON_PROFILE_ID,
     DEFAULT_OWNER_PROFILE_ID,
     Profile,
     ProfileStore,

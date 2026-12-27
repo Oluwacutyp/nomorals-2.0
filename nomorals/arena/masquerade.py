@@ -101,8 +101,7 @@ from ..community.group_economy import canonical_member_key
 from ..designux.identity import theme_family, theme_for_day
 from .empire import format_big, redact_phones, safe_name
 from .festival import generate_world_map
-from .menus import Menu, MenuAction, render_numbered, \
-    render_telegram, render_whatsapp
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 from .tournament import allocate_exact
 
 __all__ = [

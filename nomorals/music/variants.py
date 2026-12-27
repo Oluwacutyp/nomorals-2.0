@@ -30,7 +30,6 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-import re
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path

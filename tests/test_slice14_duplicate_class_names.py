@@ -134,10 +134,10 @@ def test_budget_exhausted_is_one_class():
 
 
 def test_probe_result_is_one_class_with_variant():
+    from nomorals.builders.run import ProbeResult as ServerProbe
     from nomorals.media.ace_step import ProbeResult as AceProbe
     from nomorals.media.stems import ProbeResult
     from nomorals.media.vocals import ProbeResult as VocalProbe
-    from nomorals.builders.run import ProbeResult as ServerProbe
 
     assert AceProbe is ProbeResult
     assert VocalProbe is ProbeResult
@@ -182,9 +182,8 @@ def test_research_citation_renamed_with_alias():
 
 def test_stream_token_error_renamed_with_alias():
     from nomorals.community.token_economy import TokenError as CommunityError
-    from nomorals.stream.phone_client import StreamTokenError
+    from nomorals.stream.phone_client import StreamTokenError, TokenExpired, TokenInvalid
     from nomorals.stream.phone_client import TokenError as StreamAlias
-    from nomorals.stream.phone_client import TokenExpired, TokenInvalid
 
     assert StreamAlias is StreamTokenError
     assert StreamTokenError is not CommunityError
@@ -206,8 +205,8 @@ def test_test_run_result_renamed_with_alias():
 
 
 def test_camwall_no_redirect_renamed():
-    from nomorals.media.camwall.fetch import _CamWallNoRedirect
     from nomorals.media.camwall.errors import CamWallError
+    from nomorals.media.camwall.fetch import _CamWallNoRedirect
     from nomorals.tools.network import _NoRedirect
 
     assert _CamWallNoRedirect is not _NoRedirect

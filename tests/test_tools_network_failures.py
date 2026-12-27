@@ -52,7 +52,6 @@ from unittest import mock
 
 from nomorals.tools import network as netmod
 
-
 # ── 250: scope guard — hostname falls to the allowlist-only check ─
 
 def test_250_hostname_not_allowlisted_denied():

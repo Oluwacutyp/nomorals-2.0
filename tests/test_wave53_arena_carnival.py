@@ -10,11 +10,20 @@ from datetime import datetime, timezone
 import pytest
 
 from nomorals.arena.carnival import (
-    APPROACHES, CARNIVAL_COMMAND_INTENTS, CarnivalError,
-    CarnivalGrounds, audit_carnival, catalog_entries,
-    carnival_integrator_bundle, control_entries,
-    declared_carnival_commands, generate_carnival,
-    learning_weights, parity_cells, resolve_carnival_policy)
+    APPROACHES,
+    CARNIVAL_COMMAND_INTENTS,
+    CarnivalError,
+    CarnivalGrounds,
+    audit_carnival,
+    carnival_integrator_bundle,
+    catalog_entries,
+    control_entries,
+    declared_carnival_commands,
+    generate_carnival,
+    learning_weights,
+    parity_cells,
+    resolve_carnival_policy,
+)
 
 T, T2 = "whatsapp:arena-a", "telegram:arena-b"
 NOW = datetime(2026, 1, 5, 12, tzinfo=timezone.utc).timestamp()

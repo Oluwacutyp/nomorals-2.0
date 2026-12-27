@@ -40,7 +40,7 @@ property. No bare ``except: pass`` anywhere; no sys.path hacks.
 from __future__ import annotations
 
 import sys
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from unittest import mock
 
 import nomorals.social.failures as social_fail

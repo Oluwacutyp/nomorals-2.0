@@ -9,7 +9,6 @@ import json
 from typing import Any
 
 
-
 def _emit(args: argparse.Namespace, payload: Any, text: str) -> None:
     # bare Namespaces (tests, embedders) may not carry --json at all
     if getattr(args, "json", False):

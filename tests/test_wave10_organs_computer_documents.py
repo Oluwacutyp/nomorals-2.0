@@ -15,7 +15,6 @@ import time
 
 import pytest
 
-# -- every module in the three departments, imported by name ---------------
 import nomorals.computer
 import nomorals.computer.__main__
 import nomorals.computer.department
@@ -116,6 +115,8 @@ import nomorals.organs_bus.specialists.audit
 import nomorals.organs_bus.specialists.recovery
 import nomorals.organs_bus.specialists.retention
 import nomorals.organs_bus.specialists.routing
+
+# -- every module in the three departments, imported by name ---------------
 
 _MODULE_NAMES = [
     "nomorals.computer",
@@ -405,9 +406,7 @@ def test_computer_protocol_parallel_and_no_resurrection(tmp_path):
 
 
 def test_computer_sessions_corrupt_quarantine_and_redaction(tmp_path):
-    from nomorals.computer.sessions import (ComputerSessionManager,
-                                           SessionRecord,
-                                           _params_summary)
+    from nomorals.computer.sessions import ComputerSessionManager, SessionRecord, _params_summary
 
     manager = ComputerSessionManager(home=tmp_path)
     rec = SessionRecord(id="desk-1", mode="host", display=":0",
@@ -443,8 +442,7 @@ def test_computer_loop_json_braces_in_strings_and_capture_parallel():
 def test_computer_service_learning_true_labels(tmp_path, monkeypatch):
     from nomorals.computer import department as dept
     from nomorals.computer.service import ComputerService
-    from nomorals.computer.sessions import (ComputerSessionManager,
-                                           SessionRecord)
+    from nomorals.computer.sessions import ComputerSessionManager, SessionRecord
 
     manager = ComputerSessionManager(home=tmp_path,
                                      brain_probe=lambda: True)
@@ -665,8 +663,7 @@ def test_tool_surfaces_department_actions(tmp_path):
 def test_organs_bus_specialists_routing_audit_retention_recovery(tmp_path):
     from nomorals.organs_bus.bus import PersistedBus
     from nomorals.organs_bus.specialists.recovery import recover
-    from nomorals.organs_bus.specialists.retention import (
-        RetentionPolicy, apply_retention)
+    from nomorals.organs_bus.specialists.retention import RetentionPolicy, apply_retention
     from nomorals.organs_bus.specialists.routing import TopicRouter
 
     router = TopicRouter()

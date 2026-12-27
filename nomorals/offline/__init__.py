@@ -20,11 +20,17 @@ retries on its own, and never pretends an offline action succeeded.
 from __future__ import annotations
 
 from . import matrix, queue, sync
-from .matrix import (OFFLINE_MATRIX, explain, features_at, matrix_summary,
-                     matrix_table, offline_level, register_feature,
-                     validate_matrix)
-from .queue import (OfflineAction, OfflineQueue, OfflineQueueError,
-                    default_offline_root)
+from .matrix import (
+                     OFFLINE_MATRIX,
+                     explain,
+                     features_at,
+                     matrix_summary,
+                     matrix_table,
+                     offline_level,
+                     register_feature,
+                     validate_matrix,
+)
+from .queue import OfflineAction, OfflineQueue, OfflineQueueError, default_offline_root
 from .sync import Conflict, SyncEngine, SyncResult
 
 __all__ = [

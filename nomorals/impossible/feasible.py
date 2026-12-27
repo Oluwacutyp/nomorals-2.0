@@ -14,6 +14,8 @@ Every gate result carries a band, not a point.
 
 from __future__ import annotations
 
+from .constants import constants as _const
+
 __all__ = [
     "dimensional_check",
     "conservation_check",
@@ -30,9 +32,12 @@ __all__ = [
 import re
 
 from .charter import ACHIEVABLE_NOW, ACHIEVABLE_WITH_WORK, BOUNDED, EXCLUDED
-from .constants import (C, CP_WATER, G_EARTH, RHO_AIR, RHO_WATER, UNIT_DIMENSIONS,
-                        get_material, pareto_front, MATERIALS)
-from . import constants as _const
+from .constants import (
+    MATERIALS,
+    UNIT_DIMENSIONS,
+    get_material,
+    pareto_front,
+)
 
 
 def dimensional_check(equation: str) -> dict:

@@ -26,17 +26,16 @@ import argparse
 import os
 import random
 import sys
-import tempfile
 import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.agents.partner.failures import recent_failures
+from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.social.chat.gateway import ChatGateway
-from tests.test_partner_runtime import FakeAdapter, FakeRouter, _make_context, _wait
+from tests.test_partner_runtime import FakeAdapter, FakeRouter, _make_context
 
 
 def _chat(chat_id: str) -> ChatRef:

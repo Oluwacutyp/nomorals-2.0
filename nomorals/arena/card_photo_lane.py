@@ -55,7 +55,7 @@ import os
 import tempfile
 import threading
 from collections import OrderedDict
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 __all__ = [
     "CardPhotoLane", "default_lane", "card_photo_key",

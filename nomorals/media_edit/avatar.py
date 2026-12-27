@@ -196,9 +196,12 @@ def _audio_duration_s(audio: Path) -> float:
                     return max(0.5, frames / rate)
         except Exception:  # noqa: BLE001 - fall through to ffprobe
             pass
-    from .videos import run_ffmpeg  # noqa: F401  (import check only)
     import json as _json
-    from .videos import ffmpeg_path
+
+    from .videos import (
+        ffmpeg_path,
+        run_ffmpeg,  # noqa: F401  (import check only)
+    )
     proc = subprocess.run(
         [ffmpeg_path().replace("ffmpeg", "ffprobe"), "-v", "quiet",
          "-print_format", "json", "-show_format", str(audio)],

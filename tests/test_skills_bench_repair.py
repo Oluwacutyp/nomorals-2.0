@@ -5,8 +5,7 @@ from __future__ import annotations
 import unittest
 
 from nomorals.skills.bench import SkillBench
-from nomorals.skills.repair import (RepairTicket, RepairTicketStore,
-                                    build_ticket, suggest_fix)
+from nomorals.skills.repair import RepairTicket, RepairTicketStore, build_ticket, suggest_fix
 from nomorals.storage.db import Database
 
 

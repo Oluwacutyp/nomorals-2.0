@@ -6,6 +6,7 @@ hates both. Blues, greens, cyans, purples, whites and yellows only.
 
 from __future__ import annotations
 
+from .alerts import AlertPolicy, AlertRecord, SeverityRule
 from .avatar import (
     AVATAR_STYLES,
     avatar_size,
@@ -15,13 +16,9 @@ from .avatar import (
     render_ninja_mini,
 )
 from .banner import BANNER_STYLES, list_banner_styles, render_banner, tip_of_the_day
-from .alerts import AlertPolicy, AlertRecord, SeverityRule
 from .cockpit import Cockpit
 from .commands import ConsoleCommands, complete
 from .costmeter import CostMeter, OrganCost
-from .discovery import CommandEntry, CommandRegistry
-from .recording import SessionRecorder
-from .termux import MAX_COLS, TermuxScreen
 from .dashboard import (
     render_adapters_view,
     render_dashboard,
@@ -37,6 +34,8 @@ from .dashboard import (
     render_view,
 )
 from .debug import DebugHub
+from .discovery import CommandEntry, CommandRegistry
+
 # NOTE: ``godconsole`` is intentionally NOT imported eagerly here. It pulls
 # in the fullscreen terminal UI (termios/tty on Unix); the chat bot imports
 # this package just for ``ConsoleCommands`` and must not pay for — or crash
@@ -65,7 +64,8 @@ from .palette import (
     visible_width,
     wrap_visible,
 )
-from .transcript import export_transcript, plain_summary, transcript_stats
+from .recording import SessionRecorder
+from .termux import MAX_COLS, TermuxScreen
 from .themes import (
     ROLES,
     describe_theme,
@@ -75,6 +75,7 @@ from .themes import (
     theme_preview,
     validate_theme,
 )
+from .transcript import export_transcript, plain_summary, transcript_stats
 from .widgets import (
     AVATAR,
     WATCH_VIEW_KEYS,

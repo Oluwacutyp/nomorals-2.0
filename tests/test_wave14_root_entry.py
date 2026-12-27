@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import threading
 
 import pytest
 
@@ -102,9 +101,7 @@ def test_main_exit_code_recovery_and_metrics(monkeypatch):
 
 
 def test_version_ordering_specs_and_qa():
-    from nomorals.version import (compare_versions, main,
-                                  parse_version, qa_self_check,
-                                  satisfies)
+    from nomorals.version import compare_versions, main, parse_version, qa_self_check, satisfies
 
     assert compare_versions("2.0.0-dev", "2.0.0-alpha") == -1
     assert compare_versions("2.0.0-rc.3", "2.0.0") == -1

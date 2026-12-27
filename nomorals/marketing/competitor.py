@@ -36,7 +36,6 @@ from typing import Any, Callable
 from ..core.paths import nm_path
 from .failures import record_failure
 
-
 # ── constants ─────────────────────────────────────────────────────────────
 
 def _default_db_path() -> str:

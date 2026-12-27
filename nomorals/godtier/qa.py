@@ -13,10 +13,10 @@ from __future__ import annotations
 from typing import Any
 
 from .grading import SPECIALISTS
-from .records import DISCLAIMER, Scorecard
 from .records import (
     COMPONENT_MAX as _COMPONENT_MAX,
 )
+from .records import DISCLAIMER, Scorecard
 
 __all__ = ["QADepartment"]
 

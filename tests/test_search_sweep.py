@@ -14,12 +14,9 @@ import types
 
 import pytest
 
-from nomorals.search import adaptive as adaptive_mod
 from nomorals.search import federated as federated_mod
-from nomorals.search import model as model_mod
 from nomorals.search import osint as osint_mod
 from nomorals.search import render as render_mod
-from nomorals.search import rerank as rerank_mod
 from nomorals.search import web as web_mod
 from nomorals.search.adaptive import (
     adaptive_result_limit,
@@ -264,6 +261,7 @@ def test_courtlistener_parses_opinions(monkeypatch):
 
 def test_build_adapters_keeps_classic_set_and_osint_builds_lazily():
     from types import SimpleNamespace
+
     from nomorals.search.sources import (
         build_adapters,
         build_osint_adapter,

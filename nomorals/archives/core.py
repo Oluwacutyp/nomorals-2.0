@@ -38,10 +38,6 @@ from __future__ import annotations
 
 import bz2
 import contextlib
-import glob
-import hashlib
-import io
-import json
 import lzma
 import os
 import re
@@ -63,7 +59,6 @@ from .bundle import (
     BUNDLE_FORMAT_VERSION,
     BUNDLE_MANIFEST_NAME,
     _BombError,
-    _BundleArchive,
     bundle_manifest,
     create_bundle,
     extract_bundle,

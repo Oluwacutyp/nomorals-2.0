@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import html
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .identity import VisualIdentity
-from .typography import apply_font, plain as plain_text, style_text, wrap_display
+from .typography import apply_font, style_text, wrap_display
+from .typography import plain as plain_text
 
 __all__ = ["Platform", "PLATFORMS", "Button", "Block", "Message",
            "render", "chunk", "button_tone", "escape_for"]

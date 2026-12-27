@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from .budgets import finance_paths, finance_store_path
-from .limits import env_max, truncate_detail
 from .guard import Warning, check_outgoing
 from .ledger import Ledger, format_naira, parse_amount
+from .limits import env_max, truncate_detail
 from .mandate import (
     SCOPE_TRANSFER,
     MandateError,

@@ -1,12 +1,16 @@
 """Offline tests for the white-label travel clients (#73)."""
 
-import tempfile
 
 import pytest
 
 from nomorals.travel.whitelabel import (
-    TravelClientStore, client_knowledge, add_knowledge, answer,
-    client_sender, client_spend_report, viki_template, NG_AIRLINES,
+    NG_AIRLINES,
+    TravelClientStore,
+    add_knowledge,
+    answer,
+    client_sender,
+    client_spend_report,
+    viki_template,
 )
 
 

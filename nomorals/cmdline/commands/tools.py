@@ -14,7 +14,6 @@ from typing import Any
 from ...tools.registry import _format_params
 
 
-
 def _cmd_tools(args: argparse.Namespace, context: Any) -> int:
     tools = context.tools.register_builtins()
     # Registry/policy inspection (chat twin: /registry; brain twin:

@@ -19,8 +19,6 @@ from __future__ import annotations
 import json
 import os
 
-import pytest
-
 from nomorals.social.chat.single_consumer import SingleConsumerLock
 
 

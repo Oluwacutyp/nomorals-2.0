@@ -5,8 +5,10 @@ from nomorals.agents.scheduler import Scheduler
 from nomorals.core.config import Settings
 from nomorals.storage.db import Database
 from nomorals.tools.scheduling import (
-    SCHEDULING_QUERY_ACTIONS, format_scheduling_query,
-    scheduling_query)
+    SCHEDULING_QUERY_ACTIONS,
+    format_scheduling_query,
+    scheduling_query,
+)
 
 
 def _sched(tmp_path):

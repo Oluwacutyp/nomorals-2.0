@@ -52,7 +52,6 @@ import hashlib
 import json
 import os
 import random
-import re
 import socket
 import threading
 import time
@@ -62,7 +61,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ..core.limits import register_cap, take
-from .pairing import AccountRecord, PairingRegistry
+from .pairing import AccountRecord
 
 #: The three mass tools, by their chat command names.
 TOOLS = ("massreact", "pollvote", "chfollow")

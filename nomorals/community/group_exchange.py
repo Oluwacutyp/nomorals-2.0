@@ -33,8 +33,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .group_economy import GroupEconomy, _period_key
 from ..core.ids import new_short_id
+from .group_economy import GroupEconomy, _period_key
 
 __all__ = [
     "EXCHANGE_DEFAULTS", "GroupExchange",
@@ -456,7 +456,7 @@ class GemExchange:
         credit refunds the estate debit via the estate's own
         ``refund_gems`` (its documented purpose: reverse a spend
         the same operation just made)."""
-        from ..games.economy import gem_balance, grant_gems
+        from ..games.economy import grant_gems
         cfg = _gem_cfg(cfg)
         now = now if now is not None else time.time()
         amount = int(estate_gems)

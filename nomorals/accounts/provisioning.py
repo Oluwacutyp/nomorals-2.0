@@ -60,7 +60,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Callable, Mapping
 
-from ..core.errors import MissingCredentialError, NotFound, cause_chain
+from ..core.errors import MissingCredentialError, cause_chain
 from ..core.logging_setup import get_logger
 from .browser_login import (
     LoginCaptchaRequired,
@@ -2228,12 +2228,12 @@ class ProvisionDriver:
     def _create_then_drive(self, svc: ProvisionService, *,
                            force_new_account: bool = False,
                            ) -> ProvisionResult:
+        from ..storage.kv import KVStore
         from .creator import (
             AccountCheckpointPending,
             AccountExistsError,
             generate_password,
         )
-        from ..storage.kv import KVStore
 
         creator = self._make_creator()
         identity = creator.get_owner_identity()

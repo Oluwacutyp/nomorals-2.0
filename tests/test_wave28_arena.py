@@ -12,15 +12,22 @@ import pytest
 
 from nomorals.arena import Arena
 from nomorals.arena.binding import (
-    ARENA_KINDS, ARENA_VERBS, PRESERVED_ARENA_VERBS,
-    ArenaCommandContext, classify_arena_verb,
-    deliver_arena_notifications, ensure_arena_tick_jobs_at_boot,
-    handle_arena_command, handle_arena_menu_text, load_fairness,
-    notify_destination, run_arena_tick_tool)
+    ARENA_KINDS,
+    ARENA_VERBS,
+    PRESERVED_ARENA_VERBS,
+    ArenaCommandContext,
+    classify_arena_verb,
+    deliver_arena_notifications,
+    ensure_arena_tick_jobs_at_boot,
+    handle_arena_command,
+    handle_arena_menu_text,
+    load_fairness,
+    notify_destination,
+    run_arena_tick_tool,
+)
 from nomorals.arena.commands import catalog_entries
 from nomorals.social.chat import control, parity, wa_routes
-from nomorals.social.chat.notification_ledger import (
-    NotificationLedger)
+from nomorals.social.chat.notification_ledger import NotificationLedger
 
 DAY = 1767225600.0  # 2026-01-01 00:00 UTC
 T = "whatsapp:120363000000000000@g.us"

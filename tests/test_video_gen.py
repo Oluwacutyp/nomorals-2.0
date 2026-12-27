@@ -10,8 +10,6 @@ from pathlib import Path
 import pytest
 
 from nomorals.media_edit.video_models import (
-    BUDGETS,
-    INTENTS,
     VIDEO_MODELS,
     VideoModelError,
     VideoModelRouter,

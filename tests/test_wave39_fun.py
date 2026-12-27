@@ -7,11 +7,14 @@ from datetime import date
 import pytest
 
 from nomorals.arena.binding import ARENA_KINDS
-from nomorals.arena.commands import ALL_INTENTS, HANDLERS, \
-    catalog_entries, dispatch
-from nomorals.arena.today import (ClaimLedger, contrast_ratio,
-                                  generate_journey,
-                                  living_day_packet, poster_packet)
+from nomorals.arena.commands import ALL_INTENTS, HANDLERS, catalog_entries, dispatch
+from nomorals.arena.today import (
+    ClaimLedger,
+    contrast_ratio,
+    generate_journey,
+    living_day_packet,
+    poster_packet,
+)
 from nomorals.social.chat import control, wa_routes
 
 DAY = date(2026, 12, 24)

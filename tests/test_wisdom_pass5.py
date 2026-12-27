@@ -155,8 +155,7 @@ def _long_answer(n=10):
 
 class TruncationTests(unittest.TestCase):
     def _rt(self):
-        from nomorals.agents.partner.runtime_wisdom import (
-            RuntimeWisdomMixin)
+        from nomorals.agents.partner.runtime_wisdom import RuntimeWisdomMixin
         rt = RuntimeWisdomMixin.__new__(RuntimeWisdomMixin)
         captured = {}
         def fake_send(platform, chat, text, **kw):

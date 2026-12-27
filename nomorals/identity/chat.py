@@ -85,8 +85,7 @@ def _owner_id(context: Any, platform: str, sender_id: str) -> str:
     by id.
     """
     try:
-        from ..social.chat.owner_system import (
-            canon_platform, default_registry, same_person)
+        from ..social.chat.owner_system import canon_platform, default_registry, same_person
         settings = getattr(context, "settings", None)
         home = (getattr(settings, "home_path", None)
                 or getattr(settings, "workspace_dir", None))

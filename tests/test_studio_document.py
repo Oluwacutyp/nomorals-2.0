@@ -15,10 +15,9 @@ These tests pin the agreement:
 import pytest
 
 from nomorals.media.edit_engine.document import Document, image_document
-from nomorals.media.edit_engine.timeline import Clip, Effect
+from nomorals.media.edit_engine.timeline import Clip
 from nomorals.media_edit import MediaEditError
 from nomorals.media_edit.studio import EditStudio
-
 
 # ── image sessions ────────────────────────────────────────────────────
 

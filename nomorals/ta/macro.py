@@ -22,7 +22,6 @@ _log = get_logger(__name__)
 
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
-
 try:
     import numpy as _np
     _HAS_NUMPY = True

@@ -10,8 +10,12 @@ import pytest
 
 from nomorals.anticipation import AnticipationDepartment
 from nomorals.anticipation.drills import (
-    DRILL_MECHANISMS, DrillRange, GuardSet, reference_guards,
-    weakened_guards)
+    DRILL_MECHANISMS,
+    DrillRange,
+    GuardSet,
+    reference_guards,
+    weakened_guards,
+)
 from nomorals.anticipation.scenarios import MECHANISMS
 
 

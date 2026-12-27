@@ -16,12 +16,10 @@ import threading
 
 import pytest
 
-from nomorals.community.group_economy import (
-    GroupEconomy, PrizePool, canonical_member_key)
-from nomorals.community.member_registry import (
-    MemberRegistry, render_rminactive)
-from nomorals.media_edit.jobs import JobManager
+from nomorals.community.group_economy import GroupEconomy, PrizePool, canonical_member_key
+from nomorals.community.member_registry import MemberRegistry, render_rminactive
 from nomorals.media_edit.images import MediaEditError
+from nomorals.media_edit.jobs import JobManager
 
 NOW = 2_000_000.0
 DAY = 86400.0

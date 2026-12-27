@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from nomorals.voice.accent import normalize_accent
 from nomorals.voice.ambience import (
     AMBIENCES,
     apply_room,
@@ -16,12 +17,11 @@ from nomorals.voice.ambience import (
     mix_under,
     with_ambience,
 )
-from nomorals.voice.accent import normalize_accent, ACCENTS
-from nomorals.voice.longform import split_sentences, _is_degenerate, _crossfade, _rms
-from nomorals.voice.mastering import remove_dc, deess, normalize, soft_limit, master
+from nomorals.voice.longform import _crossfade, _is_degenerate, split_sentences
+from nomorals.voice.mastering import master, normalize, soft_limit
 from nomorals.voice.nl_director import parse_direction
-from nomorals.voice.rvc_bridge import detect_rvc, RVCUnavailable
-from nomorals.voice.singing import parse_melody, midi_to_hz, Note
+from nomorals.voice.rvc_bridge import RVCUnavailable, detect_rvc
+from nomorals.voice.singing import midi_to_hz, parse_melody
 
 
 def _tone(sr=24000, secs=1.0, freq=220.0, amp=8000):
@@ -118,9 +118,10 @@ def test_midi_to_hz():
 
 
 def test_singing_backend_unavailable_honest():
-    from nomorals.voice.singing import DiffSingerBackend
     # no voicebank in a fresh env → honest RuntimeError, never a fake
     import unittest.mock as mock
+
+    from nomorals.voice.singing import DiffSingerBackend
     with mock.patch("nomorals.voice.singing.SVS_DIR", return_value="/nonexistent"):
         with pytest.raises(RuntimeError, match="voicebank"):
             DiffSingerBackend()

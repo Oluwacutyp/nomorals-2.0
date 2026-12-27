@@ -32,8 +32,10 @@ from .search import (
     grid_configs,
     local_refine_configs,
     random_configs,
-    search as run_search,
     successive_halving,
+)
+from .search import (
+    search as run_search,
 )
 
 __all__ = [

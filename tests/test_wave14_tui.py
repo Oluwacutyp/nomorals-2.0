@@ -16,14 +16,6 @@ import json
 import pytest
 
 import nomorals.tui as tui
-import nomorals.tui.app
-import nomorals.tui.department
-import nomorals.tui.keybindings
-import nomorals.tui.model
-import nomorals.tui.recovery
-import nomorals.tui.session
-import nomorals.tui.textwidth
-import nomorals.tui.themes
 from nomorals.tui import department as dept
 from nomorals.tui.app import TuiApp
 from nomorals.tui.model import KeyAction, Line, TuiState, render

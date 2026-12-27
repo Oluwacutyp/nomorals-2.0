@@ -49,9 +49,9 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Callable, Optional, Protocol, runtime_checkable, NoReturn
+from typing import Any, Callable, NoReturn, Protocol, runtime_checkable
 
 from ..core.errors import NoMoralsError
 from ..core.ids import new_id
@@ -59,7 +59,6 @@ from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from .creator import (
     UNSET,
-    AccountCheckpoint,
     AccountCheckpointPending,
     AccountCreator,
     AccountExistsError,
@@ -68,7 +67,7 @@ from .creator import (
 )
 from .failures import record_failure
 from .identity_bank import ConfirmationRequired, Persona
-from .vault import Credential, CredentialVault
+from .vault import Credential
 
 __all__ = [
     "SignupStage",

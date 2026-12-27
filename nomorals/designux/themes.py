@@ -16,9 +16,17 @@ import html
 from dataclasses import dataclass
 from datetime import date
 
-from .identity import (THEME_PICK, RotationPolicy, ThemeFamily,
-                       audit_theme, repair_contrast, rotation_schedule,
-                       season_for, theme_family, themed_identity)
+from .identity import (
+    THEME_PICK,
+    RotationPolicy,
+    ThemeFamily,
+    audit_theme,
+    repair_contrast,
+    rotation_schedule,
+    season_for,
+    theme_family,
+    themed_identity,
+)
 from .typography import apply_font
 
 __all__ = ["ThemePreview", "preview_theme", "preview_all",

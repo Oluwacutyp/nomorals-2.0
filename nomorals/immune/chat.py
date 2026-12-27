@@ -59,12 +59,10 @@ report-only receipt.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any, Dict, List
-
-
-import logging
 
 from ..core.limits import register_cap
 from .corpus import SEED_TEXTS

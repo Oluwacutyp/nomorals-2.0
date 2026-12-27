@@ -35,31 +35,26 @@ import math
 import os
 import random
 import shutil
-import textwrap
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from . import generate as _generate  # noqa: F401  (registers generative_edit op)
+from . import images as _images
 from .images import (
     MediaEditError,
+    _parse_aspect,
     _require_pillow,
     _smart_crop_box,
-    _parse_aspect,
     _unique_output,
     apply_chain,
     load_image,
-    op_crop,
     op_grid,
-    op_meme,
     op_resize,
     op_stack,
     save_image,
-    validate_ops,
 )
-from . import images as _images
-from . import generate as _generate  # noqa: F401  (registers generative_edit op)
 
 _log = get_logger(__name__)
 
@@ -1269,7 +1264,7 @@ def _atempo_chain(factor: float) -> str:
 
 def _segment_durations(segments: list[dict[str, Any]]) -> list[float]:
     """Resolve each segment's playout duration (probe + trim + speed)."""
-    from .videos import video_probe, parse_time
+    from .videos import parse_time, video_probe
     durs = []
     for seg in segments:
         if seg.get("kind") == "image":
@@ -2277,9 +2272,10 @@ class EditStudio:
         an engine output) — it keeps the legacy compile path, and
         its result says so in ``renderer``.
         """
-        from .videos import ffmpeg_path
-        from .jobs import get_manager
         import tempfile
+
+        from .jobs import get_manager
+        from .videos import ffmpeg_path
         ffmpeg_path()  # fail fast with the clear hint
         parts = self._collect_video_ops()
         preset_name = parts["export"]
@@ -2345,8 +2341,9 @@ class EditStudio:
                              wait: bool = False,
                              timeout: float | None = None) -> dict[str, Any]:
         """The pre-convergence compile path (gif-preview's rung)."""
-        from .jobs import get_manager
         import tempfile
+
+        from .jobs import get_manager
         work = Path(tempfile.mkdtemp(prefix="studio-"))
         compiled = compile_video(
             parts["segments"], transitions=parts["transitions"],

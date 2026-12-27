@@ -42,7 +42,7 @@ from nomorals.partner.relationship import Relationship
 from nomorals.partner.responder import PartnerResponder
 from nomorals.social.chat.base import ChatKind, SendResult
 from nomorals.storage.db import Database
-from nomorals.storage.router_telemetry import record_plan_error, snapshot
+from nomorals.storage.router_telemetry import snapshot
 
 
 def _db() -> Database:

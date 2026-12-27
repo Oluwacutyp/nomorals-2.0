@@ -36,8 +36,8 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from .contracts import DISCLAIMER
 from ..core.tool_render import describe_exc
+from .contracts import DISCLAIMER
 
 _log = get_logger(__name__)
 

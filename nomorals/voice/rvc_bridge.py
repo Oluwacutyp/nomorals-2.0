@@ -34,8 +34,7 @@ import tempfile
 import wave
 from array import array
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from .failures import record_failure

@@ -24,7 +24,7 @@ import re
 import tempfile
 import wave
 from array import array
-from typing import Any, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from .failures import record_failure

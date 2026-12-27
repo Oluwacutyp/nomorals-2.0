@@ -18,7 +18,8 @@ import os
 import re
 from array import array
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
+
 from .failures import record_failure
 
 _log = logging.getLogger("nomorals.voice.design")
@@ -154,8 +155,8 @@ def _read_mono_wav(path: str) -> tuple[array, int]:
 
 
 def _write_mono_wav(path: str, samples: array, sr: int) -> None:
-    import wave
     import struct
+    import wave
     clipped = array("h", (max(-32768, min(32767, int(s * 32767)))
                           for s in samples))
     with wave.open(path, "wb") as wf:

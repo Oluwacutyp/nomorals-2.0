@@ -11,15 +11,20 @@ from pathlib import Path
 import pytest
 
 from nomorals.device_takeover.commands import (
-    MEMORABLE_COMMANDS, AmbiguousTargetError, FakeBrowserLeg,
-    HostCommandSurface, ParseError, UnknownCommandError,
-    UnboundBrowserLeg, self_proof, slugify,
-    stephanie_rdp_example)
+    MEMORABLE_COMMANDS,
+    AmbiguousTargetError,
+    FakeBrowserLeg,
+    HostCommandSurface,
+    ParseError,
+    UnboundBrowserLeg,
+    UnknownCommandError,
+    self_proof,
+    slugify,
+    stephanie_rdp_example,
+)
 from nomorals.device_takeover.devices import CAPABILITIES, DeviceKind
 from nomorals.device_takeover.drivers import make_fake_device
-from nomorals.device_takeover.errors import (DriverUnboundError,
-                                             SovereigntyError,
-                                             StoppedError)
+from nomorals.device_takeover.errors import DriverUnboundError, SovereigntyError, StoppedError
 from nomorals.device_takeover.sovereignty import OwnerGate, Scope
 
 OWNER = "stephanie"
@@ -576,9 +581,10 @@ def test_stephanie_rdp_example_end_to_end():
 
 def test_zero_config_takecontrol_provisions_stack_per_os():
     from nomorals.device_takeover.commands import (
-        OS_PROVISION_PLANS, detect_host_profile,
-        zero_config_examples)
-    from nomorals.device_takeover.devices import OSKind
+        OS_PROVISION_PLANS,
+        detect_host_profile,
+        zero_config_examples,
+    )
     zero = zero_config_examples()
     assert zero["ok"], zero
     flavors = {v["flavor"] for v in zero["hosts"].values()}

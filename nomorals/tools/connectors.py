@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import quote, quote_plus
 from dataclasses import dataclass, field
 from typing import Any, Callable
+from urllib.parse import quote, quote_plus
 
 from ..core.errors import ToolError
 from ..core.http import HttpClient

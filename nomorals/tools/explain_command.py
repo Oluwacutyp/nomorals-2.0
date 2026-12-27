@@ -280,10 +280,8 @@ def explain_query(action: str = "status", *, command: str = "",
     explanation_id = (explanation_id or "").strip()
     query = (query or "").strip().lower()
 
-    from ..codews.explain import (explain_command as _explain,
-                                  format_explanation_reply,
-                                  max_command_chars,
-                                  open_explanation_store)
+    from ..codews.explain import explain_command as _explain
+    from ..codews.explain import format_explanation_reply, max_command_chars, open_explanation_store
     from ..codews.man_corpus import open_man_corpus
 
     if action in ("explain", "explain_and_run"):

@@ -59,8 +59,10 @@ def text_to_midi(text: str, out: str | os.PathLike[str], *,
     drum kit.  Returns ``{"ok", "path", "notes", "reason"}``.
     """
     from ..core.midi import (
-        MidiBuilder, generate_bass_line,
-        generate_drums, generate_melody,
+        MidiBuilder,
+        generate_bass_line,
+        generate_drums,
+        generate_melody,
     )
     from ..media.music import STYLES
 

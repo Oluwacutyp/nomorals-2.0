@@ -193,8 +193,11 @@ def _cmd_game(args: argparse.Namespace, context: Any) -> int:
             # The same onboarding status /game onboarding renders
             # (B4) — boost, tutorial, earn paths, ledger totals.
             from ...games.onboarding import (
-                complete_tutorial_step, normalize_step_id,
-                onboarding_status, onboarding_status_text, start_boost,
+                complete_tutorial_step,
+                normalize_step_id,
+                onboarding_status,
+                onboarding_status_text,
+                start_boost,
             )
             from ...games.progression import award_xp
             sub = (getattr(args, "onboarding_action", "") or "status"

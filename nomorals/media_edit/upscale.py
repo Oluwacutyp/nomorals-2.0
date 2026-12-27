@@ -72,8 +72,8 @@ def list_models() -> list[dict[str, Any]]:
 
 def _require_realesrgan() -> Any:
     try:
-        from realesrgan import RealESRGANer
         from basicsr.archs.rrdbnet_arch import RRDBNet
+        from realesrgan import RealESRGANer
     except ImportError as exc:
         raise UpscaleError(
             "super-resolution needs realesrgan: "

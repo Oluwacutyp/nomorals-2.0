@@ -30,14 +30,13 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterator
 
-from ..llm.brain import brain_for
-from .dataset import (Example, Turn, decode_example, read_jsonl,
-                      to_alpaca, to_sharegpt, write_jsonl)
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
+from .dataset import Example, Turn, decode_example, read_jsonl, to_alpaca, to_sharegpt, write_jsonl
 
 _log = get_logger(__name__)
 

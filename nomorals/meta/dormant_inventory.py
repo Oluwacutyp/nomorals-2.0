@@ -86,10 +86,11 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "DormantModule",

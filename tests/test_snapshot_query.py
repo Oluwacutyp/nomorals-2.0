@@ -1,7 +1,6 @@
 """Wave 153: snapshot parity composition."""
 from nomorals.browser.snapshot import SnapshotStore
-from nomorals.tools.snapshot import (
-    SNAPSHOT_QUERY_ACTIONS, format_snapshot_query, snapshot_query)
+from nomorals.tools.snapshot import SNAPSHOT_QUERY_ACTIONS, format_snapshot_query, snapshot_query
 
 
 def _fetcher(url):

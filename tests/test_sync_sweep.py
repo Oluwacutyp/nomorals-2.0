@@ -13,11 +13,19 @@ from unittest import mock
 
 from nomorals.storage.db import Database
 from nomorals.sync import (
-    AutoSync, HttpSyncPeer, LocalPeer, SyncEngine, SyncPeer, SyncRecord,
+    AutoSync,
+    HttpSyncPeer,
+    LocalPeer,
+    SyncEngine,
+    SyncPeer,
+    SyncRecord,
     SyncStore,
 )
 from nomorals.sync.errors import (
-    SyncAuthError, SyncConnectionError, SyncError, SyncHubError,
+    SyncAuthError,
+    SyncConnectionError,
+    SyncError,
+    SyncHubError,
 )
 
 

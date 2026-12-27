@@ -848,7 +848,7 @@ class LimiterRegistry:
 
     def describe(self, theme: Any = None) -> str:
         """Human-readable limiter table for dashboards and chat."""
-        from .style import styled_table, header
+        from .style import header, styled_table
 
         snap = self.snapshot()
         if not snap:

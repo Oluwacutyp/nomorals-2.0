@@ -42,7 +42,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.events import Event, global_bus
-from ..core.filelock import lock_exclusive_nb, unlock as _unlock_file
+from ..core.filelock import lock_exclusive_nb
+from ..core.filelock import unlock as _unlock_file
 from ..core.logging_setup import get_logger
 from . import errors as _errors
 from .service import BrowserError, BrowserService, _mask_proxy

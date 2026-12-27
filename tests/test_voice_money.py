@@ -151,8 +151,8 @@ def test_handle_log_expense_writes_ledger(tmp_path):
     ctx = _ctx(tmp_path)
     reply = handle_voice_money("I spent 5k on data", ctx)
     assert "₦5,000" in reply
-    from nomorals.finance.ledger import Ledger
     from nomorals.finance.budgets import finance_paths
+    from nomorals.finance.ledger import Ledger
     ledger_path, _ = finance_paths(ctx.settings)
     txns = Ledger(ledger_path).transactions()
     assert len(txns) == 1
@@ -169,8 +169,8 @@ def test_handle_log_expense_ekiti_reply(tmp_path):
 
 
 def test_handle_balance(tmp_path):
-    from nomorals.finance.ledger import Ledger
     from nomorals.finance.budgets import finance_paths
+    from nomorals.finance.ledger import Ledger
     ctx = _ctx(tmp_path)
     ledger_path, _ = finance_paths(ctx.settings)
     Ledger(ledger_path).log(500_000, note="data", kind="spend")

@@ -17,7 +17,8 @@ plain lists, which are wrapped into callables). The cockpit never knows
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
+
 from .failures import record_failure
 
 MissionProvider = Callable[[], list[dict[str, Any]]]

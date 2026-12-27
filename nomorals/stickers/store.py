@@ -20,10 +20,23 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .media import sniff
-from .models import (Actor, MediaMeta, NotFoundError, PermissionDeniedError,
-                     Principal, PrincipalKind, QuotaExceededError, Role,
-                     SourceAnnotation, Sticker, StickerConfig, StickerError,
-                     default_home, new_id, sha256_hex)
+from .models import (
+    Actor,
+    MediaMeta,
+    NotFoundError,
+    PermissionDeniedError,
+    Principal,
+    PrincipalKind,
+    QuotaExceededError,
+    Role,
+    SourceAnnotation,
+    Sticker,
+    StickerConfig,
+    StickerError,
+    default_home,
+    new_id,
+    sha256_hex,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS stickers (

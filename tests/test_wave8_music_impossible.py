@@ -15,12 +15,9 @@ from __future__ import annotations
 import json
 import time
 
-import pytest
-
 
 def _counts(department):
-    from nomorals.core.department_learning import (
-        department_learning_stats)
+    from nomorals.core.department_learning import department_learning_stats
     return dict(department_learning_stats(department)["counts"])
 
 
@@ -99,8 +96,7 @@ class TestMusicBugs:
         assert "NOT wired into the /play chain" in row.notes
 
     def test_registry_search_and_index(self):
-        from nomorals.music_sources.registry import (
-            by_id, registry_integrity, search_sources)
+        from nomorals.music_sources.registry import by_id, registry_integrity, search_sources
         assert registry_integrity()["ok"] is True
         assert by_id("musicbrainz") is not None
         hits = search_sources("musicbrainz")
@@ -125,8 +121,7 @@ class TestMusicBugs:
         assert plan.attempted is False and not plan.downloaded
 
     def test_focus_refresh_never_raises(self, tmp_path):
-        from nomorals.music_sources.focus_mixes import (
-            FocusMixStore, refresh_from_series)
+        from nomorals.music_sources.focus_mixes import FocusMixStore, refresh_from_series
         store = FocusMixStore(path=tmp_path / "mixes.json")
         def boom(url):
             raise RuntimeError("feed exploded")
@@ -134,8 +129,7 @@ class TestMusicBugs:
         assert out["added"] == 0 and "feed exploded" in out["error"]
 
     def test_radio_store_batch_and_dedup(self, tmp_path):
-        from nomorals.music_sources.radio import (
-            Station, StationStore)
+        from nomorals.music_sources.radio import Station, StationStore
         store = StationStore(tmp_path / "radio.json")
         base = store.count()
         def station(i):
@@ -170,8 +164,7 @@ class TestMusicParallel:
         assert lane_s < serial_s / 2, (serial_s, lane_s)
 
     def test_enrich_batch_and_hop_parallel(self):
-        from nomorals.music_sources.department import (
-            synthetic_enrichment_chain)
+        from nomorals.music_sources.department import synthetic_enrichment_chain
         chain = synthetic_enrichment_chain(latency_s=0.01)
         items = [f"i{i}" for i in range(12)]
         started = time.perf_counter()
@@ -186,8 +179,7 @@ class TestMusicParallel:
         assert lane_s < serial_s / 2, (serial_s, lane_s)
 
     def test_radio_check_all_parallel(self, tmp_path):
-        from nomorals.music_sources.radio import (
-            StationStore, check_all)
+        from nomorals.music_sources.radio import StationStore, check_all
         store = StationStore(tmp_path / "radio.json")
         def read(url):
             time.sleep(0.02)
@@ -388,8 +380,7 @@ class TestImpossibleParallel:
 
     def test_digest_sources_parallel(self):
         from nomorals.impossible.department import synthetic_fetch
-        from nomorals.impossible.sources import (
-            digest_sources, free_sources)
+        from nomorals.impossible.sources import digest_sources, free_sources
         _warm_lanes()
         fetch = synthetic_fetch(latency_s=0.04)
         keys = [r["key"] for r in free_sources()]

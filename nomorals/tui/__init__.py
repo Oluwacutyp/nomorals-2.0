@@ -14,6 +14,25 @@ corporation (specialists, lanes, metrics, learning, QA, proof).
 from __future__ import annotations
 
 from .app import CURSES_AVAILABLE, TuiApp, run
+from .department import (
+    SPECIALISTS,
+    health,
+    learning_stats,
+    main,
+    metrics,
+    parallel_map,
+    qa_self_check,
+    record_outcome,
+    resolve_workers,
+    self_proof,
+)
+from .keybindings import (
+    bindings_from_notation,
+    bindings_help,
+    find_conflicts,
+    merge_bindings,
+    parse_notation,
+)
 from .model import (
     KEY_HELP,
     SLASH_COMMANDS,
@@ -38,13 +57,6 @@ from .model import (
     render_cache_stats,
     truncate_display,
 )
-from .keybindings import (
-    bindings_from_notation,
-    bindings_help,
-    find_conflicts,
-    merge_bindings,
-    parse_notation,
-)
 from .recovery import FrameBudget, SubmitWatchdog, with_retry
 from .session import (
     SESSION_SCHEMA,
@@ -63,18 +75,6 @@ from .themes import (
     theme_colors,
     unregister_theme,
     validate_theme,
-)
-from .department import (
-    SPECIALISTS,
-    health,
-    learning_stats,
-    main,
-    metrics,
-    parallel_map,
-    qa_self_check,
-    record_outcome,
-    resolve_workers,
-    self_proof,
 )
 
 __all__ = [

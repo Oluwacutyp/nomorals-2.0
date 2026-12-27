@@ -26,6 +26,7 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from typing import Any, Iterator
+
 from .failures import record_failure
 
 __all__ = ["DebugHub"]

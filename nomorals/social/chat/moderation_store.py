@@ -55,7 +55,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Iterator
 
 __all__ = [
     "ModerationStore",

@@ -10,8 +10,8 @@ __all__ = [
 import argparse
 import sys
 from typing import Any
-from ..emit import _emit
 
+from ..emit import _emit
 
 
 def _cmd_trade(args: argparse.Namespace, context: Any) -> int:
@@ -368,8 +368,11 @@ def _cmd_trade_supervision(args: argparse.Namespace,
     honestly instead of pretending.
     """
     from ...connectors.mt5_bridge import (
-        GoldenSwingConfig, GoldenSwingSupervisor,
-        render_supervisor_status, stop_registered_goldenswing)
+        GoldenSwingConfig,
+        GoldenSwingSupervisor,
+        render_supervisor_status,
+        stop_registered_goldenswing,
+    )
     from ...core.own_processes import default_own_process_registry
 
     saction = args.supervision_action

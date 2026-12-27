@@ -52,7 +52,7 @@ from typing import Any, Protocol
 from ..compat import load_optional
 from ..core.errors import StorageError
 from ..core.logging_setup import get_logger
-from ..core.style import active_theme, header, kv_lines, styled_table
+from ..core.style import active_theme, header, kv_lines
 from .db import Database
 
 __all__ = [

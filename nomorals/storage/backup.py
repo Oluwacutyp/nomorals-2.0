@@ -578,8 +578,7 @@ class BackupManager:
         shape: the offending entry is named as an unsafe blob
         archive entry, not a generic extraction failure.
         """
-        from ..archives import (ToolError, extract_bundle, list_bundle,
-                                validate_archive_members)
+        from ..archives import ToolError, extract_bundle, list_bundle, validate_archive_members
 
         try:
             names = [str(e["name"]) for e in list_bundle(archive)]

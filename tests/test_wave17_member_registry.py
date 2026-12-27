@@ -15,10 +15,16 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.community.member_registry import (
-    BotApiLimitedRosterAdapter, CallableRosterAdapter,
-    MemberRegistry, PlatformRosterAdapter, RosterFetch,
-    declared_actions, normalize_name, normalize_phone,
-    render_rminactive)
+    BotApiLimitedRosterAdapter,
+    CallableRosterAdapter,
+    MemberRegistry,
+    PlatformRosterAdapter,
+    RosterFetch,
+    declared_actions,
+    normalize_name,
+    normalize_phone,
+    render_rminactive,
+)
 
 NOW = 1_800_000_000.0
 DAY = 86400.0

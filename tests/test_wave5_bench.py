@@ -9,7 +9,6 @@ standalone self-test/speed proof, department learning true labels.
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 

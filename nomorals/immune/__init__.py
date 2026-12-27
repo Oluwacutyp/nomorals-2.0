@@ -37,6 +37,15 @@ runaway is normal.
 from __future__ import annotations
 
 from .adaptive import AntigenBundle, LabelledAntigen, label_antigen, present, should_create_antibody
+from .antibodies import (
+    PROMOTION_MIN_MATCHES,
+    PROMOTION_MIN_WINDOW_S,
+    STATUS_ACTIVE,
+    STATUS_PROBATION,
+    STATUS_RETIRED,
+    AntibodyStore,
+    promotion_policy,
+)
 from .baseline import (
     MIN_SAMPLES,
     SAMPLE_KEYS,
@@ -47,6 +56,40 @@ from .baseline import (
     sample_over_thresholds,
     sampling_availability,
 )
+from .casefile import CaseFile, build_case
+from .corpus import (
+    CORPUS_FORMAT,
+    PROVENANCE_OWNER_RECEIPT,
+    PROVENANCE_SEED,
+    PROVENANCE_VERIFIED_FIX,
+    PROVENANCES,
+    SEED_TEXTS,
+    CorpusStore,
+    normalize_text,
+)
+from .drift import BehaviourDriftMonitor, DriftReport
+from .events import EVENT_KINDS, emit_immune_event, immune_event
+from .feeds import (
+    FEED_MIN_FAILURES,
+    FEED_WINDOW_S,
+    OBSERVATION_KINDS,
+    ObservationLog,
+    evaluate_failure_feed,
+    feed_policy,
+)
+from .fever import FEVER_MAX_SECONDS, Fever, FeverReport
+from .innate import BARRIERS, InnateHit, evaluate_live, scan_content
+from .pathogens import ATTACK_SCENARIOS, PATHOGEN_CLASSES, REDTEAM_IMMUNE_CLASS
+from .police import (
+    CANCER_MAX_PROCESSES,
+    RUNGS,
+    Police,
+    Receipt,
+    consult_then_enforce,
+    mark_tainted,
+    redteam_selftest,
+)
+from .thymus import Antibody, SelfCorpus, SelfExemplar, Thymus, exemplar_citation, test_antibody
 from .wiring import (
     ANTIBODY_STORE_ENV_VAR,
     BASELINE_WINDOW,
@@ -78,49 +121,6 @@ from .wiring import (
     shared_observation_log,
     summarize_tick_event,
 )
-from .antibodies import (
-    PROMOTION_MIN_MATCHES,
-    PROMOTION_MIN_WINDOW_S,
-    STATUS_ACTIVE,
-    STATUS_PROBATION,
-    STATUS_RETIRED,
-    AntibodyStore,
-    promotion_policy,
-)
-from .casefile import CaseFile, build_case
-from .corpus import (
-    CORPUS_FORMAT,
-    PROVENANCES,
-    PROVENANCE_OWNER_RECEIPT,
-    PROVENANCE_SEED,
-    PROVENANCE_VERIFIED_FIX,
-    SEED_TEXTS,
-    CorpusStore,
-    normalize_text,
-)
-from .drift import BehaviourDriftMonitor, DriftReport
-from .events import EVENT_KINDS, emit_immune_event, immune_event
-from .feeds import (
-    FEED_MIN_FAILURES,
-    FEED_WINDOW_S,
-    OBSERVATION_KINDS,
-    ObservationLog,
-    evaluate_failure_feed,
-    feed_policy,
-)
-from .fever import FEVER_MAX_SECONDS, Fever, FeverReport
-from .innate import BARRIERS, InnateHit, evaluate_live, scan_content
-from .pathogens import ATTACK_SCENARIOS, PATHOGEN_CLASSES, REDTEAM_IMMUNE_CLASS
-from .police import (
-    CANCER_MAX_PROCESSES,
-    RUNGS,
-    Receipt,
-    Police,
-    consult_then_enforce,
-    mark_tainted,
-    redteam_selftest,
-)
-from .thymus import Antibody, SelfCorpus, SelfExemplar, Thymus, exemplar_citation, test_antibody
 
 __all__ = [
     # thymus
@@ -242,9 +242,17 @@ from .chat import IMMUNE_USAGE, control_immune
 # corporation organ (wave 9): specialists/pipeline/metrics/learning/QA/proof
 from .department import (  # noqa: E402
     department_status as immune_department_status,
+)
+from .department import (
     health as immune_department_health,
+)
+from .department import (
     qa_self_check as immune_qa_self_check,
+)
+from .department import (
     record_immune_outcome,
     run_immune_department,
+)
+from .department import (
     self_proof as immune_self_proof,
 )

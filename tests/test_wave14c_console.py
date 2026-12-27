@@ -29,7 +29,10 @@ from nomorals.console.godconsole import GodConsole
 from nomorals.console.palette import strip_ansi, visible_width
 from nomorals.console.recording import SessionRecorder
 from nomorals.console.transcript import (
-    export_transcript, plain_summary, render_many, transcript_stats,
+    export_transcript,
+    plain_summary,
+    render_many,
+    transcript_stats,
 )
 
 

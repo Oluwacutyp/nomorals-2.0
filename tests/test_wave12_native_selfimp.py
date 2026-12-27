@@ -13,7 +13,6 @@ from __future__ import annotations
 import array
 import json
 import os
-import threading
 import time
 from types import SimpleNamespace
 from unittest import mock

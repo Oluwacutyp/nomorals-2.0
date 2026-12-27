@@ -13,10 +13,12 @@ from __future__ import annotations
 import re
 
 from nomorals.community.sparks_proof import (
-    live_ledger_verdict, render_sparks_proof,
-    run_sparks_live_proof, sparks_exit_code)
-from nomorals.social.chat.notification_ledger import (
-    NotificationLedger)
+    live_ledger_verdict,
+    render_sparks_proof,
+    run_sparks_live_proof,
+    sparks_exit_code,
+)
+from nomorals.social.chat.notification_ledger import NotificationLedger
 
 NOW = 1766577600.0  # fixed noon-UTC-ish anchor; module normalizes
 

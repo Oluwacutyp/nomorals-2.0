@@ -14,7 +14,6 @@ pinned; see tests/test_surface_gating_pass55.py.)
 from __future__ import annotations
 
 import tempfile
-import time
 import unittest
 from typing import Any
 from unittest import mock

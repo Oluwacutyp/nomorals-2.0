@@ -13,11 +13,8 @@ import threading
 import time
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.planning.verdict import (
     FAILURE_LABELS,
-    PlanVerdict,
     apply_owner_override,
     execute_verdict,
     verdict_from_steps,
@@ -199,7 +196,10 @@ def test_learning_records_success_and_failure(monkeypatch):
 
 def test_orchestrator_producer_verdict():
     from nomorals.agents.orchestrator import (
-        MasterOrchestrator, OrchestratorPlan, OrchestratorPlanStep)
+        MasterOrchestrator,
+        OrchestratorPlan,
+        OrchestratorPlanStep,
+    )
     plan = OrchestratorPlan(goal="g", steps=[
         OrchestratorPlanStep(name="a", goal="do a", role="research"),
         OrchestratorPlanStep(name="b", goal="do b", role="coding",
@@ -278,8 +278,7 @@ def test_planning_runner_producer_and_parallel_execution():
 
 
 def test_planner_bridge_verdict():
-    from nomorals.agents.orchestration.planner_bridge import (
-        model_steps_to_plan)
+    from nomorals.agents.orchestration.planner_bridge import model_steps_to_plan
     tools = SimpleNamespace(has=lambda name: name == "search")
     plan = model_steps_to_plan("g", [
         {"name": "look", "goal": "look it up", "tool": "search"},
@@ -291,8 +290,7 @@ def test_planner_bridge_verdict():
 
 
 def test_graph_missions_verdict_and_parallel():
-    from nomorals.planning.graph_missions import (
-        execute_graph, plan_authoring)
+    from nomorals.planning.graph_missions import execute_graph, plan_authoring
     graph = plan_authoring({"goal": "ship", "tasks": [
         {"id": "a", "label": "a", "action": "a", "depends_on": []},
         {"id": "b", "label": "b", "action": "b", "depends_on": []},
@@ -314,8 +312,7 @@ def test_graph_missions_verdict_and_parallel():
 
 
 def test_planning_service_verdict_surface():
-    from nomorals.planning.service import (
-        PlanningService, handle_planning_command)
+    from nomorals.planning.service import PlanningService, handle_planning_command
     svc = PlanningService()
     data = svc.verdict("ship", [{"id": "a"}, {"id": "b",
                                                "depends_on": ["a"]}])
@@ -389,8 +386,7 @@ def test_agency_chooser_launches_canonical_missions(tmp_path):
 
 def test_agency_planner_adapter_verdict():
     from nomorals.agency.adapters import PlannerAdapter
-    from nomorals.planning.graph_missions import (
-        execute_graph, plan_authoring)
+    from nomorals.planning.graph_missions import execute_graph, plan_authoring
     adapter = PlannerAdapter(
         graphs=[{"goal": "g", "tasks": [
             {"id": "a", "label": "a", "action": "a",

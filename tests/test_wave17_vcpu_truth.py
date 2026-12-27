@@ -18,10 +18,18 @@ import time
 import pytest
 
 from nomorals.core.lanes import (
-    HostCpuSampler, PriorityLaneExecutor, VirtualCPUFarm,
-    classify_work, cpu_pool_workers_for, host_cpu_capacity,
-    idle_headroom, normalize_work_kind, owner_reserve_cpus,
-    parse_proc_stat, route_for_work, run_blocking_native,
+    HostCpuSampler,
+    PriorityLaneExecutor,
+    VirtualCPUFarm,
+    classify_work,
+    cpu_pool_workers_for,
+    host_cpu_capacity,
+    idle_headroom,
+    normalize_work_kind,
+    owner_reserve_cpus,
+    parse_proc_stat,
+    route_for_work,
+    run_blocking_native,
     run_cpu_bound,
 )
 

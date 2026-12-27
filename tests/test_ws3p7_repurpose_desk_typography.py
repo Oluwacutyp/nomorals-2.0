@@ -21,7 +21,6 @@ import io
 import json
 import time
 import zipfile
-from pathlib import Path
 
 import pytest
 
@@ -316,8 +315,7 @@ def test_non_desk_bundle_lands_none(db, queue, store):
 
 def test_gateway_inbound_seam_lands_the_draft(db, queue, store,
                                               tmp_path):
-    from nomorals.social.chat.base import (
-        ChatKind, ChatMessage, ChatRef, MediaRef)
+    from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef
     from nomorals.social.chat.gateway import ChatGateway
     from tests.test_gateway_inbound import _FakeAdapter
 

@@ -9,7 +9,6 @@ __all__ = [
 from ..emit import _emit
 
 
-
 def _cmd_native(args, context) -> int:
     """Native hot-path status: which kernels run on C++, which fell back."""
     from ... import native as native_mod

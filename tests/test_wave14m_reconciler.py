@@ -6,7 +6,6 @@ no network, no credentials, no real traffic.
 """
 from __future__ import annotations
 
-import os
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -111,8 +110,7 @@ def test_pulse_help_names_health_vs_editable():
 
 
 def test_control_usage_strings_match_pulse_and_news_truth():
-    from nomorals.social.chat.control import (
-        COMMAND_DETAILS, CONTROL_COMMANDS)
+    from nomorals.social.chat.control import COMMAND_DETAILS, CONTROL_COMMANDS
 
     pulse_usage = COMMAND_DETAILS["pulse"]["usage"]
     for verb in ("status", "config", "set", "add", "remove",
@@ -254,8 +252,7 @@ def test_engine_startup_sweep_backfills_owed_points():
 def _feed_engine_with_quarantine():
     import time as _time
 
-    from nomorals.finance.feed_validation import (
-        FeedPolicy, SignalFeedEngine)
+    from nomorals.finance.feed_validation import FeedPolicy, SignalFeedEngine
 
     now = _time.time()
     eng = SignalFeedEngine(FeedPolicy(recover_streak=1),
@@ -345,8 +342,7 @@ def test_model_is_mock_reads_real_router_shape():
     """Regression: brain_dispatch read router.providers as a list;
     the real LLMRouter exposes a method, so a live router read as
     mock. The canonical llm-layer check accepts both shapes."""
-    from nomorals.agents.partner.brain_dispatch import (
-        brain_available, model_is_mock)
+    from nomorals.agents.partner.brain_dispatch import brain_available, model_is_mock
     from nomorals.llm.brain import model_is_mock as canonical
 
     class MethodRouter:  # LLMRouter shape

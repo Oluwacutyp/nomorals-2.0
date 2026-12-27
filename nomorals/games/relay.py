@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.limits import register_cap
-from .engine import GameEngine, Player, Room
+from .engine import GameEngine, Player
 from .join_codes import new_join_code
 
 __all__ = ["GameInvite", "RelayRoom", "GameRelay"]

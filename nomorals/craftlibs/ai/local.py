@@ -12,9 +12,8 @@ engine lives, and what it answers through.
 
 from __future__ import annotations
 
-import threading
-
 import json
+import threading
 
 from .capability import CapabilityId
 from .job import JobSnapshot, JobState

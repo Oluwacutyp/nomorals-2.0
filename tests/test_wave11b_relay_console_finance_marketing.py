@@ -11,14 +11,11 @@ discovery copies / bounded event history.
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
-
 
 # ---------------------------------------------------------------- finance
 

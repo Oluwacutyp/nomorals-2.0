@@ -92,7 +92,6 @@ import asyncio
 import base64
 import importlib.util
 import json
-import logging
 import os
 import shutil
 import time
@@ -1084,7 +1083,9 @@ def native_image_edit(image_bytes: bytes, prompt: str, **kwargs: Any) -> bytes:
     """Local Pillow ops: parse the instruction, apply the op chain. Returns PNG bytes."""
     try:
         import io
+
         from PIL import Image
+
         from ..media_edit import apply_chain
         from ..media_edit.intent import parse_instruction
     except Exception as exc:  # noqa: BLE001
@@ -1105,6 +1106,7 @@ def native_video_gen(prompt: str, **kwargs: Any) -> bytes:
     try:
         import tempfile
         from pathlib import Path
+
         from ..media.videogen.pipeline import generate as videogen_generate
     except Exception as exc:  # noqa: BLE001
         raise NativeUnavailable(f"local videogen pipeline unavailable: {exc}") from exc
@@ -1126,7 +1128,9 @@ def native_removebg(image_bytes: bytes, **kwargs: Any) -> bytes:
     """Local background removal via rembg. Returns PNG bytes."""
     try:
         import io
+
         from PIL import Image
+
         from ..media_edit.segment import remove_background
     except Exception as exc:  # noqa: BLE001
         raise NativeUnavailable(f"local background removal unavailable: {exc}") from exc
@@ -1144,6 +1148,7 @@ def native_tts(text: str, **kwargs: Any) -> bytes:
     """Local TTS via edge-tts. Returns MP3 bytes."""
     try:
         import asyncio as _asyncio
+
         import edge_tts
     except Exception as exc:  # noqa: BLE001
         raise NativeUnavailable(f"edge-tts not installed: {exc}") from exc

@@ -8,13 +8,17 @@ import time
 from datetime import date
 from typing import Any
 
-from .budgets import (BudgetStore, budget_status, finance_paths,
-                      finance_store_path, month_key,
-                      render_budget_grid)
-from .ledger import Ledger, format_naira, parse_amount
-from .limits import (apply_max, clamp_window, env_max,
-                     env_window_days)
 from ..core.logging_setup import get_logger
+from .budgets import (
+    BudgetStore,
+    budget_status,
+    finance_paths,
+    finance_store_path,
+    month_key,
+    render_budget_grid,
+)
+from .ledger import Ledger, format_naira, parse_amount
+from .limits import apply_max, clamp_window, env_window_days
 
 _log = get_logger(__name__)
 
@@ -121,8 +125,7 @@ def control_mandate(tail: str, context: Any) -> str:
     ``stop all`` is accepted as a synonym for ``revoke-all`` — both
     spellings are what the command catalogue has always promised.
     """
-    from .mandate import (MandateStore, SCOPE_ALL, SCOPE_TRANSFER,
-                          SCOPE_TRAVEL, mandate_remaining)
+    from .mandate import SCOPE_ALL, SCOPE_TRANSFER, SCOPE_TRAVEL, MandateStore, mandate_remaining
 
     store = MandateStore(finance_store_path(getattr(context, "settings", None), "mandates.json"))
     parts = (tail or "").split()
@@ -217,8 +220,12 @@ def control_mandate(tail: str, context: Any) -> str:
 
 def control_balances(tail: str, context: Any) -> str:
     """/balances — unified money view across every connected rail."""
-    from .overview import (BalanceCache, collect_balances, render_overview,
-                           render_net_worth_trend, snapshot_net_worth)
+    from .overview import (
+        collect_balances,
+        render_net_worth_trend,
+        render_overview,
+        snapshot_net_worth,
+    )
 
     vault = _vault_from_context(context)
     if vault is None:
@@ -268,8 +275,7 @@ _ALERT_USAGE = ("usage:\n"
 
 def control_alert(tail: str, context: Any) -> str:
     """/alert add|list|remove|check|snooze|sync-bills — price & money alerts."""
-    from .alerts import (AlertStore, add_alert, evaluate_alerts,
-                         render_alerts, sync_bill_alerts)
+    from .alerts import AlertStore, add_alert, evaluate_alerts, render_alerts, sync_bill_alerts
 
     settings = getattr(context, "settings", None)
     parts = (tail or "").split()
@@ -342,8 +348,7 @@ def control_fx(tail: str, context: Any) -> str:
     (no HTML, no buttons needed). /convert is untouched: it stays
     media conversion in DMs and games-coins in groups.
     """
-    from .fx_rates import (FX_USAGE, FxRates, FxUnavailable,
-                           parse_fx_tail, render_conversion)
+    from .fx_rates import FX_USAGE, FxRates, FxUnavailable, parse_fx_tail, render_conversion
 
     settings = getattr(context, "settings", None)
     source = FxRates(cache_path=finance_store_path(settings, "fx_cache.json"))
@@ -375,7 +380,7 @@ def control_goal(tail: str, context: Any) -> str:
     """/goal add <name> <amount> [deadline] [type] | /goal list
     /goal done <id> | /goal snooze <id> [days] | /goal remove <id>
     types: target (have ₦X) | monthly (save ₦X/mo) | by_date (₦X by deadline)"""
-    from .goals import GoalStore, create_goal, goal_progress, render_goals
+    from .goals import GoalStore, create_goal, render_goals
 
     settings = getattr(context, "settings", None)
     ledger_path, _ = finance_paths(settings)
@@ -451,9 +456,8 @@ def control_insights(tail: str, context: Any) -> str:
 
 def control_recurring(tail: str, context: Any) -> str:
     """/recurring [list|upcoming|sync] — subscription intelligence."""
-    from .insights import (detect_recurring, render_recurring,
-                           upcoming_bills)
     from .alerts import AlertStore, sync_bill_alerts
+    from .insights import detect_recurring, render_recurring, upcoming_bills
 
     settings = getattr(context, "settings", None)
     ledger_path, _ = finance_paths(settings)
@@ -981,8 +985,8 @@ def _trade_desk(context: Any) -> Any:
     from .trading_mode import TradingModeStore
     connector = getattr(context, "exness", None)
     if connector is None:
-        from ..connectors.exness import ExnessConnector
         from ..accounts.vault import VaultLockedError, open_vault
+        from ..connectors.exness import ExnessConnector
         try:
             vault = open_vault(getattr(context, "db", None),
                                context=context, actor="finance")
@@ -1110,8 +1114,7 @@ def _trade_supervisor(context: Any) -> Any:
     ``context.extras``, else a fresh env-built one kept in extras
     for the next verb.  Reading status never starts anything; the
     ``start`` verb is the only one that launches."""
-    from ..connectors.mt5_bridge import (
-        GoldenSwingConfig, GoldenSwingSupervisor)
+    from ..connectors.mt5_bridge import GoldenSwingConfig, GoldenSwingSupervisor
 
     extras = getattr(context, "extras", None)
     if isinstance(extras, dict):

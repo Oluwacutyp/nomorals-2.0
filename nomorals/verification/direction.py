@@ -12,8 +12,8 @@ from __future__ import annotations
 from typing import Any
 
 from .domains import (
-    DOMAINS,
     _SEVERITY,
+    DOMAINS,
     domain_weight,
     stale_after_days,
 )

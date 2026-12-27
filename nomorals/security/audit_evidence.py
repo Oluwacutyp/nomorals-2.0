@@ -28,11 +28,11 @@ database.
 
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq
-
 import re
 import time
 from typing import Any
+
+from .limits import cap_seq as _cap_seq
 
 __all__ = [
     "DEFAULT_SAMPLE_CAP",

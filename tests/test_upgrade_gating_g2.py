@@ -318,8 +318,7 @@ class TestCompactHunks(unittest.TestCase):
         self.assertTrue(hunks[0]["diff"][-1].startswith("… +"))
 
     def test_applied_summary_carries_hunks(self):
-        from nomorals.agents.evolution import (
-            EvolutionAgent, EvolutionProposal)
+        from nomorals.agents.evolution import EvolutionAgent, EvolutionProposal
         agent = EvolutionAgent.__new__(EvolutionAgent)
         prop = EvolutionProposal(
             id="evo_t", instruction="tweak",

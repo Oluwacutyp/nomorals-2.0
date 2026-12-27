@@ -43,7 +43,7 @@ import re as _re
 from dataclasses import dataclass
 from typing import Any
 
-from .present import Doc, KV, Rendered, Section
+from .present import KV, Doc, Rendered, Section
 from .present import canonical_text as _canonical_text
 from .present import render as _render_doc
 

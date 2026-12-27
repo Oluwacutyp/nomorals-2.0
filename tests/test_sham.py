@@ -5,11 +5,9 @@ HTTP is fully mocked — no network. Audio files are temp files.
 
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 import unittest
-from pathlib import Path
 from typing import Any
 from unittest import mock
 

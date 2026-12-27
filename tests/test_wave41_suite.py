@@ -1,12 +1,11 @@
 """Wave 41 suite: songrecon timeout root fixes pinned — rate-retry
 dedupe (22 unique rates), numpy/scalar exactness for peaks, hashes
 and ranking, shared query fingerprint. Fast by construction."""
+import importlib
 import math
 from array import array
 
 import pytest
-
-import importlib
 
 fp = importlib.import_module("nomorals.audio.fingerprint")
 

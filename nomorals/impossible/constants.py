@@ -41,7 +41,7 @@ __all__ = [
     "pareto_front",
 ]
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # --- Physical constants (SI) ---
 C = 299_792_458.0            # speed of light, m/s (exact)

@@ -23,27 +23,40 @@ from nomorals.agents.context import build_context
 from nomorals.core.config import Settings
 from nomorals.social import Account, PlatformAdapter, PostResult, SocialManager
 from nomorals.social.base import (
-    ERROR_AUTH, ERROR_POLICY, ERROR_QUOTA, ERROR_TRANSIENT,
-    ERROR_VALIDATION, RETRYABLE_ERRORS, classify_http_error,
+    ERROR_AUTH,
+    ERROR_POLICY,
+    ERROR_QUOTA,
+    ERROR_TRANSIENT,
+    ERROR_VALIDATION,
+    classify_http_error,
 )
-from nomorals.social.tone import hook_check, split_thread, _profile
-from nomorals.social.voice import (
-    hook_type, suggest_hook_upgrades, virality_score,
-)
-from nomorals.social.chat import style
 from nomorals.social.chat import platforms as pf
-from nomorals.social.render import render_metrics_card
-from nomorals.social.chat.tgbot_buttons import (
-    nav_row, check_callback_data,
-)
+from nomorals.social.chat import style
 from nomorals.social.chat.sms import (
-    sms_encoding, sms_segments, normalize_gsm7, split_sms,
+    normalize_gsm7,
+    sms_encoding,
+    sms_segments,
+    split_sms,
 )
+from nomorals.social.chat.tgbot_buttons import (
+    check_callback_data,
+    nav_row,
+)
+from nomorals.social.render import render_metrics_card
+from nomorals.social.tone import _profile, hook_check, split_thread
 from nomorals.social.triage import (
-    triage_message, in_quiet_hours, TriageLog, render_digest,
-    TIER_CRITICAL, TIER_IMPORTANT,
+    TIER_CRITICAL,
+    TIER_IMPORTANT,
+    TriageLog,
+    in_quiet_hours,
+    render_digest,
+    triage_message,
 )
-
+from nomorals.social.voice import (
+    hook_type,
+    suggest_hook_upgrades,
+    virality_score,
+)
 
 # ── base: error codes ─────────────────────────────────────────────────────
 
@@ -664,8 +677,7 @@ class ContentMixTests(unittest.TestCase):
         self.assertEqual(classify_pillar("50% off ends tonight — buy now"), "promo")
 
     def test_mix_report_detects_skew(self):
-        from nomorals.social.content_pipeline import (
-            PipelineDraft, mix_report, CONTENT_MIX)
+        from nomorals.social.content_pipeline import CONTENT_MIX, PipelineDraft, mix_report
         drafts = [PipelineDraft(content=f"buy now {i}", platform="x",
                                 virality=50, virality_grade="decent",
                                 pillar="promo") for i in range(5)]
@@ -793,7 +805,9 @@ class BlueskySweepTests(unittest.TestCase):
 
     def test_split_respects_grapheme_and_byte_limits(self):
         from nomorals.social.adapters.bluesky import (
-            split_bluesky_text, BSKY_GRAPHEME_LIMIT, BSKY_BYTE_LIMIT)
+            BSKY_BYTE_LIMIT,
+            split_bluesky_text,
+        )
         long_text = " ".join(f"word{i}" for i in range(400))
         chunks = split_bluesky_text(long_text)
         self.assertGreater(len(chunks), 1)
@@ -806,9 +820,9 @@ class BlueskySweepTests(unittest.TestCase):
             self.assertLessEqual(len(c.encode("utf-8")), BSKY_BYTE_LIMIT)
 
     def test_validate_allows_threads_rejects_epics(self):
-        from nomorals.social.adapters.bluesky import Adapter, BSKY_MAX_THREAD_POSTS
         from nomorals.core.errors import ValidationError
         from nomorals.social import Account
+        from nomorals.social.adapters.bluesky import BSKY_MAX_THREAD_POSTS, Adapter
         adapter = Adapter()
         account = Account(platform="bluesky", handle="me.bsky.social")
         short = adapter.validate("hello")
@@ -830,7 +844,7 @@ class BlueskySweepTests(unittest.TestCase):
 
 class WhatsappCostSweepTests(unittest.TestCase):
     def test_rate_card_text(self):
-        from nomorals.social.whatsapp_cost import rate_card_text, RATE_CARD_2026
+        from nomorals.social.whatsapp_cost import RATE_CARD_2026, rate_card_text
         self.assertIn("marketing", RATE_CARD_2026)
         self.assertIn("service", RATE_CARD_2026)
         self.assertLess(float(RATE_CARD_2026["service"]["usd"]),
@@ -841,6 +855,7 @@ class WhatsappCostSweepTests(unittest.TestCase):
 
     def test_project_monthly(self):
         import tempfile as _tf
+
         from nomorals.social.whatsapp_cost import CostTracker
         path = _tf.mktemp(suffix=".db")
         tracker = CostTracker(db_path=path)
@@ -891,8 +906,8 @@ class GatewaySweepTests(unittest.TestCase):
         self.assertEqual(len(out["results"]), 2)
 
     def test_broadcast_aborts_on_consecutive_failures(self):
+        from nomorals.social.chat.base import SendResult
         from nomorals.social.chat.gateway import ChatGateway
-        from nomorals.social.chat.base import ChatAdapter, ChatRef, SendResult
         from nomorals.social.chat.local import LocalAdapter
 
         class DeadAdapter(LocalAdapter):
@@ -910,6 +925,7 @@ class GatewaySweepTests(unittest.TestCase):
 class VoiceNotesSweepTests(unittest.TestCase):
     def test_stats(self):
         import tempfile as _tf
+
         from nomorals.social.voice_notes import VoiceNoteStore
         home = _tf.mkdtemp(prefix="nm-vn-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)

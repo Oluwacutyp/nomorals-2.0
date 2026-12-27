@@ -94,6 +94,7 @@ class CapsTest(unittest.TestCase):
 
     def test_pingpong_no_silent_truncation(self):
         import inspect
+
         from nomorals.voice import pingpong
         src = inspect.getsource(pingpong.synthesize_voice_reply)
         self.assertIn("NM_VOICE_NOTE_MAX_CHARS", src)

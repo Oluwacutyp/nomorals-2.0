@@ -13,22 +13,31 @@ from urllib.parse import urlencode
 
 import pytest
 
-from nomorals.platform_gaps import (DiscordTopService, Embed,
-                                    FakeTransport, GapError,
-                                    TelegramTopService,
-                                    WhatsAppTopService)
+from nomorals.platform_gaps import (
+    DiscordTopService,
+    Embed,
+    FakeTransport,
+    GapError,
+    TelegramTopService,
+    WhatsAppTopService,
+)
 from nomorals.platform_gaps.top_partial import (
-    PROMOTED_FEATURES, invite_link, parse_dice, parse_embed,
-    parse_invite_code, parse_poll, parse_spoiler_spans, parse_thread,
-    parse_voice_message, parse_voice_status, spoiler_entities,
-    verify_webapp_init_data)
-from nomorals.social.chat.transport_seams import (GAP_WIRING,
-                                                 build_gap_services,
-                                                 wa_gap_bridge_cmd)
+    PROMOTED_FEATURES,
+    invite_link,
+    parse_dice,
+    parse_embed,
+    parse_invite_code,
+    parse_poll,
+    parse_spoiler_spans,
+    parse_thread,
+    parse_voice_message,
+    parse_voice_status,
+    spoiler_entities,
+    verify_webapp_init_data,
+)
+from nomorals.social.chat.transport_seams import GAP_WIRING, build_gap_services, wa_gap_bridge_cmd
 from nomorals.social.chat.wave26_adapters import validate_bridge_cmd
-from nomorals.tech_radar.platform_parity import (CATALOG, counts,
-                                                signals_for_gaps,
-                                                verify_evidence)
+from nomorals.tech_radar.platform_parity import CATALOG, counts, signals_for_gaps, verify_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 G = "123456789012345678"

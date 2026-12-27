@@ -34,12 +34,13 @@ import os
 import sqlite3
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Callable
 
 from ..core.paths import nm_path
-from .coach import Readiness as _CoachReadiness, guard_coaching
+from .coach import Readiness as _CoachReadiness
+from .coach import guard_coaching
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)

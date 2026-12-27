@@ -25,8 +25,7 @@ LAND = {"name": "Victoria Island", "tier": "prime",
 
 
 def _packet():
-    from nomorals.designux.card_atelier import (
-        build_card_packet, land_card_art, pillow_status)
+    from nomorals.designux.card_atelier import build_card_packet, land_card_art, pillow_status
     if not pillow_status()["available"]:
         raise unittest.SkipTest("Pillow unavailable")
     return build_card_packet(land_card_art(
@@ -89,8 +88,7 @@ class _LaneCase(unittest.TestCase):
         self.packet = _packet()
 
     def deliver(self, packet=None, **kw):
-        from nomorals.arena.card_photo_lane import (
-            deliver_card_photo)
+        from nomorals.arena.card_photo_lane import deliver_card_photo
         kw.setdefault("lane", self.lane)
         kw.setdefault("spool_dir", self.spool)
         return deliver_card_photo(
@@ -235,8 +233,7 @@ class FallbackTests(_LaneCase):
         self.assertEqual(len(gw.calls), 1)
 
     def test_media_head_ready_deduped_and_surface_fallback(self):
-        from nomorals.arena.card_photo_lane import (
-            card_photo_media_head, photo_lane_note)
+        from nomorals.arena.card_photo_lane import card_photo_media_head, photo_lane_note
         media, leg = card_photo_media_head(
             self.packet, surface="telegram-personal",
             chat="telegram-personal:-5", op_id="a1",
@@ -318,8 +315,7 @@ class RuntimeReplyTests(_LaneCase):
 
 class ParityHonestyTests(unittest.TestCase):
     def test_parity_cells_degraded_lane_named(self):
-        from nomorals.arena.card_delivery import (
-            card_integrator_bundle, parity_cells)
+        from nomorals.arena.card_delivery import card_integrator_bundle, parity_cells
         cells = parity_cells()
         for cell in cells:
             if cell["surface"] == "numbered":

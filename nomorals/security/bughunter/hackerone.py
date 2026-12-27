@@ -18,8 +18,6 @@ All HTTP goes through Devon's HttpClient (single TLS policy).
 
 from __future__ import annotations
 
-from ..limits import env_int as _env_int
-
 import base64
 import urllib.parse
 from typing import Any
@@ -27,6 +25,7 @@ from typing import Any
 from ...core.errors import ToolError
 from ...core.http import HttpClient
 from ...core.logging_setup import get_logger
+from ..limits import env_int as _env_int
 
 __all__ = [
     "search_disclosed_reports",

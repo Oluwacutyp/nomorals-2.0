@@ -11,9 +11,8 @@ wall-clock check fixed so 0 really means unlimited (it used to mean
 
 import pytest
 
-from nomorals.agents.base import Budget, DEFAULT_COST_USD
+from nomorals.agents.base import DEFAULT_COST_USD, Budget
 from nomorals.core.errors import BudgetExceeded, DeadlineExceeded
-
 
 AGENT_ENV_KEYS = (
     "NM_AGENTS_DEFAULT_COST_USD",

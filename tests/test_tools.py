@@ -11,14 +11,19 @@ import shutil
 import tempfile
 import unittest
 import zipfile
-from io import BytesIO
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.agents.context import build_context
 from nomorals.core.config import Settings
-from nomorals.core.errors import CapabilityDenied, NotFound, SandboxError, ToolError, ValidationError
+from nomorals.core.errors import (
+    CapabilityDenied,
+    NotFound,
+    SandboxError,
+    ToolError,
+    ValidationError,
+)
 from nomorals.core.policy import CapabilitySet
 from nomorals.tools.filesystem import safe_path
 from nomorals.tools.parsers import detect_kind, parse, parse_pdf

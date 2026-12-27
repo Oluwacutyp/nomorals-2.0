@@ -134,8 +134,13 @@ def _docs_fingerprint() -> tuple:
     rebuilt instead of serving a stale snapshot.
     """
     from .control import (
-        COMMAND_DETAILS, CONTROL_COMMANDS, GAME_ALIASES, LIST_GROUPS,
-        LIST_ONELINERS, PUBLIC_COMMANDS, GAME_COMMANDS,
+        COMMAND_DETAILS,
+        CONTROL_COMMANDS,
+        GAME_ALIASES,
+        GAME_COMMANDS,
+        LIST_GROUPS,
+        LIST_ONELINERS,
+        PUBLIC_COMMANDS,
     )
 
     return (
@@ -151,8 +156,13 @@ def _docs_fingerprint() -> tuple:
 
 def _build_docs() -> tuple[CommandDoc, ...]:
     from .control import (
-        COMMAND_DETAILS, CONTROL_COMMANDS, GAME_ALIASES, LIST_GROUPS,
-        LIST_ONELINERS, PUBLIC_COMMANDS, GAME_COMMANDS,
+        COMMAND_DETAILS,
+        CONTROL_COMMANDS,
+        GAME_ALIASES,
+        GAME_COMMANDS,
+        LIST_GROUPS,
+        LIST_ONELINERS,
+        PUBLIC_COMMANDS,
     )
 
     group_of: dict[str, str] = {}

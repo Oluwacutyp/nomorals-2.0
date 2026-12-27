@@ -8,12 +8,16 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.storage.share import (ShareRecord, ShareStore,
-                                   list_shares, mint_share,
-                                   parse_share_expiry, revoke_share,
-                                   serve_share)
-from nomorals.tools.share import (format_share_query, share_is_write,
-                                  share_query)
+from nomorals.storage.share import (
+    ShareRecord,
+    ShareStore,
+    list_shares,
+    mint_share,
+    parse_share_expiry,
+    revoke_share,
+    serve_share,
+)
+from nomorals.tools.share import format_share_query, share_is_write, share_query
 
 
 def _file(root: Path, name: str = "notes.txt",
@@ -276,7 +280,7 @@ def test_endpoint_reads_and_post_only(tmp_path, monkeypatch):
         svc.h_devon_share(req({"action": "show",
                                "share_id": share_id}))
     assert exc.value.status == 404
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/share", "devon_share") in ROUTES
     assert ("POST", "/v1/devon/share", "devon_share") in ROUTES
     assert "GET /v1/devon/share" in ROUTE_DOCS

@@ -467,9 +467,13 @@ def _parse_account_config(rest: str) -> tuple[dict[str, Any], str]:
 
 def _account_source(ctx: OwnerConfigContext) -> str:
     from ...accounts.creator import (
-        ENV_ALLOW_OWNER_CONTACTS, ENV_AUTO_CONFIRM_PERSONAS,
-        ENV_FORCE_NEW_ACCOUNT, ENV_MAX_PER_SERVICE,
-        ENV_PERSONA_NAME_SHAPE, OWNER_OPTIONS_KV_KEY)
+        ENV_ALLOW_OWNER_CONTACTS,
+        ENV_AUTO_CONFIRM_PERSONAS,
+        ENV_FORCE_NEW_ACCOUNT,
+        ENV_MAX_PER_SERVICE,
+        ENV_PERSONA_NAME_SHAPE,
+        OWNER_OPTIONS_KV_KEY,
+    )
     if ctx.db is not None:
         try:
             from ...storage.kv import KVStore
@@ -494,8 +498,7 @@ def _handle_account(tail: str, ctx: OwnerConfigContext
         return None
     if not ctx.is_owner:
         return OwnerConfigResult(False, "denied", _DENIED)
-    from ...accounts.creator import (
-        OWNER_OPTIONS_KV_KEY, resolve_account_owner_options)
+    from ...accounts.creator import OWNER_OPTIONS_KV_KEY, resolve_account_owner_options
     parts = (tail or "").strip().split(None, 1)
     head = parts[0].lower()
     # "/account cap 3" == "/account config cap 3"

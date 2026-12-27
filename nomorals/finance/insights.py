@@ -18,7 +18,7 @@ from ..core.logging_setup import get_logger
 from .budgets import month_key
 from .ledger import Ledger, extract_merchant, format_naira
 from .limits import apply_max, env_window_days
-from .style import current_theme, sparkline
+from .style import current_theme
 
 _log = get_logger("nomorals.finance")
 

@@ -8,19 +8,33 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.arena import Arena
-from nomorals.arena.binding import (ALL_ARENA_KINDS,
-                                    PRESERVED_ARENA_VERBS,
-                                    ArenaCommandContext)
+from nomorals.arena.binding import ALL_ARENA_KINDS, PRESERVED_ARENA_VERBS, ArenaCommandContext
 from nomorals.arena.commands import catalog_entries as core_catalog
 from nomorals.arena.tick_hooks import tick_base_op
 from nomorals.arena.wave47_saga_routing import (
-    SAGA_KINDS, SAGA_MENU_KINDS, SAGA_VERBS, audit_saga_routing,
-    catalog_entries, classify_saga_verb, control_entries,
-    dispatch_saga_command, handle_saga_command,
-    handle_saga_menu_reply, handle_saga_menu_text, help_text,
-    is_saga_kind, parse_saga_text, resolve_saga_command,
-    saga_home_action, saga_integrator_bundle, saga_menu_session,
-    saga_op_id, saga_parity_cells, saga_tick_hook, saga_wa_route)
+    SAGA_KINDS,
+    SAGA_MENU_KINDS,
+    SAGA_VERBS,
+    audit_saga_routing,
+    catalog_entries,
+    classify_saga_verb,
+    control_entries,
+    dispatch_saga_command,
+    handle_saga_command,
+    handle_saga_menu_reply,
+    handle_saga_menu_text,
+    help_text,
+    is_saga_kind,
+    parse_saga_text,
+    resolve_saga_command,
+    saga_home_action,
+    saga_integrator_bundle,
+    saga_menu_session,
+    saga_op_id,
+    saga_parity_cells,
+    saga_tick_hook,
+    saga_wa_route,
+)
 
 T = "whatsapp:arena-a"
 T2 = "telegram:arena-b"

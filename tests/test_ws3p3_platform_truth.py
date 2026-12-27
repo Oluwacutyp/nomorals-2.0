@@ -27,8 +27,6 @@ import inspect
 import json
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.social import content_pipeline
 from nomorals.social.adapters.linkedin import LinkedInAdapter
 from nomorals.social.adapters.personal import (

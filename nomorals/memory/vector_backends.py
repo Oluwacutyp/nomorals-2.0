@@ -62,7 +62,6 @@ from ..storage.db import Database
 from ..storage.vectors import VectorStore
 from .spaces import (
     UNTAGGED_SPACES,
-    SpaceMismatchError,
     assert_space_compatible,
     is_untagged,
     normalize_space,

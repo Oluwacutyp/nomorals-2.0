@@ -14,12 +14,13 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
+from .failures import record_failure
 from .palette import (
+    _BLOCK_FRACS,
     BOLD,
-    BRIGHT_CYAN,
     BRIGHT_WHITE,
     CYAN,
     DIM,
@@ -31,14 +32,12 @@ from .palette import (
     SUBTLE,
     TITLE,
     WARN,
-    _BLOCK_FRACS,
     paint,
     strip_ansi,
     supports_color,
     truncate_visible,
     visible_width,
 )
-from .failures import record_failure
 
 _SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
@@ -325,7 +324,11 @@ def table(
     Column widths fit the content; rows are truncated to ``max_width``.
     """
     from .palette import (
-        BOX_DOUBLE, BOX_HEAVY, BOX_ROUNDED, BOX_SINGLE, pad_visible,
+        BOX_DOUBLE,
+        BOX_HEAVY,
+        BOX_ROUNDED,
+        BOX_SINGLE,
+        pad_visible,
     )
 
     glyphs = {"rounded": BOX_ROUNDED, "single": BOX_SINGLE,
@@ -383,8 +386,12 @@ def panel(
 ) -> list[str]:
     """Rich-Panel-style titled box, stdlib-only."""
     from .palette import (
-        BOX_DOUBLE, BOX_HEAVY, BOX_ROUNDED, BOX_SINGLE,
-        truncate_visible, visible_width,
+        BOX_DOUBLE,
+        BOX_HEAVY,
+        BOX_ROUNDED,
+        BOX_SINGLE,
+        truncate_visible,
+        visible_width,
     )
 
     glyphs = {"rounded": BOX_ROUNDED, "single": BOX_SINGLE,
@@ -1587,7 +1594,8 @@ class GodScreen:
         """Cycle NM_CONSOLE_THEME to the next theme (``t`` key)."""
         import os
 
-        from .themes import list_themes, theme_name as _tn
+        from .themes import list_themes
+        from .themes import theme_name as _tn
 
         names = list_themes()
         try:

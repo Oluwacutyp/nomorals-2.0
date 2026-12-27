@@ -32,8 +32,8 @@ import os
 import subprocess
 import sys
 import threading
-from io import StringIO
 from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -43,9 +43,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 RUN_CHAT_BOT = ROOT / "scripts" / "run_chat_bot.py"
 
-from nomorals.core import failure_store as fs
 from nomorals.console import failures as cf
 from nomorals.console import widgets as widgets_mod
+from nomorals.core import failure_store as fs
 
 
 def _load_script():

@@ -33,7 +33,7 @@ the narrator knows less than the author, and silence is a technique.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from .prose import split_paragraphs

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Any
 
 __all__ = ["prepare_conditions_main"]
 

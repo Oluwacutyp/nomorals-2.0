@@ -14,13 +14,11 @@ capability-gating mocks. What IS asserted for real:
 from __future__ import annotations
 
 import os
-import wave
-from pathlib import Path
 
-import numpy as np
 import pytest
 from PIL import Image
 
+from nomorals.media.motion_studio._core import probe_duration
 from nomorals.media.videogen import (
     VideogenError,
     capability_report,
@@ -34,10 +32,9 @@ from nomorals.media.videogen.capabilities import (
     LTX_MIN_VRAM_GB,
     WAN_MIN_VRAM_GB,
 )
+from nomorals.media.videogen.chaining import chain_scenes
 from nomorals.media.videogen.ltx_backend import LTXBackend, _snap_frames
 from nomorals.media.videogen.wan_backend import WanBackend
-from nomorals.media.videogen.chaining import chain_scenes
-from nomorals.media.motion_studio._core import probe_duration
 
 
 @pytest.fixture()
@@ -266,6 +263,7 @@ def test_boundary_metric_mismatched_frames():
 
 def test_reinhard_match_moves_palette():
     import numpy as np
+
     from nomorals.media.videogen.consistency import reinhard_match
     src = Image.new("RGB", (64, 64), (100, 100, 100))
     ref = Image.new("RGB", (64, 64), (180, 90, 60))
@@ -278,7 +276,10 @@ def test_reinhard_match_moves_palette():
 
 def test_consistency_pass_reports_and_improves(_clip_pair):
     from nomorals.media.videogen.consistency import (
-        consistency_pass, boundary_metric, boundary_frames)
+        boundary_frames,
+        boundary_metric,
+        consistency_pass,
+    )
     a, b = _clip_pair
     before_a, before_b = boundary_frames(a, b)
     score_before = boundary_metric(before_a, before_b)["score"]

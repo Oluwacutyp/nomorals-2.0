@@ -11,8 +11,8 @@ __all__ = [
 import argparse
 import json
 from typing import Any
-from ...llm.brain import brain_for
 
+from ...llm.brain import brain_for
 
 
 def _cmd_run(args: argparse.Namespace, context: Any) -> int:

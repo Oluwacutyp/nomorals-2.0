@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from .store import MAX_STORE_BYTES, StoreError, StoreFile
+from .store import StoreError, StoreFile
 
 __all__ = [
     "HistoryFile",

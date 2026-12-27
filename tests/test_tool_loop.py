@@ -1,19 +1,17 @@
 """Tests for the brain-driven tool-calling loop (the spine)."""
 
-import json
-import sys
 import os
+import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.agents.partner.tool_loop import (
     ToolCallingLoop,
-    ToolLoopResult,
-    parse_tool_calls,
     _strip_tool_blocks,
+    parse_tool_calls,
 )
 from nomorals.core.policy import Capability, CapabilitySet
-from nomorals.llm.base import Message, LLMResponse
+from nomorals.llm.base import LLMResponse
 from nomorals.tools.registry import ToolRegistry
 
 # Test doubles declare a real read capability: the registry is
@@ -84,7 +82,6 @@ class TestLoop:
     def test_tool_then_answer(self):
         # Register a tiny test tool via a fresh registry to avoid side effects.
         from nomorals.tools.registry import ToolRegistry
-        from nomorals.core.result import Ok
         r = ToolRegistry()
         r.register("echo_test", lambda text="": f"echo:{text}",
                    description="echoes text", parameters={"text": "str"},
@@ -163,7 +160,7 @@ class TestAudit:
         assert audit["missing"] == []
 
     def test_restricted_filters(self):
-        from nomorals.core.policy import CapabilitySet, Capability
+        from nomorals.core.policy import Capability, CapabilitySet
         r = _registry()
         loop = ToolCallingLoop(FakeLLM(["done"]), r)
         restricted = CapabilitySet.of(Capability.MODEL_CALL,
@@ -190,8 +187,8 @@ class TestBackgroundJobs:
         return r
 
     def test_fast_tool_returns_inline_no_park(self):
-        from nomorals.tools.registry import ToolRegistry
         from nomorals.agents.partner.tool_loop import ToolCall
+        from nomorals.tools.registry import ToolRegistry
         r = ToolRegistry()
         r.register("quick", lambda: "fast-result", description="q",
                    parameters={}, capability=Capability.FS_READ, annotations={"read_only": True})
@@ -217,8 +214,8 @@ class TestBackgroundJobs:
         assert "slow:x" in str(job.result)
 
     def test_crashed_tool_reports_honestly(self):
-        from nomorals.tools.registry import ToolRegistry
         from nomorals.agents.partner.tool_loop import ToolCall
+        from nomorals.tools.registry import ToolRegistry
         r = ToolRegistry()
 
         def _boom():

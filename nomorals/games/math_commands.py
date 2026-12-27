@@ -847,7 +847,9 @@ class MathCommandHandler:
         problems), never by the long fixture id.
         """
         from .leagues import (
-            load_math_league, new_math_league, save_math_league,
+            load_math_league,
+            new_math_league,
+            save_math_league,
         )
         room = self._league_room()
         if not room:

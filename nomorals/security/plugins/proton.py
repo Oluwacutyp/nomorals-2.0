@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from .interface import AuthResult, LoginResult, SessionData, WebPlugin
+from .interface import AuthResult, LoginResult, WebPlugin
 
 
 class ProtonPlugin(WebPlugin):

@@ -20,12 +20,12 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterable, Iterator
+from typing import Any, BinaryIO, Callable, Iterator
 
 from ..core.errors import ConstraintViolation, NotFound, StorageError
 from ..core.logging_setup import get_logger
 from ..core.paths import real_path
-from ..core.style import active_theme, header, kv_lines, styled_table
+from ..core.style import active_theme, header, kv_lines
 from .atomic_write import fsync_dir
 from .db import Database, atomic_write_bytes
 from .failures import record_failure

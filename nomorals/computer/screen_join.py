@@ -134,7 +134,6 @@ def _check_all(checks: list[Any], before: Any,
 
 def _perception_of(seen: dict[str, Any], session_id: str) -> Any:
     """A service.perceive() dict back into a loop.Perception."""
-    import base64
     from pathlib import Path
 
     png = b""

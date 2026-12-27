@@ -284,6 +284,7 @@ def _saliency_engine() -> str:
 def saliency_map(img: Any, mode: str | None = None) -> tuple[Any, str]:
     """(grayscale saliency image on the analysis grid, engine name)."""
     from PIL import Image, ImageChops, ImageEnhance, ImageFilter
+
     from .limits import smart_crop_mode
     mode = smart_crop_mode(mode)
     w, h = img.width, img.height

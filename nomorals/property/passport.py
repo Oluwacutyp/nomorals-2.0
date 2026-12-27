@@ -22,7 +22,6 @@ goes stale after 30 days, exactly like Zillow's reused reports.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -31,9 +30,11 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+
 from .cross_listing import PropertyPassport, PropertyPassportStore
-from .limits import clip as _clip, take as _take
 from .failures import record_failure
+from .limits import clip as _clip
+from .limits import take as _take
 
 _log = logging.getLogger(__name__)
 

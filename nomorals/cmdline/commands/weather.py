@@ -10,11 +10,9 @@ import argparse
 from typing import Any
 
 
-
 def _cmd_weather(args: argparse.Namespace, context: Any) -> int:
     """Route `nm weather` subcommands — keyless live weather + tz utilities."""
-    from ...agents.weather import (USASituations, Weather, convert_time, owner_tz,
-                                 tz_note)
+    from ...agents.weather import USASituations, Weather, convert_time, owner_tz, tz_note
 
     action = args.weather_action
     if action == "now":

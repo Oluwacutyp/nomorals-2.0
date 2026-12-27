@@ -22,8 +22,8 @@ from unittest.mock import patch
 
 from nomorals.training import free_datasets
 from nomorals.training.free_datasets import (
-    FREE_DATASET_CATALOG,
     _NORMALIZERS,
+    FREE_DATASET_CATALOG,
     _norm_fineweb,
     _norm_openmath,
     _norm_thoughts,

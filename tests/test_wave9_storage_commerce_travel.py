@@ -11,7 +11,6 @@ import time
 
 import pytest
 
-
 # ── storage: organ connections ──────────────────────────────────────
 
 def test_organ_connection_cross_thread_wal(tmp_path):
@@ -166,6 +165,7 @@ def test_commerce_store_batch_preserve_and_report(tmp_path):
 
 def test_dunning_parallel_one_journal(tmp_path, monkeypatch):
     import types
+
     from nomorals.commerce.dunning import run_dunning_tick_once
     from nomorals.commerce.payments import PaymentGateway
     from nomorals.commerce.store import CommerceStore, default_commerce_path

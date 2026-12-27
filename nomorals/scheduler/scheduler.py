@@ -48,7 +48,6 @@ import inspect
 import json
 import os
 import random
-import re
 import sys
 import threading
 import time
@@ -56,7 +55,7 @@ import traceback
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from enum import Enum
 from typing import Any, Protocol
 
@@ -64,21 +63,17 @@ from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from .conditions import CONDITION_OPS, evaluate_conditions
-from .conditions import match_condition as _match_condition
 from .failures import record_failure
 from .quiet import fmt_next as _fmt_next
 from .quiet import parse_quiet_hours as _parse_quiet_hours
 from .quiet import quiet_shift as _quiet_shift
 from .quiet import ts_date as _ts_date
-from .recurrence import CronParser, CronSpec
+from .recurrence import CronParser
 from .recurrence import (
     describe_cron as _describe_cron,
 )
 from .recurrence import (
     describe_rrule as _describe_rrule,
-)
-from .recurrence import (
-    next_cron as _rec_next_cron,
 )
 from .recurrence import (
     parse_natural_datetime as _parse_natural_datetime,

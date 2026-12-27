@@ -13,9 +13,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from .coords import BBox
+from .learning import record_outcome as _record_outcome
 from .manifest import PackVerification, load_manifest, verify_pack
 from .receipts import OP_PACK_VERIFY, OUTCOME_FAILED, OUTCOME_OK, MapReceipt, MapReceiptStore
-from .learning import record_outcome as _record_outcome
 from .render import FixtureRenderer, PngBackend, RenderResult
 
 __all__ = ["render_pack_preview", "verify_pack_dir"]

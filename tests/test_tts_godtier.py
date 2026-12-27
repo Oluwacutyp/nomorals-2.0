@@ -1,7 +1,8 @@
 """Tests for God-tier TTS: NL direction, emotion DSP, dialogue, efficiency."""
 
-import sys
 import os
+import sys
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from array import array
@@ -34,7 +35,7 @@ def test_nl_direction_pace():
 
 
 def test_dsp_params():
-    from nomorals.voice.nl_director import parse_direction, direction_to_dsp_params
+    from nomorals.voice.nl_director import direction_to_dsp_params, parse_direction
     d = parse_direction("[excited]")
     p = direction_to_dsp_params(d)
     assert p["pitch_shift"] > 0, "excited should raise pitch"
@@ -42,9 +43,10 @@ def test_dsp_params():
 
 
 def test_emotion_dsp_shapes():
-    from nomorals.voice.emotion_dsp import shape_emotion
     # 1s of 440Hz sine at 22050Hz
     import math
+
+    from nomorals.voice.emotion_dsp import shape_emotion
     sr = 22050
     samples = array("h", [int(10000 * math.sin(2 * math.pi * 440 * i / sr))
                           for i in range(sr)])
@@ -81,8 +83,9 @@ def test_dialogue_no_markers():
 
 
 def test_segment_cache():
-    from nomorals.voice.efficiency import SegmentCache
     import tempfile
+
+    from nomorals.voice.efficiency import SegmentCache
     # Isolated cache dir per test run
     c = SegmentCache(max_entries=10)
     c.dir = tempfile.mkdtemp()

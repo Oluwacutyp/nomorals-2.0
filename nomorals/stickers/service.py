@@ -13,8 +13,16 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from .commands import Intent, parse_command
 from .identity import IdentityMap, Target, parse_target, resolve_sender
-from .models import (Actor, Principal, PrincipalKind, Role, SourceAnnotation,
-                     Sticker, StickerConfig, StickerError, SurfaceKind)
+from .models import (
+    Actor,
+    Principal,
+    PrincipalKind,
+    SourceAnnotation,
+    Sticker,
+    StickerConfig,
+    StickerError,
+    SurfaceKind,
+)
 from .payload import build_emoji_reaction_payload, build_sticker_reaction_payload
 from .sequence import Clock, SequenceEngine, SequenceResult
 from .store import StickerStore

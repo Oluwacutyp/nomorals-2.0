@@ -9,7 +9,7 @@ caller passes an emit function (the bus's ``emit``) as the sink, or
 from __future__ import annotations
 
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict
 
 __all__ = ["EVENT_KINDS", "immune_event", "emit_immune_event"]
 

@@ -150,8 +150,7 @@ def _collect_film(specs: list[SourceSpec], errors: list[str]) -> None:
 
 def _collect_weather(specs: list[SourceSpec], errors: list[str]) -> None:
     try:
-        from ..agents.weather import (
-            FORECAST_URL, GEOCODE_URL, METNO_URL, NWS_ALERTS_URL, WTTR_URL)
+        from ..agents.weather import FORECAST_URL, GEOCODE_URL, METNO_URL, NWS_ALERTS_URL, WTTR_URL
     except Exception as exc:  # noqa: BLE001
         errors.append(f"weather: {exc}")
         return
@@ -176,8 +175,7 @@ def _collect_weather(specs: list[SourceSpec], errors: list[str]) -> None:
 
 def _collect_wisdom(specs: list[SourceSpec], errors: list[str]) -> None:
     try:
-        from ..wisdom.ingestor import (
-            _ARCHIVE_SEARCH, _GUTENDEX, _GUTENBERG_TEXT, _WIKISOURCE_API)
+        from ..wisdom.ingestor import _ARCHIVE_SEARCH, _GUTENBERG_TEXT, _GUTENDEX, _WIKISOURCE_API
     except Exception as exc:  # noqa: BLE001
         errors.append(f"wisdom: {exc}")
         return

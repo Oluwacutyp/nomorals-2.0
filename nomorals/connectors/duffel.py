@@ -42,11 +42,11 @@ confirmation text so the owner is never surprised.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from ..finance.mandate import MandateError, require_mandate, SCOPE_TRAVEL
+from ..finance.mandate import SCOPE_TRAVEL, MandateError, require_mandate
 from ._confirm import confirm_or_checkpoint
 from .auth import prompt_secret
 from .base import (

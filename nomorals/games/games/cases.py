@@ -45,7 +45,6 @@ from .case_bank import (
     CASES,
     HINT_COST,
     HISTORY_VERSION,
-    TIER_BASE_SCORE,
     TIERS,
     TIME_BONUS_MAX,
     TIME_LIMITS,

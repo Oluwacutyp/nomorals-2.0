@@ -38,10 +38,13 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.security.audit_evidence import mask_value
-from nomorals.security.audit_report import (
-    AuditBook, default_book, discover_contacts_web,
-    draft_disclosure)
 from nomorals.security.audit_repo import audit_repo
+from nomorals.security.audit_report import (
+    AuditBook,
+    default_book,
+    discover_contacts_web,
+    draft_disclosure,
+)
 from nomorals.security.audit_service import AuditService
 from nomorals.security.audit_web import ExposureScanner, Fetcher
 from nomorals.social.chat.base import ChatKind
@@ -420,8 +423,7 @@ class _Gateway:
 
 
 def _rig(tmp_path):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     rig = RuntimeGroupMixin()
     rig.context = SimpleNamespace(

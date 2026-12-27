@@ -18,6 +18,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
 from .failures import record_failure
 
 Sender = Callable[[str, str, str], Any]

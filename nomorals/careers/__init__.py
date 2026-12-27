@@ -11,22 +11,28 @@ interviews, offers.
 
 from __future__ import annotations
 
-from .analytics import (analytics_parallel, attention_queue,
-                        cohort_analytics, export_csv, export_rows,
-                        import_csv, import_rows, pipeline_analytics)
-from .query import (CAREERS_QUERY_ACTIONS, careers_is_write,
-                    careers_query, format_careers_query)
+from .analytics import (
+                        analytics_parallel,
+                        attention_queue,
+                        cohort_analytics,
+                        export_csv,
+                        export_rows,
+                        import_csv,
+                        import_rows,
+                        pipeline_analytics,
+)
+from .query import CAREERS_QUERY_ACTIONS, careers_is_write, careers_query, format_careers_query
 from .reminders import interview_prep, offer_decisions, reminder_plan
 from .store import (
-    ACTIVE_STAGES,
-    FUNNEL_STAGES,
-    STAGE_PROGRESS,
-    STAGES,
-    TERMINAL_STAGES,
-    Application,
-    CareerError,
-    CareerStore,
-    careers_path,
+                        ACTIVE_STAGES,
+                        FUNNEL_STAGES,
+                        STAGE_PROGRESS,
+                        STAGES,
+                        TERMINAL_STAGES,
+                        Application,
+                        CareerError,
+                        CareerStore,
+                        careers_path,
 )
 
 __all__ = [

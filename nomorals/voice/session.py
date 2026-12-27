@@ -424,9 +424,8 @@ class _SounddeviceMic:
     sample_rate = SAMPLE_RATE
 
     def __init__(self) -> None:
-        import sounddevice as sd  # noqa: F401  (optional)
-
         import sounddevice as _sd
+        import sounddevice as sd  # noqa: F401  (optional)
         self._sd = _sd
         self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
 
@@ -460,9 +459,8 @@ class _SounddeviceSpeaker:
     """Interruptible playback via the optional ``sounddevice`` package."""
 
     def __init__(self) -> None:
-        import sounddevice as sd  # noqa: F401  (optional)
-
         import sounddevice as _sd
+        import sounddevice as sd  # noqa: F401  (optional)
         self._sd = _sd
         self._stop_events: dict[int, threading.Event] = {}
         self._lock = threading.Lock()

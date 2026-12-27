@@ -26,11 +26,11 @@ import os
 import re
 import time
 import urllib.request
-from typing import Any, Callable, Sequence
+from typing import Any, Sequence
 
 from ..core.errors import classify
 from ..core.logging_setup import get_logger
-from ..core.text import normalize_text, ngrams
+from ..core.text import ngrams, normalize_text
 
 __all__ = [
     "Embedder",

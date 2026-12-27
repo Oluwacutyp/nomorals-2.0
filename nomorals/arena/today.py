@@ -53,11 +53,10 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any
 
 from ..designux.identity import theme_for_day
-from .festival import (design_audit, generate_festival_month,
-                       generate_world_map, world_chronicle)
+from .festival import design_audit, generate_festival_month, generate_world_map, world_chronicle
 from .fun import MAX_REWARD_COINS
 from .fun_deeper import type_pairing
 

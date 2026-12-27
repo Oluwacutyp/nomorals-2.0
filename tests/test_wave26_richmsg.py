@@ -5,13 +5,31 @@ with wave-25 labelling intact and no moral gate (wave 57: creative
 unlimited labelled; stranger/test/real amounts all build)."""
 import pytest
 
-from nomorals.richmsg import (ANIMATIONS, LAYOUTS, MOTIFS, OCCASIONS, PALETTES,
-                              TYPOGRAPHY, Ledger, Mode, Relation, RichMessageStudio,
-                              RichMsgError, animated_variant, best_text_on,
-                              build_invoice, build_occasion_card, build_sticker_card,
-                              design_card, generative_variant, generative_variants,
-                              occasion_catalog, palette_contrast_report,
-                              render_html_preview, render_text_preview, to_telegram)
+from nomorals.richmsg import (
+    ANIMATIONS,
+    LAYOUTS,
+    MOTIFS,
+    OCCASIONS,
+    PALETTES,
+    TYPOGRAPHY,
+    Ledger,
+    Mode,
+    Relation,
+    RichMessageStudio,
+    RichMsgError,
+    animated_variant,
+    best_text_on,
+    build_invoice,
+    build_occasion_card,
+    build_sticker_card,
+    generative_variant,
+    generative_variants,
+    occasion_catalog,
+    palette_contrast_report,
+    render_html_preview,
+    render_text_preview,
+    to_telegram,
+)
 from nomorals.richmsg.core import assert_label_intact
 
 HUGE = 99_999_999_00

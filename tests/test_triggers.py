@@ -715,8 +715,7 @@ class WebhookRouteTests(unittest.TestCase):
 
     def test_route_registered_and_fires(self):
         from nomorals.core.errors import CapabilityDenied, NoMoralsError
-        from nomorals.triggers.webhook import (
-            WEBHOOK_PATH, register_trigger_routes)
+        from nomorals.triggers.webhook import WEBHOOK_PATH, register_trigger_routes
         server, routes = self._server()
         ctx = SimpleNamespace(db=_db(), extras={})
         register_trigger_routes(server, ctx)

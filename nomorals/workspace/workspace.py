@@ -34,7 +34,7 @@ from concurrent.futures import Future
 from typing import Any
 
 from ..core.limits import register_cap
-from ..core.profile import EnvironmentProfile, resolve_profile
+from ..core.profile import resolve_profile
 from .remote_vcpu import CAPABILITY_CPU, RemoteFarm, RemoteWorker
 from .vcpu import KINDS, VcpuStatus, VirtualCPU
 

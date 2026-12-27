@@ -12,9 +12,15 @@ import pytest
 
 from nomorals.arena import Arena
 from nomorals.arena.combat import (
-    COMBAT_COMMAND_INTENTS, COMBAT_MENUS, CombatDepartment,
-    build_combat_menu, combat_menu_reply, dispatch_combat,
-    generate_name, seeded_rng)
+    COMBAT_COMMAND_INTENTS,
+    COMBAT_MENUS,
+    CombatDepartment,
+    build_combat_menu,
+    combat_menu_reply,
+    dispatch_combat,
+    generate_name,
+    seeded_rng,
+)
 from nomorals.arena.menus import parse_reply
 
 T = "whatsapp:combat-a"

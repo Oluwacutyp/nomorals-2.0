@@ -16,7 +16,7 @@ import json
 import os
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
 from ..compat import load_optional
 from ..core.errors import ParseError, ValidationError

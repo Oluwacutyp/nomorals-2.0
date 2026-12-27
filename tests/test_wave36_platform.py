@@ -7,20 +7,31 @@ spend moves without an explicit confirm.
 """
 import pytest
 
-from nomorals.platform_gaps import (DiscordNextService, FakeTransport,
-                                    GapError, TelegramNextService,
-                                    WhatsAppNextService,
-                                    build_next_services)
+from nomorals.platform_gaps import (
+    DiscordNextService,
+    FakeTransport,
+    GapError,
+    TelegramNextService,
+    WhatsAppNextService,
+    build_next_services,
+)
 from nomorals.platform_gaps.next_partial import (
-    NEXT_FEATURES, NEXT_WIRING, custom_emoji_markup,
-    parse_business_connection, parse_channel_stats,
-    parse_custom_emoji_markup, parse_forward_snapshot,
-    parse_presence_update, parse_search_results,
-    parse_star_transaction, parse_sticker_items,
-    parse_successful_payment, presence_payload)
+    NEXT_FEATURES,
+    NEXT_WIRING,
+    custom_emoji_markup,
+    parse_business_connection,
+    parse_channel_stats,
+    parse_custom_emoji_markup,
+    parse_forward_snapshot,
+    parse_presence_update,
+    parse_search_results,
+    parse_star_transaction,
+    parse_sticker_items,
+    parse_successful_payment,
+    presence_payload,
+)
 from nomorals.social.chat.transport_seams import build_transport_pool
-from nomorals.tech_radar.platform_parity import (CATALOG, ParityStatus,
-                                                counts)
+from nomorals.tech_radar.platform_parity import CATALOG, ParityStatus, counts
 
 G = "123456789012345678"
 C = "123456789012345679"

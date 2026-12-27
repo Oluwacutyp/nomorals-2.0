@@ -175,6 +175,7 @@ def live_sessions(*, probe_timeout_s: float = 2.0) -> list[dict[str, Any]]:
         out = [_build(spec) for spec in specs]
     else:
         from concurrent.futures import TimeoutError as _FutTimeout
+
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         pool = ThreadPoolExecutor(
             max_workers=min(16, len(specs)),

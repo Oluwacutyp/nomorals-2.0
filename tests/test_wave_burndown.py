@@ -37,10 +37,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.games.trivia_forge import (
-    TriviaForge, verify_llm_maths, verify_llm_maths_semantic)
+from nomorals.games.trivia_forge import TriviaForge, verify_llm_maths, verify_llm_maths_semantic
 from nomorals.storage.db import Database
-
 
 # ── shared trivia fixtures ───────────────────────────────────────────
 
@@ -306,7 +304,11 @@ class TestPurgeGate:
 
 from nomorals.agents import opportunities as O  # noqa: E402
 from nomorals.agents.opportunity_hunt import (  # noqa: E402
-    VERIFY_BUDGET, WeeklyOpportunityHunt, platform_of, verify_candidate)
+    VERIFY_BUDGET,
+    WeeklyOpportunityHunt,
+    platform_of,
+    verify_candidate,
+)
 
 CANDIDATE_URL = "https://tasks.example/apply"
 PAY_DOC_URL = "https://tasks.example/payments"
@@ -444,8 +446,7 @@ class TestPayoutDocs:
 
 # ── 4. bet desk session books ────────────────────────────────────────
 
-from nomorals.agents.betdesk import (  # noqa: E402
-    BettingDesk, SessionBookCollector, render_status)
+from nomorals.agents.betdesk import BettingDesk, SessionBookCollector, render_status  # noqa: E402
 
 CSV_BOOK = ("id,busted_at,time\n1,2.5,1700000000\n"
             "2,1.0,1700000060\n3,3.25,1700000120\n")

@@ -29,6 +29,7 @@ from nomorals.media.directed.staged_set import (
     stage_for_realroom,
 )
 
+
 @pytest.fixture(scope="module")
 def master(tmp_path_factory):
     """A real 1280x720 master still, painted deterministically in

@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
-from nomorals.wisdom import (Answer, CanonCorpus, CorpusError, ManifestEntry,
-                             WisdomError, WisdomKeeper)
+from nomorals.wisdom import (
+    Answer,
+    CanonCorpus,
+    CorpusError,
+    ManifestEntry,
+    WisdomError,
+    WisdomKeeper,
+)
 from nomorals.wisdom.corpus import CANON_STATUSES
 
 

@@ -37,66 +37,108 @@ from nomorals.family import (
     DigestCache,
     Household,
     audit_digest,
-    department_tool_spec as family_tool_spec,
     export_household,
     family_health,
     integrity_check,
     kid_safe_scan_many,
-    learning_stats as family_learning,
     locale_matrix,
+    locales,
     member_digests,
-    metrics as family_metrics,
-    parallel_map as family_parallel_map,
-    qa_self_check as family_qa,
-    record_outcome as family_record,
-    resolve_workers as family_workers,
-    run_department_action as family_action,
+    members,
+    policy,
+    registry,
+    roles,
+    safety,
     search_visible,
-    self_proof as family_proof,
     shared_board,
+    store,
     validate_export,
 )
 from nomorals.family import department as family_dept
-from nomorals.family import (locales, members, policy, registry, roles,
-                             safety, store)
+from nomorals.family import (
+    department_tool_spec as family_tool_spec,
+)
+from nomorals.family import (
+    learning_stats as family_learning,
+)
+from nomorals.family import (
+    metrics as family_metrics,
+)
+from nomorals.family import (
+    parallel_map as family_parallel_map,
+)
+from nomorals.family import (
+    qa_self_check as family_qa,
+)
+from nomorals.family import (
+    record_outcome as family_record,
+)
+from nomorals.family import (
+    resolve_workers as family_workers,
+)
+from nomorals.family import (
+    run_department_action as family_action,
+)
+from nomorals.family import (
+    self_proof as family_proof,
+)
 from nomorals.family.registry import FAMILY_TOOL_NAMES, family_registry
 from nomorals.matching import (
     MECHANISMS,
-    SPECIALISTS as MATCHING_SPECIALISTS,
-)
-from nomorals.matching import (
-    TOOL_SPEC as MATCHING_TOOL_SPEC,
-)
-from nomorals.matching import (
     Candidate,
     CandidateIndex,
     DailyBatchStore,
     MatchRunLedger,
     Questionnaire,
     add_candidates_many,
+    batches,
+    chat,
     curate_many,
-    department_tool_spec as matching_tool_spec,
     explain_many,
+    failures,
     feedback_many,
     keyed_parallel_map,
-    learning_stats as matching_learning,
     match_many,
     matching_health,
-    metrics as matching_metrics,
     parallel_map,
-    qa_self_check as matching_qa,
-    record_outcome as matching_record,
+    questionnaire,
     resolve_workers,
-    run_department_action as matching_action,
     run_mechanism,
     score_many,
-    self_proof as matching_proof,
+    stable,
     stable_match,
+    tools,
     verify_many,
     verify_stable,
 )
-from nomorals.matching import batches, chat, department as matching_dept
-from nomorals.matching import failures, questionnaire, stable, tools
+from nomorals.matching import (
+    SPECIALISTS as MATCHING_SPECIALISTS,
+)
+from nomorals.matching import (
+    TOOL_SPEC as MATCHING_TOOL_SPEC,
+)
+from nomorals.matching import department as matching_dept
+from nomorals.matching import (
+    department_tool_spec as matching_tool_spec,
+)
+from nomorals.matching import (
+    learning_stats as matching_learning,
+)
+from nomorals.matching import (
+    metrics as matching_metrics,
+)
+from nomorals.matching import (
+    qa_self_check as matching_qa,
+)
+from nomorals.matching import (
+    record_outcome as matching_record,
+)
+from nomorals.matching import (
+    run_department_action as matching_action,
+)
+from nomorals.matching import (
+    self_proof as matching_proof,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 

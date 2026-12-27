@@ -1,6 +1,5 @@
 """Tests for source redundancy: weather fallbacks and daypart pulses."""
 
-import pytest
 
 
 class TestWeatherFallback:
@@ -15,6 +14,7 @@ class TestWeatherFallback:
         # The fallback chain adds a "source" field identifying which
         # provider answered. Verify the function signature supports it.
         import inspect
+
         from nomorals.agents import weather
         sig = inspect.signature(weather.fetch_forecast)
         assert "lat" in sig.parameters

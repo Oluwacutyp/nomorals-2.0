@@ -328,7 +328,6 @@ def _powershell(spec: dict[str, Any]) -> str:
     sub_map = {
         c: _flatten_words(cspec) for c, cspec in sorted(commands.items())
     }
-    import json as _json
     lines = [
         "# nm completion for PowerShell.",
         "# install: nm completion powershell | Out-String | Invoke-Expression",

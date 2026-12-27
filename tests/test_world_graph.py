@@ -6,8 +6,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from nomorals.planning.graph import (
     WorldGraph,
     control_graph,

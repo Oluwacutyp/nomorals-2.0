@@ -32,9 +32,16 @@ import unittest
 from pathlib import Path
 
 from nomorals.social.chat.whatsapp_bridge_rebuild import (
-    CAPABILITIES, assess_bridge, go_source_files, node_source_files,
-    parse_version_string, rebuild_bridge, rollback_bridge,
-    source_hash, toolchain_report)
+    CAPABILITIES,
+    assess_bridge,
+    go_source_files,
+    node_source_files,
+    parse_version_string,
+    rebuild_bridge,
+    rollback_bridge,
+    source_hash,
+    toolchain_report,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 OLD_VERSION = ("devon-whatsapp-bridge gobridge/1.0.0 "

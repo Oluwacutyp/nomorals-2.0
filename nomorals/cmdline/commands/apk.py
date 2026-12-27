@@ -14,15 +14,19 @@ from typing import Any
 
 def _cmd_apk(args: Any, context: Any) -> int:
     """Route `nm apk` subcommands."""
-    from ...agents.apkforge import (ApkForge, render_artifacts,
-                                    render_bisect_card,
-                                    render_build_card,
-                                    render_diff_card,
-                                    render_dossier_card, render_list,
-                                    render_project,
-                                    render_signatures,
-                                    render_srcbuild_card,
-                                    render_status, render_toolchain)
+    from ...agents.apkforge import (
+        ApkForge,
+        render_artifacts,
+        render_bisect_card,
+        render_build_card,
+        render_diff_card,
+        render_dossier_card,
+        render_list,
+        render_project,
+        render_srcbuild_card,
+        render_status,
+        render_toolchain,
+    )
 
     forge = ApkForge(context)
     action = args.apk_action

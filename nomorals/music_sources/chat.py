@@ -17,9 +17,8 @@ checkout plan, never a claimed download.
 
 from __future__ import annotations
 
-from typing import Any
-
 import logging
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -109,7 +108,7 @@ def _fmt_row(source: Any) -> str:
 
 
 def _sources(reg: Any, rest: str) -> str:
-    from .registry import all_sources, by_class, by_id, by_licence, by_pack
+    from .registry import by_class, by_id, by_licence, by_pack
 
     if not rest:
         lines = [f"🎵 music sources — legal registry "

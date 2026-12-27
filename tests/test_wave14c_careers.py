@@ -15,8 +15,13 @@ import nomorals.careers.surface
 import nomorals.careers.tools
 from nomorals.careers import CareerStore
 from nomorals.careers.analytics import (
-    analytics_parallel, cohort_analytics, export_csv, export_rows,
-    import_csv, import_rows, pipeline_analytics,
+    analytics_parallel,
+    cohort_analytics,
+    export_csv,
+    export_rows,
+    import_csv,
+    import_rows,
+    pipeline_analytics,
 )
 from nomorals.careers.store import CareerError
 from nomorals.careers.tools import run_careers_tool

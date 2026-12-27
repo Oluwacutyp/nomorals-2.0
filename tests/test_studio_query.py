@@ -10,8 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.studio import (
-    _run_studio, format_studio_query, studio_query)
+from nomorals.tools.studio import _run_studio, format_studio_query, studio_query
 
 
 def _ctx(tmp_path):

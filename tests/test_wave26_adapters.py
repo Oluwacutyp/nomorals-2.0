@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from nomorals.social.chat import wa_routes, wave26_adapters as a
+from nomorals.social.chat import wa_routes
+from nomorals.social.chat import wave26_adapters as a
 from nomorals.social.chat.route_router import (
     DuplicateDeliveryError,
     NoRouteError,
@@ -224,8 +225,8 @@ def test_theme_transport_adapter_plugs_into_department():
     adapter = a.ThemeTransportAdapter(
         a.AdapterExecutor(fake), tenant_id="tenant-a",
         allow_unverified=True)
-    from nomorals.themes.wire import setting_to_spec
     from nomorals.themes.models import ThemeSetting
+    from nomorals.themes.wire import setting_to_spec
     setting = ThemeSetting(setting_timestamp_ms=1, clear_theme=True)
     receipt = adapter.send_theme(GROUP, b"\x62\x02\x10\x22",
                                  setting_to_spec(setting))
@@ -296,8 +297,7 @@ def test_audiosticker_transport_adapter_materializes():
 
 
 def test_birthday_wish_and_cake_hooks():
-    from nomorals.birthdays.intents import (
-        cake_reaction_intent, cake_sticker_intent)
+    from nomorals.birthdays.intents import cake_reaction_intent, cake_sticker_intent
     wish = a.birthday_text_intent(
         tenant_id="t", chat_id=DM, text="Happy birthday! 🎂")
     env = a.translate(wish, "wa-whatsmeow")

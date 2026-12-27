@@ -18,7 +18,6 @@ import asyncio
 import base64
 import hashlib
 import hmac
-import json
 import os
 import random
 import sys
@@ -35,14 +34,12 @@ from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef
 from nomorals.social.chat.discord import DiscordAdapter
 from nomorals.social.chat.gateway import ChatGateway
 from nomorals.social.chat.sms import verify_twilio_signature
-from nomorals.social.chat.telegram import _flood_wait_seconds, TelegramAdapter
+from nomorals.social.chat.telegram import TelegramAdapter, _flood_wait_seconds
 from nomorals.social.chat.whatsapp import (
-    OUTBOX_MAX_ENTRIES,
     Outbox,
     WhatsAppAdapter,
     _jittered_backoff,
 )
-
 
 # ── helpers ────────────────────────────────────────────────────────────────
 
@@ -574,7 +571,7 @@ class TestChatCLI:
         return SimpleNamespace(settings=None)
 
     def test_platforms_lists_all(self):
-        from nomorals.cmdline.commands.chat import _cmd_chat, CAPABILITY_MATRIX
+        from nomorals.cmdline.commands.chat import CAPABILITY_MATRIX, _cmd_chat
         assert _cmd_chat(self._args(["platforms"]), self._ctx()) == 0
         assert {r["platform"] for r in CAPABILITY_MATRIX} == {
             "telegram", "telegram-bot", "discord", "whatsapp",

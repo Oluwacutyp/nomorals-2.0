@@ -12,8 +12,7 @@ import json
 
 import pytest
 
-from nomorals.arena.justice import (
-    Justice, ai_triage, bind_buttons, normalize_role)
+from nomorals.arena.justice import Justice, ai_triage, bind_buttons, normalize_role
 from nomorals.arena.vaults import Vaults, fee_for
 
 NOW = 1767225600.0  # 2026-01-01 00:00 UTC

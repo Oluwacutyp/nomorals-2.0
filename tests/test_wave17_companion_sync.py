@@ -22,14 +22,23 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.community.companion_sync import (
-    BotMtprotoProvisioning, BotMtprotoSyncEngine,
-    CallableBotParticipantSource, CallableCompanionSource,
-    CompanionSyncConfig, CompanionSyncEngine, ConsentError,
-    ConsentStore, FloodWaitError, GroupSyncPolicyStore,
-    IdentityLedger, RosterSyncRouter, normalize_last_seen_class,
-    render_coverage, sanitize_participant)
-from nomorals.community.member_registry import (
-    BotApiLimitedRosterAdapter, MemberRegistry)
+    BotMtprotoProvisioning,
+    BotMtprotoSyncEngine,
+    CallableBotParticipantSource,
+    CallableCompanionSource,
+    CompanionSyncConfig,
+    CompanionSyncEngine,
+    ConsentError,
+    ConsentStore,
+    FloodWaitError,
+    GroupSyncPolicyStore,
+    IdentityLedger,
+    RosterSyncRouter,
+    normalize_last_seen_class,
+    render_coverage,
+    sanitize_participant,
+)
+from nomorals.community.member_registry import BotApiLimitedRosterAdapter, MemberRegistry
 
 NOW = 1_800_000_000.0
 DAY = 86400.0

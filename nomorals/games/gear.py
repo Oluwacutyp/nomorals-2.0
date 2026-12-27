@@ -1042,6 +1042,7 @@ def forge_loot_declarative(base_slug: str, ilvl: int,
     The raid's victory loot forges the MVP's piece this way.
     """
     import random as _random
+
     from .declarative import AFFIX_CATALOG, solve
 
     rng = rng or _random.Random()

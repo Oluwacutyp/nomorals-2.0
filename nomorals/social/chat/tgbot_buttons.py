@@ -268,8 +268,7 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
     # open with the hub header). Tool vs result is told apart by the
     # body's own markers: a result reports counts/failures, a tool
     # screen invites the action ("Tap Refresh", "Paste a BIN").
-    from .hub import (BIN_HEADER, HUB_HEADER, PROXY_HEADER,
-                      keyboard_for_screen)
+    from .hub import BIN_HEADER, HUB_HEADER, PROXY_HEADER, keyboard_for_screen
     if t.startswith(HUB_HEADER + " — help"):
         return keyboard_for_screen("help")
     if t.startswith(HUB_HEADER):
@@ -642,8 +641,7 @@ def mined_command_buttons(text: str, *,
     if "/" not in t:
         return None
     try:
-        from .control import CONTROL_COMMANDS, PUBLIC_COMMANDS, \
-            parse_control
+        from .control import CONTROL_COMMANDS, PUBLIC_COMMANDS, parse_control
     except Exception:  # noqa: BLE001 - derivation never breaks a send
         return None
     candidates: list[str] = []

@@ -27,20 +27,40 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.community.companion_sync import (  # noqa: E402
-    AnnouncementOutbox, BotMtprotoProvisioning,
-    BotMtprotoSyncEngine, CallableBotParticipantSource,
-    CallableCompanionSource, CompanionSyncConfig,
-    CompanionSyncEngine, ConsentError, ConsentStore,
-    FloodWaitError, GroupSyncPolicyStore, IdentityLedger,
-    RegistrySyncRuntime, RosterSyncRouter, render_coverage,
-    sanitize_participant)
+    AnnouncementOutbox,
+    BotMtprotoProvisioning,
+    BotMtprotoSyncEngine,
+    CompanionSyncConfig,
+    CompanionSyncEngine,
+    ConsentError,
+    ConsentStore,
+    FloodWaitError,
+    GroupSyncPolicyStore,
+    IdentityLedger,
+    RegistrySyncRuntime,
+    RosterSyncRouter,
+    render_coverage,
+    sanitize_participant,
+)
 from nomorals.community.member_registry import (  # noqa: E402
-    BotApiLimitedRosterAdapter, MemberRegistry,
-    RegistryRuntimeConfig, RosterFetch, render_rminactive)
+    BotApiLimitedRosterAdapter,
+    MemberRegistry,
+    RegistryRuntimeConfig,
+    RosterFetch,
+    render_rminactive,
+)
 from nomorals.community.tenancy import (  # noqa: E402
-    FEATURE_RIGHTS, RIGHT_REMEDIES, Tenant, TenantIsolationError,
-    TenantScope, can, checklist_text, onboard,
-    permission_checklist, resolve_principal)
+    FEATURE_RIGHTS,
+    RIGHT_REMEDIES,
+    Tenant,
+    TenantIsolationError,
+    TenantScope,
+    can,
+    checklist_text,
+    onboard,
+    permission_checklist,
+    resolve_principal,
+)
 
 NOW = 1_800_000_000.0
 DAY = 86400.0

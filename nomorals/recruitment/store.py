@@ -768,8 +768,7 @@ class RecruitmentStore:
                 # batches (per-candidate key), order preserved.
                 if len(new) >= 32:
                     try:
-                        from ..core.lanes import (
-                            PriorityLaneExecutor, STANDARD)
+                        from ..core.lanes import STANDARD, PriorityLaneExecutor
                         from .operations import workers
 
                         def _score(cand: Candidate) -> Any:
@@ -1042,7 +1041,7 @@ class RecruitmentStore:
                  and raw.get("vacancy_id") == vac.id]
         if len(cands) >= 32:
             try:
-                from ..core.lanes import PriorityLaneExecutor, STANDARD
+                from ..core.lanes import STANDARD, PriorityLaneExecutor
                 from .operations import workers
 
                 with PriorityLaneExecutor(

@@ -10,15 +10,23 @@ Atom, GitHub releases JSON.  Network stays OFF by default.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import format_datetime
 
 import pytest
 
 from nomorals.tech_radar.fetchers import (
-    FeedFetcher, FeedWatch, FetchResponse, GitHubReleasesFetcher,
-    HttpClient, RepoWatch, WatchlistConfig, build_live_producers,
-    default_watchlist, parse_datetime, parse_feed)
+    FeedFetcher,
+    FetchResponse,
+    GitHubReleasesFetcher,
+    HttpClient,
+    RepoWatch,
+    WatchlistConfig,
+    build_live_producers,
+    default_watchlist,
+    parse_datetime,
+    parse_feed,
+)
 
 NOW = 1_800_000_000.0  # 2027-01-15 UTC
 

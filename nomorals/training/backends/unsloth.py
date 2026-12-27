@@ -18,7 +18,6 @@ same terms as a native one.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -131,8 +130,8 @@ class UnslothBackend:
 
         # ── load + LoRA (all heavy imports live here, on purpose) ──────────
         try:
-            from unsloth import FastLanguageModel
             from trl import SFTTrainer
+            from unsloth import FastLanguageModel
         except ImportError as exc:
             raise RuntimeError(
                 f"unsloth backend needs unsloth + trl: {exc} — "

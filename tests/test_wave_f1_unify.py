@@ -22,15 +22,16 @@ from __future__ import annotations
 import re
 import unittest
 
+from nomorals.agents.patch import apply_unified_diff as mission_apply
 from nomorals.agents.skill_evolution import (
     SkillEvolutionError,
+)
+from nomorals.agents.skill_evolution import (
     apply_unified_diff as skill_apply,
 )
-from nomorals.agents.patch import apply_unified_diff as mission_apply
 from nomorals.core.diff import apply_unified_diff as engine_apply
 from nomorals.core.ids import new_short_id
 from nomorals.core.text import truncate
-
 
 # ── oracle: the pre-unification naive implementation, verbatim ─────────────
 # (from git HEAD nomorals/agents/skill_evolution.py, renamed so the new
@@ -277,8 +278,7 @@ class TruncateUnifyTestCase(unittest.TestCase):
         self.assertEqual(truncate("abcdef", 4, suffix="..."), "abcd...")
 
     def test_alias_parity(self):
-        from nomorals.agents.roles.orchestrator_helpers import (
-            truncate as legacy_truncate)
+        from nomorals.agents.roles.orchestrator_helpers import truncate as legacy_truncate
         for text, limit in [("x" * 5000, 4000), ("short", 4000),
                             ("exact" * 800, 4000), ("", 4000)]:
             self.assertEqual(legacy_truncate(text, limit),

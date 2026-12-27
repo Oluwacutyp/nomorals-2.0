@@ -604,8 +604,7 @@ def bench_sizing(profile_kind: str = "") -> dict[str, Any]:
     sizing: dict[str, Any] = {}
     capability: dict[str, Any] = {}
     try:
-        from .core.profile import (ENVELOPES, EnvironmentProfile,
-                                   LiveSignals)
+        from .core.profile import ENVELOPES, EnvironmentProfile, LiveSignals
         from .core.runtune import build_tune
 
         if kind in PROFILE_KINDS:
@@ -936,8 +935,7 @@ def run_benchmarks(quick: bool = False, *, parallel: bool = False,
     units = _builtin_units(quick) + _custom_units(quick)
     outcomes: list[dict[str, Any]] = []
     if parallel:
-        from .core.lanes import (BACKGROUND, INTERACTIVE,
-                                 PriorityLaneExecutor)
+        from .core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
 
         sizing = bench_sizing()
         width = workers if workers is not None else sizing["workers"]
@@ -1209,8 +1207,7 @@ def speed_proof(units: int = 12, *, workers: int = 6,
     parallel lanes, plus owner-lane wait under background saturation.
     Sleep units measure scheduling, not CPU — exactly the queueing
     claim being proven."""
-    from .core.lanes import (BACKGROUND, INTERACTIVE,
-                             PriorityLaneExecutor)
+    from .core.lanes import BACKGROUND, INTERACTIVE, PriorityLaneExecutor
 
     count = max(4, int(units))
     started = time.perf_counter()
@@ -1407,8 +1404,7 @@ def _proof_media(unit_s: float) -> dict[str, Any]:
     """Media proof: parallel swarm download, bytes verified."""
     import tempfile
 
-    from .media.download_swarm import (SwarmDownloader, SwarmPool,
-                                       SwarmQueue)
+    from .media.download_swarm import SwarmDownloader, SwarmPool, SwarmQueue
 
     data = bytes(range(256)) * (1 << 14)  # 4 MiB deterministic
 

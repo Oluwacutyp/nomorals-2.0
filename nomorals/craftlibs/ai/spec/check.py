@@ -9,20 +9,30 @@ from __future__ import annotations
 
 import json
 
+from ...limits import (
+    max_models as _max_models,
+)
+from ...limits import (
+    max_path_bytes as _max_path_bytes,
+)
+from ...limits import (
+    max_pointer_depth as _max_pointer_depth,
+)
+from ...limits import (
+    max_spec_bytes as _max_spec_bytes,
+)
+from ...limits import (
+    max_states as _max_states,
+)
+from ...limits import (
+    max_template_bytes as _max_template_bytes,
+)
 from ..capability import CapabilityId
 from ..connection import check_key_header
 from ..endpoint import Endpoint
 from ..ids import ConnectionId, ModelId
 from ..payload import validate_media_type
 from . import template as _template
-from ...limits import (
-    max_models as _max_models,
-    max_path_bytes as _max_path_bytes,
-    max_pointer_depth as _max_pointer_depth,
-    max_spec_bytes as _max_spec_bytes,
-    max_states as _max_states,
-    max_template_bytes as _max_template_bytes,
-)
 from .limits import SPEC_VERSION
 from .types import Call, Extract, Flow, Spec, SpecAuth, SpecLimits, SpecModel
 

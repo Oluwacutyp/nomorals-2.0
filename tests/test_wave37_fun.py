@@ -6,13 +6,25 @@ from datetime import date
 import pytest
 
 from nomorals.arena.commands import (
-    ALL_INTENTS, HANDLERS, catalog_entries, dispatch,
-    parse_command_text, resolve_command)
+    ALL_INTENTS,
+    HANDLERS,
+    catalog_entries,
+    dispatch,
+    parse_command_text,
+    resolve_command,
+)
 from nomorals.arena.fun import MAX_REWARD_COINS
 from nomorals.arena.fun_deeper import (
-    SEASON_MAX_POOL_COINS, attractiveness_audit, comeback_path,
-    font_specimen, generate_coop_quest, generate_duel,
-    generate_season, season_standings, type_pairing)
+    SEASON_MAX_POOL_COINS,
+    attractiveness_audit,
+    comeback_path,
+    font_specimen,
+    generate_coop_quest,
+    generate_duel,
+    generate_season,
+    season_standings,
+    type_pairing,
+)
 
 DAY = date(2026, 12, 23)
 

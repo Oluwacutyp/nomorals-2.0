@@ -1,12 +1,11 @@
 """Tests for the social rebuild: identity, relationships, triage, gating."""
 
-import json
 import os
 import tempfile
 
 from nomorals.partner.social_gate import (
-    ACTOR_OWNER,
     ACTOR_OUTSIDER,
+    ACTOR_OWNER,
     check_tool_call,
     grant_for,
 )
@@ -17,7 +16,6 @@ from nomorals.social.triage import (
     TIER_CRITICAL,
     TIER_IMPORTANT,
     TIER_NOISE,
-    TIER_ROUTINE,
     triage_message,
 )
 

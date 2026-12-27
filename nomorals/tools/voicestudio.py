@@ -255,8 +255,7 @@ def _vs_scrub(value: Any, secret: str) -> Any:
 
 
 def _vs_home_rows(client: Any) -> dict[str, Any]:
-    from ..voice.voicestudio import (
-        DEFAULT_BASE_URL, _default_out_dir, _default_voices_dir)
+    from ..voice.voicestudio import DEFAULT_BASE_URL, _default_out_dir, _default_voices_dir
     if client is not None:
         base_url = str(getattr(client, "base_url", "") or "")
         voices_dir = str(getattr(client, "voices_dir", "") or "")

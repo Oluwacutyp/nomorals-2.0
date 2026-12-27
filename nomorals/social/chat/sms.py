@@ -42,8 +42,8 @@ from typing import Any
 
 from ...core.logging_setup import get_logger
 from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult
-from .platform_limits import for_platform
 from .failures import record_failure
+from .platform_limits import for_platform
 
 __all__ = [
     "SMSAdapter",

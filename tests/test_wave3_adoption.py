@@ -20,20 +20,27 @@ import pytest
 
 from nomorals.agents.partner.brain import PartnerBrain
 from nomorals.agents.partner.group_runtime import (
-    GroupTurnRuntime, classify_slow_turn, group_workers_from_tune,
+    GroupTurnRuntime,
+    classify_slow_turn,
+    group_workers_from_tune,
     snapshot_keep_from_tune,
 )
 from nomorals.llm.base import Message
 from nomorals.llm.providers.mock import MockProvider
 from nomorals.llm.router import (
-    LLMRouter, ProviderConcurrencyGate, provider_gate_priority,
+    LLMRouter,
+    ProviderConcurrencyGate,
+    provider_gate_priority,
     provider_width_from_tune,
 )
 from nomorals.social.chat.base import (
-    ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult,
+    ChatAdapter,
+    ChatKind,
+    ChatMessage,
+    ChatRef,
+    SendResult,
 )
 from nomorals.social.chat.gateway import ChatGateway
-
 
 # ── 1. provider gate inside router dispatch ─────────────────────────
 

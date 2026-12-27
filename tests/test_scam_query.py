@@ -357,7 +357,7 @@ def test_endpoint_reads_writes_and_honesty(tmp_path, monkeypatch):
     assert exc.value.status == 404
     assert scam_is_write("assess") and scam_is_write("check")
     assert not scam_is_write("descriptors")
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/scam", "devon_scam") in ROUTES
     assert ("POST", "/v1/devon/scam", "devon_scam") in ROUTES
     assert "GET /v1/devon/scam" in ROUTE_DOCS

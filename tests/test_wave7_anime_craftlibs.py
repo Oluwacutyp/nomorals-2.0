@@ -144,8 +144,7 @@ def test_health_doctor_qa_and_dispatch(dept_name):
 
 def test_department_tools():
     from nomorals.tools.anime_department import register as reg_anime
-    from nomorals.tools.craftlibs_department import (
-        register as reg_craft)
+    from nomorals.tools.craftlibs_department import register as reg_craft
 
     class _Registry:
         def __init__(self):
@@ -270,9 +269,9 @@ def test_anime_favorites_and_registry_concurrent(tmp_path):
 
 
 def test_anime_bool_ids_and_per_page_validation():
+    from nomorals.anime import department as dept
     from nomorals.anime.model import ShapeError, media_from_anilist
     from nomorals.anime.sources import AniListClient, SourceFailure
-    from nomorals.anime import department as dept
 
     with pytest.raises(ShapeError):
         media_from_anilist({"id": True,

@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .sections import Section, token_count
+from .sections import Section
 
 __all__ = [
     "CachePlan",

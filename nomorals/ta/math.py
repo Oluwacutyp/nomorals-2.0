@@ -12,11 +12,9 @@ import random
 from numbers import Integral
 from typing import Any
 
-
 # ── lazy optional deps ──────────────────────────────────────────────────
 # numpy/pandas are optional. The package imports without them; functions
 # that need them raise TAError with a clear install hint.
-
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
 try:

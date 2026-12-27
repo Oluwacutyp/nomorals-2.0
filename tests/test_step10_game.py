@@ -36,7 +36,10 @@ class TestDeclarative(unittest.TestCase):
 class TestTelemetry(unittest.TestCase):
     def test_tuning_derives_from_fights_not_vibes(self):
         from nomorals.games.telemetry import (
-            FightTelemetry, TelemetryStore, difficulty_recommendation)
+            FightTelemetry,
+            TelemetryStore,
+            difficulty_recommendation,
+        )
         store = TelemetryStore()
         self.assertEqual(difficulty_recommendation(store.stats())["action"], "hold")
         for i in range(12):
@@ -65,8 +68,12 @@ class TestTells(unittest.TestCase):
 class TestCounters(unittest.TestCase):
     def test_every_move_has_a_counter_and_discovery_gates(self):
         from nomorals.games.counters import (
-            ENEMY_MOVES, counter_for, discover_counter, known_counters,
-            validate_codex)
+            ENEMY_MOVES,
+            counter_for,
+            discover_counter,
+            known_counters,
+            validate_codex,
+        )
         self.assertEqual(validate_codex(), [])
         for move in ENEMY_MOVES:
             self.assertTrue(counter_for(move))

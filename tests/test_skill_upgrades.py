@@ -16,7 +16,7 @@ from nomorals.games import engine as engine_mod  # noqa: F401
 from nomorals.games.ai import GameMind
 from nomorals.games.combat import new_fighter, tick_fighter
 from nomorals.games.engine import GameEngine
-from nomorals.games.players import Player, PlayerStore
+from nomorals.games.players import Player
 from nomorals.games.skills import (
     SKILL_CATALOG,
     SkillStore,
@@ -334,7 +334,7 @@ class ArenaTierTests(unittest.TestCase):
 # ── pvp integration ──────────────────────────────────────────────────────────
 
 def _pvp_helpers():
-    from tests.test_pvp import start_duel, join_duel, ADA, BOB
+    from tests.test_pvp import ADA, BOB, join_duel, start_duel
     return start_duel, join_duel, ADA, BOB
 
 

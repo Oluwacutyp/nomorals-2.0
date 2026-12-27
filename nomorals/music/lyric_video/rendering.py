@@ -7,7 +7,6 @@ GLSL shader, HyperFrames, Remotion.
 
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import math
 import os
@@ -18,6 +17,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .common import (
     QUALITY_TIERS,
     JobContext,
@@ -27,7 +27,6 @@ from .common import (
 from .lighting import LIGHTING_PALETTES, LightingDept
 from .performer import PerformerDept, PerformerState
 from .typography import TypographyDept
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 
 def _ffmpeg_thread_args(lanes: int = 1) -> list[str]:

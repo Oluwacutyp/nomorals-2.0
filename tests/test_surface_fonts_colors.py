@@ -87,9 +87,7 @@ class SurfaceFontsTests(unittest.TestCase):
                              f"has no digits for {missing}")
 
     def test_two_surfaces_render_differently(self):
-        from nomorals.social.chat.design import surface_header
-        from nomorals.social.chat.design import surface_number
-        from nomorals.social.chat.design import surface_section
+        from nomorals.social.chat.design import surface_header, surface_number, surface_section
 
         self.assertNotEqual(surface_header("status", "Status"),
                             surface_header("platforms", "Status"))
@@ -114,11 +112,13 @@ class SurfaceFontsTests(unittest.TestCase):
                          design_header("arena"))
 
     def test_plain_inverts_every_surface_alphabet(self):
-        from nomorals.social.chat.design import SURFACE_FONTS
-        from nomorals.social.chat.design import plain
-        from nomorals.social.chat.design import surface_header
-        from nomorals.social.chat.design import surface_name
-        from nomorals.social.chat.design import surface_number
+        from nomorals.social.chat.design import (
+            SURFACE_FONTS,
+            plain,
+            surface_header,
+            surface_name,
+            surface_number,
+        )
 
         for surface in SURFACE_FONTS:
             # headers/names compare case-insensitively: the
@@ -134,10 +134,8 @@ class SurfaceFontsTests(unittest.TestCase):
                              "28", surface)
 
     def test_frame_uses_the_surface_fonts(self):
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import frame_command_reply
+        from nomorals.social.chat.design import divider, frame_command_reply, surface_header
         from nomorals.social.chat.design import header as design_header
-        from nomorals.social.chat.design import surface_header
 
         out = frame_command_reply("first line\nsecond line", "status")
         self.assertTrue(
@@ -165,8 +163,7 @@ class SurfaceFontsTests(unittest.TestCase):
             f"{surface_header('status', 'BALANCE')}\n{divider()}\n"))
 
     def test_looks_designed_spots_surface_fonts(self):
-        from nomorals.social.chat.design import looks_designed
-        from nomorals.social.chat.design import surface_header
+        from nomorals.social.chat.design import looks_designed, surface_header
 
         headed = f"{surface_header('status', 'STATUS')}\nbody\nmore"
         self.assertTrue(looks_designed(headed))
@@ -347,17 +344,17 @@ class ButtonStyleTests(unittest.TestCase):
                 sys.modules["telethon"] = old
 
     def test_no_button_label_wears_an_emoji_circle(self):
-        from tests.test_status_format import (
-            _seed_ledger,
-            _status_instance,
-            _status_out,
-            clear_failures,
-        )
         from nomorals.social.chat.adaptive_buttons import _btn
         from nomorals.social.chat.hub import keyboard_for_screen
         from nomorals.social.chat.tgbot_buttons import (
             buttons_for_text,
             personal_buttons_for,
+        )
+        from tests.test_status_format import (
+            _seed_ledger,
+            _status_instance,
+            _status_out,
+            clear_failures,
         )
 
         def _labels(keyboard):

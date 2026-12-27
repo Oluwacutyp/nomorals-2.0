@@ -250,7 +250,6 @@ def verification_query(action: str = "status", *, query: str = "",
         domain_risk,
         domain_weight,
         export_ledger,
-        gaps as organ_gaps,
         import_ledger,
         ledger_history,
         ledger_path,
@@ -263,6 +262,9 @@ def verification_query(action: str = "status", *, query: str = "",
         render_human,
         render_markdown,
         stale_after_days,
+    )
+    from ..verification.matrix import (
+        gaps as organ_gaps,
     )
 
     # The one shared store: explicit home (tests / standalone

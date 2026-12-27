@@ -10,7 +10,6 @@ with no network involvement at all.
 
 from __future__ import annotations
 
-import json
 from typing import Any, Sequence
 
 from ...core.errors import ModelError, classify

@@ -35,14 +35,14 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.filelock import lock_exclusive_nb, unlock as _unlock_file
+from ..core.filelock import lock_exclusive_nb
+from ..core.filelock import unlock as _unlock_file
 from ..core.logging_setup import get_logger
 from ..storage.db import connect_hardened
 
@@ -692,8 +692,7 @@ class SnapshotManager:
         member name or a link refuses outright rather than landing
         partially.
         """
-        from ..archives import (BUNDLE_MANIFEST_NAME, ToolError,
-                                extract_bundle, list_bundle)
+        from ..archives import BUNDLE_MANIFEST_NAME, ToolError, extract_bundle, list_bundle
 
         self.root.mkdir(parents=True, exist_ok=True)
         try:

@@ -3,16 +3,21 @@ registration + bridge-verb translation.  Fake transports only."""
 import pytest
 
 from nomorals.platform_gaps import (
-    DEEPER_FEATURES, DEEPER_WIRING, FakeTransport,
-    build_deeper_services, parse_available_gift, parse_chat_boost,
-    parse_received_gift, parse_voice_message,
-    validate_sticker_pack, welcome_copy)
+    DEEPER_FEATURES,
+    DEEPER_WIRING,
+    FakeTransport,
+    build_deeper_services,
+    parse_available_gift,
+    parse_chat_boost,
+    parse_received_gift,
+    parse_voice_message,
+    validate_sticker_pack,
+    welcome_copy,
+)
 from nomorals.platform_gaps.common import GapError
-from nomorals.social.chat.transport_seams import (
-    GAP_WIRING, build_gap_services, wa_gap_bridge_cmd)
+from nomorals.social.chat.transport_seams import GAP_WIRING, build_gap_services, wa_gap_bridge_cmd
 from nomorals.social.chat.wave26_adapters import validate_bridge_cmd
-from nomorals.tech_radar.platform_parity import (
-    CATALOG, ParityStatus, counts, verify_evidence)
+from nomorals.tech_radar.platform_parity import CATALOG, ParityStatus, counts, verify_evidence
 
 ROOT = __file__.rsplit("/tests/", 1)[0]
 JID = "12345678901@s.whatsapp.net"

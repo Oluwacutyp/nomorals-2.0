@@ -40,15 +40,9 @@ from .engine import (
 )
 from .entity_feed import attach_entity_feeders, stop_entity_feeders
 from .failures import failure_count, format_failures, recent_failures
-from .saved_search import (
-    control_watch,
-    install_default_matchers,
-    matcher_status,
-    register_saved_search,
-)
 from .models import (
-    ACTION_MESSAGE,
     ACTION_COMMAND,
+    ACTION_MESSAGE,
     ACTION_MISSION,
     ACTION_NOTIFY,
     ACTIONS,
@@ -90,6 +84,12 @@ from .models import (
     validate_definition,
     validate_trigger_spec,
     webhook_protection,
+)
+from .saved_search import (
+    control_watch,
+    install_default_matchers,
+    matcher_status,
+    register_saved_search,
 )
 from .sources import to_cloudevent
 from .store import TriggerStore
@@ -166,9 +166,17 @@ __all__ = [
 # corporation organ (wave 9): specialists/pipeline/metrics/learning/QA/proof
 from .department import (  # noqa: E402
     department_status as triggers_department_status,
+)
+from .department import (
     health as triggers_department_health,
+)
+from .department import (
     qa_self_check as triggers_qa_self_check,
+)
+from .department import (
     record_triggers_outcome,
     run_triggers_department,
+)
+from .department import (
     self_proof as triggers_self_proof,
 )

@@ -13,22 +13,20 @@ Covers the invariants from the build brief:
 import pytest
 
 from nomorals.cognition.action_registry import (
-    ACTION_CLASSES,
     ACTION_CLASS_TO_LEDGER_TYPE,
+    ACTION_CLASSES,
     normalize_action_class,
     record_all,
     record_all_classes,
 )
 from nomorals.cognition.calibration import CalibrationStore
+from nomorals.cognition.failure_kb import FailureKB
 from nomorals.cognition.failure_loop import (
     FailureLoop,
-    apply_proposal,
-    build_proposal,
     cluster_failures,
     propose_fix,
     sandbox_check,
 )
-from nomorals.cognition.failure_kb import FailureKB
 from nomorals.cognition.ledger_ext import (
     ExtendedRepresentationLedger,
     normalize_stakes,
@@ -41,7 +39,6 @@ from nomorals.cognition.thinking import (
     reflect_on,
 )
 from nomorals.cognition.trajectories import TrajectoryStore
-
 
 # ── thinking: plan -> act -> reflect -> remember ─────────────────────
 

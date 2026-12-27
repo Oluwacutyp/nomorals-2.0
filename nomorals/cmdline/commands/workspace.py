@@ -255,8 +255,7 @@ def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
         _emit(args, util, _utilization_line(util))
         return 0
     if action == "metrics":
-        from ...workspace.spawn import (
-            spawn_metrics_summary, spawn_prometheus)
+        from ...workspace.spawn import spawn_metrics_summary, spawn_prometheus
 
         prom = spawn_prometheus()
         _emit(args, spawn_metrics_summary(),

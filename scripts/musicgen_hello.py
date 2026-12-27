@@ -26,8 +26,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from nomorals.media.musicgen_chain import (  # noqa: E402
-    ChainRequest, fake_bed, fake_vocal, run_chain)
+from nomorals.media.musicgen_chain import ChainRequest, fake_bed, fake_vocal, run_chain  # noqa: E402
 
 
 def main() -> int:

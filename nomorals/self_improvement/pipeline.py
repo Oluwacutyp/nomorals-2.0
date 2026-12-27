@@ -27,11 +27,11 @@ from __future__ import annotations
 
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from ..missions import (
     MissionRunner,
@@ -49,10 +49,12 @@ from .department import (
     deep_eval_evidence,
     evolution_brief,
     learning_stats,
-    metrics as department_metrics,
     record_outcome,
     resolve_workers,
     verification_summary,
+)
+from .department import (
+    metrics as department_metrics,
 )
 
 _log = get_logger(__name__)

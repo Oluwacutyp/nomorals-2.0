@@ -10,7 +10,6 @@ from nomorals.social.whatsapp_cost import (
     CampaignEstimate,
     CostAwareSender,
     CostTracker,
-    naira,
     worth_it,
 )
 

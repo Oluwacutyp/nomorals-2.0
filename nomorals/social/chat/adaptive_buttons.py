@@ -28,9 +28,8 @@ from typing import Any
 
 from .action_footers import infer_output_kind, is_tool_result
 from .expression import button_label
-from .tgbot_buttons import (HOME_BUTTON, buttons_for_text,
-                            check_callback_data, grid_layout)
 from .failures import record_failure
+from .tgbot_buttons import HOME_BUTTON, buttons_for_text, check_callback_data, grid_layout
 
 __all__ = ["adaptive_buttons_for", "OUTPUT_KINDS", "HOME_BUTTON",
            "infer_output_kind"]

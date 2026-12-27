@@ -69,12 +69,21 @@ from concurrent.futures.thread import BrokenThreadPool
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator
 
-from .lanes import (BACKGROUND, INTERACTIVE, ROUTE_FARM_LANE,
-                    ROUTE_IO_LANE, STANDARD, VirtualCPUFarm,
-                    _resolve_classification, classify_work,
-                    get_shared_farm, host_cpu_capacity,
-                    release_shared_farm, route_declared_work,
-                    work_routing_stats)
+from .lanes import (
+    BACKGROUND,
+    INTERACTIVE,
+    ROUTE_FARM_LANE,
+    ROUTE_IO_LANE,
+    STANDARD,
+    VirtualCPUFarm,
+    _resolve_classification,
+    classify_work,
+    get_shared_farm,
+    host_cpu_capacity,
+    release_shared_farm,
+    route_declared_work,
+    work_routing_stats,
+)
 
 __all__ = ["FarmThreadPoolExecutor", "farm_thread_pool_stats",
            "thread_pool_farm_mode"]

@@ -48,7 +48,7 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from .compare import DocumentComparison, compare_documents
 from .errors import DocumentError
-from .model import Document, full_text
+from .model import Document
 from .parsers import parse_bytes, parse_path
 
 __all__ = [

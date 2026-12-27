@@ -13,13 +13,11 @@ from unittest import mock
 
 from nomorals.wisdom import (
     BACKENDS,
-    EmbeddingBackend,
     FastEmbedBackend,
     HashEmbedBackend,
     OllamaBackend,
     SentenceTransformersBackend,
     auto_backend,
-    available_backends,
     embed_texts,
 )
 from nomorals.wisdom.errors import EmbeddingError
@@ -156,6 +154,7 @@ class OllamaBackendTests(unittest.TestCase):
         # The wave forbids bare `except:` in new code; enforce it here.
         import ast
         from pathlib import Path
+
         import nomorals.wisdom.embeddings as mod
         tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
         for node in ast.walk(tree):

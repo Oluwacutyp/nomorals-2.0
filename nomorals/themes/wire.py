@@ -43,8 +43,7 @@ from __future__ import annotations
 import struct
 from typing import Any, Iterable
 
-from .models import (Argb, CustomImage, LightDarkPair, ThemeError,
-                     ThemeSetting, WallpaperKind)
+from .models import Argb, CustomImage, LightDarkPair, ThemeError, ThemeSetting, WallpaperKind
 
 # ------------------------------------------------------- field numbers
 # ProtocolMessage envelope

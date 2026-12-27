@@ -44,7 +44,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from ..core.logging_setup import get_logger
@@ -55,7 +55,6 @@ from .sources import (
     GenericAdapter,
     SearchHit,
     SourceAdapter,
-    SourceBlocked,
     SourceError,
     StoryMeta,
     _chapter_number_from_text,

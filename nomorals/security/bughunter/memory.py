@@ -22,8 +22,6 @@ Stdlib-only; imports nothing from sibling bughunter modules.
 
 from __future__ import annotations
 
-from ..limits import env_int as _env_int
-
 import contextlib
 import json
 import os
@@ -31,6 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from ..limits import env_int as _env_int
 
 try:
     import fcntl

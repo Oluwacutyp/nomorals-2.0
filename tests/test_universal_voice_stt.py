@@ -19,9 +19,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.voice import stt as stt_mod
 from nomorals.voice.stt import (
-    UniversalSTT,
     _STT_BACKENDS,
     _STT_SPECS,
+    UniversalSTT,
     available_stt_backends,
     make_session_stt,
 )

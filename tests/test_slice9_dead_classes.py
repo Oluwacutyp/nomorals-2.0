@@ -313,8 +313,7 @@ def _guard_scan():
     repo-wide.  Later definitions overwrite earlier ones in
     sorted-path/walk order, exactly as the uncached scan did.
     """
-    from nomorals.core.source_index import (
-        cached_file_facts, cached_word_counts, python_files)
+    from nomorals.core.source_index import cached_file_facts, cached_word_counts, python_files
 
     def extract_classes(_path, raw):
         try:

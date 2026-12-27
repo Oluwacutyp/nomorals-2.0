@@ -398,8 +398,7 @@ def test_actionable_url_button_skips_callback_budget():
 
 
 def _bare_rules_runtime(tmp_path, *, base_url):
-    from nomorals.agents.partner.runtime_group import (
-        RuntimeGroupMixin)
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     surface = _surface(tmp_path)
     rt = RuntimeGroupMixin.__new__(RuntimeGroupMixin)
@@ -447,7 +446,7 @@ def test_rules_card_unchanged_without_a_base_url(tmp_path):
 
 
 def test_bot_adapter_renders_url_buttons():
-    from nomorals.social.chat.base import ChatRef, ChatKind
+    from nomorals.social.chat.base import ChatKind, ChatRef
     from nomorals.social.chat.telegram import TelegramBotAdapter
 
     adapter = TelegramBotAdapter(token="x", session=object())

@@ -30,7 +30,6 @@ from unittest import mock
 
 from nomorals.wisdom import embeddings as emb
 
-
 # ── 149: FastEmbed availability probe ───────────────────────────────────
 
 def test_149_missing_fastembed_is_unavailable():

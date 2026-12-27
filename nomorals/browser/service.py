@@ -36,29 +36,28 @@ from typing import Any
 from ..core.errors import ToolError
 from ..core.events import Event, global_bus
 from ..core.ids import ulid_now
-from ..core.proxy_tiers import TierGate, normalize_tier
 from ..core.logging_setup import get_logger
+from ..core.proxy_tiers import TierGate, normalize_tier
 from ..storage.artifacts import Provenance
-from . import errors
-from .failures import record_failure
-from . import forms
-from .errors import (
-    BrowserBotDetectedError,
-    BrowserError,
-    BrowserNetworkError,
-    BrowserSiteError,
-)
-from .pacing import Pacing, pacing_from_env
 from ..tools.browser import (
     BrowserSession,
-    record_from_cookie,
     dom_forms,
     dom_headings,
     dom_meta,
     dom_nav,
     dom_tables,
     parse_html,
+    record_from_cookie,
 )
+from . import errors, forms
+from .errors import (
+    BrowserBotDetectedError,
+    BrowserError,
+    BrowserNetworkError,
+    BrowserSiteError,
+)
+from .failures import record_failure
+from .pacing import Pacing, pacing_from_env
 
 __all__ = [
     "BrowserError",
@@ -1102,8 +1101,7 @@ class RenderedTab:
                     "whose logins the tab carries")
             return
         try:
-            from ..storage.cookie_estate import (
-                SOURCE_SERVICE, playwright_cookie_payload)
+            from ..storage.cookie_estate import SOURCE_SERVICE, playwright_cookie_payload
 
             if self._estate_source == SOURCE_SERVICE:
                 # Unscoped tabs keep the old behaviour: every

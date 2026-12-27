@@ -17,12 +17,18 @@ from email.utils import format_datetime
 
 import pytest
 
-from nomorals.tech_radar import (
-    parse_whatsapp_beta_feature as exported_parser)
+from nomorals.tech_radar import parse_whatsapp_beta_feature as exported_parser
 from nomorals.tech_radar.fetchers import (
-    FeedFetcher, FeedWatch, FetchResponse, HttpClient,
-    WatchlistConfig, build_live_producers, default_watchlist,
-    parse_feed, parse_whatsapp_beta_feature)
+    FeedFetcher,
+    FeedWatch,
+    FetchResponse,
+    HttpClient,
+    WatchlistConfig,
+    build_live_producers,
+    default_watchlist,
+    parse_feed,
+    parse_whatsapp_beta_feature,
+)
 from nomorals.tech_radar.models import Maturity
 
 NOW = 1_800_000_000.0  # 2027-01-15 UTC

@@ -15,16 +15,20 @@ rate limits, tenant isolation, instant stop. See docs/BROWSER_FLEET.md
 and docs/NO_MORAL_GATES_AUDIT.md.
 """
 from .accounts import AccountRegistry, FleetAccount
-from .drivers import (BrowserDriver, DriverError, FakeDriver,
-                      PlaywrightCDPDriver, SessionContext)
+from .drivers import BrowserDriver, DriverError, FakeDriver, PlaywrightCDPDriver, SessionContext
 from .fingerprint import FingerprintProfile, fingerprint_for
 from .fleet import BrowserFleet, run_self_proof
 from .metrics import FleetMetrics, StrategyLearner
-from .perception import (Node, PageSnapshot, VisionFallback, perceive_ax_tree,
-                         perceive_html)
-from .planner import PlanResult, Planner, Step, StepResult, compile_intent
-from .policy import (AccountRegistration, DomainRateLimiter, FleetError,
-                     PolicyError, is_secret_ref, redact)
+from .perception import Node, PageSnapshot, VisionFallback, perceive_ax_tree, perceive_html
+from .planner import Planner, PlanResult, Step, StepResult, compile_intent
+from .policy import (
+                      AccountRegistration,
+                      DomainRateLimiter,
+                      FleetError,
+                      PolicyError,
+                      is_secret_ref,
+                      redact,
+)
 from .proxy_pool import ProxyEndpoint, ProxyPool
 from .scheduler import FleetScheduler, FleetSizing
 

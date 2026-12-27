@@ -9,8 +9,7 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.tools import texturecraft as tc
-from nomorals.tools.texturecraft import (
-    format_texturecraft_query, texturecraft_query)
+from nomorals.tools.texturecraft import format_texturecraft_query, texturecraft_query
 
 
 def _home(tmp_path):

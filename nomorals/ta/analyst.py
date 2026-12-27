@@ -26,7 +26,6 @@ _log = logging.getLogger(__name__)
 
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
-
 try:
     import numpy as _np
     _HAS_NUMPY = True
@@ -122,8 +121,7 @@ class Analyst:
         from . import sessions as _sess
         from .regime import RegimeDetector
         from .smc import smc_confluence
-        from .structure import label_swings, market_bias, nearest_levels, \
-            sr_zones, swing_points
+        from .structure import label_swings, market_bias, nearest_levels, sr_zones, swing_points
 
         close = float(df["close"].iloc[-1])
         a = float(atr(df).iloc[-1]) or close * 0.001 or 1e-9

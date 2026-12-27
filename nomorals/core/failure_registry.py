@@ -53,7 +53,6 @@ unwired and the status still reads the durable stores.
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import time
 from typing import Any

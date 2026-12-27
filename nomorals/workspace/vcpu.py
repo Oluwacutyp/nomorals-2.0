@@ -316,9 +316,7 @@ class VirtualCPU:
         refused by the router, never run on the core thread.
         Undeclared work keeps the callable's own declaration.
         """
-        from ..core.lanes import (declared_work_kind,
-                                  normalize_work_kind,
-                                  route_declared_work)
+        from ..core.lanes import declared_work_kind, normalize_work_kind, route_declared_work
         canonical = (normalize_work_kind(work_kind) if work_kind
                      else declared_work_kind(fn) or "unknown")
         with self._lock:
@@ -422,9 +420,11 @@ class VirtualCPU:
                     f"batch of {len(parsed)} would exceed "
                     f"max_queue={self.max_queue}; nothing queued")
             for fn, args, kwargs, priority, name, timeout, wk in parsed:
-                from ..core.lanes import (declared_work_kind,
-                                          normalize_work_kind,
-                                          route_declared_work)
+                from ..core.lanes import (
+                    declared_work_kind,
+                    normalize_work_kind,
+                    route_declared_work,
+                )
                 canonical = (normalize_work_kind(wk) if wk
                              else declared_work_kind(fn) or "unknown")
                 if canonical in ("cpu", "blocking_native"):

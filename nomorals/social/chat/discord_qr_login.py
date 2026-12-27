@@ -27,13 +27,13 @@ file, never printed, never sent anywhere.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import sys
 import threading
 import time
 import urllib.request
+
 from .failures import record_failure
 
 GATEWAY = "wss://remote-auth-gateway.discord.gg/?v=2"
@@ -73,9 +73,9 @@ def run_qr_login(*, timeout_s: float = 180.0,
     printed). Safe to call from a command handler on a worker
     thread — it blocks until scan/approval or ``timeout_s``."""
     try:
+        import websocket
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding, rsa
-        import websocket
     except ImportError as exc:
         print(f"missing dependency: {exc.name} — "
               "pip install cryptography websocket-client qrcode",

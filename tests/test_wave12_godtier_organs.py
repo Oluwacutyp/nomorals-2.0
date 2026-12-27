@@ -20,7 +20,21 @@ from pathlib import Path
 import pytest
 
 from nomorals import organs
-from nomorals.godtier import departments, scorecard
+from nomorals.godtier import (  # noqa: E402
+    aggregation,
+    contract,
+    departments,
+    dept_studio,
+    evidence,
+    grading,
+    inventory,
+    profile_runtime,
+    qa,
+    records,
+    reporting,
+    scorecard,
+    studio,
+)
 from nomorals.godtier.aggregation import AggregationDepartment
 from nomorals.godtier.contract import CONTRACT
 from nomorals.godtier.dept_studio import build_departments as _bd
@@ -32,19 +46,6 @@ from nomorals.godtier.qa import QADepartment
 from nomorals.godtier.records import Scorecard
 from nomorals.godtier.reporting import ReportingDepartment
 from nomorals.godtier.studio import ScorecardStudio
-from nomorals.godtier import (  # noqa: E402
-    aggregation,
-    contract,
-    dept_studio,
-    evidence,
-    grading,
-    inventory,
-    profile_runtime,
-    qa,
-    records,
-    reporting,
-    studio,
-)
 
 assert AggregationDepartment and CONTRACT and _bd and Evidence
 assert SPECIALISTS and InventoryDepartment and profile_runtime_grade

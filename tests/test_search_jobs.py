@@ -13,8 +13,8 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from nomorals.agents.search import jobs
 from nomorals.agents.search import engine as engine_mod
+from nomorals.agents.search import jobs
 
 
 class _Ctx:

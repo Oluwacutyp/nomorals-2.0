@@ -13,10 +13,9 @@ __all__ = [
 import argparse
 from typing import Any
 
-from ..emit import _emit
 from ...core.logging_setup import get_logger
-from ...finance.fx_rates import (FX_USAGE, FxRates, FxUnavailable,
-                                 parse_fx_tail, render_conversion)
+from ...finance.fx_rates import FX_USAGE, FxRates, FxUnavailable, parse_fx_tail, render_conversion
+from ..emit import _emit
 
 _log = get_logger(__name__)
 

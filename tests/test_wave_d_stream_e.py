@@ -485,8 +485,7 @@ class UpgradeQueueApprovalTests(unittest.TestCase):
 
 class ResearchDigestTightenTests(unittest.TestCase):
     def test_brief_filters_low_confidence_findings(self):
-        from nomorals.agents.research_digest import (
-            ResearchDigest, ResearchClaim)
+        from nomorals.agents.research_digest import ResearchClaim, ResearchDigest
 
         claims = [
             ResearchClaim(id="c1", claim="strong claim here", confidence=0.9),
@@ -497,8 +496,7 @@ class ResearchDigestTightenTests(unittest.TestCase):
         self.assertNotIn("weak claim here", brief)
 
     def test_brief_empty_when_nothing_survives(self):
-        from nomorals.agents.research_digest import (
-            ResearchDigest, ResearchClaim)
+        from nomorals.agents.research_digest import ResearchClaim, ResearchDigest
 
         claims = [ResearchClaim(id="c1", claim="weak", confidence=0.1)]
         self.assertEqual(

@@ -60,10 +60,10 @@ import sqlite3
 import threading
 import time
 import uuid
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .errors import MeshError, PayloadTooLarge
 
 __all__ = [
@@ -138,8 +138,7 @@ def record_shard_outcome(action: str, success: bool, *,
 
 def learning_stats() -> dict[str, Any]:
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats("mesh"),
                 "evolution_targets": [
                     t for t in evolution_targets()

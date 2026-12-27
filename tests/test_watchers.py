@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,14 +27,12 @@ from nomorals.agents.watchers import (
     Condition,
     Watcher,
     WatcherAgent,
-    WatcherContext,
     WatcherStore,
     ensure_sweeper_job,
     evaluate_condition,
     parse_condition,
 )
 from nomorals.storage.db import Database
-
 
 # Absolute repo root (tests/ lives one level below it). Used as subprocess
 # cwd / PYTHONPATH so the suite works from any checkout location.
@@ -600,6 +597,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_robots_disallow_skips_without_error(self):
         from unittest.mock import patch
+
         from nomorals.agents import watchers as W
 
         agent = self.h.agent()
@@ -723,8 +721,10 @@ class SchedulerTests(unittest.TestCase):
 class MonitorStabilityTests(unittest.TestCase):
     def test_extracted_primitives_match_old_behavior(self):
         from nomorals.agents.monitor import (
-            MonitorAgent, fetch_file_bytes, hash_bytes,
-            unified_content_diff)
+            MonitorAgent,
+            hash_bytes,
+            unified_content_diff,
+        )
 
         self.assertEqual(hash_bytes(b"abc"),
                          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9"

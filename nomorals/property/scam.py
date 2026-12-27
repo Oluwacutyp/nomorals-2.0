@@ -41,13 +41,15 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
-from .limits import cap as _env_cap, clip as _clip, take as _take
 from .cross_listing import (
     Listing,
     PropertyPassportStore,
     cross_listing_score,
     group_listings,
 )
+from .limits import cap as _env_cap
+from .limits import clip as _clip
+from .limits import take as _take
 
 __all__ = [
     "ScamReport", "ScamFlag", "AREA_NORMS", "ILLEGAL_FEE_TERMS",

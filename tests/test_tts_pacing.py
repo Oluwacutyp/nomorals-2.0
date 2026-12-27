@@ -13,10 +13,10 @@ import pytest
 
 from nomorals.core.errors import ToolError
 from nomorals.tools.audio import (
-    chunk_tts_text,
-    tts,
     _concat_wav_chunks,
     _fold_empty_chunks,
+    chunk_tts_text,
+    tts,
 )
 
 
@@ -270,7 +270,6 @@ def test_tts_gap_ignored_off_espeak(tmp_path, fake_api):
     assert res["gap_ignored"] is True
 
 def test_edge_ssml_carries_breaks_and_rate(tmp_path, monkeypatch):
-    import asyncio
     import sys
     import types
 

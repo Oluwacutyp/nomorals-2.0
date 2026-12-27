@@ -16,10 +16,6 @@ MissionRecord model.
 from __future__ import annotations
 
 import asyncio
-import gzip
-import io
-import json
-import os
 import sqlite3
 import tarfile
 import tempfile
@@ -27,6 +23,7 @@ import time
 import unittest
 from pathlib import Path
 
+from nomorals.storage import router_telemetry
 from nomorals.storage.analytics import SQLiteAnalytics, open_analytics
 from nomorals.storage.artifacts import ArtifactStore
 from nomorals.storage.backup import BackupInfo, BackupManager, RetentionPolicy
@@ -35,7 +32,6 @@ from nomorals.storage.db import AsyncDatabase, Database
 from nomorals.storage.fts import (
     FTSIndex,
     build_match_query,
-    escape_fts,
     near_query,
     phrase_query,
 )
@@ -49,11 +45,10 @@ from nomorals.storage.queue import (
     parse_cron,
 )
 from nomorals.storage.replication import SqliteReplicator
-from nomorals.storage.repository import Query, Repository
-from nomorals.storage import router_telemetry
+from nomorals.storage.repository import Repository
 from nomorals.storage.s3blob import S3Config, presign_url
 from nomorals.storage.schema import Migration, MigrationRunner
-from nomorals.storage.vectors import VectorStore, normalize
+from nomorals.storage.vectors import VectorStore
 
 
 def make_db() -> Database:

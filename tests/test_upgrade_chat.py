@@ -378,7 +378,10 @@ class TestControlUpgrade(unittest.TestCase):
 class TestUpgradeCommandCatalog(unittest.TestCase):
     def test_registered_and_parsed(self):
         from nomorals.social.chat.control import (
-            COMMAND_DETAILS, CONTROL_COMMANDS, LIST_GROUPS, LIST_ONELINERS,
+            COMMAND_DETAILS,
+            CONTROL_COMMANDS,
+            LIST_GROUPS,
+            LIST_ONELINERS,
             parse_control,
         )
         self.assertIn("upgrade", CONTROL_COMMANDS)

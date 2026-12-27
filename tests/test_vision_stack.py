@@ -5,7 +5,6 @@ are mocked or asserted absent — no network, no GPU, no model downloads.
 """
 
 import sys
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -23,9 +22,9 @@ HEAVY = ("rembg", "realesrgan", "basicsr", "insightface", "gfpgan")
 
 
 def test_no_heavy_imports_at_module_load():
+    import nomorals.media_edit.faceswap as faceswap
     import nomorals.media_edit.segment as segment
     import nomorals.media_edit.upscale as upscale
-    import nomorals.media_edit.faceswap as faceswap
     assert segment and upscale and faceswap
     for mod in HEAVY:
         assert mod not in sys.modules, f"{mod} imported at module load"
@@ -34,15 +33,14 @@ def test_no_heavy_imports_at_module_load():
 # ── segment.py ────────────────────────────────────────────────────────────
 
 def test_segment_unknown_model(img):
-    from nomorals.media_edit.segment import remove_background, SegmentationError
+    from nomorals.media_edit.segment import SegmentationError, remove_background
     with pytest.raises(SegmentationError, match="unknown segmentation model"):
         remove_background(img, model="nope")
 
 
 def test_segment_missing_lib_clear_error(img):
     from nomorals.media_edit import segment
-    from nomorals.media_edit.segment import (
-        remove_background, SegmentationError)
+    from nomorals.media_edit.segment import SegmentationError, remove_background
     segment._SESSIONS.clear()
     with patch.dict(sys.modules, {"rembg": None}):
         # block the real import: make the import machinery raise
@@ -103,20 +101,20 @@ def test_upscale_auto_tile():
 
 
 def test_upscale_unknown_model(img):
-    from nomorals.media_edit.upscale import upscale, UpscaleError
+    from nomorals.media_edit.upscale import UpscaleError, upscale
     with pytest.raises(UpscaleError, match="unknown SR model"):
         upscale(img, model="nope")
 
 
 def test_upscale_scale_mismatch(img):
-    from nomorals.media_edit.upscale import upscale, UpscaleError
+    from nomorals.media_edit.upscale import UpscaleError, upscale
     with pytest.raises(UpscaleError, match="x4, not x2"):
         upscale(img, scale=2.0, model="RealESRGAN_x4plus")
 
 
 def test_upscale_termux_blocked(img):
     from nomorals.media_edit import upscale as up
-    from nomorals.media_edit.upscale import upscale, UpscaleError
+    from nomorals.media_edit.upscale import UpscaleError, upscale
     with patch.object(up, "get_profile_kind", return_value="termux"):
         with pytest.raises(UpscaleError, match="laptop/workstation"):
             upscale(img, model="RealESRGAN_x4plus")
@@ -124,7 +122,7 @@ def test_upscale_termux_blocked(img):
 
 def test_upscale_missing_lib_clear_error(img):
     from nomorals.media_edit import upscale as up
-    from nomorals.media_edit.upscale import upscale, UpscaleError
+    from nomorals.media_edit.upscale import UpscaleError, upscale
     real_import = __import__
 
     def fake_import(name, *args, **kwargs):
@@ -142,7 +140,7 @@ def test_upscale_missing_lib_clear_error(img):
 
 def test_supir_workstation_gate(img):
     from nomorals.media_edit import upscale as up
-    from nomorals.media_edit.upscale import upscale, UpscaleError
+    from nomorals.media_edit.upscale import UpscaleError, upscale
     with patch.object(up, "get_profile_kind", return_value="laptop"):
         with pytest.raises(UpscaleError, match="workstation profile"):
             upscale(img, model="supir")
@@ -150,7 +148,7 @@ def test_supir_workstation_gate(img):
 
 def test_supir_missing_repo_clear_error(img):
     from nomorals.media_edit import upscale as up
-    from nomorals.media_edit.upscale import upscale, UpscaleError
+    from nomorals.media_edit.upscale import UpscaleError, upscale
     with patch.object(up, "get_profile_kind", return_value="workstation"):
         with patch.dict("os.environ", {"SUPIR_REPO": ""}, clear=False):
             import os
@@ -163,7 +161,7 @@ def test_supir_missing_repo_clear_error(img):
 
 def test_faceswap_termux_blocked(img):
     from nomorals.media_edit import faceswap as fs
-    from nomorals.media_edit.faceswap import swap_face, FaceSwapError
+    from nomorals.media_edit.faceswap import FaceSwapError, swap_face
     with patch.object(fs, "get_profile_kind", return_value="termux"):
         with pytest.raises(FaceSwapError, match="laptop/workstation"):
             swap_face(img, img)
@@ -171,7 +169,7 @@ def test_faceswap_termux_blocked(img):
 
 def test_faceswap_no_face_clear_error(img):
     from nomorals.media_edit import faceswap as fs
-    from nomorals.media_edit.faceswap import swap_face, FaceSwapError
+    from nomorals.media_edit.faceswap import FaceSwapError, swap_face
     with patch.object(fs, "get_profile_kind", return_value="laptop"):
         with patch.object(fs, "_analyzer") as analyzer:
             analyzer.return_value.get.return_value = []
@@ -181,7 +179,7 @@ def test_faceswap_no_face_clear_error(img):
 
 def test_faceswap_target_index_out_of_range(img):
     from nomorals.media_edit import faceswap as fs
-    from nomorals.media_edit.faceswap import swap_face, FaceSwapError
+    from nomorals.media_edit.faceswap import FaceSwapError, swap_face
 
     class FakeFace:
         bbox = (0, 0, 10, 10)
@@ -195,7 +193,7 @@ def test_faceswap_target_index_out_of_range(img):
 
 def test_faceswap_missing_insightface(img):
     from nomorals.media_edit import faceswap as fs
-    from nomorals.media_edit.faceswap import swap_face, FaceSwapError
+    from nomorals.media_edit.faceswap import FaceSwapError, swap_face
     fs._ANALYZER = None
     real_import = __import__
 
@@ -226,9 +224,9 @@ def test_model_cache_path_resolution(tmp_path, monkeypatch):
 
 
 def test_model_cache_missing_no_url():
-    from nomorals.media_edit._model_cache import (
-        model_path, ModelCacheError, cache_dir)
     import os
+
+    from nomorals.media_edit._model_cache import ModelCacheError, model_path
     os.environ.pop("NM_MODELS_DIR", None)
     with pytest.raises(ModelCacheError, match="no download URL"):
         # unique name so it can't exist in the real cache
@@ -239,7 +237,7 @@ def test_model_cache_missing_no_url():
 
 def test_ops_registered():
     import nomorals.media_edit.generate  # noqa: F401 — runs _register()
-    from nomorals.media_edit.images import OP_ALLOWLIST, _OP_FUNCS
+    from nomorals.media_edit.images import _OP_FUNCS, OP_ALLOWLIST
     for name in ("bg_remove_v2", "upscale_sr", "faceswap"):
         assert name in OP_ALLOWLIST, f"{name} not in allowlist"
         assert name in _OP_FUNCS, f"{name} has no function"

@@ -20,7 +20,6 @@ Design notes (survey-first, per the standing rule):
 from __future__ import annotations
 
 import json
-import math
 import re
 import time
 from collections import Counter, defaultdict
@@ -1122,8 +1121,9 @@ def register(registry: Any) -> None:
                 return {"ok": False, "error": "dest required"}
             return backup_to(manager, dest)
         if action == "import":
-            from .backup import import_records
             import json as _json
+
+            from .backup import import_records
             if not path:
                 return {"ok": False, "error": "path required"}
             try:

@@ -12,8 +12,15 @@ import pytest
 
 from nomorals.social.chat import interactive as ix
 from nomorals.social.chat.interactive import (
-    Action, ButtonKind, InteractiveError, InteractiveRegistry,
-    TapContext, dispatch_numbered, dispatch_tap, parse_tap)
+    Action,
+    ButtonKind,
+    InteractiveError,
+    InteractiveRegistry,
+    TapContext,
+    dispatch_numbered,
+    dispatch_tap,
+    parse_tap,
+)
 
 NOW = 1_800_000_000.0
 
@@ -484,9 +491,14 @@ def test_fake_transport_loopback_each_route():
 # ── arena / economy menus use native buttons ────────────────────────
 
 def test_arena_menus_render_native_and_bound_tap_routes():
-    from nomorals.arena.menus import (MENUS, bind_menu, build_menu,
-                                      parse_reply, render_telegram,
-                                      render_whatsapp)
+    from nomorals.arena.menus import (
+        MENUS,
+        bind_menu,
+        build_menu,
+        parse_reply,
+        render_telegram,
+        render_whatsapp,
+    )
     for menu_id in MENUS:
         menu = build_menu(menu_id)
         wa = render_whatsapp(menu)
@@ -524,8 +536,7 @@ def test_arena_menus_render_native_and_bound_tap_routes():
 
 
 def test_control_callback_gate_admits_bound_taps():
-    from nomorals.social.chat.control import (
-        callback_command_kind, callback_may_run)
+    from nomorals.social.chat.control import callback_command_kind, callback_may_run
     assert callback_command_kind("ix:abc123:checkin") == "richmsg"
     assert callback_may_run("ix:abc123:checkin",
                             is_owner=False) is True
@@ -553,9 +564,7 @@ def test_wa_routes_interactive_cells_and_render():
 
 
 def test_richmsg_specs_convert_to_interactive():
-    from nomorals.richmsg import (build_interactive_buttons,
-                                  build_list_message,
-                                  to_interactive_spec)
+    from nomorals.richmsg import build_interactive_buttons, build_list_message, to_interactive_spec
     spec = to_interactive_spec(build_interactive_buttons(
         body="Hi", buttons=[
             {"id": "go", "text": "Go"},

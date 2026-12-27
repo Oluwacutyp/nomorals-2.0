@@ -27,15 +27,11 @@ import logging
 import time
 from typing import Any
 
-
-from .math import ensure_ohlcv
-
-
 # ── lazy optional deps ──────────────────────────────────────────────────
 # numpy/pandas are optional. The package imports without them; functions
 # that need them raise TAError with a clear install hint.
-
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
+from .math import ensure_ohlcv
 
 try:
     import numpy as _np

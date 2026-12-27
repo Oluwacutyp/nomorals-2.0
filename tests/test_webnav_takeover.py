@@ -468,7 +468,6 @@ def test_race_runs_rungs_concurrently():
 
 
 def test_race_first_clearer_wins_and_loser_closes():
-    import threading
     import time as _time
 
     sessions = {}

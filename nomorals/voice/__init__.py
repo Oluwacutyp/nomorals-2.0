@@ -52,19 +52,6 @@ from .cache import (
     shared_model_cache,
 )
 from .catalogue import VoiceCatalogue, default_catalogue
-from .lifecycle import (
-    LifecyclePolicy,
-    ModelEntry,
-    ModelLifecycleManager,
-)
-from .model_files import (
-    IngestPolicy,
-    ModelFileError,
-    ModelFileInfo,
-    sniff_format,
-    validate_model_file,
-    validate_reference_audio,
-)
 from .design import (
     VoiceDesign,
     blend_voices,
@@ -116,13 +103,13 @@ from .fetch import (
     fetch_spark_model,
     fetch_zonos_model,
 )
+from .lifecycle import (
+    LifecyclePolicy,
+    ModelEntry,
+    ModelLifecycleManager,
+)
 from .longform import synthesize_long
 from .mastering import master
-from .money import (
-    format_confirmation,
-    handle_voice_money,
-    parse_voice_money,
-)
 from .model_bundle import (
     BundleMetadata,
     FastMetadata,
@@ -136,6 +123,19 @@ from .model_bundle import (
     validate_bundle,
     write_bundle,
 )
+from .model_files import (
+    IngestPolicy,
+    ModelFileError,
+    ModelFileInfo,
+    sniff_format,
+    validate_model_file,
+    validate_reference_audio,
+)
+from .money import (
+    format_confirmation,
+    handle_voice_money,
+    parse_voice_money,
+)
 from .neural_emotion import render_emotional
 from .nl_director import Direction, parse_direction
 from .pingpong import (
@@ -146,13 +146,6 @@ from .pingpong import (
     transcribe_voice_media,
     transcribe_voice_media_with_reason,
     voice_note_info,
-)
-from .rvc_bridge import (
-    RVCUnavailable,
-    convert as rvc_convert,
-    detect_rvc,
-    list_models as rvc_list_models,
-    model_info as rvc_model_info,
 )
 from .realtime import (
     AudioFrameQueue,
@@ -180,6 +173,34 @@ from .realtime import (
     serve_tcp,
     serve_zeromq,
     status_text,
+)
+from .rvc_bridge import (
+    RVCUnavailable,
+    detect_rvc,
+)
+from .rvc_bridge import (
+    convert as rvc_convert,
+)
+from .rvc_bridge import (
+    list_models as rvc_list_models,
+)
+from .rvc_bridge import (
+    model_info as rvc_model_info,
+)
+from .services import (
+    ContainerSpec,
+    ModelArtifact,
+    ModelServer,
+    ServiceDeclaration,
+    ServiceRegistry,
+    TensorSpec,
+    default_services_dir,
+    export_torchscript_service,
+    export_vits_probe_service,
+    service_executor,
+)
+from .services import (
+    health as service_health,
 )
 from .session import (
     EnergyVAD,
@@ -219,19 +240,6 @@ from .tts import (
 )
 from .vits import list_configs, load_config, prepare_run
 from .vits.backend import VITSBackend, list_vits_models, vits_model_dir
-from .services import (
-    ContainerSpec,
-    ModelArtifact,
-    ModelServer,
-    ServiceDeclaration,
-    ServiceRegistry,
-    TensorSpec,
-    default_services_dir,
-    export_torchscript_service,
-    export_vits_probe_service,
-    health as service_health,
-    service_executor,
-)
 
 __all__ = [
     "CANONICAL_BURSTS",

@@ -47,10 +47,8 @@ import os
 import shutil
 import sys
 import threading
-import time
 from contextlib import contextmanager
 from typing import Iterable, Iterator, Sequence
-
 
 # ---------------------------------------------------------------------------
 # theme

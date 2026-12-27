@@ -50,7 +50,7 @@ from .error_intelligence import (
 )
 from .incidents import Incident, IncidentJournal, RecoveryRecord
 from .logging_setup import get_logger
-from .retry import BackoffPolicy, CircuitBreaker, default_retryable
+from .retry import BackoffPolicy, CircuitBreaker
 
 __all__ = [
     "HEALING_MODES",
@@ -152,7 +152,7 @@ class RecoveryOutcome:
     def format_outcome(self, *, color: bool | None = None,
                        theme: Any = None) -> str:
         """A styled one-screen recovery report."""
-        from .style import paint, supports_color, status_dot, header
+        from .style import header, paint, status_dot, supports_color
 
         if color is None:
             color = supports_color()

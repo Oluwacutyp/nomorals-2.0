@@ -32,9 +32,9 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..core.logging_setup import get_logger
-from .fingerprint import has_numpy
 from .caps import cap_int
 from .failures import record_failure
+from .fingerprint import has_numpy
 
 _log = logging.getLogger(__name__)
 

@@ -292,8 +292,7 @@ def _ensure_searx_instance(reg: Any, instance_url: str) -> Any:
         desc = reg.for_domain(host)
         if desc is not None:
             return desc if "web-search" in desc.kinds else None
-        from ..media.source_registry import (
-            Licence, SourceDescriptor, TrustTier)
+        from ..media.source_registry import Licence, SourceDescriptor, TrustTier
 
         base = str(instance_url or "").strip().rstrip("/")
         desc = SourceDescriptor(

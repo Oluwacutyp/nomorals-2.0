@@ -231,9 +231,9 @@ def test_checkpoint_stores_share_one_base():
 
 
 def test_checkpoint_stores_roundtrip():
-    from nomorals.accounts.creator import CheckpointStore as AcctStore
     from nomorals.accounts.creator import CheckpointKind as AcctKind
     from nomorals.accounts.creator import CheckpointState as AcctState
+    from nomorals.accounts.creator import CheckpointStore as AcctStore
     from nomorals.connectors.checkpoints import CheckpointKind as ConnKind
     from nomorals.connectors.checkpoints import CheckpointState as ConnState
     from nomorals.connectors.checkpoints import CheckpointStore as ConnStore
@@ -333,16 +333,16 @@ def test_rename_present_and_alias_works(module, new, old):
 
 
 def test_canonical_names_are_distinct_objects():
+    from nomorals import goals as goals_pkg
+    from nomorals.agents import checkpoints as agent_checkpoints
+    from nomorals.agents import goals as agent_goals
     from nomorals.agents import orchestrator as orch
     from nomorals.agents import planner
-    from nomorals import goals as goals_pkg
-    from nomorals.agents import goals as agent_goals
-    from nomorals.finance import goals as finance_goals
+    from nomorals.browser import receipts as receipts_mod
     from nomorals.commerce import payments as commerce_payments
     from nomorals.core import events as core_events
-    from nomorals.agents import checkpoints as agent_checkpoints
+    from nomorals.finance import goals as finance_goals
     from nomorals.missions import mission as mission_mod
-    from nomorals.browser import receipts as receipts_mod
 
     assert planner.Plan is not orch.OrchestratorPlan
     assert planner.PlanStep is not orch.OrchestratorPlanStep
@@ -354,12 +354,12 @@ def test_canonical_names_are_distinct_objects():
     assert agent_checkpoints.Checkpoint is not receipts_mod.ReceiptCheckpoint
     # package top levels export the new names too
     from nomorals import agents as agents_pkg
-    from nomorals.agents import craftanything
     from nomorals import craft as craft_pkg
     from nomorals import finance as finance_pkg
     from nomorals import health as health_pkg
     from nomorals import planning as planning_pkg
     from nomorals import stream as stream_pkg
+    from nomorals.agents import craftanything
 
     assert agents_pkg.OrchestratorPlan is orch.OrchestratorPlan
     assert agents_pkg.Plan is orch.OrchestratorPlan  # alias still exported
@@ -373,10 +373,12 @@ def test_canonical_names_are_distinct_objects():
 
 
 def test_orchestrator_plan_still_builds():
-    from nomorals.agents.orchestrator import OrchestratorPlan
-    from nomorals.agents.orchestrator import OrchestratorPlanStep
-    from nomorals.agents.orchestrator import Plan  # alias
-    from nomorals.agents.orchestrator import PlanStep  # alias
+    from nomorals.agents.orchestrator import (
+        OrchestratorPlan,
+        OrchestratorPlanStep,
+        Plan,  # alias
+        PlanStep,  # alias
+    )
 
     assert Plan is OrchestratorPlan
     assert PlanStep is OrchestratorPlanStep

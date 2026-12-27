@@ -14,11 +14,17 @@ import nomorals.people.store
 import nomorals.people.tools
 from nomorals.people import PeopleService, PersonStore
 from nomorals.people.insights import (
-    closeness_distribution, duplicate_candidates, fresh_closeness,
-    neighbours, path_between, reconnect_plan, relationship_graph,
+    closeness_distribution,
+    duplicate_candidates,
+    fresh_closeness,
+    neighbours,
+    path_between,
+    reconnect_plan,
+    relationship_graph,
 )
 from nomorals.people.migrate import (
-    migrate_from_relationships, migration_preview,
+    migrate_from_relationships,
+    migration_preview,
 )
 from nomorals.people.tools import run_people_tool
 

@@ -22,8 +22,12 @@ from nomorals.context.budget import ContextBudget
 from nomorals.context.cache import cache_plan
 from nomorals.context.engine import ContextEngine
 from nomorals.context.scope import (
-    ContextScope, context_scope, leakage_audit, record_visible,
-    scoped_lines)
+    ContextScope,
+    context_scope,
+    leakage_audit,
+    record_visible,
+    scoped_lines,
+)
 from nomorals.context.sections import Section
 from nomorals.context.snapshots import SnapshotStore, snapshot_diff
 from nomorals.context.waste import simhash
@@ -323,8 +327,7 @@ class ContextDepartmentTest(unittest.TestCase):
                 ctx_dept.record_context_outcome(
                     "probe_denied", False, detail="cross-room",
                     status="denied")
-                from nomorals.core.department_learning import (
-                    department_learning_stats, flush)
+                from nomorals.core.department_learning import department_learning_stats, flush
 
                 flush()
                 stats = department_learning_stats("context")
@@ -572,8 +575,7 @@ class WebgamesDepartmentTest(unittest.TestCase):
                 self.assertEqual(
                     [r["ok"] for r in results],
                     [True, True, False, True, True])
-                from nomorals.core.department_learning import (
-                    department_learning_stats, flush)
+                from nomorals.core.department_learning import department_learning_stats, flush
 
                 flush()
                 stats = department_learning_stats("webgames")

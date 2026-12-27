@@ -10,13 +10,29 @@ from datetime import date, timedelta
 import pytest
 
 from nomorals.arena.fun import (
-    FUN_COMMAND_INTENTS, MAX_REWARD_COINS, MINI_GAME_KINDS,
-    STREAK_MILESTONES, ArenaFunEngine, MiniGame, audit_fun_packet,
-    celebration_card, daily_delight_packet, daily_minigames,
-    declared_fun_commands, event_card, generate_fun_event,
-    generate_minigame, generation_diversity, grade_minigame,
-    minigame_card, render_streak_bar, streak_celebration,
-    streak_progress, styled_heading, themed_card, themed_menu,
+    FUN_COMMAND_INTENTS,
+    MAX_REWARD_COINS,
+    MINI_GAME_KINDS,
+    STREAK_MILESTONES,
+    ArenaFunEngine,
+    MiniGame,
+    audit_fun_packet,
+    celebration_card,
+    daily_delight_packet,
+    daily_minigames,
+    declared_fun_commands,
+    event_card,
+    generate_fun_event,
+    generate_minigame,
+    generation_diversity,
+    grade_minigame,
+    minigame_card,
+    render_streak_bar,
+    streak_celebration,
+    streak_progress,
+    styled_heading,
+    themed_card,
+    themed_menu,
 )
 from nomorals.arena.menus import build_menu, parse_reply, render_telegram
 from nomorals.designux.cards import RichCard

@@ -56,6 +56,7 @@ from typing import Any
 
 from ..core.errors import NoMoralsError, RateLimited
 from ..core.logging_setup import get_logger
+from ._confirm import confirm_or_checkpoint
 from .auth import prompt_secret
 from .base import (
     AuthMethod,
@@ -64,7 +65,6 @@ from .base import (
     ConnectorStatus,
     ConnectResult,
 )
-from ._confirm import confirm_or_checkpoint
 from .registry import register_connector
 
 __all__ = ["ExnessConnector", "ExnessError"]

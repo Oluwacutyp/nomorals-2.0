@@ -60,8 +60,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ..community.group_economy import (
-    GroupEconomy, canonical_member_key)
+from ..community.group_economy import GroupEconomy, canonical_member_key
 from ..community.tenancy import tenant_id_of
 
 __all__ = [
@@ -927,7 +926,6 @@ def build_departments(arena: Any) -> ArenaDepartments:
         from .justice import Justice
         from .land import LandOffice
         from .markets import MarketEngine
-        from .life_sim import LifeSim
         from .quests import QuestBook
         from .vaults import Vaults
         from .world import World

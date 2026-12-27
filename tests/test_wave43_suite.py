@@ -2,11 +2,9 @@
 gate, k4a SDK absence, room-reply delivery, design-plain
 assertions, attribution-clone absence, stale registry pins."""
 from pathlib import Path
-from types import SimpleNamespace
 
 from nomorals.media import video_download as vd
-from nomorals.social.chat.control import (
-    ROOM_REPLY_COMMANDS, private_reply_required)
+from nomorals.social.chat.control import ROOM_REPLY_COMMANDS, private_reply_required
 
 ROOT = Path(__file__).parent.parent
 

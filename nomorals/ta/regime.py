@@ -9,9 +9,8 @@ flicker.
 
 from __future__ import annotations
 
-
-from .math import atr, ensure_ohlcv, rolling_quantile
 from ..core.logging_setup import get_logger
+from .math import atr, ensure_ohlcv
 
 _log = get_logger(__name__)
 

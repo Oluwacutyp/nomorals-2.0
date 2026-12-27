@@ -11,7 +11,6 @@ import json
 from typing import Any
 
 
-
 def _cmd_data(args: argparse.Namespace, context: Any) -> int:
     """Fine-tune data: what's free, what to base on, and the persona mix."""
     from pathlib import Path as _P

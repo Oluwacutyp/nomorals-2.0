@@ -751,7 +751,7 @@ def make_text_sticker(text: str, *, out_dir: Path | str = "",
     result: dict[str, Any] = {"spec": spec, "raster": "",
                               "note": ""}
     try:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw
 
         img = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)

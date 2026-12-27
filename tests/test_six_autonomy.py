@@ -6,13 +6,12 @@ import json
 
 import pytest
 
-from nomorals.autonomy import unified as _unified
 from nomorals.autonomy import budget as _budget
-from nomorals.autonomy import why as _why
-from nomorals.autonomy import rhythm as _rhythm
-from nomorals.autonomy import usage as _usage
 from nomorals.autonomy import preemption as _preemption
-
+from nomorals.autonomy import rhythm as _rhythm
+from nomorals.autonomy import unified as _unified
+from nomorals.autonomy import usage as _usage
+from nomorals.autonomy import why as _why
 
 # ── UnifiedScheduler ─────────────────────────────────────────────────
 

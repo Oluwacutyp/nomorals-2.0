@@ -62,9 +62,14 @@ from pathlib import Path
 from .delight import CRITICAL_KINDS
 from .formatting import PLATFORMS, Button
 from .identity import THEME_NAMES, theme_family
-from .wave46_design import (ARENA_EVENTS, ArenaDelightEngine,
-                            FakeDesignTransport, PreviewPacket,
-                            arena_event_names, preview_packet)
+from .wave46_design import (
+    ARENA_EVENTS,
+    ArenaDelightEngine,
+    FakeDesignTransport,
+    PreviewPacket,
+    arena_event_names,
+    preview_packet,
+)
 
 __all__ = [
     "WAVE47_VERSION", "EmissionError", "EmissionStoreError",

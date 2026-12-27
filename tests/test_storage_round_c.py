@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import math
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +25,6 @@ from nomorals.storage.db import Database
 from nomorals.storage.docstore import SQLiteDocumentStore
 from nomorals.storage.fts import FTSIndex
 from nomorals.storage.hashchain import (
-    GENESIS,
     append_chained,
     link_arranged,
     note_write_outcome,

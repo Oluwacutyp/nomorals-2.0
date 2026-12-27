@@ -23,7 +23,6 @@ from ..core.logging_setup import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..storage.db import Database
-
     from .runner import StepResult
 
 _log = get_logger(__name__)

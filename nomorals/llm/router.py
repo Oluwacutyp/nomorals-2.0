@@ -31,9 +31,14 @@ from ..core.logging_setup import get_logger
 from ..core.retry import CircuitBreaker, CircuitOpen
 from ..research.costs import COST_TABLE
 from .base import LLMProvider, LLMResponse, Message, SamplingParams, StreamChunk
-from .cassette import (CassetteStore, canonical_key, message_key,
-                       recording_enabled, replay_enabled,
-                       response_from_record)
+from .cassette import (
+    CassetteStore,
+    canonical_key,
+    message_key,
+    recording_enabled,
+    replay_enabled,
+    response_from_record,
+)
 from .swallow_failures import record_failure
 
 __all__ = [

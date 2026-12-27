@@ -2,8 +2,7 @@
 paging, status, honest errors. Pure local — no network."""
 import unittest
 
-from nomorals.tools.units import (convert_units, format_units_query,
-                                  units_query)
+from nomorals.tools.units import convert_units, format_units_query, units_query
 
 
 class UnitsQueryTests(unittest.TestCase):
@@ -80,7 +79,6 @@ class UnitsQueryTests(unittest.TestCase):
         self.assertEqual(out["dimension"], "temperature")
 
     def test_legacy_import_path(self):
-        from nomorals.api.devon_endpoints import (
-            convert_units as legacy)
+        from nomorals.api.devon_endpoints import convert_units as legacy
         self.assertAlmostEqual(legacy(1, "kg", "lb"),
                                2.20462262, 5)

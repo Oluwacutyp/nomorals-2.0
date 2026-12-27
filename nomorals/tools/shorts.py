@@ -245,8 +245,7 @@ def shorts_query(action: str = "status", *, query: str = "",
     page every list with count/total/has_more and no repeat or
     skip."""
     from ..media.contentops.factory import factory_status
-    from ..media.contentops.pipeline import (
-        JobStore, resolve_runs_root)
+    from ..media.contentops.pipeline import JobStore, resolve_runs_root
     if action is not None and not isinstance(action, str):
         return _sh_err("action must be a string")
     raw = str(action or "status").strip().lower().replace("-", "_")
@@ -443,8 +442,7 @@ def shorts_query(action: str = "status", *, query: str = "",
                         "that job's stored run id is not a "
                         "plain run id", kind="refused",
                         action=action, job_id=job.id)
-                from ..media.contentops.factory import (
-                    _rungs_from_run)
+                from ..media.contentops.factory import _rungs_from_run
                 rungs = _rungs_from_run(root / job.run_id)
                 rows = [{"rung": k, "value": v}
                         for k, v in rungs.items()]
@@ -495,8 +493,7 @@ def shorts_query(action: str = "status", *, query: str = "",
         if action == "plan":
             pipe = pipeline
             if pipe is None:
-                from ..media.contentops.pipeline import (
-                    ShortPipeline)
+                from ..media.contentops.pipeline import ShortPipeline
                 pipe = ShortPipeline(runs_root=root)
             job = pipe.plan(
                 fields["niche"] or "did_you_know",

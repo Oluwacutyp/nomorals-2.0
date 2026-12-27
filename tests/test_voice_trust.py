@@ -11,12 +11,11 @@ import pytest
 
 from nomorals.social.profiles import ProfileStore, VoiceIntro, format_profile
 from nomorals.social.voice_notes import (
+    VOICE_LANGUAGES,
     VoiceNoteStore,
     control_vnote,
     normalize_voice_language,
-    VOICE_LANGUAGES,
 )
-
 
 # ── fixtures ──────────────────────────────────────────────────────────
 

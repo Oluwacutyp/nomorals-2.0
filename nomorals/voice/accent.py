@@ -23,11 +23,9 @@ Result dicts always name the tier that actually ran.
 
 from __future__ import annotations
 
-import os
-import tempfile
 import wave
 from array import array
-from typing import Any, Optional
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from . import rvc_bridge
@@ -194,6 +192,7 @@ def convert_accent(text: str, tts: Any, accent: str, voice_name: str = "",
     if strength > 0 and prosody:
         try:
             import wave as _wave
+
             from .emotion_dsp import shape_emotion
             with _wave.open(path, "rb") as w:
                 sr = w.getframerate()

@@ -24,8 +24,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .images import MediaEditError, _require_pillow, load_image
 from ..core.logging_setup import get_logger
+from .images import MediaEditError, _require_pillow, load_image
 
 _log = get_logger(__name__)
 
@@ -612,7 +612,7 @@ class LayerStack:
         """
         from pathlib import Path as _Path
 
-        from ..media.edit_engine.document import Document, DocTrack
+        from ..media.edit_engine.document import DocTrack, Document
         from ..media.edit_engine.text import TextLayer
         from ..media.edit_engine.timeline import Clip
 

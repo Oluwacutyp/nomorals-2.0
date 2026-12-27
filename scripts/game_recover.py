@@ -54,8 +54,8 @@ def find_db() -> Path:
 
 
 def open_store(db_path: Path):
-    from nomorals.storage.db import Database
     from nomorals.games.players import PlayerStore
+    from nomorals.storage.db import Database
 
     db = Database(str(db_path))
     db.migrate()

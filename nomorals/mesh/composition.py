@@ -62,10 +62,10 @@ import socket
 import tempfile
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .errors import MeshError
 from .shard import (
     Receipt,

@@ -36,6 +36,7 @@ import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
+
 from ...llm.brain import brain_for
 
 #: TUI input modes.
@@ -140,7 +141,7 @@ def _cmd_tui(args: argparse.Namespace, context: Any) -> int:
                         limit=getattr(args, "limit", 20) or 20)
         print(format_tui_query(out))
         return 0 if out.get("ok") else 1
-    from ...tui import TuiState, run as run_tui
+    from ...tui import TuiState
     from ...tui.app import TuiApp
 
     state = TuiState(status=f"profile {context.settings.profile}")

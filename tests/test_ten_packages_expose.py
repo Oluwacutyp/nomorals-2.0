@@ -220,8 +220,7 @@ class TestDocumentsExpose:
         assert all(f["stdlib_only"] for f in listed)
 
     def test_read_and_convert_markdown_round_trip(self):
-        from nomorals.documents.expose import (
-            convert_document, read_document)
+        from nomorals.documents.expose import convert_document, read_document
 
         doc = read_document(data=b"# Hello\n\nSome text.\n", filename="x.md")
         assert doc.sections

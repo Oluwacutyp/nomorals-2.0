@@ -16,12 +16,12 @@ __all__ = [
 
 import argparse
 import json
-from typing import Any
 from pathlib import Path
-from ..parser import _parser
-from ..emit import _emit
-from ..style import Table, color_enabled, title
+from typing import Any
 
+from ..emit import _emit
+from ..parser import _parser
+from ..style import Table, color_enabled, title
 
 
 def _reply_path_report(settings_or_args, path: str = ""):
@@ -35,6 +35,7 @@ def _reply_path_report(settings_or_args, path: str = ""):
         A dict with provider and model status information
     """
     import os
+
     from nomorals.core.config import get_settings
     
     settings = settings_or_args
@@ -99,7 +100,9 @@ def _commands_parity(args: argparse.Namespace, context: Any) -> int:
     """
     from ...core.command_inventory import inventory
     from ...social.chat.control import (
-        CONTROL_COMMANDS, GAME_COMMANDS, PUBLIC_COMMANDS,
+        CONTROL_COMMANDS,
+        GAME_COMMANDS,
+        PUBLIC_COMMANDS,
     )
     from ..dispatch import _COMMANDS
     from ..parser import CLI_ALIASES
@@ -248,8 +251,7 @@ def _cmd_deliver(args: argparse.Namespace, context: Any) -> int:
     send failed).
     """
     from ...core.errors import ToolError
-    from ...tools.deliver_report import (deliver_report, generate_report,
-                                       resend_report)
+    from ...tools.deliver_report import deliver_report, generate_report, resend_report
 
     action = getattr(args, "deliver_action", "") or ""
 

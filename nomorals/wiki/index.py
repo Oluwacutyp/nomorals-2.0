@@ -28,7 +28,7 @@ import os
 import re
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from typing import Any, Iterable, Sequence
 
 from .learning import record_outcome

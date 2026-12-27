@@ -26,7 +26,6 @@ from nomorals.stream import (
 )
 from nomorals.stream.errors import StreamClosed as SC2  # noqa: F401
 
-
 # ── fakes ──────────────────────────────────────────────────────────────
 
 class FakeTimeline:

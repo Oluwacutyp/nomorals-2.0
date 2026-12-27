@@ -1,14 +1,16 @@
 """Tests for taste memory + conversational production (nomorals/media/taste.py)."""
-import json
 import os
 from pathlib import Path
 
 import pytest
 
 from nomorals.media.taste import (
-    TasteProfile, TasteStore, load_taste, modify_profile,
-    detect_produce_intent, detect_feedback, mood_hint,
+    detect_feedback,
+    detect_produce_intent,
     last_production_profile,
+    load_taste,
+    modify_profile,
+    mood_hint,
 )
 
 

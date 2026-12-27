@@ -57,16 +57,27 @@ from datetime import date
 from typing import Any, Callable, Sequence
 
 from ..designux.card_atelier import (
-    CardArtSpec, audit_card_art, pillow_status, render_png,
-    render_svg)
+    CardArtSpec,
+    audit_card_art,
+    pillow_status,
+    render_png,
+    render_svg,
+)
 from ..designux.identity import repair_contrast
 from ..designux.motion_cards import (
-    ARENA_MOMENTS, Storyboard, arena_card, build_preview_packet,
-    festival_card)
+    ARENA_MOMENTS,
+    Storyboard,
+    arena_card,
+    build_preview_packet,
+    festival_card,
+)
 from ..designux.typography import wrap_display
 from .card_photo_lane import (
-    CardPhotoLane, card_photo_media_head, deliver_card_photo,
-    photo_lane_note)
+    CardPhotoLane,
+    card_photo_media_head,
+    deliver_card_photo,
+    photo_lane_note,
+)
 
 __all__ = [
     "MOTION_COMMAND_INTENTS", "MOTION_KINDS", "MOTION_VERBS",
@@ -733,8 +744,7 @@ def deliver_telegram_live_edit(
                            "send, no live edits"
                            if ok else
                            "reduced-motion static send refused")}
-    from ..social.chat.live_edit import (
-        LiveEditSession, capability_for)
+    from ..social.chat.live_edit import LiveEditSession, capability_for
     session_kw: dict[str, Any] = {"chat_kind": chat_kind}
     if clock is not None:
         session_kw["clock"] = clock

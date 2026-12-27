@@ -1159,8 +1159,7 @@ class NativeBackend(GenerativeBackend):
                    f"({first['model_class']})")
             if first["model_class"] == "sd15":
                 try:
-                    from ..media.imggen.tokenizers import (
-                        load_clip_tokenizer)
+                    from ..media.imggen.tokenizers import load_clip_tokenizer
 
                     tok = load_clip_tokenizer(first["path"])
                 except Exception as _exc:
@@ -1224,7 +1223,6 @@ class NativeBackend(GenerativeBackend):
         if not ok:
             raise GenerativeEditError(
                 f"native backend not ready: {reason}", kind="unavailable")
-        from ..media.imggen.pipeline import PipelineConfig
         from ..media.imggen.studio import Studio, StudioConfig
 
         studio = Studio(StudioConfig(dtype=dtype or "",
@@ -2296,7 +2294,7 @@ def op_bg_remove(img: Any, *,
     """
     Image = _require_pillow()
     if mode in ("auto", "rembg"):
-        from .segment import remove_background, SegmentationError
+        from .segment import SegmentationError, remove_background
         try:
             return remove_background(
                 img, model=(model or "" if mode == "rembg" else ""))

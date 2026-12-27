@@ -30,7 +30,7 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
 __all__ = [
@@ -467,7 +467,7 @@ class RemoteFarm:
         honest, never a fake remote).  A failed remote attempt falls
         back to local when ``fallback_local`` is set, recorded as
         ``route="local-fallback"``."""
-        from .spawn import TaskEnvelope, execute_envelope
+        from .spawn import TaskEnvelope
         if not isinstance(envelope, TaskEnvelope):
             envelope = TaskEnvelope.from_dict(dict(envelope))
         envelope.validate()

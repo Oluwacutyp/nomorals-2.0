@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
-from .budgets import finance_paths, finance_store_path
-from .limits import env_max, truncate_detail
+from .budgets import finance_store_path
 from .ledger import format_naira
+from .limits import env_max, truncate_detail
 from .style import current_theme, sparkline
 
 _log = get_logger("nomorals.finance")

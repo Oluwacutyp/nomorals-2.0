@@ -10,18 +10,33 @@ from pathlib import Path
 import pytest
 
 from nomorals.platform_gaps import (
-    Annotation, ChannelTier, DiscordExtendedGapService, FlowMessage,
-    FormField, GapError, TelegramExtendedGapService,
-    WhatsAppExtendedGapService, build_proxy_link, parse_clip,
-    parse_collectible_gift, parse_ctwa_referral, parse_fact_check,
-    parse_flow_response, parse_profile_decorations, parse_proxy_link,
-    parse_super_reaction)
+    Annotation,
+    ChannelTier,
+    DiscordExtendedGapService,
+    FlowMessage,
+    FormField,
+    GapError,
+    TelegramExtendedGapService,
+    WhatsAppExtendedGapService,
+    build_proxy_link,
+    parse_clip,
+    parse_collectible_gift,
+    parse_ctwa_referral,
+    parse_fact_check,
+    parse_flow_response,
+    parse_profile_decorations,
+    parse_proxy_link,
+    parse_super_reaction,
+)
 from nomorals.platform_gaps.common import FakeTransport
 from nomorals.social.chat.transport_seams import (
-    GAP_WIRING, RouteUnsupported, build_gap_services,
-    build_transport_pool, wa_gap_bridge_cmd)
-from nomorals.tech_radar.platform_parity import (
-    CATALOG, counts, verify_evidence)
+    GAP_WIRING,
+    RouteUnsupported,
+    build_gap_services,
+    build_transport_pool,
+    wa_gap_bridge_cmd,
+)
+from nomorals.tech_radar.platform_parity import CATALOG, counts, verify_evidence
 
 ROOT = Path(__file__).resolve().parent.parent
 UPGRADED = {

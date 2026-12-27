@@ -35,11 +35,11 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from concurrent.futures import as_completed
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ...core.http import HttpClient
 from ...core.logging_setup import get_logger
 from . import agent as _agent

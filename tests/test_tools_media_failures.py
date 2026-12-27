@@ -53,7 +53,6 @@ from nomorals.core import http as httpmod
 from nomorals.core import jobs as jobsmod
 from nomorals.tools import media as mediamod
 
-
 # ── 57: cancellation poll — raising registry degrades to False ───
 
 def test_57_raising_jobs_probe_returns_false():

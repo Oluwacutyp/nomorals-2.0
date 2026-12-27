@@ -78,8 +78,7 @@ from typing import Any
 from ..community.group_economy import canonical_member_key
 from .empire import format_big, redact_phones, safe_name
 from .festival import generate_festival_month, generate_world_map
-from .menus import Menu, MenuAction, render_numbered, \
-    render_telegram, render_whatsapp
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 
 __all__ = [
     "TournamentError", "TournamentHall", "TACTICS",

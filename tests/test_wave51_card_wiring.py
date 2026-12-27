@@ -75,10 +75,13 @@ class CatalogPinningTests(_ArenaCase):
     def test_card_catalog_pinned_everywhere(self):
         from nomorals.arena import binding, departments
         from nomorals.arena.card_delivery import (
-            CARD_COMMAND_INTENTS, card_integrator_bundle,
-            catalog_entries, control_entries, parity_cells)
-        from nomorals.designux.card_atelier import (
-            atelier_integrator_bundle)
+            CARD_COMMAND_INTENTS,
+            card_integrator_bundle,
+            catalog_entries,
+            control_entries,
+            parity_cells,
+        )
+        from nomorals.designux.card_atelier import atelier_integrator_bundle
         from nomorals.social.chat import control, parity, wa_routes
 
         self.assertEqual(
@@ -207,8 +210,11 @@ class CatalogPinningTests(_ArenaCase):
 class PacketWiringTests(unittest.TestCase):
     def test_land_packet_atelier_png_no_flag(self):
         from nomorals.arena.land_card import (
-            FakeLandCardTransport, audit_land_card,
-            deliver_land_card, land_card_quote)
+            FakeLandCardTransport,
+            audit_land_card,
+            deliver_land_card,
+            land_card_quote,
+        )
         from nomorals.designux.card_atelier import pillow_status
         card = land_card_quote(
             tenant="t", member="ada",
@@ -248,8 +254,10 @@ class PacketWiringTests(unittest.TestCase):
 
     def test_rich_packet_atelier_png_no_flag(self):
         from nomorals.arena.rich_list import (
-            audit_rich_list, build_rich_list_packet,
-            deliver_rich_list_packet)
+            audit_rich_list,
+            build_rich_list_packet,
+            deliver_rich_list_packet,
+        )
         from nomorals.designux.card_atelier import pillow_status
         packet = build_rich_list_packet(
             [{"display_name": "Adaeze", "net_worth": 900000,
@@ -287,10 +295,11 @@ class PacketWiringTests(unittest.TestCase):
 
     def test_tournament_adapter_and_fake_legs(self):
         from nomorals.arena.card_delivery import (
-            build_tournament_card_packet, deliver_card_packet,
-            tournament_bracket_input)
-        from nomorals.designux.card_atelier import (
-            FakeCardArtTransport)
+            build_tournament_card_packet,
+            deliver_card_packet,
+            tournament_bracket_input,
+        )
+        from nomorals.designux.card_atelier import FakeCardArtTransport
         cup = {"name": "Empire Cup", "prize_pool": 250000,
                "champion": "e1",
                "entrants": [{"id": "e1", "name": "Ada"},

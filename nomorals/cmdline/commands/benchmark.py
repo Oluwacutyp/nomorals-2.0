@@ -8,10 +8,10 @@ __all__ = [
 
 import argparse
 import time
-from typing import Any
 from pathlib import Path
-from ..emit import _emit
+from typing import Any
 
+from ..emit import _emit
 
 
 class _BuildersBuildBackend:
@@ -26,11 +26,11 @@ class _BuildersBuildBackend:
     def run(self, kind: str, workdir: str) -> dict[str, Any]:
         import shutil
         import time as _time
-        from ...core.ids import new_short_id
 
         from ...builders.run import serve
         from ...builders.scaffold import scaffold
         from ...builders.smoke import smoke_test
+        from ...core.ids import new_short_id
 
         started = _time.monotonic()
         name = f"k3bench-{kind}-{new_short_id(length=8)}"

@@ -13,13 +13,27 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.arena.rich_list import (
-    BADGE_CODES, RICH_LIST_ACTIONS, RichListError, audit_rich_list,
-    build_rich_list_packet, catalog_entries, control_entries,
-    convert_net_worth, deliver_rich_list_packet, derive_badges,
-    rich_list_integrator_bundle, rich_list_parity_cells,
-    handle_rich_list_button, land_count_of, normalize_fx,
-    parse_rich_list_reply, rank_entries, redact_phones,
-    render_rich_list_svg, safe_display_name)
+    BADGE_CODES,
+    RICH_LIST_ACTIONS,
+    RichListError,
+    audit_rich_list,
+    build_rich_list_packet,
+    catalog_entries,
+    control_entries,
+    convert_net_worth,
+    deliver_rich_list_packet,
+    derive_badges,
+    handle_rich_list_button,
+    land_count_of,
+    normalize_fx,
+    parse_rich_list_reply,
+    rank_entries,
+    redact_phones,
+    render_rich_list_svg,
+    rich_list_integrator_bundle,
+    rich_list_parity_cells,
+    safe_display_name,
+)
 
 NOW = 1767225600.0  # 2026-01-01 UTC
 PHONE = "2348012345678"

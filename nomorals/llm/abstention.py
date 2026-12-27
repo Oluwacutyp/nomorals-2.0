@@ -19,7 +19,7 @@ runs ahead of its empirical success rate, the bar rises.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Sequence
 
 _log = logging.getLogger(__name__)

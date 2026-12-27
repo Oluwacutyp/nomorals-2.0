@@ -53,7 +53,8 @@ import logging
 import os
 import sys
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable
+
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)

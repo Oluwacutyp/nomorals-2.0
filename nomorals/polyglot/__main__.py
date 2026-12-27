@@ -20,11 +20,10 @@ import argparse
 import json
 import sys
 
-from .hotpath import benchmark, native
 from .contract import WORK_KINDS
+from .hotpath import benchmark, native
 from .matrix import matrix_as_dicts, recommend_for_work_kind
-from .query import (POLYGLOT_QUERY_ACTIONS, format_polyglot_query,
-                    polyglot_query)
+from .query import POLYGLOT_QUERY_ACTIONS, format_polyglot_query, polyglot_query
 from .toolchain import detect_all, provision_plan
 
 __all__ = ["main"]

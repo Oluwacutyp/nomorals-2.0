@@ -7,14 +7,6 @@ and never invents, next week is derived from this week.
 
 from __future__ import annotations
 
-from .sessions import (
-    FocusSession,
-    FocusTimer,
-    WeeklyReview,
-    build_weekly_review,
-    format_duration,
-    week_bounds,
-)
 from .query import (
     FOCUS_QUERY_ACTIONS,
     focus_is_write,
@@ -28,6 +20,14 @@ from .service import (
     copyable,
     handle_focus_command,
     render_frame,
+)
+from .sessions import (
+    FocusSession,
+    FocusTimer,
+    WeeklyReview,
+    build_weekly_review,
+    format_duration,
+    week_bounds,
 )
 
 __all__ = [

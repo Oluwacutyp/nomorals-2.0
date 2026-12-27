@@ -13,14 +13,12 @@ row); seeds cache on source signatures with deep-copy isolation.
 from __future__ import annotations
 
 import ast
-import copy
 import os
 import threading
 from pathlib import Path
 from typing import Any, Iterable
 
 from .domains import (
-    DOMAINS,
     _REGISTERED_DOMAINS,
     _RISK,
     _record,

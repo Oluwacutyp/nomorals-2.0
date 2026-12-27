@@ -54,7 +54,7 @@ def now_in(name: str | None) -> "datetime":
 
 def to_utc(dt: "datetime") -> "datetime":
     """Convert an aware datetime to UTC; naive is assumed to be UTC."""
-    from datetime import datetime, timezone
+    from datetime import timezone
 
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
@@ -84,7 +84,7 @@ def parse_ts(text: str, *, tz: str | None = None) -> float:
     and plain epoch numbers. Naive inputs are interpreted in ``tz``
     (default UTC). Raises ValueError on garbage.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     s = (text or "").strip()
     if not s:

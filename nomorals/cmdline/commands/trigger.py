@@ -29,8 +29,8 @@ from typing import Any
 
 
 def _engine(context: Any):
-    from ...triggers import TriggerEngine
     from ...os.resources import default_manager
+    from ...triggers import TriggerEngine
     return TriggerEngine(context.db, context, resources=default_manager())
 
 

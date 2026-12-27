@@ -25,8 +25,13 @@ from typing import Any, Iterable, Sequence
 
 from ..core.logging_setup import get_logger
 from ..core.storeguard import StoreUnreadableError, read_json_file
-from .review import (MonthlyReview, WeeklyReview, _coerce_weekly,
-                     build_monthly_review, render_markdown)
+from .review import (
+    MonthlyReview,
+    WeeklyReview,
+    _coerce_weekly,
+    build_monthly_review,
+    render_markdown,
+)
 
 _log = get_logger("nomorals.reviews.archive")
 

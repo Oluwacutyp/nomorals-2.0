@@ -22,6 +22,8 @@ from .drift import projected_recovery
 from .form import analyze_form
 from .nutrition import (
     NIGERIAN_FOODS,
+)
+from .nutrition import (
     complete_meal as _complete_meal,
 )
 from .nutrition import (

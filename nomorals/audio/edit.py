@@ -265,7 +265,7 @@ def _enhance_native(p: Path, out: Path, profile: str = "voice") -> dict[str, Any
     """Devon's own enhancement: decode → DSP chain → write. Never raises."""
     try:
         from .dsp import enhance, write_mono_wav
-        from .fingerprint import read_mono, AudioReadError
+        from .fingerprint import AudioReadError, read_mono
         try:
             samples, sr = read_mono(p, target_sr=22050, max_seconds=cap("edit_max_seconds"))
         except AudioReadError as exc:
@@ -956,8 +956,8 @@ def apply_fx(audio: str | os.PathLike[str], chain_spec: str, *,
     False, "reason"}``. Never raises, never fake audio.
     """
     try:
-        from .dsp import EffectChain, write_mono_wav, CHAIN_PRESETS
-        from .fingerprint import read_mono, AudioReadError
+        from .dsp import EffectChain, write_mono_wav
+        from .fingerprint import AudioReadError, read_mono
         p = Path(audio)
         if not p.exists():
             return {"ok": False, "reason": f"no such audio file: {audio}"}
@@ -1018,7 +1018,7 @@ def duck_audio(voice: str | os.PathLike[str], bed: str | os.PathLike[str], *,
     """
     try:
         from .dsp import duck_under, mix_under, write_mono_wav
-        from .fingerprint import read_mono, AudioReadError
+        from .fingerprint import AudioReadError, read_mono
         pv, pb = Path(voice), Path(bed)
         if not pv.exists():
             return {"ok": False, "reason": f"no such voice file: {voice}"}
@@ -1045,7 +1045,7 @@ def duck_audio(voice: str | os.PathLike[str], bed: str | os.PathLike[str], *,
 def list_fx() -> str:
     """Human-readable effect catalogue, grouped by family. Never raises."""
     try:
-        from .dsp import EFFECTS, CHAIN_PRESETS
+        from .dsp import CHAIN_PRESETS, EFFECTS
         families = [
             ("🧹 cleanup", ["denoise", "dehum", "highpass", "lowpass",
                             "trim", "fade", "autolevel"]),

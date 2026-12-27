@@ -8,15 +8,18 @@ from __future__ import annotations
 import pytest
 
 from nomorals.anticipation import (
-    ActionSpec, AnticipationDepartment, AnticipationEngine, WorldModel,
-    adversarial_variants, counterfactuals, enumerate_scenarios,
-    evaluate_foresight)
-from nomorals.core.error_intelligence import (
-    ErrorIntelligence, build_investigation, extract_remedy)
+    ActionSpec,
+    AnticipationDepartment,
+    AnticipationEngine,
+    WorldModel,
+    adversarial_variants,
+    counterfactuals,
+    enumerate_scenarios,
+    evaluate_foresight,
+)
+from nomorals.core.error_intelligence import ErrorIntelligence, extract_remedy
 from nomorals.core.self_heal import investigate_command_failure
-from nomorals.core.selfheal import (
-    Intervention, PredictiveHealer, predict_drift)
-
+from nomorals.core.selfheal import Intervention, PredictiveHealer, predict_drift
 
 # ── scenario engine ─────────────────────────────────────────────────────
 

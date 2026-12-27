@@ -63,9 +63,9 @@ def test_http_redact_url_and_http_error():
 
 def test_http_request_error_redacts_target(monkeypatch):
     """A URLError from urllib must not carry the token in the raised error."""
-    from nomorals.core.http import HttpClient
-
     import urllib.error
+
+    from nomorals.core.http import HttpClient
 
     def _boom(*_args, **_kwargs):
         raise urllib.error.URLError("boom")

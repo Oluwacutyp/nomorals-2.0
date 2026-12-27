@@ -10,7 +10,6 @@ import argparse
 from typing import Any
 
 
-
 def _cmd_serve(args: argparse.Namespace, context: Any) -> int:
     from ...api.server import serve
 

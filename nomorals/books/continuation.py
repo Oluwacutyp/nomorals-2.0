@@ -32,16 +32,14 @@ from __future__ import annotations
 import hashlib
 import random
 import re
-from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from .bible import (DIGESTION_VERSION, BibleBuilder, StoryBible,
-                    _STATE_MARKERS, bible_needs_redigest)
 from . import limits
+from .bible import _STATE_MARKERS, DIGESTION_VERSION, BibleBuilder, StoryBible, bible_needs_redigest
 from .model import count_words, slugify
-from .voiceprint import compare, fingerprint
 from .reader import ReaderError, StoryReader
+from .voiceprint import compare, fingerprint
 
 _log = get_logger(__name__)
 

@@ -1295,8 +1295,12 @@ class TriviaBank:
             report["notes"].append("library: no brain — skipped")
             return
         from ..agents.teachings import (
-            BASE_THEMES, ITEM_COOLDOWN_S, TeachingsLedger,
-            item_key as teach_key, library_candidates)
+            BASE_THEMES,
+            ITEM_COOLDOWN_S,
+            TeachingsLedger,
+            library_candidates,
+        )
+        from ..agents.teachings import item_key as teach_key
 
         ledger = forge._ledger() or TeachingsLedger(context)
         try:

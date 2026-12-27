@@ -50,10 +50,8 @@ def test_retry_budget_registry_shares_one_bucket_per_dependency():
 
 
 def test_send_retry_draws_shared_registry_bucket():
-    from nomorals.core.retry import (reset_shared_retry_budgets,
-                                     shared_retry_budget)
-    from nomorals.social.chat.send_retry import (get_retry_budget,
-                                                 reset_retry_budgets)
+    from nomorals.core.retry import reset_shared_retry_budgets, shared_retry_budget
+    from nomorals.social.chat.send_retry import get_retry_budget, reset_retry_budgets
     reset_retry_budgets()
     try:
         assert get_retry_budget("wave62") is get_retry_budget("WAVE62")
@@ -176,8 +174,7 @@ def _token(**kw):
 
 
 def test_whole_action_preflight_refuses_before_any_leg():
-    from nomorals.core.egress import (ActionLeg, EgressClient,
-                                      EgressDenied)
+    from nomorals.core.egress import ActionLeg, EgressClient, EgressDenied
     token = _token()
     legs = [ActionLeg(f"l{i}", url="https://example.com/a",
                       expected_bytes=10) for i in range(3)]
@@ -219,7 +216,9 @@ def test_reservation_charges_atomically_and_refunds_unspent():
 
 def test_durable_ledgers_survive_restart(tmp_path):
     from nomorals.agents.partner.command_claims import (
-        DurableCommandClaimLedger, DurableConversationClaimLedger)
+        DurableCommandClaimLedger,
+        DurableConversationClaimLedger,
+    )
     from nomorals.storage.db import Database
     db = Database(str(tmp_path / "claims.db"))
     try:
@@ -262,8 +261,13 @@ def test_wedged_liveness_decision():
 
 
 def test_contract_validator_names_every_drift():
-    from nomorals.core.contracts import (Contract, ContractError, Field,
-                                         require_payload, validate_payload)
+    from nomorals.core.contracts import (
+        Contract,
+        ContractError,
+        Field,
+        require_payload,
+        validate_payload,
+    )
     contract = Contract("msg", {
         "kind": Field("str", enum=("send", "edit")),
         "n": Field("int", required=False, min_value=1),
@@ -300,8 +304,7 @@ def test_irreversible_gate_journal_first():
 
 
 def test_deploy_handshake_registered_components():
-    from nomorals.agents.partner.command_claims import (check_peer_stamp,
-                                                        claim_build_stamp)
+    from nomorals.agents.partner.command_claims import check_peer_stamp, claim_build_stamp
     from nomorals.version import component_stamps, verify_handshake
     assert check_peer_stamp(claim_build_stamp())["compatible"]
     assert not check_peer_stamp("dupfix6-p1")["compatible"]

@@ -29,11 +29,12 @@ from __future__ import annotations
 
 import io
 import os
-from collections import deque
 import sys
 import threading
 import time
+from collections import deque
 from typing import Any, Callable
+
 from .failures import record_failure
 
 # Unix-only stdlib modules. ``termios`` / ``tty`` do NOT exist on Windows
@@ -61,10 +62,17 @@ except ImportError:  # pragma: no cover - non-Windows
     msvcrt = None  # type: ignore[assignment]
 
 from .palette import (
-    paint, DIM, BOLD, STEALTH_AMBER, STEALTH_CYAN, STEALTH_TEXT,
-    supports_color, truncate_visible, visible_width,
+    BOLD,
+    DIM,
+    STEALTH_AMBER,
+    STEALTH_CYAN,
+    STEALTH_TEXT,
+    paint,
+    supports_color,
+    truncate_visible,
+    visible_width,
 )
-from .widgets import _ScreenGuard, _ALT_SCREEN_ON, _ALT_SCREEN_OFF, _HIDE_CURSOR, _SHOW_CURSOR
+from .widgets import _ALT_SCREEN_OFF, _ALT_SCREEN_ON, _HIDE_CURSOR, _SHOW_CURSOR, _ScreenGuard
 
 # Cyber-stealth palette (Gemini spec): truecolor, stdlib ANSI only.
 # These aliases ARE the stealth codes — the old YELLOW/BRIGHT_CYAN

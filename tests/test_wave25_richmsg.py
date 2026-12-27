@@ -2,14 +2,35 @@
 confirmation ledger (exactly-once), Telegram parity, multi-tenancy."""
 import pytest
 
-from nomorals.richmsg import (BY_KEY, CATALOG, Ledger, Mode, Relation, RichMessageStudio,
-                              RichMsgError, build_contact, build_event,
-                              build_interactive_buttons, build_list_message, build_location,
-                              build_order, build_poll, build_product_card,
-                              build_request_payment, build_template_message, catalog_summary,
-                              contrast_ratio, design_card, format_amount, generative_variant,
-                              personalize, render_html_preview, render_text_preview,
-                              to_telegram, wrap_ephemeral, wrap_view_once)
+from nomorals.richmsg import (
+    BY_KEY,
+    CATALOG,
+    Ledger,
+    Mode,
+    Relation,
+    RichMessageStudio,
+    RichMsgError,
+    build_contact,
+    build_event,
+    build_interactive_buttons,
+    build_list_message,
+    build_location,
+    build_order,
+    build_poll,
+    build_product_card,
+    build_request_payment,
+    build_template_message,
+    catalog_summary,
+    contrast_ratio,
+    design_card,
+    format_amount,
+    generative_variant,
+    personalize,
+    render_html_preview,
+    to_telegram,
+    wrap_ephemeral,
+    wrap_view_once,
+)
 from nomorals.richmsg.catalog import ROUTES
 
 HUGE_BRL_MINOR = 99_999_999_00  # R$99,999,999.00 — the screenshot amount

@@ -7,12 +7,17 @@ import pytest
 from nomorals.platform_gaps import build_unverified_services
 from nomorals.platform_gaps.common import FakeTransport, GapError
 from nomorals.platform_gaps.unverified_partial import (
-    UNVERIFIED_FEATURES, UNVERIFIED_WIRING, audit_jid_assumptions,
-    hd_media_plan, parse_live_stream, parse_sticker_reaction,
-    parse_two_step_status, validate_poll_spec,
-    validate_wa_username)
-from nomorals.social.chat.transport_seams import (
-    GAP_WIRING, build_gap_services, wa_gap_bridge_cmd)
+    UNVERIFIED_FEATURES,
+    UNVERIFIED_WIRING,
+    audit_jid_assumptions,
+    hd_media_plan,
+    parse_live_stream,
+    parse_sticker_reaction,
+    parse_two_step_status,
+    validate_poll_spec,
+    validate_wa_username,
+)
+from nomorals.social.chat.transport_seams import GAP_WIRING, build_gap_services, wa_gap_bridge_cmd
 from nomorals.tech_radar.platform_parity import counts, verify_evidence
 
 CHAT = "12345@g.us"

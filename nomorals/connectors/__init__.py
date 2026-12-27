@@ -19,8 +19,9 @@ AWS, Dropbox, YouTube, Spotify, AudD (music recognition), Duffel
 
 from __future__ import annotations
 
-from .auth import device_flow_token, new_state, pick_scopes, pkce_pair, prompt_secret
 from .audd import AudDConnector, AudDError, AudDNetworkError
+from .auth import device_flow_token, new_state, pick_scopes, pkce_pair, prompt_secret
+from .aws import AWSConnector, AWSError
 from .base import (
     AuthMethod,
     Connector,
@@ -36,6 +37,7 @@ from .base import (
     paginate,
     request_with_retry,
 )
+from .binance import BinanceConnector, BinanceError
 from .checkpoints import (
     CheckpointKind,
     CheckpointState,
@@ -44,13 +46,38 @@ from .checkpoints import (
     HumanCheckpointPending,
     request_human_action,
 )
+from .coinbase import CoinbaseConnector, CoinbaseError
+from .discord import DiscordConnector, DiscordError
+from .drive import DriveConnector, DriveError
+from .dropbox import DropboxConnector, DropboxError
+from .duffel import DuffelConnector, DuffelError
+from .exness import ExnessConnector, ExnessError
+from .gcalendar import GCalendarConnector, GCalendarError
 from .github import GitHubConnector, GitHubError
+from .gmail import GmailConnector, GmailError
+from .googleflow import GoogleFlowConnector, GoogleFlowError
+from .instagram import InstagramConnector, InstagramError
 from .jiji import JijiConnector, JijiError
 from .jumia import JumiaConnector
 from .konga import KongaConnector, KongaError
-from .shopify import ShopifyConnector, ShopifyError
+from .leonardo import LeonardoConnector, LeonardoError
+from .limits import limits_table
+from .linkedin import LinkedInConnector, LinkedInError
 from .mono import MonoConnector
+from .nanobanana import NanoBananaConnector, NanoBananaError
+from .notion import NotionConnector, NotionError
+from .paystack import PaystackConnector, PaystackError
 from .plaid import PlaidConnector
+from .present import (
+    render_capabilities,
+    render_categories,
+    render_checkpoint_list,
+    render_connect_guide,
+    render_connector_table,
+    render_health_snapshot,
+    render_limits,
+    render_status,
+)
 from .proxypool import ProxyPoolConnector
 from .registry import (
     connector_categories,
@@ -62,17 +89,16 @@ from .registry import (
     register_connector,
     search_connectors,
 )
-from .limits import limits_table
-from .present import (
-    render_capabilities,
-    render_categories,
-    render_checkpoint_list,
-    render_connect_guide,
-    render_connector_table,
-    render_health_snapshot,
-    render_limits,
-    render_status,
-)
+from .shopify import ShopifyConnector, ShopifyError
+from .slack import SlackConnector, SlackError
+from .soundcloud import SoundCloudConnector, SoundCloudError
+from .spotify import SpotifyConnector, SpotifyError
+from .stabilityai import StabilityAIConnector, StabilityAIError
+from .stripe import StripeConnector, StripeError
+from .telegram import TelegramConnector, TelegramError
+from .trello import TrelloConnector, TrelloError
+from .twilio import TwilioConnector, TwilioError
+from .virtualcards import VirtualCardsConnector
 from .webhooks import (
     WebhookDeduper,
     WebhookEvent,
@@ -80,37 +106,9 @@ from .webhooks import (
     supported_providers,
     verify_signature,
 )
-from .virtualcards import VirtualCardsConnector
-from .binance import BinanceConnector, BinanceError
-from .coinbase import CoinbaseConnector, CoinbaseError
-from .discord import DiscordConnector, DiscordError
-from .drive import DriveConnector, DriveError
-from .duffel import DuffelConnector, DuffelError
-from .exness import ExnessConnector, ExnessError
-from .gcalendar import GCalendarConnector, GCalendarError
-from .gmail import GmailConnector, GmailError
-from .notion import NotionConnector, NotionError
-from .paystack import PaystackConnector, PaystackError
-from .telegram import TelegramConnector, TelegramError
-from .trello import TrelloConnector, TrelloError
 from .wise import WiseConnector, WiseError
 from .x import XConnector, XError
-from .instagram import InstagramConnector, InstagramError
-from .linkedin import LinkedInConnector, LinkedInError
-from .slack import SlackConnector, SlackError
-from .twilio import TwilioConnector, TwilioError
-
-from .aws import AWSConnector, AWSError
-from .dropbox import DropboxConnector, DropboxError
-from .spotify import SpotifyConnector, SpotifyError
-from .soundcloud import SoundCloudConnector, SoundCloudError
 from .youtube import YouTubeConnector, YouTubeError
-
-from .googleflow import GoogleFlowConnector, GoogleFlowError
-from .leonardo import LeonardoConnector, LeonardoError
-from .nanobanana import NanoBananaConnector, NanoBananaError
-from .stabilityai import StabilityAIConnector, StabilityAIError
-from .stripe import StripeConnector, StripeError
 
 __all__ = [
     "AuthMethod",

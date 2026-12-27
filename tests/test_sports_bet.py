@@ -263,7 +263,7 @@ class ControlParseTests(unittest.TestCase):
         self.assertEqual(cmd2.kind, "bet")
 
     def test_bet_in_help(self):
-        from nomorals.social.chat.control import help_text, detailed_help
+        from nomorals.social.chat.control import detailed_help, help_text
         self.assertIn("/bet", help_text())
         self.assertIn("bet", detailed_help("bet"))
 
@@ -304,10 +304,11 @@ class ChatControlTests(unittest.TestCase):
 
 class CliTests(unittest.TestCase):
     def test_nm_bet_bankroll(self):
+        import argparse
         import io
         from contextlib import redirect_stdout
+
         from nomorals.cli import _cmd_bet
-        import argparse
         with tempfile.TemporaryDirectory() as d:
             os.environ["NOMORALS_BET_DIR"] = d
             try:
@@ -321,10 +322,11 @@ class CliTests(unittest.TestCase):
                 del os.environ["NOMORALS_BET_DIR"]
 
     def test_nm_bet_analyze(self):
+        import argparse
         import io
         from contextlib import redirect_stdout
+
         from nomorals.cli import _cmd_bet
-        import argparse
         with tempfile.TemporaryDirectory() as d:
             os.environ["NOMORALS_BET_DIR"] = d
             try:
@@ -629,10 +631,11 @@ class ChatFixtureModeTests(unittest.TestCase):
 
 class CliFixtureTests(unittest.TestCase):
     def test_nm_bet_analyze_fixture_mode(self):
-        import io
         import argparse
+        import io
         from contextlib import redirect_stdout
         from unittest import mock
+
         from nomorals.cli import _cmd_bet
         with tempfile.TemporaryDirectory() as d:
             os.environ["NOMORALS_BET_DIR"] = d

@@ -33,8 +33,13 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.social.chat.live_edit import (
-    LiveEditQueue, LiveEditRateLimited, LiveEditSession,
-    LiveEditTransport, adapter_transport, capability_for)
+    LiveEditQueue,
+    LiveEditRateLimited,
+    LiveEditSession,
+    LiveEditTransport,
+    adapter_transport,
+    capability_for,
+)
 
 BUTTONS = [[("Open", "open"), ("Close", "close")]]
 

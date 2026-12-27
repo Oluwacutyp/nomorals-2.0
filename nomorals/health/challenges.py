@@ -27,6 +27,7 @@ import re
 import sqlite3
 import time
 import uuid
+
 from ..core.paths import nm_path
 from .failures import record_failure
 
@@ -1085,7 +1086,8 @@ def control_challenge(tail: str, context=None, chat=None,
                     members.append(who)
                 s = store.create_squad(name, members)
                 if s is None:
-                    from .limits import squad_max as _smx, squad_min as _smn
+                    from .limits import squad_max as _smx
+                    from .limits import squad_min as _smn
                     _hi = str(_smx()) if _smx() else "∞"
                     return (f"squads need {_smn()}–{_hi} members "
                             "and a name.")

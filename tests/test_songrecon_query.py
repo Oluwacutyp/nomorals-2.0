@@ -1,6 +1,5 @@
 """Wave 162: songrecon parity composition."""
-from nomorals.tools.songrecon import (
-    format_songrecon_query, songrecon_query)
+from nomorals.tools.songrecon import format_songrecon_query, songrecon_query
 
 
 def _runner(calls):

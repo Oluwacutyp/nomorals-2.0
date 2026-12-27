@@ -10,7 +10,6 @@ For backends WITH native tag support (Chatterbox Turbo, Dia, Bark,
 Fish S2), this module is bypassed — native is always better.
 """
 
-import math
 from array import array
 
 

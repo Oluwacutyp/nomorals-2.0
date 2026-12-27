@@ -11,15 +11,27 @@ import pytest
 
 from nomorals.designux.wave46_design import arena_event_names
 from nomorals.designux.wave47_emission import (
-    DesignEmissionPipeline, DesignEmissionStore, EmissionError,
-    EmissionStoreError, FakePlatformRoute, RouteError,
-    TenantDesignPin, compose_richmsg, derive_event_id,
-    extract_emissions, normalise_emission, redact_sensitive,
+    DesignEmissionPipeline,
+    DesignEmissionStore,
+    EmissionError,
+    EmissionStoreError,
+    FakePlatformRoute,
+    RouteError,
+    TenantDesignPin,
+    compose_richmsg,
+    derive_event_id,
+    extract_emissions,
+    normalise_emission,
+    redact_sensitive,
     richmsg_spec_from_packet,
 )
-from nomorals.richmsg import (build_interactive_buttons, design_card,
-                              render_html_preview, render_text_preview,
-                              to_telegram)
+from nomorals.richmsg import (
+    build_interactive_buttons,
+    design_card,
+    render_html_preview,
+    render_text_preview,
+    to_telegram,
+)
 
 DAY = date(2026, 12, 24)
 HOOKS = dict(build_interactive_buttons=build_interactive_buttons,

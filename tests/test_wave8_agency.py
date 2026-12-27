@@ -3,7 +3,6 @@
 Machinery-only: in-memory stores, fake handlers/fetchers labelled as
 such. No network, credentials, or model calls.
 """
-import time
 
 import pytest
 
@@ -14,10 +13,8 @@ from nomorals.agency.deliberation import DeliberationLoop, score
 from nomorals.agency.digestion import Claim, digest
 from nomorals.agency.domains import cluster_news
 from nomorals.agency.followthrough import PlanTracker, WaitRecord
-from nomorals.agency.initiatives import (
-    Initiative, InitiativeStore, StaleInitiativeLease)
-from nomorals.agency.rotation import (
-    RotationScheduler, SystemSlot, WorkResult)
+from nomorals.agency.initiatives import Initiative, InitiativeStore, StaleInitiativeLease
+from nomorals.agency.rotation import RotationScheduler, SystemSlot, WorkResult
 from nomorals.agency.views import now_view, reconciled_agenda, why_view
 from nomorals.storage.db import Database
 

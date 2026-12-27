@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from .backup import backup_to, import_records, restore_from, verify_backup
 from .base import (
+    TRUST_MODES,
     TRUSTED,
     UNTRUSTED,
     MemoryRecord,
     format_recall,
     format_record,
+    infer_trust,
     score_memory,
+    trust_reason,
 )
-from .base import TRUST_MODES, infer_trust, trust_reason
 from .cadence import (
     CONSOLIDATION_JOB_NAME,
     LEGACY_CONSOLIDATION_JOB_NAME,
@@ -21,15 +23,27 @@ from .cadence import (
     ensure_maintenance_job,
     maintenance_now,
     maintenance_status,
-    maybe_run as maybe_consolidate,
     maybe_run_maintenance,
+)
+from .cadence import (
+    maybe_run as maybe_consolidate,
+)
+from .cadence import (
     status as consolidation_status,
 )
 from .contradictions import (
     Contradiction,
     detect_against,
     detect_for,
+)
+from .contradictions import (
     resolve as resolve_contradiction,
+)
+from .convergence import (
+    canonical_surface,
+    normalize_strategy,
+    strategy_descriptor,
+    strategy_names,
 )
 from .deep_recall import (
     DeepRecallResult,
@@ -59,12 +73,6 @@ from .ephemeral_notes import (
     sweep_expired,
 )
 from .extract import MemoryDecision, decide, forget_targets
-from .convergence import (
-    canonical_surface,
-    normalize_strategy,
-    strategy_descriptor,
-    strategy_names,
-)
 from .hybrid import Hit, mmr_select, rrf_fuse
 from .manager import CoreBlocks, MemoryManager, RecallResult, ScopedMemoryView
 from .namespaces import (

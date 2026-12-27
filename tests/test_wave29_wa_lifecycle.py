@@ -6,10 +6,22 @@ no sockets, no shared fixtures.
 import pytest
 
 from nomorals.social.chat.wa_lifecycle import (
-    AppVersionConfig, AuditLog, Component, Consent, NotificationLedger,
-    StatusAutomation, StatusControls, StatusPost, TokenBucket,
-    UpdatePipeline, UpdateStage, VersionRadar, VersionVerdict,
-    ViewOnceItem, ViewOnceVault, WALifecycle, compare_versions,
+    AppVersionConfig,
+    Component,
+    Consent,
+    NotificationLedger,
+    StatusAutomation,
+    StatusControls,
+    StatusPost,
+    TokenBucket,
+    UpdatePipeline,
+    UpdateStage,
+    VersionRadar,
+    VersionVerdict,
+    ViewOnceItem,
+    ViewOnceVault,
+    WALifecycle,
+    compare_versions,
     parse_version,
 )
 

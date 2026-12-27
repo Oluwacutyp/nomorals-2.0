@@ -18,14 +18,14 @@
     "E712": 1,
     "E731": 44,
     "E741": 212,
-    "F401": 1467,
+    "F401": 730,
     "F402": 2,
     "F601": 5,
-    "F811": 37,
+    "F811": 27,
     "F821": 81,
     "F822": 8,
     "F841": 332,
-    "I001": 2012,
+    "I001": 514,
     "SIM102": 123,
     "SIM103": 35,
     "SIM105": 430,
@@ -53,7 +53,7 @@
     "UP031": 127,
     "UP032": 2,
     "UP033": 3,
-    "UP035": 498,
+    "UP035": 483,
     "UP036": 1,
     "UP037": 930,
     "UP041": 30,
@@ -61,11 +61,11 @@
     "W292": 3,
     "W293": 1204
   },
-  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 4: I001/F401 safe-fixed in nomorals/tools/, findings -217, no code increased; W293 ceiling 1244->1243 live-proven, overrun ceilings unchanged, never raised).",
+  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 4: I001/F401 safe-fixed in nomorals/tools/, findings -217, no code increased; W293 ceiling 1244->1243 live-proven, overrun ceilings unchanged, never raised). Tightened downward-only 2026-12-27 (lint tranche24 graft: I001/F401 safe-fixes across nomorals/+tests/+scripts, scoped findings -2261, no code increased; ceilings I001 2012->514, F401 1467->730, F811 37->27, UP035 498->483, total 9853->7592, overrun ceilings unchanged, never raised).",
   "paths": [
     "nomorals/",
     "tests/"
   ],
   "ruff_version": "0.17.3",
-  "total": 9853
+  "total": 7592
 }

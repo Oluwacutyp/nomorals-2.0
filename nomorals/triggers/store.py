@@ -15,7 +15,7 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from . import config as _cfg
-from .models import OUTCOME_FIRED, Trigger
+from .models import Trigger
 
 _log = get_logger(__name__)
 

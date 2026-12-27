@@ -380,8 +380,7 @@ class TestWiring(unittest.TestCase):
             self.assertTrue(ok)
 
     def test_provision_preflight_refuses_before_download(self):
-        from nomorals.core.provision import (
-            ProvisionError, ResourceSpec, ensure_resource)
+        from nomorals.core.provision import ProvisionError, ResourceSpec, ensure_resource
 
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "model.bin"
@@ -402,8 +401,7 @@ class TestWiring(unittest.TestCase):
             self.assertIn("not enough free disk", str(ctx.exception))
 
     def test_housekeeping_disk_watch_warns_before_critical(self):
-        from nomorals.agents.partner.runtime_provision import (
-            RuntimeProvisionMixin)
+        from nomorals.agents.partner.runtime_provision import RuntimeProvisionMixin
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -443,8 +441,7 @@ class TestWiring(unittest.TestCase):
             self.assertGreater(notes[1]["shortfall_bytes"], 0)
 
     def test_storage_disk_command_surface(self):
-        from nomorals.agents.partner.runtime_storage import (
-            RuntimeStorageMixin)
+        from nomorals.agents.partner.runtime_storage import RuntimeStorageMixin
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -473,6 +470,7 @@ class TestWiring(unittest.TestCase):
             # against the real checkout from a unit test (wave 64
             # recover EXECUTES — on a dirty tree it would stash).
             from unittest import mock as _mock
+
             from nomorals.core import disk_resilience as _dr
             with _mock.patch.object(_dr, "resolve_repo_dir",
                                     lambda: None):

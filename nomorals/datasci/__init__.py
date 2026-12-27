@@ -13,13 +13,13 @@ from .errors import (
 )
 from .plots import PLOT_KINDS, THEMES, render_plot
 from .workspace import (
-    SUPPORTED_SUFFIXES,
     EXPORT_FORMATS,
+    SUPPORTED_SUFFIXES,
     Dataset,
     DataWorkspace,
+    chat_rows_limit,
     query_rows_limit,
     top_n_limit,
-    chat_rows_limit,
 )
 
 __all__ = [

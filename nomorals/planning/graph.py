@@ -27,8 +27,8 @@ import os
 import sqlite3
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_path
@@ -964,6 +964,7 @@ class WorldGraph:
         """
         try:
             import math as _math
+
             from .estimates import pert
 
             nodes = [n for n in self.list_nodes()

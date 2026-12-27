@@ -13,7 +13,7 @@ import html as _html
 import re
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Protocol
+from typing import Protocol
 
 from ...core.errors import ToolError
 from ...core.http import HttpClient

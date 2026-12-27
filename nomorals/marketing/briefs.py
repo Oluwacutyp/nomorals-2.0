@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import math
 import re
 import sqlite3
 import threading
@@ -31,6 +30,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+
 from ..core.paths import nm_path
 from .failures import record_failure
 
@@ -1417,7 +1417,6 @@ def control_content(tail: str, context=None, chat=None, **kwargs) -> str:
 def _parse_when(text: str) -> float | None:
     """Best-effort natural time parse. Never raises."""
     try:
-        import datetime
 
         t = (text or "").strip().lower()
         now = time.time()

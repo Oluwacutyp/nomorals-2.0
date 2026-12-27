@@ -49,12 +49,16 @@ from datetime import date, timedelta
 from typing import Any, Iterable
 
 from ..designux.identity import THEME_NAMES, theme_for_day
-from ..designux.typography import (FONTS, coverage, font_names,
-                                   plain, readability, style_text)
-from .fun import (MAX_REWARD_COINS, MINI_GAME_KINDS, MiniGame,
-                  audit_fun_packet, daily_minigames,
-                  generate_fun_event, generate_minigame,
-                  grade_minigame)
+from ..designux.typography import FONTS, coverage, font_names, plain, readability, style_text
+from .fun import (
+    MAX_REWARD_COINS,
+    MiniGame,
+    audit_fun_packet,
+    daily_minigames,
+    generate_fun_event,
+    generate_minigame,
+    grade_minigame,
+)
 
 __all__ = [
     "SEASON_MAX_POOL_COINS", "DEEPER_COMMAND_INTENTS",

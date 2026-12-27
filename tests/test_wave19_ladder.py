@@ -21,11 +21,16 @@ from pathlib import Path
 import pytest
 
 from nomorals.anticipation import AnticipationDepartment
-from nomorals.capability_ladder import (HARDER_MISSIONS, MISSIONS,
-                                        ClaimError, make_probe_record,
-                                        run_ladder, validate_claims,
-                                        validate_live_proof,
-                                        validate_probe_record)
+from nomorals.capability_ladder import (
+    HARDER_MISSIONS,
+    MISSIONS,
+    ClaimError,
+    make_probe_record,
+    run_ladder,
+    validate_claims,
+    validate_live_proof,
+    validate_probe_record,
+)
 from nomorals.capability_ladder.variants import VARIANT_BUILDERS
 from nomorals.core.lanes import IDLE_CATEGORIES
 from nomorals.tech_radar import TechRadarDepartment

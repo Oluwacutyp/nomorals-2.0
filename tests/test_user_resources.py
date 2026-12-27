@@ -21,6 +21,7 @@ class TestProxydbSource(unittest.TestCase):
 
     def test_source_registry_loads(self):
         import tempfile
+
         from nomorals.tools.proxysources import SourceRegistry
         with tempfile.TemporaryDirectory() as d:
             reg = SourceRegistry(path=f"{d}/sources.json")
@@ -35,8 +36,8 @@ class TestTempMailProviders(unittest.TestCase):
         self.assertIn("1secmail", AccountCreator.DISPOSABLE_EMAIL_SERVICES)
 
     def test_dispatcher_knows_providers(self):
-        import asyncio
         import inspect
+
         from nomorals.accounts.creator import AccountCreator
         src = inspect.getsource(AccountCreator.create_email_account)
         self.assertIn('"mailtm"', src)
@@ -53,6 +54,7 @@ class TestTempMailProviders(unittest.TestCase):
     def test_mailtm_full_cycle(self):
         import asyncio
         from unittest.mock import MagicMock
+
         from nomorals.accounts.creator import AccountCreator
         vault = MagicMock()
         vault.store.side_effect = lambda **kw: MagicMock(**kw)

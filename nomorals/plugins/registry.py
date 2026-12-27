@@ -33,8 +33,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import time
 import stat
+import time
 import urllib.request
 import uuid
 import zipfile
@@ -52,9 +52,9 @@ from .errors import (
     LoadError,
     ManifestError,
     NotInstalled,
+    PermissionDenied,
     PluginError,
 )
-from .errors import PermissionDenied
 from .manifest import (
     MANIFEST_FILENAME,
     PluginManifest,
@@ -995,8 +995,8 @@ class PluginRegistry:
         declared target, then unloads — nothing is *called*. Returns a
         plain dict the host (or CLI) can render.
         """
-        from .loader import load_plugin, unload_plugin
         from ..version import __version__
+        from .loader import load_plugin, unload_plugin
 
         plugin = self.get(name, version)
         manifest = plugin.manifest

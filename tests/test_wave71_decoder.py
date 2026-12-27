@@ -18,15 +18,18 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from tests.test_deep_research import _make_context
-from tests.test_search_and_model import _FakeRouter
-
 from nomorals.agents.context import build_context
 from nomorals.core.config import load_settings
-from nomorals.core.decoder import (DECODERS, analyze, decode_any,
-                                   identify_hash, identify_magic,
-                                   known_hash_lookup, shannon_entropy)
+from nomorals.core.decoder import (
+    DECODERS,
+    analyze,
+    identify_hash,
+    identify_magic,
+    known_hash_lookup,
+    shannon_entropy,
+)
 from nomorals.core.policy import CapabilitySet
+from tests.test_search_and_model import _FakeRouter
 
 
 def _settings(tmp: str) -> Any:
@@ -648,8 +651,7 @@ class MigrationTests(unittest.TestCase):
 
 class CipherCoreTests(unittest.TestCase):
     def test_fips197_block_vectors(self) -> None:
-        from nomorals.core.cipher import (_decrypt_block, _encrypt_block,
-                                          _expand_key)
+        from nomorals.core.cipher import _decrypt_block, _encrypt_block, _expand_key
 
         key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
         pt = bytes.fromhex("00112233445566778899aabbccddeeff")

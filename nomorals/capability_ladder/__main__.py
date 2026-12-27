@@ -32,12 +32,16 @@ import tempfile
 from pathlib import Path
 
 from .core import deployment_smoke_gate, provider_gate
-from .evolution import (DEFAULT_WINDOW_DAYS, EvolutionError,
-                        default_state_dir, load_history, velocity_report)
+from .evolution import (
+    DEFAULT_WINDOW_DAYS,
+    EvolutionError,
+    default_state_dir,
+    load_history,
+    velocity_report,
+)
 from .live_proof import validate_live_proof
 from .runner import run_ladder, write_report
-from .schedule import (build_daily_job_spec, daily_run,
-                       install_schedule)
+from .schedule import build_daily_job_spec, daily_run, install_schedule
 from .variants import MISSIONS
 
 
@@ -68,8 +72,7 @@ def _parity_main(argv: list[str]) -> int:
     The local CLI is the owner-sovereign surface, so scoped
     actions default to the local owner scope; --tenant/--owner
     override. Legacy verbs keep their exact shapes in main()."""
-    from .query import (capability_ladder_query,
-                        format_capability_ladder_query)
+    from .query import capability_ladder_query, format_capability_ladder_query
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.capability_ladder")
     parser.add_argument("action", choices=list(_PARITY))

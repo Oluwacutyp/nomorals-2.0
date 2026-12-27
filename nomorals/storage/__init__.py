@@ -5,62 +5,71 @@ from __future__ import annotations
 from .analytics import AnalyticsBackend, DuckDBAnalytics, SQLiteAnalytics, open_analytics
 from .backup import BackupInfo, BackupManager, RetentionPolicy
 from .blob import BlobInfo, BlobStore
-from .db import (AsyncDatabase, Database, Row, ThreadLocalSQLite,
-                 organ_connection, transaction)
-from .docstore import (
-    BackendHealth,
-    DocumentStore,
-    MongoDocumentStore,
-    SQLiteDocumentStore,
-    ShadowDocumentStore,
-    StoreResolution,
-    ambient_document_store,
-    attach_document_store,
-    open_document_store,
-    resolve_document_store,
-    set_ambient_document_store,
-    storage_backend_status,
-)
-from .sidecars import (
-    SIDECAR_STORES,
-    SidecarPort,
-    SidecarSpec,
-    sidecar_port,
-    sidecar_status,
+from .carry import (
+                 MAPPING_VERSION as CARRY_MAPPING_VERSION,
 )
 from .carry import (
-    MAPPING_VERSION as CARRY_MAPPING_VERSION,
-    CarryReport,
-    RowDocumentView,
-    inventory as carry_inventory,
-    parity_gate_status,
-    run_parity_gate,
+                 CarryReport,
+                 RowDocumentView,
+                 parity_gate_status,
+                 run_parity_gate,
 )
-from .parity import (
-    ParityReport,
-    check_document_parity,
-    collection_checksum,
-    ensure_shadow_parity_job,
-    run_kv_parity_housekeeping,
+from .carry import (
+                 inventory as carry_inventory,
 )
-from .failures import (Failure, clear_failures, failure_count,
-                       format_failures, recent_failures, record_failure)
+from .db import AsyncDatabase, Database, Row, ThreadLocalSQLite, organ_connection, transaction
+from .docstore import (
+                 BackendHealth,
+                 DocumentStore,
+                 MongoDocumentStore,
+                 ShadowDocumentStore,
+                 SQLiteDocumentStore,
+                 StoreResolution,
+                 ambient_document_store,
+                 attach_document_store,
+                 open_document_store,
+                 resolve_document_store,
+                 set_ambient_document_store,
+                 storage_backend_status,
+)
+from .failures import (
+                 Failure,
+                 clear_failures,
+                 failure_count,
+                 format_failures,
+                 recent_failures,
+                 record_failure,
+)
 from .fts import FTSIndex, SearchHit, build_match_query, escape_fts, near_query, phrase_query
 from .kv import KVStore
+from .parity import (
+                 ParityReport,
+                 check_document_parity,
+                 collection_checksum,
+                 ensure_shadow_parity_job,
+                 run_kv_parity_housekeeping,
+)
 from .queue import (
-    CronNeverMatchesError,
-    CronTimezoneError,
-    Job,
-    QueueFull,
-    WorkQueue,
-    next_cron_fire,
-    parse_cron,
+                 CronNeverMatchesError,
+                 CronTimezoneError,
+                 Job,
+                 QueueFull,
+                 WorkQueue,
+                 next_cron_fire,
+                 parse_cron,
 )
 from .replication import SnapshotInfo, SqliteReplicator
 from .rowstore import RowTable, attached_rows
 from .s3blob import S3BlobStore, S3Config, open_blob_store, presign_url
 from .schedule_claim import ScheduleClaimStore
 from .schema import Migration, MigrationRunner, SchemaError
+from .sidecars import (
+                 SIDECAR_STORES,
+                 SidecarPort,
+                 SidecarSpec,
+                 sidecar_port,
+                 sidecar_status,
+)
 from .vectors import VectorRecord, VectorSearchHit, VectorStore, cosine, normalize
 
 __all__ = [

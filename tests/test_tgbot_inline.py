@@ -2,15 +2,14 @@
 
 import pytest
 
+from nomorals.social.chat.base import ChatRef
+from nomorals.social.chat.telegram import TelegramBotAdapter
 from nomorals.social.chat.tgbot_buttons import (
     CALLBACK_PAYLOAD_LIMIT,
     buttons_for_text,
     check_callback_data,
     inline_results_for,
 )
-from nomorals.social.chat.telegram import TelegramBotAdapter
-from nomorals.social.chat.base import ChatRef
-
 
 # ── enricher ──────────────────────────────────────────────────────────
 

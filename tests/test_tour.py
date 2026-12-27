@@ -5,10 +5,9 @@ It must never raise, never execute destructive commands, and must
 capture broken commands instead of dying on them.
 """
 
-import pytest
 
-from nomorals.social.chat.control import CONTROL_COMMANDS, parse_control
 from nomorals.agents.partner.runtime_meta import RuntimeMetaMixin
+from nomorals.social.chat.control import CONTROL_COMMANDS, parse_control
 
 
 class FakeRuntime(RuntimeMetaMixin):

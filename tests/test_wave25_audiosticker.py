@@ -9,15 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from nomorals.audiosticker import commands, exif, media, protocol, session
-from nomorals.audiosticker.media import (FfmpegProbe, MediaPipeline, RunResult,
-                                         waveform_from_pcm_s16le,
-                                         waveform_from_samples)
-from nomorals.audiosticker.protocol import (AudioMedia, AudioStickerMessage,
-                                            Provenance, StickerMedia)
+from nomorals.audiosticker import commands, exif, media, protocol
+from nomorals.audiosticker.media import (
+    FfmpegProbe,
+    MediaPipeline,
+    RunResult,
+    waveform_from_pcm_s16le,
+    waveform_from_samples,
+)
+from nomorals.audiosticker.protocol import AudioMedia, AudioStickerMessage, Provenance, StickerMedia
 from nomorals.audiosticker.service import AudioStickerService
-from nomorals.audiosticker.session import (Principal, SessionError,
-                                           SessionState, SessionStore)
+from nomorals.audiosticker.session import Principal, SessionError, SessionState, SessionStore
 
 P = Principal("tenant-a", "user-1", "chat-1")
 

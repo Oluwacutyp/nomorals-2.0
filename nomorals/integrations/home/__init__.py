@@ -77,7 +77,6 @@ from .matter_ha import (
     MatterBridgeBackend,
 )
 from .patrol import SecurityPatrol
-from .tenants import HomeTenancy
 from .presence import Person, PresenceTracker
 from .registry import DeviceRecord, DeviceRegistry, Route
 from .safety import InterlockEngine, Principal
@@ -90,6 +89,7 @@ from .subscriptions import (
 from .sun import SunTimesProvider, provider_from_env, sun_times
 from .surface import ACTIONS as HOME_ACTIONS
 from .surface import HomeSurface
+from .tenants import HomeTenancy
 from .wemo import UrllibWemoTransport, WemoBackend
 from .zwave import RazberryBackend, UrllibZwaveTransport
 

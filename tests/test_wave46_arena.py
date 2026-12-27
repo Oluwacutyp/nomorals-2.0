@@ -6,14 +6,22 @@ from datetime import datetime, timezone
 
 import pytest
 
-from nomorals.arena import (Arena, SAGA_COMMAND_INTENTS,
-                            declared_saga_commands, dispatch_saga)
+from nomorals.arena import SAGA_COMMAND_INTENTS, Arena, declared_saga_commands, dispatch_saga
 from nomorals.arena.config import resolve_config
 from nomorals.arena.wave46_saga import (
-    advance_saga, choose_stance, ensure_saga_slice, generate_saga,
-    npc_greeting, npc_memory_view, reputation_view,
-    resolve_saga_policy, saga_department_brief, saga_menu_payloads,
-    saga_view, title_for)
+    advance_saga,
+    choose_stance,
+    ensure_saga_slice,
+    generate_saga,
+    npc_greeting,
+    npc_memory_view,
+    reputation_view,
+    resolve_saga_policy,
+    saga_department_brief,
+    saga_menu_payloads,
+    saga_view,
+    title_for,
+)
 
 T = "whatsapp:arena-a"
 T2 = "telegram:arena-b"

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nomorals.wisdom import HashEmbedBackend, VectorIndex, open_index
+from nomorals.wisdom import HashEmbedBackend, open_index
 from nomorals.wisdom.errors import VectorStoreError
 from nomorals.wisdom.vectorstore import (
     _cosine,

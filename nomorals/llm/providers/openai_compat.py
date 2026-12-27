@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import base64
 import time
-from typing import Any, Callable, Collection, Iterator, Sequence
+from typing import Any, Callable, Collection, Sequence
 
 from ...core.errors import (
     ModelError,
@@ -34,9 +34,8 @@ from ..base import (
     split_reasoning,
     validate_messages,
 )
-from ..streaming import parse_openai_sse, post_stream_lines
 from ..failures import FailureClass, classify_failure
-
+from ..streaming import parse_openai_sse, post_stream_lines
 
 _log = get_logger(__name__)
 

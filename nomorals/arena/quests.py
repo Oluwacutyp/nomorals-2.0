@@ -57,8 +57,7 @@ from ..community.group_economy import canonical_member_key
 from ..community.tenancy import tenant_id_of
 from .clock import local_date
 from .config import resolve_config
-from .menus import (Menu, MenuAction, render_numbered,
-                    render_telegram, render_whatsapp)
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 
 __all__ = [
     "Refuse", "run_receipt_op", "menu_payloads", "ensure_state",

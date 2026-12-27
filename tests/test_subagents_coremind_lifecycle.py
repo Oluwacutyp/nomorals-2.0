@@ -36,7 +36,6 @@ from nomorals.agents.coremind import CoreMind, Intent
 from nomorals.agents.subagents import ApiDesigner, ApiDesignInput
 from nomorals.llm.providers.mock import MockProvider
 
-
 # ── fakes ────────────────────────────────────────────────────────────────
 
 

@@ -15,10 +15,8 @@ from __future__ import annotations
 import re
 import time
 
-from nomorals.community.economy_jobs import (
-    run_economy_claim_tick_once)
-from nomorals.social.chat.group_surface import (
-    GroupStore, GroupSurface)
+from nomorals.community.economy_jobs import run_economy_claim_tick_once
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
 NOW = time.time() - (time.time() % 86400) + 12 * 3600
 G = "whatsapp:120363000000000000@g.us"

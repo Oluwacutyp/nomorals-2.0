@@ -11,7 +11,6 @@ from __future__ import annotations
 import unittest
 from typing import Any
 from unittest import mock
-from urllib.parse import parse_qsl
 
 from nomorals.accounts.vault import CredentialVault
 from nomorals.connectors.base import ConnectorError

@@ -10,7 +10,6 @@ from __future__ import annotations
 import math
 import re
 import time
-from dataclasses import dataclass
 from enum import Enum
 
 from .catalog import BY_KEY, UNVERIFIED

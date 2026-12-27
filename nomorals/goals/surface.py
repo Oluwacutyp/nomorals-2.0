@@ -31,8 +31,8 @@ import threading
 import time
 from typing import Any
 
-from . import Goal, GoalTracker
 from ..core.limits import register_cap
+from . import Goal, GoalTracker
 from .classes import (
     DEFAULT_CLASS_ID,
     ClassProgress,

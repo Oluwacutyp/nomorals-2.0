@@ -18,9 +18,9 @@ import itertools
 import threading
 import time
 from concurrent.futures import Future
+from dataclasses import dataclass, field
 
 from ..core.farm_executor import FarmThreadPoolExecutor
-from dataclasses import dataclass, field
 
 PROFILES = {
     # name: (max_parallel_browsers, default step budget, default job seconds)

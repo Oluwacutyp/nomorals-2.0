@@ -72,8 +72,7 @@ def test_facade_exports_department_organ_names():
 def test_triage_stores_do_not_shadow():
     from nomorals.agents.partner.runtime import PartnerRuntime
     from nomorals.agents.partner.runtime_reach import RuntimeReachMixin
-    from nomorals.agents.partner.runtime_system import (
-        RuntimeSystemMixin)
+    from nomorals.agents.partner.runtime_system import RuntimeSystemMixin
     assert "_triage_store" in RuntimeSystemMixin.__dict__
     assert "_triage_store" not in RuntimeReachMixin.__dict__
     assert "_triage_log_store" in RuntimeReachMixin.__dict__

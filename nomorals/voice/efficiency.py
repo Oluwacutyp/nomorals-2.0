@@ -11,8 +11,9 @@ import hashlib
 import json
 import os
 import time
-from collections import OrderedDict
 from array import array
+from collections import OrderedDict
+
 from .failures import record_failure
 
 
@@ -111,8 +112,8 @@ class SegmentCache:
             self._mem.popitem(last=False)
         # Persist to disk (best-effort)
         try:
-            import wave
             import struct
+            import wave
             with wave.open(self._disk_path(key), "wb") as f:
                 f.setnchannels(1)
                 f.setsampwidth(2)

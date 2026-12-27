@@ -11,10 +11,10 @@ from unittest import mock
 
 import pytest
 
-# ── fixtures: synthetic binary images ────────────────────────────────────
-
-from nomorals.security import exif as E
 from nomorals.security import dnsleak as D
+
+# ── fixtures: synthetic binary images ────────────────────────────────────
+from nomorals.security import exif as E
 from nomorals.security import netleak as N
 
 

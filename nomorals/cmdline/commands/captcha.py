@@ -11,13 +11,19 @@ import sys
 from typing import Any
 
 
-
 def _cmd_captcha(args: argparse.Namespace, context: Any) -> int:
     """Route `nm captcha` subcommands."""
     import json as _json
-    from ...tools.captcha import (CaptchaKind, CaptchaChallenge, CaptchaError,
-                                ServiceBackend, TakeoverBackend, detect,
-                                solve, _audit_path)
+
+    from ...tools.captcha import (
+        CaptchaChallenge,
+        CaptchaError,
+        CaptchaKind,
+        ServiceBackend,
+        _audit_path,
+        detect,
+        solve,
+    )
 
     settings = getattr(context, "settings", None)
     action = args.captcha_action
@@ -31,8 +37,9 @@ def _cmd_captcha(args: argparse.Namespace, context: Any) -> int:
 
     if action == "status":
         svc = ServiceBackend()
-        from ...tools.captcha import rate_limiter as _rl
         import os as _os2
+
+        from ...tools.captcha import rate_limiter as _rl
         # The local slider backend registers via captcha.py's public
         # register_backend seam when its module is imported — import
         # it here so this status never under-reports local solving,

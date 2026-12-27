@@ -16,8 +16,13 @@ import pytest
 from nomorals.browser_fleet import FakeDriver
 from nomorals.social.chat import control, parity
 from nomorals.social.chat.fleet_command import (
-    FLEET_KINDS, FleetContext, FleetRuntime, configure_fleet_runtime,
-    handle_fleet_command, parse_fleet_tail, reset_fleet_runtime,
+    FLEET_KINDS,
+    FleetContext,
+    FleetRuntime,
+    configure_fleet_runtime,
+    handle_fleet_command,
+    parse_fleet_tail,
+    reset_fleet_runtime,
 )
 
 PAGES = {

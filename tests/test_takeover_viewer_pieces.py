@@ -11,18 +11,13 @@ Skipped when Playwright/Chromium is not installed.
 from __future__ import annotations
 
 import json
-import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from nomorals.browser.takeover import (
-    TakeoverConfig,
-    TakeoverManager,
-    TakeoverTabAdapter,
-)
+from nomorals.browser.takeover import TakeoverConfig
 from tests.test_takeover_node import _LiveTab, _read_mjpeg_frames
 from tests.test_takeover_viewer import _free_port, _http, _mgr
 

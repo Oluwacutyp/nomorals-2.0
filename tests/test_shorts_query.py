@@ -9,8 +9,10 @@ import pytest
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.media.contentops.factory import (
     _rungs_from_run,
-    make_short as factory_make_short,
     retime_captions_with_whisper,
+)
+from nomorals.media.contentops.factory import (
+    make_short as factory_make_short,
 )
 from nomorals.media.contentops.pipeline import (
     ContentCalendar,
@@ -339,7 +341,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
                                    command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/shorts", "devon_shorts") in ROUTES
     assert ("POST", "/v1/devon/shorts", "devon_shorts") in ROUTES
     assert "GET /v1/devon/shorts" in ROUTE_DOCS

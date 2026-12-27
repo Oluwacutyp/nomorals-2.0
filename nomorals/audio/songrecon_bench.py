@@ -60,6 +60,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from .caps import subprocess_timeout
 from .fingerprint import (
     MATCH_THRESHOLD,
     FingerprintDB,
@@ -67,7 +68,6 @@ from .fingerprint import (
     fingerprint,
     read_mono,
 )
-from .caps import subprocess_timeout
 
 BENCH_SCHEMA = "songrecon.bench/v1"
 SAMPLE_RATE = 11025

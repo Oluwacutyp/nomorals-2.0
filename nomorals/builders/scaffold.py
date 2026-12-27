@@ -24,7 +24,6 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from string import Template
-from typing import Any
 
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger

@@ -16,7 +16,7 @@ import unittest
 from nomorals.games import engine as engine_mod
 from nomorals.games.ai import GameMind
 from nomorals.games.engine import GameEngine
-from nomorals.games.players import Player, PlayerStore
+from nomorals.games.players import Player
 from nomorals.games.skills import (
     SKILL_CATALOG,
     SkillStore,

@@ -5,21 +5,37 @@ profile-aware widths with capability invariant.
 Stdlib-only module; fake routes/clocks; no network."""
 from __future__ import annotations
 
-import asyncio
 import ast
+import asyncio
 import time
 from pathlib import Path
 
 import pytest
 
 from nomorals.core.latency import (
-    CAPABILITY_INVARIANTS, KNOWN_PROFILES, PING_TARGET_MS,
-    AllRoutesFailed, CancellationToken, DeadlineExceeded,
-    DeadlineLaneQueue, LatencyBudget, RollingLatency,
-    RouteLatencyTracker, ahedged_call, audit_source, audit_summary,
-    audit_tree, classify_timeout_incident, format_ms, health,
-    hedged_call, ping_breakdown, profile_latency_tuning,
-    qa_self_check, run_deadline_aware)
+    CAPABILITY_INVARIANTS,
+    KNOWN_PROFILES,
+    PING_TARGET_MS,
+    AllRoutesFailed,
+    CancellationToken,
+    DeadlineExceeded,
+    DeadlineLaneQueue,
+    LatencyBudget,
+    RollingLatency,
+    RouteLatencyTracker,
+    ahedged_call,
+    audit_source,
+    audit_summary,
+    audit_tree,
+    classify_timeout_incident,
+    format_ms,
+    health,
+    hedged_call,
+    ping_breakdown,
+    profile_latency_tuning,
+    qa_self_check,
+    run_deadline_aware,
+)
 
 BASE = 1_700_000_000.0
 

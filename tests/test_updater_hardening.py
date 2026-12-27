@@ -345,8 +345,7 @@ class TestLockedDbRollbackDefers(unittest.TestCase):
     def test_chat_line_names_deferral_not_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             from nomorals.os.update import UpdateReport
-            from nomorals.social.chat.update_control import (
-                ChatUpdateController)
+            from nomorals.social.chat.update_control import ChatUpdateController
 
             report = UpdateReport(
                 ok=False, rolled_back=True, pre_update_snapshot="snap-1",
@@ -374,8 +373,7 @@ class _EmptyStore:
 
 class TestErrorScanAdvisory(unittest.TestCase):
     def test_gate_composition_excludes_error_scan(self):
-        from nomorals.os.update import (
-            default_advisory_checks, default_health_checks)
+        from nomorals.os.update import default_advisory_checks, default_health_checks
 
         with tempfile.TemporaryDirectory() as tmp:
             gate = [c.__name__ for c in default_health_checks(

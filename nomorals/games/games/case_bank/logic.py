@@ -5,7 +5,7 @@ from typing import Any
 
 from ....core.limits import trim_inplace
 from .bank_meta import _BANK_META
-from .constants import HINT_COST, HISTORY_VERSION, TIER_BASE_SCORE, TIERS, _SEEN_CAP
+from .constants import _SEEN_CAP, HINT_COST, HISTORY_VERSION, TIER_BASE_SCORE, TIERS
 from .new_cases import _NEW_CASES
 from .raw_cases import _RAW_CASES
 

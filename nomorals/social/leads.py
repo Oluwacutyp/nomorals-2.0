@@ -22,9 +22,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.paths import nm_path
 from .failures import record_failure
 from .whatsapp_cost import RATE_MARKETING_KOBO, RATE_SERVICE_KOBO
-from ..core.paths import nm_path
 
 _log = logging.getLogger(__name__)
 

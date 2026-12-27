@@ -5,8 +5,6 @@ __all__ = [
     "_cmd_sync",
 ]
 
-import json
-import sys
 from typing import Any
 
 

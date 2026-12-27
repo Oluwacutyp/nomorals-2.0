@@ -106,6 +106,7 @@ def _save_lock(vault: Path, lock: dict[str, str]) -> None:
 def _watermark(img: Any, text: str) -> Any:
     """Burn a visible watermark strip into the pixels (PIL, local)."""
     from PIL import Image, ImageDraw
+
     from .images import _require_pillow
     _require_pillow()  # clear error when Pillow is missing
     base = img.convert("RGB")

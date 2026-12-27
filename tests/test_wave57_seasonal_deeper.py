@@ -17,15 +17,28 @@ import pytest
 
 from nomorals.arena.events import EFFECT_RANGES
 from nomorals.arena.seasonal import (
-    COUNTDOWN_OFFSETS, MARKET_CATEGORIES, PERSONAL_KINDS,
-    SEASONAL_COMMAND_INTENTS, SEASONAL_DEEP_COMMAND_INTENTS,
-    SURFACES, SeasonalError, SeasonalGrounds, audit_seasonal,
-    combo_on, countdown_schedule,
-    declared_seasonal_deep_commands, generate_festival_arc,
-    observance_combos, observances_in_year,
-    personal_observances, resolve_seasonal_profile,
-    roll_random_chain, seasonal_economy_packet,
-    seasonal_integrator_bundle, seasonal_price)
+    COUNTDOWN_OFFSETS,
+    MARKET_CATEGORIES,
+    PERSONAL_KINDS,
+    SEASONAL_COMMAND_INTENTS,
+    SEASONAL_DEEP_COMMAND_INTENTS,
+    SURFACES,
+    SeasonalError,
+    SeasonalGrounds,
+    audit_seasonal,
+    combo_on,
+    countdown_schedule,
+    declared_seasonal_deep_commands,
+    generate_festival_arc,
+    observance_combos,
+    observances_in_year,
+    personal_observances,
+    resolve_seasonal_profile,
+    roll_random_chain,
+    seasonal_economy_packet,
+    seasonal_integrator_bundle,
+    seasonal_price,
+)
 
 T, T2 = "whatsapp:arena-a", "telegram:arena-b"
 NG = {"locale": "en-NG", "timezone": "Africa/Lagos",
@@ -700,11 +713,12 @@ def test_deep_primaries_wired_end_to_end(tmp_path):
     import os
 
     from nomorals.arena.binding import (
-        ArenaCommandContext, handle_arena_command,
-        handle_arena_menu_text)
+        ArenaCommandContext,
+        handle_arena_command,
+        handle_arena_menu_text,
+    )
     from nomorals.arena.engine import Arena
-    from nomorals.social.chat import control, parity
-    from nomorals.social.chat import wa_routes
+    from nomorals.social.chat import control, parity, wa_routes
 
     arena = Arena(data_dir=os.path.join(str(tmp_path), "a"),
                   economy_dir=os.path.join(str(tmp_path), "e"))

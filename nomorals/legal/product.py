@@ -44,7 +44,6 @@ from .regulatory import (
     REGULATORS,
     alert_text,
     controls_for,
-    impact_score,
     item_from_dict,
     upcoming_deadlines,
 )

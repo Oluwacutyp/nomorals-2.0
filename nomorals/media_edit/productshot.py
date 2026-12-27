@@ -296,7 +296,6 @@ def product_shot(src: str | os.PathLike[str], *, background: str = "#ffffff",
     a shop shot with its real background is better than a mangled
     cutout passed off as clean.
     """
-    from PIL import Image
 
     src_p = Path(src)
     if not src_p.exists():

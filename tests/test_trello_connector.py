@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import unittest
-import urllib.parse
 from typing import Any
 from unittest import mock
 

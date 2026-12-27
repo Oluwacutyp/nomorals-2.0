@@ -12,7 +12,6 @@ import sys
 from typing import Any
 
 
-
 def _cmd_power(args: argparse.Namespace, context: Any) -> int:
     """Power mode via the owner seal (secure prompts, nothing echoed)."""
     action = args.power_action or "status"

@@ -37,7 +37,6 @@ instead of running.
 from __future__ import annotations
 
 import os
-import time
 from collections.abc import Callable
 from typing import Any
 
@@ -558,8 +557,7 @@ def cognition_action(action: str = "overview", *, context: Any = None,
             base["text"] = result.get("text") or str(result)
             return base
         if action == "congestion":
-            from ..planning.congestion import (
-                ContentionMonitor, fanout_plan, format_status)
+            from ..planning.congestion import ContentionMonitor, fanout_plan, format_status
             monitor = ContentionMonitor(
                 db_path=str(kw.get("db_path") or ""))
             resources = [c.strip() for c in
@@ -574,8 +572,7 @@ def cognition_action(action: str = "overview", *, context: Any = None,
             base["text"] = format_status(monitor)
             return base
         if action == "logistics":
-            from ..planning.commerce_logistics import (
-                LogisticsDescriptor, plan_logistics_step)
+            from ..planning.commerce_logistics import LogisticsDescriptor, plan_logistics_step
             descriptor = LogisticsDescriptor(
                 carrier=str(kw.get("carrier") or "gig"),
                 origin=str(kw.get("origin") or ""),

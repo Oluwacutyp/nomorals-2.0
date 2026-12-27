@@ -5,22 +5,31 @@ import contextlib
 import copy
 import json
 import struct
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.media.mocap.bvh import (
-    Joint, Skeleton, SkeletonFrame, parse_bvh, skeleton_to_dict,
-    write_bvh)
+    Joint,
+    Skeleton,
+    SkeletonFrame,
+    parse_bvh,
+    skeleton_to_dict,
+    write_bvh,
+)
 from nomorals.media.mocap.errors import MocapError
 from nomorals.media.mocap.state import MocapStateStore
 from nomorals.media.rig import peek_session, reset_sessions
 from nomorals.tools import mocap as mocap_tool
 from nomorals.tools.mocap import (
-    MOCAP_QUERY_ACTIONS, format_mocap_query, mocap_is_write,
-    mocap_query, mocap_sync, register)
+    MOCAP_QUERY_ACTIONS,
+    format_mocap_query,
+    mocap_is_write,
+    mocap_query,
+    mocap_sync,
+    register,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -31,10 +40,10 @@ def _clean():
              copy.deepcopy(store._subscribers))
     reset_sessions()
     yield
-    from nomorals.media.mocap.ingest import (
-        drop_session as drop_ingest, list_sessions as ingest_list)
-    from nomorals.media.mocap.mvn import (
-        list_sessions as mvn_list, stop_session as stop_mvn)
+    from nomorals.media.mocap.ingest import drop_session as drop_ingest
+    from nomorals.media.mocap.ingest import list_sessions as ingest_list
+    from nomorals.media.mocap.mvn import list_sessions as mvn_list
+    from nomorals.media.mocap.mvn import stop_session as stop_mvn
     for entry in ingest_list():
         with contextlib.suppress(Exception):
             drop_ingest(entry["name"])
@@ -406,8 +415,7 @@ def test_ingest_mvn_kinect_flow(tmp_path):
     stopped = mocap_query("ingest_stop", context=ctx, name="ing")
     assert stopped["ok"]
     # MVN decode of a synthetic pcap + names paging.
-    from nomorals.media.mocap.mvn import (
-        MvnHeader, MvnSegmentItem, encode_datagram)
+    from nomorals.media.mocap.mvn import MvnHeader, MvnSegmentItem, encode_datagram
     payload = encode_datagram(
         MvnHeader(msg_type="02", sample_counter=1,
                   datagram_counter=0, last=True, item_count=1,
@@ -601,7 +609,7 @@ def test_endpoint_brain_chat_cli_parity(tmp_path, monkeypatch):
                                   command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/mocap", "devon_mocap") in ROUTES
     assert ("POST", "/v1/devon/mocap", "devon_mocap") in ROUTES
     assert "GET /v1/devon/mocap" in ROUTE_DOCS
@@ -644,8 +652,7 @@ def test_endpoint_brain_chat_cli_parity(tmp_path, monkeypatch):
     assert bad["ok"] is False
     assert bad["kind"] == "unknown_engine"
 
-    from nomorals.agents.partner.runtime_mocap import (
-        RuntimeMocapMixin)
+    from nomorals.agents.partner.runtime_mocap import RuntimeMocapMixin
     mixin = RuntimeMocapMixin()
     assert "skeleton" in mixin._control_mocap("status", "t")
     assert "channel(s)" in mixin._control_mocap("channels", "t")

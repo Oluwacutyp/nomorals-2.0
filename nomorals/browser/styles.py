@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .errors import BrowserError, summarize as _summarize_error
+from .errors import BrowserError
+from .errors import summarize as _summarize_error
 
 __all__ = [
     "THEMES",

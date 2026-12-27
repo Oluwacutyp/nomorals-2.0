@@ -6,10 +6,8 @@ from pathlib import Path
 import pytest
 
 from nomorals.platform_gaps.common import FakeTransport, GapError
-from nomorals.platform_gaps.discord_bot import (
-    DiscordBotRoute, SlashCommand, entity_select_menu)
-from nomorals.tech_radar.platform_parity import (
-    catalog, counts, verify_evidence)
+from nomorals.platform_gaps.discord_bot import DiscordBotRoute, SlashCommand, entity_select_menu
+from nomorals.tech_radar.platform_parity import catalog, counts, verify_evidence
 
 PROMOTED = (
     "dc.slash_commands", "dc.autocomplete_context_menu",

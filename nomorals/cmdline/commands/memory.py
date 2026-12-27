@@ -11,8 +11,8 @@ import argparse
 import json
 import sys
 from typing import Any
-from ..emit import _emit
 
+from ..emit import _emit
 
 
 def _cmd_memory(args: argparse.Namespace, context: Any) -> int:
@@ -48,8 +48,7 @@ def _cmd_memory(args: argparse.Namespace, context: Any) -> int:
 
 def _cmd_memory_action(args: argparse.Namespace, context: Any) -> int:
     """Prompt 11 subcommands: show/list/edit/forget/forget-kind/export/private."""
-    from ...memory.persona import (MemoryCurator, PeopleGraph, PersonaGuide,
-                                 UserModel, export_model)
+    from ...memory.persona import MemoryCurator, PeopleGraph, PersonaGuide, UserModel, export_model
 
     memory = context.memory
     action = args.memory_action
@@ -285,8 +284,9 @@ def _cmd_memory_action(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     if action == "backup":
-        from ...memory.backup import backup_to
         import tempfile as _tf
+
+        from ...memory.backup import backup_to
         dest = args.dest or _tf.mkdtemp(prefix="nm-mem-backup-")
         report = backup_to(memory, dest, label="cli")
         _emit(args, report,

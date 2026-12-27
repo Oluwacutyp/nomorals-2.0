@@ -2,7 +2,9 @@
 Fixture fetch only — no network."""
 import unittest
 import urllib.parse
+
 from nomorals.tools.wikipedia import format_wikipedia_query, wikipedia_query
+
 
 def _fetch(url):
     if "/page/summary/" in url:

@@ -48,33 +48,43 @@ from ...community.group_conflict import (
     WarBook,
 )
 from ...community.group_exchange import EXCHANGE_DEFAULTS, GroupExchange
-from ...community.tenancy import (
-    ROLE_GROUP_ADMIN,
-    ROLE_GROUP_OWNER,
-    TENANT_DEFAULTS,
-    Tenant,
-    merge_tenancy_settings,
-    onboard as _tenant_onboard,
-    permission_checklist as _permission_checklist,
-    resolve_principal as _resolve_principal,
-    TrackingCoverage,
-    activity_verdict as _activity_verdict,
-)
-from ...community.group_growth import (
-    GROWTH_SETTING_DEFAULTS,
-    merge_growth_settings,
-)
 from ...community.group_gangs import (
     GANGS36_DEFAULTS,
     GangRegistry,
     GangRegistryError,
+)
+from ...community.group_gangs import (
     person_key as _person_key,
+)
+from ...community.group_growth import (
+    GROWTH_SETTING_DEFAULTS,
+    merge_growth_settings,
 )
 from ...community.group_real_estate import (
     DISTRICTS,
     ESTATE_DEFAULTS,
     GroupRealEstate,
     GroupRealEstateError,
+)
+from ...community.tenancy import (
+    ROLE_GROUP_ADMIN,
+    ROLE_GROUP_OWNER,
+    TENANT_DEFAULTS,
+    Tenant,
+    TrackingCoverage,
+    merge_tenancy_settings,
+)
+from ...community.tenancy import (
+    activity_verdict as _activity_verdict,
+)
+from ...community.tenancy import (
+    onboard as _tenant_onboard,
+)
+from ...community.tenancy import (
+    permission_checklist as _permission_checklist,
+)
+from ...community.tenancy import (
+    resolve_principal as _resolve_principal,
 )
 from ...community.welcome_moderation import (
     BanList,
@@ -92,52 +102,35 @@ from ...security.payload_inspection import (
     inspect_payload,
     normalize_envelope,
 )
+from .expression import EXPRESSION_DEFAULTS
 from .failures import record_failure
 from .group_acceptance import ACCEPTANCE_DEFAULTS
 from .group_backup import BACKUP_DEFAULTS
-from .group_cleanup import CLEANUP_DEFAULTS
-from .group_roster_diff import ROSTER_DIFF_DEFAULTS
-from .group_p5 import P5_DEFAULTS
-from .group_reputation import (
-    CATEGORIES as REPUTATION_CATEGORIES,
-)
-from .group_reputation import (
-    PROPOSAL_TTL_S as REPUTATION_PROPOSAL_TTL_S,
-)
-from .group_reputation import (
-    REPUTATION_DEFAULTS,
-    ReputationBook,
-    normalize_person,
-)
 from .group_boards import (
     BOARD_LIMIT as _BOARD_LIMIT,
+)
+from .group_boards import (
     BoardBook,
+)
+from .group_boards import (
     board_title as _board_title,
+)
+from .group_boards import (
     is_game_flavored as _board_game_flavored,
+)
+from .group_boards import (
     metric_format as _board_metric_format,
+)
+from .group_boards import (
     movement_marks as _board_movement,
+)
+from .group_boards import (
     parse_board_id as _parse_board_id,
 )
+from .group_cleanup import CLEANUP_DEFAULTS
 from .group_defense import (
     DEFAULTS as DEFENSE_DEFAULTS,
 )
-from .group_rhythm import (
-    BORDERLINE_SCORE,
-    CLEAR_SCORE,
-    CONTRIBUTION_RING,
-    GROUP_MESSAGE_MILESTONES,
-    HELD_RING,
-    MEMBER_MESSAGE_MILESTONES,
-    RHYTHM_DEFAULTS,
-    day_window as _rhythm_day_window,
-    in_window as _rhythm_in_window,
-    is_contribution_candidate,
-    local_parts as _rhythm_local_parts,
-    parse_hhmm as _rhythm_parse_hhmm,
-    score_contribution,
-)
-from .expression import EXPRESSION_DEFAULTS
-from .typography import DEFAULT_PRESENTATION, notice_line, sparks
 from .group_defense import (
     ESCALATION_DEFAULTS,
     DefenseConfig,
@@ -151,6 +144,42 @@ from .group_defense import (
     recent_strikes,
     render_warning,
 )
+from .group_p5 import P5_DEFAULTS
+from .group_reputation import (
+    CATEGORIES as REPUTATION_CATEGORIES,
+)
+from .group_reputation import (
+    PROPOSAL_TTL_S as REPUTATION_PROPOSAL_TTL_S,
+)
+from .group_reputation import (
+    REPUTATION_DEFAULTS,
+    ReputationBook,
+    normalize_person,
+)
+from .group_rhythm import (
+    BORDERLINE_SCORE,
+    CLEAR_SCORE,
+    CONTRIBUTION_RING,
+    GROUP_MESSAGE_MILESTONES,
+    HELD_RING,
+    MEMBER_MESSAGE_MILESTONES,
+    RHYTHM_DEFAULTS,
+    is_contribution_candidate,
+    score_contribution,
+)
+from .group_rhythm import (
+    day_window as _rhythm_day_window,
+)
+from .group_rhythm import (
+    in_window as _rhythm_in_window,
+)
+from .group_rhythm import (
+    local_parts as _rhythm_local_parts,
+)
+from .group_rhythm import (
+    parse_hhmm as _rhythm_parse_hhmm,
+)
+from .group_roster_diff import ROSTER_DIFF_DEFAULTS
 from .group_scamlink import check_scamlink
 from .moderation_store import (
     ModerationStore,
@@ -159,6 +188,7 @@ from .moderation_store import (
     save_json_merged,
     sync_legacy_warns,
 )
+from .typography import DEFAULT_PRESENTATION, notice_line, sparks
 
 AUDIT_RING = 500
 NOTICE_RING = 100
@@ -4858,8 +4888,7 @@ class GroupSurface:
         (adder id, or a referral code resolved against the member
         ledger). First attribution wins; refusals are silent
         no-ops here (the organ names the reason for surfaces)."""
-        from ...community.group_growth import (
-            attribute_referral, make_referral_code)
+        from ...community.group_growth import attribute_referral, make_referral_code
         code_owner = ""
         if code and not inviter:
             members = self.store.group(group_key).get(
@@ -4897,8 +4926,7 @@ class GroupSurface:
         announcement lines for the caller to post (claimed rooms
         only — the caller gates). Idempotent: paid records carry
         their status, MOTW crowns once per ISO week."""
-        from ...community.group_growth import (
-            member_of_the_week, referral_transition)
+        from ...community.group_growth import member_of_the_week, referral_transition
         now = now if now is not None else time.time()
         cfg = self.growth_settings(group_key)
         notices: list[str] = []
@@ -5016,8 +5044,7 @@ class GroupSurface:
         and where Devon operates (bot claim) lists exactly
         like a designated room — directory presence is the
         tenant's choice, not the system owner's."""
-        from ...community.group_growth import (
-            directory_entry, is_directory_listed)
+        from ...community.group_growth import directory_entry, is_directory_listed
         entries = []
         for key in list(self.store.data.keys()):
             settings = self.store.peek_settings(key)
@@ -5362,8 +5389,7 @@ class GroupSurface:
                               ) -> list[tuple[str, int]]:
         """Season podium gems (§17 premium source), granted at
         rollover.  Returns what was actually granted."""
-        from ...community.group_real_estate import (
-            SEASON_GEM_REWARDS)
+        from ...community.group_real_estate import SEASON_GEM_REWARDS
 
         if self._estate_gate(group_key):
             return []
@@ -5656,13 +5682,12 @@ class GroupSurface:
         the allowance and the balance jointly allow.  ``wallet``
         is the bound games-coin wallet: balance() / spend(n,
         reason) -> bool / credit(n, reason) -> int."""
-        from ...core.ids import new_short_id
-
         from ...community.group_exchange import (
             forward_sparks,
             min_coins_for_spark,
             reverse_coins,
         )
+        from ...core.ids import new_short_id
         now = now if now is not None else time.time()
         cfg = self.exchange_cfg(group_key)
         if not cfg.get("enabled", True):
@@ -6242,8 +6267,7 @@ class GroupSurface:
                     now: float | None = None) -> dict[str, Any]:
         """/daily: the front-door faucet.  Once a day; a streak
         of consecutive days grows it (data in the organ)."""
-        from ...community.group_economy import (
-            DAILY_BASE, DAILY_STREAK_STEP)
+        from ...community.group_economy import DAILY_BASE, DAILY_STREAK_STEP
 
         now = now if now is not None else time.time()
         if not self.economy_on(group_key):
@@ -11622,8 +11646,7 @@ class GroupSurface:
         line) — re-wrapping would double-render it, so the
         composed text posts as-is with the same stamp rule
         applied through the same style resolution."""
-        from .typography import Card, resolve_style, \
-            _append_stamp
+        from .typography import Card, _append_stamp, resolve_style
 
         text = str(entry.get("text") or "")
         if entry.get("poll"):

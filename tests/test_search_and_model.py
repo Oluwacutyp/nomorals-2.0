@@ -6,19 +6,18 @@ works offline in tests (stubbed search, canned pages).
 from __future__ import annotations
 
 import argparse
-import hashlib
 import tempfile
 import unittest
 
 from nomorals.agents.context import build_context
-from nomorals.agents.search.curate import curate, dedupe, domain, score_result
+from nomorals.agents.search.curate import curate, dedupe, domain
 from nomorals.agents.search.engine import SearchEngine
 from nomorals.agents.search.summarize import extractive_summarize, model_summarize
 from nomorals.cli import _cmd_models_doctor
 from nomorals.core.config import load_settings
 from nomorals.core.errors import ConfigError, ToolError
 from nomorals.core.result import Ok
-from nomorals.llm.base import LLMResponse, Message, SamplingParams
+from nomorals.llm.base import LLMResponse
 
 
 def _settings(tmp: str, **overrides: str):
@@ -89,8 +88,8 @@ class Http404BodyTest(unittest.TestCase):
 
 class Http429RetryAfterTest(unittest.TestCase):
     def test_429_defaults_to_one_second(self) -> None:
-        from nomorals.core.http import http_error
         from nomorals.core.errors import RateLimited
+        from nomorals.core.http import http_error
 
         err = http_error(429, "slow down", "https://x/v2/tweets")
         self.assertIsInstance(err, RateLimited)
@@ -104,10 +103,10 @@ class Http429RetryAfterTest(unittest.TestCase):
         self.assertEqual(err.retry_after, 45.0)
 
     def test_429_reads_http_date(self) -> None:
-        from email.utils import formatdate
-        from nomorals.core.http import http_error
-
         import time as _time
+        from email.utils import formatdate
+
+        from nomorals.core.http import http_error
         hdr = formatdate(_time.time() + 30, usegmt=True)
         err = http_error(429, "slow down", "https://api.slack.com",
                          {"retry-after": hdr})
@@ -116,6 +115,7 @@ class Http429RetryAfterTest(unittest.TestCase):
 
     def test_429_reads_ratelimit_reset_epoch(self) -> None:
         import time as _time
+
         from nomorals.core.http import http_error
 
         hdr = str(int(_time.time()) + 120)

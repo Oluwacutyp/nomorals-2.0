@@ -21,10 +21,8 @@ Every function never raises; failures are honest dicts, never fake audio.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -35,8 +33,9 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
-from .failures import record_failure
+
 from .caps import subprocess_timeout
+from .failures import record_failure
 
 _log = logging.getLogger("nomorals.audio.pipeline")
 
@@ -371,7 +370,7 @@ def _stage_denoise(audio: str, **kw: Any) -> dict[str, Any]:
 def _stage_transcribe(audio: str, **kw: Any) -> dict[str, Any]:
     """Word-timed transcription with keyterm prompting."""
     try:
-        from .edit import transcript_edit, Word
+        from .edit import Word, transcript_edit
         lang = (kw.get("lang") or "en")
         keyterms: KeytermStore | None = kw.get("keyterms")
 
@@ -645,7 +644,7 @@ def meeting_minutes(turns: Sequence[dict[str, Any]], *,
 def _stage_edit(audio: str, **kw: Any) -> dict[str, Any]:
     """Filler removal + text edits (#103)."""
     try:
-        from .edit import remove_fillers, apply_edits, transcript_edit, Edit
+        from .edit import Edit, apply_edits, remove_fillers, transcript_edit
         lang = (kw.get("lang") or "en")
         cur = audio
         notes: list[str] = []

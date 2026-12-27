@@ -13,12 +13,11 @@ import time
 
 import pytest
 
-from nomorals.travel import watchers as W
-from nomorals.travel import itinerary as I
 from nomorals.travel import display as D
-from nomorals.travel import whitelabel as WL
 from nomorals.travel import groups as G
-
+from nomorals.travel import itinerary as I
+from nomorals.travel import watchers as W
+from nomorals.travel import whitelabel as WL
 
 # ── helpers ───────────────────────────────────────────────────────────────
 

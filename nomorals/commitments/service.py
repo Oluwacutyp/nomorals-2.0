@@ -38,7 +38,6 @@ from typing import Any
 from ..core.limits import register_cap
 from .ledger import (
     CommitmentLedger,
-    extract_commitments,
     format_deadline,
     nudge_text,
     parse_deadline,

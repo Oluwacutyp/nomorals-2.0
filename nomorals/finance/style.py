@@ -15,7 +15,7 @@ here, not scattered across render functions.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 __all__ = [
     "Theme",

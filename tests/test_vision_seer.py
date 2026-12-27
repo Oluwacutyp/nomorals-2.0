@@ -1,18 +1,15 @@
 """Tests for the vision ("eyes") system."""
 
-import threading
 import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from nomorals.vision.seer import Seer, VisionUnavailable, get_seer, see
 from nomorals.vision.screenshot import (
     ScreenshotUnavailable,
     screenshot_from_file,
 )
-
+from nomorals.vision.seer import Seer, VisionUnavailable, get_seer, see
 
 # ── helpers ───────────────────────────────────────────────────────────
 

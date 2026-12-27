@@ -27,8 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from . import pngcodec
 from ..core.limits import register_cap
+from . import pngcodec
 from .coords import BBox, lat_to_y_float, lon_to_x_float
 from .manifest import PackManifest, load_manifest, tile_relpath
 from .receipts import OP_RENDER, OUTCOME_OK, OUTCOME_UNAVAILABLE, MapReceipt, MapReceiptStore

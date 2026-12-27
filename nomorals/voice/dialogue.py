@@ -17,7 +17,6 @@ from array import array
 from dataclasses import dataclass
 from typing import Any
 
-
 TURN_RE = re.compile(r"\[S(\d+)(?::\s*([^\]]+))?\]")
 
 

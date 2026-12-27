@@ -111,11 +111,12 @@ from pathlib import Path
 from typing import Any
 
 from ..core import disk_resilience, diskspace
-from ..core.filelock import lock_exclusive_nb, unlock as _unlock_file
+from ..core.filelock import lock_exclusive_nb
+from ..core.filelock import unlock as _unlock_file
 from ..core.logging_setup import get_logger
 from .snapshots import SnapshotError, SnapshotManager, SnapshotRefused
-from .verify_install import verify_install
 from .verifiers import Verdict, gate_registry
+from .verify_install import verify_install
 
 __all__ = [
     "request_update_stop",
@@ -567,8 +568,7 @@ def default_advisory_checks(
 
 def _default_bridge_updater(repo_dir: Path) -> Any:
     """Wave 76: bring WhatsApp bridges to latest on plain update."""
-    from ..social.chat.whatsapp_bridge_rebuild import (
-        plain_word_bridge_update)
+    from ..social.chat.whatsapp_bridge_rebuild import plain_word_bridge_update
     return plain_word_bridge_update(repo_dir)
 
 

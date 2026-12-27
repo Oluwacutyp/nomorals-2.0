@@ -276,8 +276,7 @@ def test_frontier_rotation_and_reverify_demotion(tmp_path):
 
 def test_implement_hook_failure_is_recorded(tmp_path):
     from nomorals.learning.learner import UniversalLearner
-    from nomorals.learning.registry import (
-        LearnedRegistry, ModuleRegistration)
+    from nomorals.learning.registry import LearnedRegistry, ModuleRegistration
     from nomorals.learning.research import Source
 
     db = str(tmp_path / "r.db")

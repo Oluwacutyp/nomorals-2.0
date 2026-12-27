@@ -43,9 +43,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import studio as _studio  # noqa: F401  (registers filter/grade/... ops)
 from .images import MediaEditError, edit_image
 from .intent import AmbiguousInstructionError, parse_instruction
-from . import studio as _studio  # noqa: F401  (registers filter/grade/... ops)
 
 #: WhatsApp's per-file cap — an edited photo over this is flagged, not
 #: silently handed to a send that will fail.

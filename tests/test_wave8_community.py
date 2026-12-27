@@ -10,12 +10,10 @@ import json
 import random
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
 from nomorals.community import department as dept
-
 
 # -- department organ ---------------------------------------------------------
 
@@ -227,8 +225,7 @@ def test_fedban_parallel_order_classify_and_duplicate_fifo():
 
 
 def test_bridge_parallel_and_store_isolation(tmp_path):
-    from nomorals.community.bridges import (
-        BridgeStore, UnifiedRoster, bridge_message)
+    from nomorals.community.bridges import BridgeStore, UnifiedRoster, bridge_message
 
     roster = UnifiedRoster()
     sent = []
@@ -330,8 +327,7 @@ def test_emergency_broadcast_parallel_owner_lane():
 # -- moderation / memory / persona ----------------------------------------------
 
 def test_moderation_owner_override_and_link_allowlist():
-    from nomorals.community.welcome_moderation import (
-        ModerationConfig, Moderator)
+    from nomorals.community.welcome_moderation import ModerationConfig, Moderator
 
     mod = Moderator(config=ModerationConfig(
         link_allowlist=["example.com"], word_filters=["spamword"]))
@@ -375,8 +371,7 @@ def test_roster_message_after_leave_is_present():
 
 
 def test_moderator_parallel_groups():
-    from nomorals.community.welcome_moderation import (
-        ModerationConfig, Moderator)
+    from nomorals.community.welcome_moderation import ModerationConfig, Moderator
 
     mod = Moderator(config=ModerationConfig(flood_max=3))
     with dept.CommunityPipeline(workers=8, owner_reserve=2) as pipe:
@@ -488,8 +483,7 @@ def test_dice_keep_drop_and_exact_cents():
 def test_ritual_tick_parallel_ordered():
     from datetime import UTC, datetime
 
-    from nomorals.community.digest import (
-        Ritual, run_group_ritual_tick_once)
+    from nomorals.community.digest import Ritual, run_group_ritual_tick_once
 
     class FakeGroup:
         def __init__(self, i):
@@ -553,8 +547,7 @@ def test_party_tick_true_group_ids(tmp_path, monkeypatch):
 
 
 def test_orchestration_dispatch_parallel_and_cancel(tmp_path):
-    from nomorals.community.orchestration import (
-        Orchestrator, OrchestratorStore)
+    from nomorals.community.orchestration import Orchestrator, OrchestratorStore
 
     orch = Orchestrator(store=OrchestratorStore(root=tmp_path))
     now = time.time()
@@ -624,8 +617,7 @@ def test_remaining_stores_isolation(tmp_path):
     from nomorals.community.ajo import AjoStore, create_ajo
     from nomorals.community.audio import AudioStore, Recording
     from nomorals.community.miniapps2 import MiniApp2Store
-    from nomorals.community.parties_quick import (
-        QuickParty, QuickPartyStore)
+    from nomorals.community.parties_quick import QuickParty, QuickPartyStore
 
     ajo = AjoStore(data_dir=tmp_path / "ajo")
     circle = create_ajo("telegram:-100", "Circle", 5000)

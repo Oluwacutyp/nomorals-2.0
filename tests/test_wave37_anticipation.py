@@ -2,11 +2,14 @@
 with journal + exact rollback, canary execution, velocity feeding
 (real tech-radar reporter bound through the port), curriculum
 cycle proposing its own teaching change."""
-import copy
 
 from nomorals.anticipation import (
-    AnticipationDepartment, EvolutionLoop, SelfProposedChange,
-    bind_evolution_loop, propose_teaching_change)
+    AnticipationDepartment,
+    EvolutionLoop,
+    SelfProposedChange,
+    bind_evolution_loop,
+    propose_teaching_change,
+)
 from nomorals.tech_radar import velocity_from_ladder_entries
 
 DAY = 86400.0

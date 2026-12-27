@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlparse
 
 from nomorals.llm.languages import detect_language, normalize_code
-from nomorals.llm.translate import Translator, translator_for
+from nomorals.llm.translate import Translator
 
 FR_HEADLINE = ("Les premières images de la simulation Lumina lèvent "
                "le voile sur l'enfance de l'Univers")
@@ -450,8 +450,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("to Spanish", reply)
 
     def test_translate_reply(self):
-        from nomorals.social.chat.base import (
-            ChatKind, ChatMessage, ChatRef)
+        from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 
         msg = ChatMessage(
             chat=ChatRef(platform="telegram", chat_id="1",

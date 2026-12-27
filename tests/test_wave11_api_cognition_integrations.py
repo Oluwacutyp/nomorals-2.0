@@ -7,12 +7,10 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import threading
 import time
 
 import pytest
-
 
 # ---------------------------------------------------------------- cognition
 
@@ -104,8 +102,7 @@ def test_calibration_single_pass_numbers_and_prune(tmp_path):
 
 
 def test_calibration_loop_stale_threshold_recovery(tmp_path):
-    from nomorals.cognition.calibration_loop import (
-        calibrated_thresholds, run_calibration_loop_once)
+    from nomorals.cognition.calibration_loop import calibrated_thresholds, run_calibration_loop_once
     from nomorals.cognition.trajectories import TrajectoryStore
 
     db = _db(tmp_path)
@@ -124,7 +121,11 @@ def test_calibration_loop_stale_threshold_recovery(tmp_path):
 
 def test_living_learning_true_labels_and_idempotent_lessons(tmp_path):
     from nomorals.cognition.living_learning import (
-        extract_lessons, grade_slices, lessons, record_action)
+        extract_lessons,
+        grade_slices,
+        lessons,
+        record_action,
+    )
 
     db = _db(tmp_path)
     for i in range(10):

@@ -5,12 +5,10 @@ in play_via_registry.
 """
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
-from nomorals.music.radio import (
-    RadioManager, RadioStation, default_radio_state_path)
+from nomorals.music.radio import RadioManager, RadioStation, default_radio_state_path
 from nomorals.music.track import Track
 
 
@@ -209,7 +207,10 @@ def _play(*, registry, search_fn=None, source_id=None):
 
 def test_play_failover_skips_stood_down_source():
     from nomorals.music_sources.registry_bridge import (
-        ensure_music_sources, is_source_usable, music_domain)
+        ensure_music_sources,
+        is_source_usable,
+        music_domain,
+    )
 
     down = _FakeRegistry(down={music_domain("mp3pm")})
     ensure_music_sources(down)

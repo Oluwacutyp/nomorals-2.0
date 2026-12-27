@@ -293,8 +293,9 @@ class SyncCLITests(unittest.TestCase):
 
     def _run(self, *words, **kw):
         import io
-        from contextlib import redirect_stdout, redirect_stderr
+        from contextlib import redirect_stderr, redirect_stdout
         from types import SimpleNamespace
+
         from nomorals.cmdline.commands.sync import _cmd_sync
         args = SimpleNamespace(task=list(words), json=kw.get("json", False),
                                peer_db=kw.get("peer_db", ""))
@@ -330,10 +331,11 @@ class SyncCLITests(unittest.TestCase):
 
     def test_push_pull_two_devices(self):
         # R22: peer_id used to be a PosixPath → SQL bind error.
-        from types import SimpleNamespace
-        from nomorals.cmdline.commands.sync import _cmd_sync
         import io
-        from contextlib import redirect_stdout, redirect_stderr
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+
+        from nomorals.cmdline.commands.sync import _cmd_sync
         peer_path = str(self.root / "hub.db")
         peer_db = Database(peer_path)
         peer_ctx = SimpleNamespace(

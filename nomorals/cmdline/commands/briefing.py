@@ -13,7 +13,6 @@ import time
 from typing import Any
 
 
-
 def _cmd_briefing(args: argparse.Namespace, context: Any) -> int:
     """Route `nm briefing` to now / today / retry / config / status /
     topics / symbols / sections / followup."""

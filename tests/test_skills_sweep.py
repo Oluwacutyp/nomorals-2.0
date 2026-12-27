@@ -22,7 +22,7 @@ import os
 import time
 import unittest
 
-from nomorals.skills.bench import (SkillBench, format_score, sparkline)
+from nomorals.skills.bench import SkillBench, format_score, sparkline
 from nomorals.skills.manifest import (
     ManifestError,
     SkillManifest,
@@ -33,13 +33,10 @@ from nomorals.skills.manifest import (
     sanitize_description,
 )
 from nomorals.skills.registry import SkillRegistry
-from nomorals.skills.repair import (RepairTicketStore, build_ticket,
-                                    format_ticket, suggest_fix)
-from nomorals.skills.runner import (SkillResult, SkillRunner, StepResult,
-                                     format_result)
+from nomorals.skills.repair import RepairTicketStore, build_ticket, format_ticket, suggest_fix
+from nomorals.skills.runner import SkillResult, SkillRunner, StepResult, format_result
 from nomorals.storage.db import Database
 from nomorals.tools.registry import ToolRegistry
-
 
 # ── shared harness ──────────────────────────────────────────────────────
 

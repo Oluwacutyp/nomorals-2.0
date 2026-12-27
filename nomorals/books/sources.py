@@ -284,8 +284,7 @@ def _ensure_book_source(reg: Any, adapter: Any) -> Any:
     becomes a first-class registry source.  Dedicated/generic
     adapters never reach here.  Never raises."""
     try:
-        from ..media.source_registry import (
-            Licence, SourceDescriptor, TrustTier)
+        from ..media.source_registry import Licence, SourceDescriptor, TrustTier
 
         domains = getattr(adapter, "domains", ()) or ()
         if not domains:

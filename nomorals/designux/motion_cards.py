@@ -60,8 +60,7 @@ from typing import Any, Iterable, Sequence
 from .accessibility import accessible_text, audit_text
 from .card_atelier import scrub_name
 from .experiment import Experiment, Variant, evaluate_fun
-from .identity import (THEME_NAMES, contrast_ratio, relative_luminance,
-                       repair_contrast, theme_family)
+from .identity import THEME_NAMES, contrast_ratio, relative_luminance, repair_contrast, theme_family
 from .motion import MAX_FLASH_HZ
 from .typography import plain as plain_text
 from .typography import readability, style_text, wrap_display

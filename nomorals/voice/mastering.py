@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 from array import array
+
 from .failures import record_failure
 
 __all__ = [

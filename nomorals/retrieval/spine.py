@@ -26,13 +26,13 @@ from __future__ import annotations
 
 import hashlib
 import math
-from functools import lru_cache
-from operator import mul as _mul
 import os
 import re
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Sequence
+from functools import lru_cache
+from operator import mul as _mul
+from typing import Any, Callable, Sequence
 
 __all__ = [
     "Hit", "HashEmbedder", "RetrievalSpine",

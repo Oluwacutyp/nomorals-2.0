@@ -23,7 +23,7 @@ explicit budget can still be supplied for callers that need one.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping, Sequence
+from typing import Callable, Sequence
 
 from ..core.text import approx_token_count
 from ..llm.base import Message

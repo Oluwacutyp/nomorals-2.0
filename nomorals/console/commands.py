@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from .banner import tip_of_the_day
 from .dashboard import render_dashboard, render_status_line
+from .failures import record_failure
 from .palette import (
     ACCENT,
     BOLD,
@@ -28,7 +29,6 @@ from .palette import (
     paint,
 )
 from .themes import get_theme, list_themes, theme_name
-from .failures import record_failure
 
 SnapshotProvider = Callable[[], dict[str, Any]]
 

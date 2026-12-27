@@ -26,21 +26,24 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.media_edit import (
-    EditStudio, build_template, list_templates, studio_presets,
-    GenerativeBackend, GenerativeEditError, get_backend, backend_status,
+    EditStudio,
+    GenerativeBackend,
+    GenerativeEditError,
+    backend_status,
+    build_template,
+    get_backend,
+    images,
+    list_templates,
+    studio_presets,
     validate_ops,
 )
-from nomorals.media_edit import images
-from nomorals.media_edit.images import MediaEditError
-from nomorals.media_edit import intent as intent_mod
-from nomorals.media_edit.intent import (
-    AmbiguousInstructionError, parse_instruction)
-from nomorals.media_edit import studio as studio_mod
 from nomorals.media_edit import generate as generate_mod
-from nomorals.core.policy import CapabilitySet
+from nomorals.media_edit import studio as studio_mod
+from nomorals.media_edit.images import MediaEditError
+from nomorals.media_edit.intent import AmbiguousInstructionError, parse_instruction
 from nomorals.tools.registry import ToolRegistry
-
 
 # Absolute repo root (tests/ lives one level below it). Used as subprocess
 # cwd / PYTHONPATH so the suite works from any checkout location.

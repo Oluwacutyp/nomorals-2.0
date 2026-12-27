@@ -2,12 +2,13 @@
 design audit; primaries dispatched everywhere (61 after wave-39)."""
 from datetime import date
 
-from nomorals.arena.commands import (ALL_INTENTS, HANDLERS,
-                                     catalog_entries, dispatch)
-from nomorals.arena.festival import (design_audit,
-                                     generate_festival_month,
-                                     generate_world_map,
-                                     world_chronicle)
+from nomorals.arena.commands import ALL_INTENTS, HANDLERS, catalog_entries, dispatch
+from nomorals.arena.festival import (
+    design_audit,
+    generate_festival_month,
+    generate_world_map,
+    world_chronicle,
+)
 from nomorals.arena.fun import MAX_REWARD_COINS
 from nomorals.social.chat import control, wa_routes
 from nomorals.social.chat.parity import ARENA_KINDS

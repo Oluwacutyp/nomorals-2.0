@@ -51,10 +51,20 @@ from .cards import RichCard, audio_cue_spec
 from .delight import CRITICAL_KINDS, seasonal_event
 from .formatting import PLATFORMS, Block, Button, Message, render
 from .icons import labelled
-from .identity import (SEASONS, Palette, THEME_NAMES, VisualIdentity,
-                       contrast_ratio, hex_to_rgb, repair_contrast,
-                       rgb_to_hex, season_for, theme_family,
-                       theme_for_day, theme_palette)
+from .identity import (
+    SEASONS,
+    THEME_NAMES,
+    Palette,
+    VisualIdentity,
+    contrast_ratio,
+    hex_to_rgb,
+    repair_contrast,
+    rgb_to_hex,
+    season_for,
+    theme_family,
+    theme_for_day,
+    theme_palette,
+)
 from .motion import MAX_FLASH_HZ, preset, ticker_frames
 from .typography import FONTS, coverage, readability, style_text
 

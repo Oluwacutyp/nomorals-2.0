@@ -45,9 +45,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
-from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+from ..core.lanes import STANDARD, PriorityLaneExecutor
 from ..core.logging_setup import get_logger
 
 __all__ = [

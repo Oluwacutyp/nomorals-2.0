@@ -3,8 +3,8 @@
 import pytest
 
 from nomorals.core.policy import CapabilitySet
-from nomorals.tools.registry import ToolRegistry
 from nomorals.tools import services
+from nomorals.tools.registry import ToolRegistry
 
 
 @pytest.fixture()

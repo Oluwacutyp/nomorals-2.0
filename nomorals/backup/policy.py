@@ -109,8 +109,8 @@ def prune_local(
     ``delete`` is a callable taking one entry (defaults to removing the
     entry's ``path``/``staging_dir`` on disk). Returns keep/prune lists.
     """
-    from pathlib import Path
     import shutil
+    from pathlib import Path
 
     keepers = select_keepers(entries, now=now, keep_last=keep_last,
                              keep_daily=keep_daily,

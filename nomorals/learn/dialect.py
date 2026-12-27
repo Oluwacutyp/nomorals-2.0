@@ -104,8 +104,7 @@ def _money_markers() -> tuple[Any, Any, Any]:
     """
     global _MONEY_IMPORT_ERROR
     try:
-        from ..voice.money import (
-            _EKITI_MARKERS, _YORUBA_STD_MARKERS, detect_language)
+        from ..voice.money import _EKITI_MARKERS, _YORUBA_STD_MARKERS, detect_language
         return _EKITI_MARKERS, _YORUBA_STD_MARKERS, detect_language
     except Exception as exc:  # noqa: BLE001
         _MONEY_IMPORT_ERROR = str(exc)

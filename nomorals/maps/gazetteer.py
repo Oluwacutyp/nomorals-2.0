@@ -90,10 +90,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .failures import record_failure
-from .learning import record_outcome as _record_outcome
 from ..core.limits import register_cap
 from ..location.primitives import LatLon, haversine_m
+from .failures import record_failure
+from .learning import record_outcome as _record_outcome
 from .manifest import PackManifest
 from .mvt import GEOM_POINT, MvtError, decode_mvt
 from .receipts import (

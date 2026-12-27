@@ -34,8 +34,6 @@ Public API:
 
 from __future__ import annotations
 
-from .limits import cap_text as _cap_text, env_int as _env_int
-
 import binascii
 import io
 import os
@@ -43,6 +41,8 @@ import struct
 from pathlib import Path
 
 from ..core.logging_setup import get_logger
+from .limits import cap_text as _cap_text
+from .limits import env_int as _env_int
 
 _log = get_logger(__name__)
 

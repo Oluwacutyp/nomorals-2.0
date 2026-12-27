@@ -11,14 +11,29 @@ import struct
 import pytest
 
 from nomorals.social.chat.control import (
-    COMMAND_DETAILS, CONTROL_COMMANDS, LIST_GROUPS, LIST_ONELINERS,
-    PUBLIC_COMMANDS, caller_may_run, command_audience, command_scope,
-    detailed_help, help_text, list_catalog, parse_control,
-    public_menu_text)
+    COMMAND_DETAILS,
+    CONTROL_COMMANDS,
+    LIST_GROUPS,
+    LIST_ONELINERS,
+    PUBLIC_COMMANDS,
+    caller_may_run,
+    command_audience,
+    command_scope,
+    detailed_help,
+    help_text,
+    list_catalog,
+    parse_control,
+    public_menu_text,
+)
 from nomorals.social.chat.wave26_commands import (
-    DECLARED_ACTIONS, FAKE_TRANSPORT_NOTE, WAVE26_KINDS,
-    CommandContext, Wave26Services, handle_wave26_command,
-    handle_wave26_text)
+    DECLARED_ACTIONS,
+    FAKE_TRANSPORT_NOTE,
+    WAVE26_KINDS,
+    CommandContext,
+    Wave26Services,
+    handle_wave26_command,
+    handle_wave26_text,
+)
 
 GROUP = "120363000000@g.us"
 ALICE = "111@s.whatsapp.net"

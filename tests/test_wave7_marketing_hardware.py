@@ -141,7 +141,6 @@ def test_marketing_aeo_parallel_identical_and_failure_label(tmp_path):
 
 
 def test_marketing_aeo_compare_counts_not_set_repr(tmp_path):
-    from nomorals.marketing import department as dept
     from nomorals.marketing.aeo import AEOTracker
     from nomorals.marketing.competitor import aeo_compare
 

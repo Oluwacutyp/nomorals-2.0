@@ -23,7 +23,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from .domains import (
-    advance_lead, classify_weather_item, cluster_news, evaluate_deal,
+    advance_lead,
+    classify_weather_item,
+    cluster_news,
+    evaluate_deal,
     score_gig,
 )
 from .failures import record_failure

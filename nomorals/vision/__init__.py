@@ -25,9 +25,13 @@ included; scheduling adapts, capability never does). Standalone:
 
 from . import native
 from .fusion import fuse_image_text
-from .screenshot import (capture_capabilities, capture_screen,
-                         capture_screenshot, screenshot_from_file)
-from .seer import Seer, see, see_bytes, UNTRUSTED_VISION_PREFIX
+from .screenshot import (
+    capture_capabilities,
+    capture_screen,
+    capture_screenshot,
+    screenshot_from_file,
+)
+from .seer import UNTRUSTED_VISION_PREFIX, Seer, see, see_bytes
 
 __all__ = ["Seer", "see", "see_bytes", "UNTRUSTED_VISION_PREFIX",
            "capture_screen", "capture_screenshot", "capture_capabilities",
@@ -59,11 +63,11 @@ def register(registry) -> None:
 
 
 from .critique_bridge import (
+    SCREEN_ELEMENT_KINDS,
     compare_images,
     critique_from_vision,
-    visual_dimension,
     describe_screen,
-    SCREEN_ELEMENT_KINDS,
+    visual_dimension,
 )
 
 __all__ += [
@@ -75,6 +79,5 @@ __all__ += [
 ]
 
 
-from .department import (VisionPipeline, analyze_many, capability_matrix,
-                         department_status, doctor)
+from .department import VisionPipeline, analyze_many, capability_matrix, department_status, doctor
 from .learning import record_vision_outcome, vision_learning_stats

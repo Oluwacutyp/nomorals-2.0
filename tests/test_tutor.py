@@ -12,7 +12,6 @@ from nomorals.learn import (
     tutor_from_photo,
 )
 
-
 # ── answer guard: socratic NEVER reveals ──────────────────────────────────────
 
 def test_guard_redacts_verbatim_leak():

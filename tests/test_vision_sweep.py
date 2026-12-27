@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image, ImageDraw
 
+from nomorals.core.errors import ToolError
 from nomorals.vision import native as N
 from nomorals.vision import screenshot as SC
 from nomorals.vision.screenshot import ScreenshotUnavailable
@@ -29,11 +30,8 @@ from nomorals.vision.seer import (
     VisionUnavailable,
     _is_transient,
     _prepare_bytes,
-    see,
     see_bytes,
 )
-from nomorals.core.errors import ToolError
-
 
 # ── helpers ───────────────────────────────────────────────────────────
 

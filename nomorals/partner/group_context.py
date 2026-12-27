@@ -120,8 +120,7 @@ def build_group_context(
     if reply_to_text.strip():
         # Wave 29: quoted numbers never enter the prompt, so
         # Devon cannot echo a member's phone into the group.
-        from ..social.chat.notification_ledger import (
-            redact_phones)
+        from ..social.chat.notification_ledger import redact_phones
 
         reply_to_text = redact_phones(reply_to_text)
         who = redact_phones(

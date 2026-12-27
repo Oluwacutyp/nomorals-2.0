@@ -9,14 +9,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests.test_search_and_model import _FakeRouter
-
 from nomorals.agents.context import build_context
 from nomorals.agents.projects import ProjectManager
 from nomorals.agents.researcher import ResearchAgent
 from nomorals.agents.search.engine import SearchEngine
 from nomorals.agents.search.trust import SourceTrust, domain_tier
 from nomorals.core.config import load_settings
+from tests.test_search_and_model import _FakeRouter
 
 
 def _settings(tmp: str) -> Any:

@@ -56,13 +56,14 @@ from nomorals.hub.control import ControlPlane, openapi_to_mcp
 from nomorals.hub.server import HubServer, hub_config, serve
 from nomorals.meta.department import (
     diff_snapshots,
-    dispatch as meta_dispatch,
     reconcile,
     snapshot,
 )
+from nomorals.meta.department import (
+    dispatch as meta_dispatch,
+)
 from nomorals.meta.dormant_inventory import clear_cache, scan
 from nomorals.storage.db import Database
-
 
 # ---------------------------------------------------------------- assets
 

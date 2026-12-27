@@ -16,7 +16,6 @@ __all__ = [
 from ..emit import _emit
 
 
-
 def _cmd_crack(args, context):
     """Offline hash cracking at the shell — one digest or a batch."""
     digests = [d for d in (list(getattr(args, "hashes", None) or [])

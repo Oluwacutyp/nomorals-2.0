@@ -398,8 +398,11 @@ class TrialFlowStripTests(unittest.TestCase):
 class ProvisioningStripTests(unittest.TestCase):
     def test_force_new_account_bypasses_known_account_handoff(self):
         from nomorals.accounts.provisioning import (
-            ProvisionDriver, ProvisionOutcome, ProvisionService,
-            register_provision_service)
+            ProvisionDriver,
+            ProvisionOutcome,
+            ProvisionService,
+            register_provision_service,
+        )
 
         # Fake-leg service: no signup flow/URL, so creation reaches
         # the creator checkpoint path — no live traffic.

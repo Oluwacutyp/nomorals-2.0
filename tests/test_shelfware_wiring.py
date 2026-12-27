@@ -38,9 +38,9 @@ from nomorals.context.engine import ContextEngine
 from nomorals.core.cancellation import receipts_for_ref
 from nomorals.core.incidents import IncidentJournal
 from nomorals.core.leases import LeaseStore, live_lease_for_resource
+from nomorals.core.policy import CapabilitySet
 from nomorals.missions.mission import Mission, MissionStatus, MissionStore
 from nomorals.storage.db import Database
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 

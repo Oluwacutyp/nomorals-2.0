@@ -242,7 +242,8 @@ def op_faceswap(img: Any, *, source: Any, restore: bool = True) -> Any:
 
     Registered as ``faceswap``. ``source``: PIL image or image path.
     """
-    from .images import load_image
     from pathlib import Path
+
+    from .images import load_image
     src = load_image(source) if isinstance(source, (str, Path)) else source
     return swap_face(src, img, restore=restore)

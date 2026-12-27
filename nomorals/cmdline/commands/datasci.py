@@ -348,7 +348,7 @@ def _ds_rename(args: Any, context: Any, rest: list[str]) -> int:
 
 
 def _ds_plot(args: Any, context: Any, rest: list[str]) -> int:
-    from ...datasci import DataSciError, PLOT_KINDS, THEMES
+    from ...datasci import PLOT_KINDS, THEMES, DataSciError
     if not rest:
         print("usage: nm datasci plot <name> --kind KIND --x COL [--y COL]",
               file=sys.stderr)

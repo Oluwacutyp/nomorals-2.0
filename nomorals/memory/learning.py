@@ -62,8 +62,7 @@ def _resolve() -> Callable[..., dict[str, Any]] | None:
     if not _shared_resolved:
         _shared_resolved = True
         try:
-            from ..core.department_learning import (
-                record_outcome as _record)
+            from ..core.department_learning import record_outcome as _record
             _shared = _record
         except Exception:  # noqa: BLE001 - learning is fail-open
             _shared = None
@@ -116,8 +115,7 @@ def record_failure_outcome(site: str, exc: BaseException, *,
 def learning_stats() -> dict[str, Any]:
     """This department's ledger + its evolution targets (one system)."""
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         return {"department": DEPARTMENT, "schema": SCHEMA,
                 "stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": [

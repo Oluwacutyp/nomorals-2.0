@@ -17,8 +17,7 @@ import unittest
 from pathlib import Path
 
 from nomorals.social.chat.base import ChatKind, ChatRef, MediaRef
-from nomorals.social.chat.whatsapp import (
-    UNCONFIRMED_SEND_ERROR, WhatsAppAdapter, _split_text)
+from nomorals.social.chat.whatsapp import UNCONFIRMED_SEND_ERROR, WhatsAppAdapter, _split_text
 
 
 class FakeBridge:

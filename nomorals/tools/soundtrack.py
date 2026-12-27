@@ -213,15 +213,17 @@ def soundtrack_query(action: str = "status", *, query: str = "",
             action=action)
 
     from ..music_sources.placements import (
+        SEED_PLACEMENTS,
         Placement,
         PlacementStore,
-        SEED_PLACEMENTS,
         default_store_path,
         format_placement_reply,
         format_reverse_reply,
-        lookup as organ_lookup,
         open_store,
         placements_for_clip,
+    )
+    from ..music_sources.placements import (
+        lookup as organ_lookup,
     )
 
     home_path = _st_home(home, context)

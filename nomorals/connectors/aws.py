@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from .auth import prompt_secret
 from ._confirm import confirm_or_checkpoint
+from .auth import prompt_secret
 from .base import (
     AuthMethod,
     Connector,

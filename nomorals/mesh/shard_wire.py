@@ -49,13 +49,19 @@ import os
 import threading
 import time
 import urllib.parse
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .errors import AuthError, MeshError, PayloadTooLarge
 from .shard import (
-    Envelope, LinkDown, Receipt, ShardBox, StaleEpoch,
-    record_shard_outcome, shard_for_key, shard_sizing,
+    Envelope,
+    LinkDown,
+    Receipt,
+    ShardBox,
+    StaleEpoch,
+    record_shard_outcome,
+    shard_for_key,
+    shard_sizing,
 )
 
 __all__ = [

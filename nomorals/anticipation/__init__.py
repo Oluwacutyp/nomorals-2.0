@@ -16,40 +16,81 @@ from __future__ import annotations
 
 from typing import Any
 
-from .curriculum import (CURRICULUM, HELD_OUT, IncidentClass,
-                         evaluate_foresight, foresight_score,
-                         teach_curriculum)
-from .deep_foresight import (AlternativePlanner, CausalHypothesis,
-                             DeepForesight, DeepRehearsal, EtaModel,
-                             HypothesisBoard, IncidentSeed, RouteLeg,
-                             SystemMap, sibling_hunt)
-from .drill_wiring import (GUARD_CLAIMS, GuardClaim, LiveDrillWiring,
-                           ProofStore, probe_live_guard)
-from .drills import (DRILL_MECHANISMS, DrillContext, DrillOutcome,
-                     DrillRange, DrillReport, FakeWorld, GuardSet,
-                     HeldOutReport, reference_guards, weakened_guards)
+from .curriculum import (
+    CURRICULUM,
+    HELD_OUT,
+    IncidentClass,
+    evaluate_foresight,
+    foresight_score,
+    teach_curriculum,
+)
+from .deep_foresight import (
+    AlternativePlanner,
+    CausalHypothesis,
+    DeepForesight,
+    DeepRehearsal,
+    EtaModel,
+    HypothesisBoard,
+    IncidentSeed,
+    RouteLeg,
+    SystemMap,
+    sibling_hunt,
+)
+from .drill_wiring import GUARD_CLAIMS, GuardClaim, LiveDrillWiring, ProofStore, probe_live_guard
+from .drills import (
+    DRILL_MECHANISMS,
+    DrillContext,
+    DrillOutcome,
+    DrillRange,
+    DrillReport,
+    FakeWorld,
+    GuardSet,
+    HeldOutReport,
+    reference_guards,
+    weakened_guards,
+)
 from .engine import AnticipationEngine, PreMortem, PreparedMitigation
-from .idle import (IdleScheduleSpec, anticipation_idle_schedule,
-                   register_idle_schedule, run_idle_cycle,
-                   submit_idle_cycle)
-from .self_evolution import (ChangeGateVerdict, CurriculumCase,
-                             CurriculumPlan, GateCheck,
-                             RollbackSimulation, SelfProposedChange,
-                             canary_plan, curriculum_cycle,
-                             evaluate_change, evaluate_generated,
-                             generate_curriculum, simulate_rollback,
-                             teach_generated,
-                             weaknesses_from_foresight)
-from .evolution_loop import (EvolutionLoop, JournalEntry,
-                             bind_evolution_loop,
-                             propose_teaching_change)
-from .scenarios import (COUNTERFACTUALS, DIMENSIONS, MECHANISMS,
-                        Mechanism, Scenario, adversarial_variants,
-                        counterfactuals, enumerate_scenarios)
-from .query import (anticipation_is_write, anticipation_query,
-                    format_anticipation_query)
-from .world import (ActionSpec, CausalEdge, Entity, Invariant,
-                    WorldModel, derive_traits)
+from .evolution_loop import (
+    EvolutionLoop,
+    JournalEntry,
+    bind_evolution_loop,
+    propose_teaching_change,
+)
+from .idle import (
+    IdleScheduleSpec,
+    anticipation_idle_schedule,
+    register_idle_schedule,
+    run_idle_cycle,
+    submit_idle_cycle,
+)
+from .query import anticipation_is_write, anticipation_query, format_anticipation_query
+from .scenarios import (
+    COUNTERFACTUALS,
+    DIMENSIONS,
+    MECHANISMS,
+    Mechanism,
+    Scenario,
+    adversarial_variants,
+    counterfactuals,
+    enumerate_scenarios,
+)
+from .self_evolution import (
+    ChangeGateVerdict,
+    CurriculumCase,
+    CurriculumPlan,
+    GateCheck,
+    RollbackSimulation,
+    SelfProposedChange,
+    canary_plan,
+    curriculum_cycle,
+    evaluate_change,
+    evaluate_generated,
+    generate_curriculum,
+    simulate_rollback,
+    teach_generated,
+    weaknesses_from_foresight,
+)
+from .world import ActionSpec, CausalEdge, Entity, Invariant, WorldModel, derive_traits
 
 __all__ = [
     "ActionSpec", "AnticipationEngine", "AnticipationDepartment",

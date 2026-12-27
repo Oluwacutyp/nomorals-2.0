@@ -13,18 +13,31 @@ from pathlib import Path
 import pytest
 
 from nomorals.platform_gaps import (
-    RADAR_WATCH, REMAINING_FEATURES, DiscordRemainingGapService,
-    GapError, TelegramRemainingGapService,
-    WhatsAppRemainingGapService, parse_avatar_message,
-    parse_clyde_message, parse_live_story, parse_message_effect,
-    parse_monoforum_chat, parse_passport_data, parse_quest_payload,
-    parse_voice_chat_event, parse_voice_stage_channel)
+    RADAR_WATCH,
+    REMAINING_FEATURES,
+    DiscordRemainingGapService,
+    GapError,
+    TelegramRemainingGapService,
+    WhatsAppRemainingGapService,
+    parse_avatar_message,
+    parse_clyde_message,
+    parse_live_story,
+    parse_message_effect,
+    parse_monoforum_chat,
+    parse_passport_data,
+    parse_quest_payload,
+    parse_voice_chat_event,
+    parse_voice_stage_channel,
+)
 from nomorals.platform_gaps.common import FakeTransport
 from nomorals.social.chat.transport_seams import (
-    GAP_WIRING, RouteUnsupported, build_gap_services,
-    build_transport_pool, wa_gap_bridge_cmd)
-from nomorals.tech_radar.platform_parity import (
-    CATALOG, counts, signals_for_gaps, verify_evidence)
+    GAP_WIRING,
+    RouteUnsupported,
+    build_gap_services,
+    build_transport_pool,
+    wa_gap_bridge_cmd,
+)
+from nomorals.tech_radar.platform_parity import CATALOG, counts, signals_for_gaps, verify_evidence
 
 ROOT = Path(__file__).resolve().parent.parent
 G = "123456789012345678"          # snowflake-shaped ids

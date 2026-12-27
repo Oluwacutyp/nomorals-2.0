@@ -146,8 +146,7 @@ class PartnerLearningLabelTests(unittest.TestCase):
                          before.get("success", 0) + 1)
 
     def test_approvals_permission_denied_and_send(self):
-        from nomorals.agents.partner.approvals import (
-            _direct_approve, _direct_deny)
+        from nomorals.agents.partner.approvals import _direct_approve, _direct_deny
 
         class FakeDB:
             def __init__(self):

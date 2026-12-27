@@ -24,10 +24,10 @@ import json
 import math
 import os
 import re
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .dataset import Example
 from .trainer import TrainedModel
 

@@ -75,8 +75,7 @@ class _Case(unittest.TestCase):
 class DerivationTests(unittest.TestCase):
     def test_every_core_verb_derives_events_except_config(self):
         from nomorals.arena.binding import ARENA_KINDS
-        from nomorals.arena.engine import (CORE_QUEST_EVENTS,
-                                           quest_events_for)
+        from nomorals.arena.engine import CORE_QUEST_EVENTS, quest_events_for
         for kind in ARENA_KINDS:
             events = quest_events_for(
                 kind, MEMBER, {"ok": True, "amount": 70,
@@ -132,8 +131,7 @@ class DerivationTests(unittest.TestCase):
                          "checkin:2026-01-01")
 
     def test_department_derivation(self):
-        from nomorals.arena.departments import (
-            department_quest_events)
+        from nomorals.arena.departments import department_quest_events
         ok = {"ok": True}
         events, _ = department_quest_events(
             "arena_paycheck", ["claim"], ok)

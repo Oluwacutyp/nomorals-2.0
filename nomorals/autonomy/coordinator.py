@@ -47,9 +47,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import organs as _organs
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
-from .. import organs as _organs
 
 _log = get_logger(__name__)
 
@@ -304,7 +304,7 @@ class IdleCoordinator:
         self._cycles += 1
         stats: dict[str, Any] = {"cycle": cycle_id, "steps": {}}
         try:
-            from .idle import workspace_db, idle_inhibited, inhibitors
+            from .idle import idle_inhibited, inhibitors, workspace_db
             db = workspace_db(self.workspace_dir)
 
             # Inhibitors: an organ holding one means "not now".
@@ -624,6 +624,7 @@ class IdleCoordinator:
         t0 = time.monotonic()
         try:
             from types import SimpleNamespace as _NS
+
             from ..memory.manager import MemoryManager
             # MemoryManager takes a context carrying .db, not a bare db.
             manager = MemoryManager(_NS(db=db, settings=None))

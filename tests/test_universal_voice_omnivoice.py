@@ -16,10 +16,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.voice import director
 from nomorals.voice.tts import (
-    OmniVoiceBackend,
-    VoiceProfile,
     _BACKEND_SPECS,
     _BACKENDS,
+    OmniVoiceBackend,
+    VoiceProfile,
     available_backends,
 )
 

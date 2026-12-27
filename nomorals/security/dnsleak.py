@@ -20,7 +20,6 @@ so honestly. ``check_dns_leak`` returns a report, never raises.
 
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import platform
 import re
@@ -29,12 +28,11 @@ import socket
 import subprocess
 import time
 import urllib.request
-import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..core.logging_setup import get_logger
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

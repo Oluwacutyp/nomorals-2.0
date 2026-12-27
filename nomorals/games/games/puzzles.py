@@ -28,8 +28,7 @@ from typing import Any
 from ..ai import GameMind
 from ..lexicon import WORDSET
 from ..players import Player
-from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
-                   normalize_difficulty, spend_mirrored_item)
+from .base import DIFFICULTY_LEVELS, MultiGame, Room, normalize_difficulty, spend_mirrored_item
 
 __all__ = ["PUZZLE_GAMES", "SudokuGame", "AnagramGame", "CryptogramGame"]
 

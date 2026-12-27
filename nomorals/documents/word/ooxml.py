@@ -22,8 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from ..errors import DocumentError
-from ..limits import (max_package_bytes, max_part_bytes, max_xml_depth,
-                      max_xml_elements)
+from ..limits import max_package_bytes, max_part_bytes, max_xml_depth, max_xml_elements
 
 __all__ = [
     "DocxPackage",

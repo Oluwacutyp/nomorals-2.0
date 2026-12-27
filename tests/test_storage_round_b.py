@@ -187,8 +187,7 @@ class BrainToolTests(unittest.TestCase):
 
 class ChatAndCliTests(unittest.TestCase):
     def test_storage_chat_handler_and_confirm_gates(self) -> None:
-        from nomorals.agents.partner.runtime_storage import (
-            RuntimeStorageMixin)
+        from nomorals.agents.partner.runtime_storage import RuntimeStorageMixin
 
         with tempfile.TemporaryDirectory() as tmp:
             settings = _settings(Path(tmp))
@@ -253,8 +252,7 @@ class ChatAndCliTests(unittest.TestCase):
 
 class CoordinatorConfigTests(unittest.TestCase):
     def test_cadence_and_retention_from_settings(self) -> None:
-        from nomorals.backup.coordinator import (
-            BackupCoordinator, schedule_specs)
+        from nomorals.backup.coordinator import BackupCoordinator, schedule_specs
         from nomorals.backup.policy import select_keepers
 
         settings = Settings(home="/tmp")

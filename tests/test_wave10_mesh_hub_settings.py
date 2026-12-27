@@ -11,10 +11,8 @@ from __future__ import annotations
 
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
-
 
 # ── mesh shard wire transport (hub endpoints, fake sender) ──────────
 
@@ -44,8 +42,7 @@ def test_wire_retry_after_lost_ack_applies_exactly_once():
     """Ack lost on the wire -> client retries same msg_id -> the
     owner's inbox dedupes; handler runs exactly once."""
     from nomorals.mesh.shard import ShardBox, shard_for_key
-    from nomorals.mesh.shard_wire import (
-        HubShardService, ShardWireTransport, fake_sender)
+    from nomorals.mesh.shard_wire import HubShardService, ShardWireTransport, fake_sender
     applied = []
     boxes, services = {}, {}
     for i in range(2):
@@ -222,8 +219,7 @@ def test_cross_replication_same_shard_no_deadlock():
     each other concurrently.  Replication under the shard lock
     deadlocked this shape; it must complete."""
     from nomorals.mesh.shard import ShardBox
-    from nomorals.mesh.shard_wire import (
-        HubShardService, ShardWireTransport, fake_sender)
+    from nomorals.mesh.shard_wire import HubShardService, ShardWireTransport, fake_sender
     boxes, services = {}, {}
     for i in range(2):
         box = ShardBox(f"box-{i}", shard_count=32)
@@ -490,8 +486,7 @@ def test_profile_gap_no_longer_claims_missing_fields():
 # ── planning / visuals / books departments ──────────────────────────
 
 def _counts(department):
-    from nomorals.core.department_learning import (
-        department_learning_stats)
+    from nomorals.core.department_learning import department_learning_stats
     return dict(department_learning_stats(department)["counts"])
 
 

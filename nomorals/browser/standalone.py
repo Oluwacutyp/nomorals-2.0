@@ -32,7 +32,6 @@ render this one report.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
 from pathlib import Path
@@ -204,7 +203,6 @@ def _session_health() -> dict[str, Any]:
     registry is process-local and starts empty — reported
     honestly rather than inventing health)."""
     try:
-        from .session_health import SessionHealthRegistry
         reg = _HEALTH_REGISTRY
         sites = {site: h.to_dict()
                  for site, h in reg._health.items()}

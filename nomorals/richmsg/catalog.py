@@ -11,7 +11,7 @@ re-verified per route before any real send; ``unknown`` means exactly that.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 UNVERIFIED = "unverified: public RE folklore / screenshot claim, not wire-verified in wave25"
 ROUTES = ("baileys", "whatsmeow", "cloud_api")

@@ -49,8 +49,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from .slots import (PulseConfigError, parse_bool, parse_policy,
-                    parse_time, validate_timezone)
+from .slots import PulseConfigError, parse_bool, parse_policy, parse_time, validate_timezone
 from .timezone import fire_at_local
 
 __all__ = [

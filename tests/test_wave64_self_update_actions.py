@@ -146,8 +146,7 @@ class TestNumberedActions(unittest.TestCase):
         clear()
 
     def test_render_and_resolve_exactly_once(self):
-        from nomorals.social.chat.numbered_actions import (
-            render_numbered, resolve_numbered)
+        from nomorals.social.chat.numbered_actions import render_numbered, resolve_numbered
 
         out = render_numbered(
             "hi\n├─ copyable commands ──\n│ `/daily`\n╰──",
@@ -159,8 +158,7 @@ class TestNumberedActions(unittest.TestCase):
         self.assertIsNone(resolve_numbered("chat1", "1"))
 
     def test_expired_and_out_of_range(self):
-        from nomorals.social.chat.numbered_actions import (
-            render_numbered, resolve_numbered)
+        from nomorals.social.chat.numbered_actions import render_numbered, resolve_numbered
 
         render_numbered("x", [[("A", "menu")]], "c", now=1000.0)
         self.assertIsNone(resolve_numbered("c", "9", now=1001.0))
@@ -170,8 +168,7 @@ class TestNumberedActions(unittest.TestCase):
 
 class TestMinedButtons(unittest.TestCase):
     def test_run_phrase_and_backticked_mine(self):
-        from nomorals.social.chat.tgbot_buttons import (
-            mined_command_buttons, personal_buttons_for)
+        from nomorals.social.chat.tgbot_buttons import mined_command_buttons, personal_buttons_for
 
         rows = mined_command_buttons(
             "nothing yet — run /daily first, or `/storage disk`")
@@ -183,8 +180,7 @@ class TestMinedButtons(unittest.TestCase):
         self.assertEqual(rows[0][0][1], "update")
 
     def test_placeholders_and_secrets_never_mine(self):
-        from nomorals.social.chat.tgbot_buttons import (
-            mined_command_buttons)
+        from nomorals.social.chat.tgbot_buttons import mined_command_buttons
 
         self.assertIsNone(mined_command_buttons("usage: /play <song>"))
         self.assertIsNone(mined_command_buttons("run /power on"))
@@ -192,8 +188,7 @@ class TestMinedButtons(unittest.TestCase):
 
 class TestDiskRecoveryExecutes(unittest.TestCase):
     def test_stale_tmp_pack_removed_and_partial_stashed(self):
-        from nomorals.core.disk_resilience import (
-            execute_recovery, recovery_plan)
+        from nomorals.core.disk_resilience import execute_recovery, recovery_plan
 
         with tempfile.TemporaryDirectory() as tmp:
             pack = Path(tmp) / "tmp_pack_123"
@@ -218,8 +213,7 @@ class TestDiskRecoveryExecutes(unittest.TestCase):
 
 class TestNoManualSteps(unittest.TestCase):
     def test_recovery_notices_name_no_manual_work(self):
-        from nomorals.agents.partner.runtime import (
-            _update_recovery_notice)
+        from nomorals.agents.partner.runtime import _update_recovery_notice
 
         for action in ("rolled_back", "rollback_failed",
                        "tree_restored", "tree_restore_failed",
@@ -232,8 +226,7 @@ class TestNoManualSteps(unittest.TestCase):
                 self.assertNotIn(banned, body.lower(), action)
 
     def test_pairing_messages_name_no_host_commands(self):
-        from nomorals.social.pairing import (
-            _binary_missing_message, _binary_probe_failed_message)
+        from nomorals.social.pairing import _binary_missing_message, _binary_probe_failed_message
 
         for text in (_binary_missing_message("/x/bridge"),
                      _binary_probe_failed_message("/x/bridge", "boom")):
@@ -242,8 +235,7 @@ class TestNoManualSteps(unittest.TestCase):
             self.assertIn("update", text)
 
     def test_storage_reply_buttons_not_copyable(self):
-        from nomorals.agents.partner.runtime_storage import (
-            RuntimeStorageMixin)
+        from nomorals.agents.partner.runtime_storage import RuntimeStorageMixin
 
         mixin = RuntimeStorageMixin.__new__(RuntimeStorageMixin)
         reply = mixin._storage_reply(

@@ -30,8 +30,8 @@ import time
 from collections import Counter
 from typing import Any
 
-from ..core.logging_setup import get_logger
 from .. import organs as _bus
+from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
@@ -365,8 +365,9 @@ class WisdomOrgan:
         """Ingest one queued row; returns its slug or '' on failure."""
         qid = int(row["id"])
         try:
-            from .corpus import ManifestEntry
             import hashlib
+
+            from .corpus import ManifestEntry
             slug = "q-" + hashlib.sha256(
                 row["url"].encode()).hexdigest()[:10]
             entry = ManifestEntry(
@@ -387,7 +388,7 @@ class WisdomOrgan:
 
     def _ingest_pending(self, report: dict[str, Any],
                         deadline: float) -> None:
-        from .ingestor import ArchiveIngestor, IngestError
+        from .ingestor import ArchiveIngestor
         keeper = self._keeper()
         ingestor = ArchiveIngestor(self.context)
         # Manifest seeds first — the standing corpus commitment.

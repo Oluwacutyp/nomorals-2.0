@@ -43,9 +43,15 @@ from ..core.profiles import get_profile_kind
 from . import limits
 from .failures import record_failure
 from .model import slugify
-from .sources import (ADAPTERS, Chapter, SourceAdapter, SourceError,
-                      StoryMeta, adapter_for_url, book_registry_for_context,
-                      search_all)
+from .sources import (
+    Chapter,
+    SourceAdapter,
+    SourceError,
+    StoryMeta,
+    adapter_for_url,
+    book_registry_for_context,
+    search_all,
+)
 
 _log = get_logger(__name__)
 

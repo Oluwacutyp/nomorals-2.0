@@ -18,7 +18,7 @@ those are the two designs that have stood up to a decade of production use.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Generic, Iterator, TypeVar, Union, overload
+from typing import Any, Callable, Generic, Iterator, TypeVar, Union
 
 from .errors import NoMoralsError, classify
 

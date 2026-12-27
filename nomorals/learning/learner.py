@@ -30,11 +30,11 @@ from __future__ import annotations
 
 import os
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any
 
 from ..cognition.living_learning import record_action
 from ..cognition.trajectories import wilson_lower
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from .config import learn_config
 from .extract import extract_techniques

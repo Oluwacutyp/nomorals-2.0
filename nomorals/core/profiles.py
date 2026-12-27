@@ -259,7 +259,7 @@ def profile_value(name: str, default: Any = None, kind: str = "") -> Any:
 def format_profile(pinned: str = "", *, color: bool | None = None,
                    theme: Any = None) -> str:
     """Styled text rendering of :func:`describe_profile` for ``nm profile``."""
-    from .style import paint, supports_color, kv_lines, header
+    from .style import header, kv_lines, paint, supports_color
 
     if color is None:
         color = supports_color()

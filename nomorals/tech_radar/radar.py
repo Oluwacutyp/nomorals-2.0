@@ -25,10 +25,22 @@ from nomorals.core.lanes import IDLE_CATEGORIES
 
 from .assumptions import AssumptionRegistry, seed_assumptions
 from .ledger import Ledger
-from .models import (Assumption, BeFirstMission, Benchmark,
-                     DepartmentProfile, Evaluation, GateResult, Maturity,
-                     Proposal, Prototype, Signal, SignalKind, Verdict,
-                     clamp01, token_set)
+from .models import (
+    Assumption,
+    BeFirstMission,
+    Benchmark,
+    DepartmentProfile,
+    Evaluation,
+    GateResult,
+    Maturity,
+    Proposal,
+    Prototype,
+    Signal,
+    SignalKind,
+    Verdict,
+    clamp01,
+    token_set,
+)
 from .sandbox import Sandbox
 
 Fetcher = Callable[[], Iterable[Signal | dict[str, Any]]]

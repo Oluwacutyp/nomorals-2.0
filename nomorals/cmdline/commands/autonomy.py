@@ -10,9 +10,8 @@ __all__ = [
 import argparse
 import sys
 from typing import Any
-from pathlib import Path
-from ..emit import _emit
 
+from ..emit import _emit
 
 
 def _cmd_autonomy(args: argparse.Namespace, context: Any) -> int:
@@ -22,8 +21,12 @@ def _cmd_autonomy(args: argparse.Namespace, context: Any) -> int:
     next process — and the scheduler boot path — see the same dial state
     without touching config.toml.
     """
-    from ...agents.cognition import (CognitiveLoop, ModelBudget,
-                                  autonomy_enabled, set_autonomy_enabled)
+    from ...agents.cognition import (
+        CognitiveLoop,
+        ModelBudget,
+        autonomy_enabled,
+        set_autonomy_enabled,
+    )
 
     action = getattr(args, "action", "status") or "status"
     if action in ("why", "why_last", "why_list", "ladder",
@@ -32,8 +35,7 @@ def _cmd_autonomy(args: argparse.Namespace, context: Any) -> int:
                   "health", "metrics", "learning", "sizing",
                   "department", "power", "actions", "help"):
         # Wave 271 parity verbs; legacy verbs below keep shapes.
-        from ...autonomy.query import (autonomy_query,
-                                       format_autonomy_query)
+        from ...autonomy.query import autonomy_query, format_autonomy_query
         out = autonomy_query(action, tenant_id="local-cli",
                              owner_id="owner")
         _emit(args, out, format_autonomy_query(out))
@@ -139,8 +141,9 @@ def _cmd_autonomy_ledger(args: Any, context: Any) -> int:
     mission steps, trigger fires, cognitive ticks, pulse stages —
     with cost (wall seconds + model tokens), outcome, and lessons.
     """
-    from ...agents.autonomy_ledger import AutonomyLedger
     import json as _json
+
+    from ...agents.autonomy_ledger import AutonomyLedger
 
     db = getattr(context, "db", None)
     if db is None:

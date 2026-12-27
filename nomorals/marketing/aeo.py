@@ -32,7 +32,6 @@ from dataclasses import dataclass, field
 
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_path
-
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -569,6 +568,7 @@ def site_readiness_check(url_or_domain: str, timeout: int = 10) -> dict:
 #: ``engine_caller(engine_name, prompt) -> str``. Injectable; tests mock it.
 #: Any callable ``(str, str) -> str`` works.
 from typing import Any, Callable
+
 EngineCaller = Callable[[str, str], str]
 
 

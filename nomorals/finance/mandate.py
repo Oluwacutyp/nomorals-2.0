@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .budgets import finance_paths, finance_store_path
+from .budgets import finance_store_path
 from .ledger import Ledger, format_naira
 
 _log = logging.getLogger(__name__)

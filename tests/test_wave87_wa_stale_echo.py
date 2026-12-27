@@ -1,9 +1,13 @@
 """Wave 87: WA stale-replay nav inert, degraded/empty echo,
 monotonic nav deadline (striker F1/F2, clock C1). Fake legs."""
 from __future__ import annotations
-import os, tempfile, time, unittest
+
+import os
+import tempfile
+import unittest
 from pathlib import Path
 from unittest import mock
+
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.social.chat.whatsapp import WhatsAppAdapter
 

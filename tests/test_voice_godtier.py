@@ -321,7 +321,6 @@ class VoiceCatalogueTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_clone_registers_profile_and_catalogue(self) -> None:
-        from nomorals.voice import catalogue as catmod
         voice = self.cat.clone("narrator", self.ref,
                                transcript="hello world")
         self.assertEqual("narrator", voice.name)
@@ -335,7 +334,6 @@ class VoiceCatalogueTests(unittest.TestCase):
         # No consent gate: cloning works, audit-logged.
         _install_hf_stub()
         self.addCleanup(sys.modules.pop, "huggingface_hub", None)
-        from nomorals.voice.tts import VoiceProfile
         voice = self.cat.clone("noconsent", self.ref)
         profile = self.cat.library.get("noconsent")
         self.assertIsNotNone(profile)
@@ -428,8 +426,9 @@ class ControlVoiceDispatchTests(unittest.TestCase):
         self.ref = os.path.join(self.tmp.name, "ref.wav")
         write_wav(self.ref,
                   [math.sin(i / 10) * 0.3 for i in range(1600)], 16000)
-        from nomorals.agents.partner_runtime import PartnerRuntime
         from types import SimpleNamespace
+
+        from nomorals.agents.partner_runtime import PartnerRuntime
         self.rt = PartnerRuntime.__new__(PartnerRuntime)
         self.rt.context = SimpleNamespace(extras={}, tools=None)
 

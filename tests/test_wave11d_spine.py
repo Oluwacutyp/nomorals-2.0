@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-
 # ── workspace / vcpu ────────────────────────────────────────────────
 
 def test_vcpu_cancelled_queued_task_never_runs():
@@ -206,8 +205,7 @@ def test_workspace_department_qa_and_speed():
 # ── browser ─────────────────────────────────────────────────────────
 
 def test_concurrency_owner_reserve_and_atomic_release():
-    from nomorals.browser.concurrency import (
-        ConcurrencyError, DomainConcurrency)
+    from nomorals.browser.concurrency import ConcurrencyError, DomainConcurrency
     limiter = DomainConcurrency(max_per_domain=0, global_cap=2)
     assert limiter.try_acquire("a.example")
     assert limiter.try_acquire("b.example")          # full cap kept

@@ -12,7 +12,6 @@ __all__ = [
 ]
 
 import argparse
-import sys
 from typing import Any
 
 from ..emit import _emit
@@ -87,8 +86,7 @@ def _cmd_cognition(args: argparse.Namespace, context: Any) -> int:
                   "qa", "store", "doctor",
                   "calibration_records"):
         # Wave 272 parity verbs; legacy verbs below keep shapes.
-        from ...cognition.query import (cognition_query,
-                                        format_cognition_query)
+        from ...cognition.query import cognition_query, format_cognition_query
         out = cognition_query(action, context=context,
                               tenant_id="local-cli",
                               owner_id="owner")

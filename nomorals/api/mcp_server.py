@@ -573,10 +573,10 @@ class MCPServer:
             if candidate is not None and hasattr(candidate, "recall"):
                 self._memory = candidate
             else:
-                from ..memory.tiers import TwoTierMemory
                 from ..documents.index import DocumentIndex
                 from ..documents.model import Document, Section
                 from ..memory.hybrid import HybridMemoryIndex
+                from ..memory.tiers import TwoTierMemory
                 self._memory = TwoTierMemory(
                     settings=self.settings,
                     hybrid_index_factory=lambda: HybridMemoryIndex(
@@ -1146,8 +1146,7 @@ class MCPServer:
                     msgs[i], emit, principal=principal,
                     session=session, headers=headers)
             else:
-                from ..core.lanes import (INTERACTIVE, STANDARD,
-                                          PriorityLaneExecutor)
+                from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
 
                 lanes = PriorityLaneExecutor(
                     workers=min(len(segment), 32),
@@ -1999,6 +1998,7 @@ class MCPServer:
     def _read_entities(self) -> list[dict[str, Any]]:
         try:
             from pathlib import Path
+
             from ..memory.types import ENTITY_TYPES
             home = getattr(self.settings, "home_path", None)
             base = (Path(home) / "memory" / "entities") if home else \

@@ -19,7 +19,7 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from .learning import DEPARTMENT, record_outcome, suppress_learning
 from .pipeline import parallel_map, resolve_workers, with_retry

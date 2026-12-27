@@ -499,7 +499,8 @@ class FxRates:
                 os.environ.get("NM_FINANCE_FX_HEDGE_MS") or 350)) / 1000.0
         except ValueError:
             hedge_s = 0.35
-        from concurrent.futures import wait, FIRST_COMPLETED
+        from concurrent.futures import FIRST_COMPLETED, wait
+
         from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         candidate: RatesTable | None = None
@@ -629,7 +630,7 @@ class FxRates:
         seq = [tuple(r) for r in requests]
         if not seq:
             return []
-        from ..core.lanes import PriorityLaneExecutor, INTERACTIVE, STANDARD
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
         _ex = PriorityLaneExecutor(workers=(len(seq) if workers == 0 else workers or 8), interactive_reserve=1, work_kind="unknown")
         try:
             _futs = [_ex.submit((lambda r=r: self.convert(float(r[0]), str(r[1]), str(r[2]))),

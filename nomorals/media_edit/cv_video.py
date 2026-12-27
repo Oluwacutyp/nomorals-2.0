@@ -1830,6 +1830,7 @@ def _heatmap_python(src: str | os.PathLike[str], *, out_dir,
     cv2/numpy).
     """
     from array import array
+
     from .videos import video_probe
     p = Path(src)
     if not p.exists():

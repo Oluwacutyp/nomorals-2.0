@@ -321,7 +321,6 @@ def register(registry: Any) -> None:
         import time as _t
 
         from .insights import detect_recurring, render_recurring, upcoming_bills
-        from .ledger import Ledger as _L
         ledger, _ = _ledger_budgets(context)
         now = _t.time()
         if action == "upcoming":
@@ -619,7 +618,7 @@ def register(registry: Any) -> None:
         if _str_arg(rails) is None:
             return _bad("rails", rails)
         context = _resolve_context(context)
-        from .overview import BalanceCache, collect_balances, render_overview, snapshot_net_worth
+        from .overview import BalanceCache, render_overview, snapshot_net_worth
         try:
             from ..accounts.vault import open_vault
             vault = open_vault(getattr(context, "db", None),
@@ -1073,7 +1072,7 @@ def register(registry: Any) -> None:
         if verb in FEED_TOOL_ACTIONS:
             return feed_tool_action(verb, instrument, reason=reason,
                                     ttl_s=ttl_s)
-        from .trading_desk import DeskError, TradingDesk, size_position
+        from .trading_desk import DeskError, size_position
         from .trading_mode import TradingModeStore
         settings = getattr(context, "settings", None)
         # The mode is the persistent chat-visible state (demo by

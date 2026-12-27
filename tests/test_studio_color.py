@@ -21,12 +21,33 @@ import numpy as np
 import pytest
 
 from nomorals.media.studio_color import (
-    CDL, CubeLUT, StudioColorError, apply_cdl, apply_lut, bake_cdl_cube_file,
-    bake_grade_lut, cdf_match_tables, channel_tables, color_wheels,
-    cdl_from_wheels, evaluate_curve, generate_cube, histogram_data,
-    load_cube, match_shot, measure_frame, parse_cube, parse_curve_points,
-    rgb_parade_data, scopes, scopes_for_media, vectorscope_centroid,
-    vectorscope_data, waveform_data, _ffmpeg, _grab_frame,
+    CDL,
+    CubeLUT,
+    StudioColorError,
+    _ffmpeg,
+    _grab_frame,
+    apply_cdl,
+    apply_lut,
+    bake_cdl_cube_file,
+    bake_grade_lut,
+    cdf_match_tables,
+    cdl_from_wheels,
+    channel_tables,
+    color_wheels,
+    evaluate_curve,
+    generate_cube,
+    histogram_data,
+    load_cube,
+    match_shot,
+    measure_frame,
+    parse_cube,
+    parse_curve_points,
+    rgb_parade_data,
+    scopes,
+    scopes_for_media,
+    vectorscope_centroid,
+    vectorscope_data,
+    waveform_data,
 )
 
 FFMPEG = _ffmpeg()
@@ -402,6 +423,7 @@ class TestStillsConvergence:
 
     def test_op_grade_neutral_is_unchanged(self):
         from PIL import Image
+
         from nomorals.media_edit.studio import op_grade
         img = Image.new("RGB", (4, 4), (120, 80, 40))
         out = op_grade(img)
@@ -432,16 +454,14 @@ class TestCanonicalChain:
         assert np.allclose(out, [[0.75, 0.5, 0.5]], atol=2e-3)
 
     def test_cdl_chain_explicit_cache_dir(self, tmp_path):
-        from nomorals.media.edit_engine.effects import (
-            color_grade_cdl_chain)
+        from nomorals.media.edit_engine.effects import color_grade_cdl_chain
         chain = color_grade_cdl_chain(
             {"slope": [2.0, 1.0, 1.0]}, cache_dir=str(tmp_path))
         path = Path(chain[len("lut3d='"):-1])
         assert path.parent == tmp_path and path.exists()
 
     def test_bad_cdl_raises_media_edit_error(self):
-        from nomorals.media.edit_engine.effects import (
-            color_grade_cdl_chain)
+        from nomorals.media.edit_engine.effects import color_grade_cdl_chain
         from nomorals.media_edit.videos import MediaEditError
         with pytest.raises(MediaEditError, match="bad cdl grade"):
             color_grade_cdl_chain({"power": [0.0, 1.0, 1.0]})
@@ -539,6 +559,7 @@ class TestMediaOps:
 
     def test_scopes_tool_registered_and_runs(self, tmp_path):
         from PIL import Image
+
         from nomorals.tools.registry import ToolRegistry
 
         class FakeContext:

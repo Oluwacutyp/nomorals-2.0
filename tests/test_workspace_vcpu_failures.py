@@ -38,8 +38,8 @@ import pytest
 
 from nomorals.workspace.vcpu import (
     VirtualCPU,
-    _WorkItem,
     _log_task_error,
+    _WorkItem,
 )
 
 

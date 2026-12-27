@@ -38,7 +38,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from nomorals.agents.context import build_context
-from nomorals.agents.notifier import Notifier, STATE_HELD_BRAIN
+from nomorals.agents.notifier import STATE_HELD_BRAIN, Notifier
 from nomorals.agents.partner.brain_gate import BrainGate
 from nomorals.agents.partner.failures import clear_failures, recent_failures
 from nomorals.agents.partner_runtime import PartnerRuntime

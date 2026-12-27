@@ -44,12 +44,15 @@ from typing import Any
 from unittest import mock
 
 from nomorals.social.chat import failures
-from nomorals.social.chat.base import (
-    ChatKind, ChatRef, MediaRef)
+from nomorals.social.chat.base import ChatKind, ChatRef, MediaRef
 from nomorals.social.chat.button_pagination import (
-    button_overflow_from_env, button_page_size_from_env,
-    clamp_page_size, flatten_buttons,
-    list_unverified_threshold_from_env, plan_pages)
+    button_overflow_from_env,
+    button_page_size_from_env,
+    clamp_page_size,
+    flatten_buttons,
+    list_unverified_threshold_from_env,
+    plan_pages,
+)
 from nomorals.social.chat.whatsapp import WhatsAppAdapter
 
 

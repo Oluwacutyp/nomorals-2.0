@@ -147,7 +147,6 @@ def _top_categories(frame: Any, x: str, y: str, top_n: int):
     """Return (labels, values) capped at ``top_n`` categories, ordered by
     value descending so the chart stays readable. ``top_n <= 0`` means
     unlimited — every category renders (NM_DATASCI_TOP_N=0 default)."""
-    import pandas as pd
     s = frame[[x, y]].copy()
     s[x] = s[x].map(_cat_label)
     grouped = s.groupby(x, as_index=False)[y].sum(numeric_only=True)

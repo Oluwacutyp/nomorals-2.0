@@ -10,18 +10,24 @@ import pytest
 
 import nomorals.tools.facemesh as fm_tool
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.media.facemcap.registry import (
-    _TAKES, list_takes, register_take, reset_takes)
+from nomorals.media.facemcap.registry import _TAKES, list_takes, register_take, reset_takes
 from nomorals.media.facemcap.take import FaceFrame, FaceTake
 from nomorals.media.facemesh.capture import (
-    CaptureResult, capture_camera, capture_image, capture_video)
+    CaptureResult,
+    capture_camera,
+    capture_image,
+    capture_video,
+)
 from nomorals.media.facemesh.errors import FaceMeshError
-from nomorals.media.facemesh.provision import (
-    ensure_model, facemesh_home, mediapipe_status)
+from nomorals.media.facemesh.provision import ensure_model, facemesh_home, mediapipe_status
 from nomorals.media.facemesh.take import landmarks_to_take
 from nomorals.tools.facemesh import (
-    FACEMESH_QUERY_ACTIONS, facemesh_is_write, facemesh_query,
-    format_facemesh_query, register)
+    FACEMESH_QUERY_ACTIONS,
+    facemesh_is_write,
+    facemesh_query,
+    format_facemesh_query,
+    register,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -400,7 +406,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
                                      command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/facemesh",
             "devon_facemesh") in ROUTES
     assert ("POST", "/v1/devon/facemesh",
