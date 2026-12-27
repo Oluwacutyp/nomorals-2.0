@@ -2968,6 +2968,17 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
         return _err("bad_input",
                     "close button must name its position "
                     "— tap a fresh card")
+    if action == "land_sell" and not (
+            isinstance(params.get("item"), str)
+            and params["item"]
+            and params["item"].strip() == params["item"]
+            and params["item"].strip().lower()
+            .replace(" ", "-") not in COUNTRIES):
+        # Country-only button would sell whichever plot
+        # is first at tap time, TTL after the card.
+        return _err("bad_input",
+                    "land_sell button must name its plot "
+                    "(item=plot id) — tap a fresh card")
     if _SECRET.search(json.dumps(payload)):
         return _err("refused",
                     "secret-shaped button refused, not echoed")
@@ -3802,6 +3813,17 @@ def _ux_plan(player, actor, query, surface, scope,
             return _err("bad_input",
                         "close button must name its "
                         "position — tap a fresh card")
+        if _act == "land_sell" and not (
+                isinstance(_params.get("item"), str)
+                and _params["item"]
+                and _params["item"].strip()
+                == _params["item"]
+                and _params["item"].strip().lower()
+                .replace(" ", "-") not in COUNTRIES):
+            return _err("bad_input",
+                        "land_sell button must name its "
+                        "plot (item=plot id) — tap a "
+                        "fresh card")
         _pp = str(_params.get("player") or "")
         if _pp and _alias_resolved(store_path, _pp, _snap) \
                 != _alias_resolved(store_path, bound, _snap):
@@ -7211,6 +7233,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
             return {"ok": True, "action": action, "countries": rows,
                     **meta, "real_money": False}
     if action == "shop_quote":
+        if item and symbol and str(item).strip().lower() \
+                != str(symbol).strip().lower():
+            return _err("bad_input",
+                        "shop_quote item and symbol name "
+                        "different items")
         slug = str(item or symbol or "").strip().lower()
         if slug not in SHOP:
             return _err("bad_input",
@@ -7291,6 +7318,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "confirm binds both",
                         "real_money": False}
             kind0 = str(kind or "").strip().lower()
+            if item and symbol and _unit_slug(item) \
+                    != _unit_slug(symbol):
+                return _err("bad_input",
+                            "unit_quote item and symbol "
+                            "name different units")
             slug0 = _unit_slug(item or symbol)
             if not kind0:
                 kind0 = ("train" if slug0 in TRAIN_UNITS
@@ -7384,6 +7416,17 @@ def _septorch_dispatch_inner(action: str = "status", *,
         return _err("bad_input", "op_id must be canonical: no "
                     "whitespace, control or zero-width chars")
     path = _store_path(store_path)
+    if action in ("buy", "sell", "long", "short") \
+            and item not in ("", None):
+        _ires0 = _resolve_market(item) \
+            if isinstance(item, str) else None
+        if not isinstance(_ires0, str) or _ires0 != \
+                _resolve_market(symbol):
+            return _err(
+                "bad_input",
+                f"{action} item does not name the "
+                "same market as symbol — nothing "
+                "traded")
     if action in ("buy", "sell", "long", "short", "close"):
         # Fetch outside the flock; quote() inside serves
         # only this age-bounded cache. Wrapper clears it
@@ -8061,6 +8104,20 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "refused",
                         f"leverage cap {MAX_LEVERAGE}x — "
                         "refused, not clamped")
+            if item not in ("", None):
+                # Item was silently ignored: sell item=ETH
+                # symbol=BTC sold BTC. A named item must
+                # be the same market or refuse by name.
+                _ires = _resolve_market(item) \
+                    if isinstance(item, str) else None
+                _sres = _resolve_market(symbol)
+                if not isinstance(_ires, str) \
+                        or _ires != _sres:
+                    return _err(
+                        "bad_input",
+                        f"{action} item does not name "
+                        "the same market as symbol — "
+                        "nothing traded")
             q = quote(symbol, fetcher=fetcher)
             if not q.get("ok"):
                 return q
@@ -8409,7 +8466,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "seed_basis": "player|hunt|ordinal|zone"}
             return finish(detail_h, dict(detail_h))
         if action == "business_buy":
-            slug_b = str(item or "").strip().lower()
+            if symbol and item and str(symbol).strip() \
+                    .lower() != str(item).strip().lower():
+                return _err(
+                    "bad_input",
+                    "business_buy item and symbol "
+                    "name different businesses — "
+                    "nothing charged")
+            slug_b = str(item or symbol or "").strip().lower()
             if slug_b not in _business_slugs():
                 return _err("bad_input",
                             f"unknown business {slug_b!r} — "
@@ -8783,6 +8847,18 @@ def _septorch_dispatch_inner(action: str = "status", *,
             kind_u = "train" if action.startswith("train") \
                 else "hire"
             all_u = action.endswith("all")
+            if kind and str(kind).strip().lower() \
+                    not in (kind_u, ""):
+                return _err(
+                    "bad_input",
+                    f"{action} kind names a different "
+                    "roster — nothing charged")
+            if item and symbol and _unit_slug(item) \
+                    != _unit_slug(symbol):
+                return _err(
+                    "bad_input",
+                    f"{action} item and symbol name "
+                    "different units — nothing charged")
             slug_u = _unit_slug(item or symbol)
             roster_u = (TRAIN_UNITS if kind_u == "train"
                         else HIRE_UNITS)
@@ -8925,6 +9001,18 @@ def _septorch_dispatch_inner(action: str = "status", *,
             slug = {"ticket_buy": "ticket", "bunker": "bunker",
                     "insurance": "insurance", "icu": "icu"}.get(
                         action, str(item or "").strip().lower())
+            if action != "quick_buy" and item and \
+                    str(item).strip().lower() != slug:
+                return _err(
+                    "bad_input",
+                    f"{action} item names a different "
+                    "item — nothing charged")
+            if symbol and str(symbol).strip().lower() != slug:
+                # Symbol was silently ignored beside item.
+                return _err(
+                    "bad_input",
+                    f"{action} symbol does not name the "
+                    "same item — nothing charged")
             if slug not in SHOP:
                 return _err("bad_input",
                             f"unknown shop item {slug!r} — one of "
@@ -9052,11 +9140,69 @@ def _septorch_dispatch_inner(action: str = "status", *,
                  "total_ngn": quote_q["total_ngn"],
                  "held_after": quote_q["held_after"]})
         if action in ("land_buy", "land_sell", "rent"):
-            ctry = str(country or item or "").strip().lower() \
+            if item not in ("", None) and not isinstance(
+                    item, str):
+                return _err("bad_input",
+                            "land item must be text — "
+                            "nothing sold")
+            if country not in ("", None) and not isinstance(
+                    country, str):
+                return _err("bad_input",
+                            "land country must be text — "
+                            "nothing sold")
+            _ctry_in = str(country or "").strip().lower() \
                 .replace(" ", "-")
+            _item_in = str(item or "").strip().lower() \
+                .replace(" ", "-")
+            # Legacy item=<country> keeps meaning country;
+            # item=<plot id> names the exact plot. Before
+            # this, land_sell always sold the first plot
+            # in the country — unnamed, unnameable.
+            _plot_want = ""
+            _legacy_ctry = False
+            if _ctry_in and _item_in in COUNTRIES \
+                    and _item_in != _ctry_in:
+                return _err(
+                    "bad_input",
+                    "land country and item name "
+                    "different countries — nothing "
+                    "moved")
+            if action == "land_sell" and _item_in \
+                    and _item_in not in COUNTRIES:
+                _plot_want = _item_in
+                ctry = _ctry_in
+            else:
+                ctry = _ctry_in or _item_in
+                _legacy_ctry = bool(
+                    action == "land_sell" and _item_in
+                    and not _ctry_in)
+            if action == "land_sell":
+                if symbol and str(symbol).strip().lower() \
+                        .replace(" ", "-") not in (
+                        _plot_want, ctry):
+                    return _err(
+                        "bad_input",
+                        "land_sell symbol names a "
+                        "different plot/country — "
+                        "nothing sold")
+                if qty not in (0, None, "", 1, 1.0):
+                    return _err(
+                        "bad_input",
+                        "land_sell sells exactly one "
+                        "named/first plot — qty refused, "
+                        "nothing sold")
             if action == "rent":
+                if ctry and ctry not in COUNTRIES:
+                    return _err(
+                        "bad_input",
+                        f"unknown country {ctry!r} — "
+                        "rent not widened to all plots")
                 total = 0; now = _now()
-                for plot in p["land"]:
+                for plot in [x for x in p["land"]
+                             if not ctry or (
+                                 isinstance(x, dict)
+                                 and x.get("country")
+                                 == ctry)]:
                     last = float(plot.get("last_rent_at")
                                  or plot.get("bought_at") or now)
                     days = min(30, int((now-last)//86400))
@@ -9073,11 +9219,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return finish({"rent_ngn": total,
                                "plots": len(p["land"])},
                               {"rent_ngn": total})
-            if ctry not in COUNTRIES:
+            if ctry and ctry not in COUNTRIES:
                 return _err("bad_input",
                             f"unknown country {ctry!r} — one of "
                             f"{', '.join(sorted(COUNTRIES))}")
-            plots, base, rent = COUNTRIES[ctry]
+            if not ctry and not _plot_want:
+                return _err("bad_input",
+                            "unknown country '' — one of "
+                            f"{', '.join(sorted(COUNTRIES))}")
+            plots, base, rent = COUNTRIES[ctry] \
+                if ctry else (0, 0, 0)
             price = int(round(base * state["inflation_index"])) * 100
             if action == "land_buy":
                 owned = sum(1 for v in state["land_owners"].values()
@@ -9089,7 +9240,22 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if bad:
                     return bad
                 ctr = state.setdefault("land_counter", {})
-                ctr[ctry] = int(ctr.get(ctry, 0)) + 1
+                if not isinstance(ctr, dict) or isinstance(
+                        ctr.get(ctry, 0), bool) or not \
+                        isinstance(ctr.get(ctry, 0), int) \
+                        or ctr.get(ctry, 0) < 0:
+                    return _err(
+                        "store_corrupt",
+                        "land counter malformed — "
+                        "named, nothing bought")
+                ctr[ctry] = ctr.get(ctry, 0) + 1
+                if f"{ctry}-{ctr[ctry]}" in (
+                        state.get("land_owners") or {}):
+                    return _err(
+                        "store_corrupt",
+                        "land counter would reissue a "
+                        "plot id — named, nothing "
+                        "bought")
                 plot_id = f"{ctry}-{ctr[ctry]}"
                 state["land_owners"][plot_id] = {
                     "country": ctry, "owner": key}
@@ -9100,14 +9266,73 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                   "last_rent_at": _now()})
                 return finish({"plot": plot_id, "country": ctry,
                                "price_ngn": _ngn(price)})
-            mine = [x for x in p["land"] if x["country"] == ctry]
-            if not mine:
-                return _err("insufficient", f"no land in {ctry}")
-            plot = mine[0]
+            if not isinstance(p.get("land"), list) or any(
+                    not isinstance(x, dict)
+                    or not isinstance(x.get("plot"), str)
+                    or not x["plot"]
+                    or x.get("country") not in COUNTRIES
+                    for x in p["land"]):
+                return _err("store_corrupt",
+                            "land malformed — named, "
+                            "nothing sold, not reset")
+            _plot_ids = [x["plot"] for x in p["land"]]
+            if len(set(_plot_ids)) != len(_plot_ids):
+                return _err("store_corrupt",
+                            "duplicate plot ids — named, "
+                            "nothing sold")
+            if _plot_want:
+                _match = [x for x in p["land"]
+                          if x["plot"] == _plot_want]
+                if not _match:
+                    return _err(
+                        "not_found",
+                        f"no plot {_plot_want} — no other "
+                        "plot was sold")
+                plot = _match[0]
+                if ctry and plot["country"] != ctry:
+                    return _err(
+                        "bad_input",
+                        f"plot {_plot_want} is in "
+                        f"{plot['country']}, not {ctry} "
+                        "— nothing sold")
+                ctry = plot["country"]
+                plots, base, rent = COUNTRIES[ctry]
+                price = int(round(
+                    base * state["inflation_index"])) * 100
+                _isrc = "named"
+            else:
+                mine = [x for x in p["land"]
+                        if x["country"] == ctry]
+                if not mine:
+                    return _err("insufficient",
+                                f"no land in {ctry}")
+                plot = mine[0]
+                _isrc = ("legacy_country_first"
+                         if _legacy_ctry else "first")
+            if amount and (isinstance(amount, bool)
+                    or not isinstance(amount, (int, float))
+                    or float(amount) != _ngn(price)):
+                return _err(
+                    "stale_quote",
+                    "land price moved — nothing sold; "
+                    f"fresh price {_ngn(price)} NGN")
+            _owner = (state.get("land_owners") or {}).get(
+                plot["plot"])
+            if isinstance(_owner, dict) and _owner.get(
+                    "owner") not in (None, key):
+                return _err("store_corrupt",
+                            "plot owner record disagrees "
+                            "— named, nothing sold")
             p["land"].remove(plot)
             state["land_owners"].pop(plot["plot"], None)
             p["wallet_kobo"] += price
-            return finish({"plot": plot["plot"], "country": ctry,
+            return finish({"plot": plot["plot"],
+                           "country": ctry,
+                           "intent_source": _isrc,
+                           "sold_ngn": _ngn(price)},
+                          {"plot": plot["plot"],
+                           "country": ctry,
+                           "intent_source": _isrc,
                            "sold_ngn": _ngn(price)})
         if action == "season_claim":
             sid = state["season_id"]
@@ -10430,6 +10655,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                _ngn(p["depot_kobo"]),
                                "fee_ngn": _ngn(fee)})
             slug = str(item or "").strip().lower()
+            if symbol and str(symbol).strip().lower() \
+                    != slug:
+                return _err(
+                    "bad_input",
+                    f"{action} symbol names a "
+                    "different item — nothing moved")
             if slug not in SHOP:
                 return _err("bad_input",
                             "unknown depot item — shop slug "
@@ -10477,6 +10708,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                       "release"):
             caps = state.setdefault("captives", {})
             if action == "vehicle_buy":
+                if item and symbol and _unit_slug(item) \
+                        != _unit_slug(symbol):
+                    return _err(
+                        "bad_input",
+                        "vehicle_buy item and symbol "
+                        "name different vehicles — "
+                        "nothing charged")
                 slug_v = _unit_slug(item or symbol)
                 if slug_v not in VEHICLES:
                     return _err(
