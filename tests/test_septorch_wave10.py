@@ -89,5 +89,5 @@ def test_wave10_census_wiring():
     for cmd in ("slots", "slotodds"):
         assert cmd in FLOOR_COMMANDS, cmd
     from nomorals.arena.binding import FLOOR_KINDS
-    assert len(FLOOR_KINDS) == len(FLOOR_COMMANDS) == 291
+    assert len(FLOOR_KINDS) == len(FLOOR_COMMANDS) == 295
     assert len(FLOOR_COMMANDS) == len(set(FLOOR_COMMANDS))

@@ -390,6 +390,7 @@ ARENA_FLOOR_COMMANDS: tuple[str, ...] = (
     'arena_floor_dashboard', 'arena_floor_landmap', 'arena_floor_bridgedrain', 'arena_floor_provision',
     'arena_floor_buybot', 'arena_floor_redeem', 'arena_floor_webdashboard',
     'arena_floor_slots', 'arena_floor_slotodds',
+    'arena_floor_embassy', 'arena_floor_appeal', 'arena_floor_stamps', 'arena_floor_travelhistory',
 )
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
@@ -1753,6 +1754,10 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_floor_webdashboard': (0, None),
     'arena_floor_slots': (0, None),
     'arena_floor_slotodds': (0, None),
+    'arena_floor_embassy': (0, None),
+    'arena_floor_appeal': (0, None),
+    'arena_floor_stamps': (0, None),
+    'arena_floor_travelhistory': (0, None),
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]

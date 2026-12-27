@@ -1596,6 +1596,7 @@ ARENA_WA_FLOOR_COMMANDS: tuple[str, ...] = (
     'arena_floor_dashboard', 'arena_floor_landmap', 'arena_floor_bridgedrain', 'arena_floor_provision',
     'arena_floor_buybot', 'arena_floor_redeem', 'arena_floor_webdashboard',
     'arena_floor_slots', 'arena_floor_slotodds',
+    'arena_floor_embassy', 'arena_floor_appeal', 'arena_floor_stamps', 'arena_floor_travelhistory',
 )
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \

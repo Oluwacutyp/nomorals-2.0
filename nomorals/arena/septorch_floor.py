@@ -154,6 +154,10 @@ COUNTRIES: dict[str, dict[str, Any]] = {
     "uk": {"name": "United Kingdom", "plot": 320000},
     "canada": {"name": "Canada", "plot": 300000},
     "japan": {"name": "Japan", "plot": 380000},
+    "benin": {"name": "Benin", "plot": 45000},
+    "togo": {"name": "Togo", "plot": 45000},
+    "gambia": {"name": "Gambia", "plot": 55000},
+    "rwanda": {"name": "Rwanda", "plot": 65000},
 }
 
 DISTRICTS: dict[str, tuple[str, ...]] = {
@@ -164,6 +168,8 @@ DISTRICTS: dict[str, tuple[str, ...]] = {
     "monaco": ("MC", "MV", "FN"), "usa": ("NY", "LA", "TX"),
     "uk": ("LD", "MN", "ED"), "canada": ("TO", "VN", "MT"),
     "japan": ("TK", "OS", "KY"),
+    "benin": ("CO",), "togo": ("LO",), "gambia": ("BA",),
+    "rwanda": ("KI",),
 }
 # Structures: cost coins, rent multiplier on the plot's base
 # daily rent (2% of plot price/day). Bungalow matches the
@@ -455,9 +461,11 @@ WAVE8_COMMANDS = (
 )
 WAVE9_COMMANDS = ("buybot", "redeem", "webdashboard")
 WAVE10_COMMANDS = ("slots", "slotodds")
+WAVE11_COMMANDS = ("embassy", "appeal", "stamps",
+                   "travelhistory")
 FLOOR_COMMANDS = (FLOOR_COMMANDS + WAVE6_COMMANDS
                   + WAVE7_COMMANDS + WAVE8_COMMANDS
-                  + WAVE9_COMMANDS + WAVE10_COMMANDS)
+                  + WAVE9_COMMANDS + WAVE10_COMMANDS + WAVE11_COMMANDS)
 BOT_PLANS = {
     "starter": {"price": 500_000, "days": 30, "vip": False,
                 "blurb": "Arena bot for your group, 30 days"},
@@ -537,6 +545,67 @@ HEIST_CITIES.update({"lagos": "lagos", "ibadan": "oyo",
                      "uyo": "akwaibom", "calabar": "crossriver"})
 _COOL_COUNTRIES = {"monaco", "uae", "usa", "uk", "japan",
                    "canada", "southafrica"}
+# ── wave11 embassy ───────────────────────────────────────────
+# Septorch: Lvl10+ passport, officers judge bank proof / taxes /
+# heat AFTER a non-refundable fee, odds revealed post-payment,
+# 12h decline cooldown, Torch gates UK L11 / AE L12 / US L14.
+# Devon: ungated, fee 80% of Septorch, odds + exact shortfall
+# BEFORE any fee, confirm tap, 2h cooldown, appeal at 25% fee
+# with new proof, more countries.
+# dest: (code, flag, septorch_fee, proof_target, visa_days, base)
+_EMBASSY_ROWS = (
+    ("benin", "BJ", "🇧🇯", 6000, 20000, 30, 88),
+    ("togo", "TG", "🇹🇬", 7500, 25000, 30, 86),
+    ("gambia", "GM", "🇬🇲", 9000, 30000, 30, 85),
+    ("rwanda", "RW", "🇷🇼", 11000, 40000, 30, 84),
+    ("ghana", "GH", "🇬🇭", 15000, 50000, 60, 86),
+    ("kenya", "KE", "🇰🇪", 25000, 80000, 60, 82),
+    ("egypt", "EG", "🇪🇬", 30000, 100000, 30, 80),
+    ("morocco", "MA", "🇲🇦", 32000, 100000, 30, 80),
+    ("southafrica", "ZA", "🇿🇦", 35000, 120000, 60, 78),
+    ("uk", "UK", "🇬🇧", 120000, 500000, 90, 68),
+    ("uae", "AE", "🇦🇪", 150000, 600000, 60, 70),
+    ("usa", "US", "🇺🇸", 185000, 800000, 90, 62),
+    ("france", "FR", "🇫🇷", 110000, 450000, 60, 70),
+    ("germany", "DE", "🇩🇪", 110000, 450000, 60, 70),
+    ("china", "CN", "🇨🇳", 90000, 350000, 60, 72),
+    ("india", "IN", "🇮🇳", 60000, 200000, 60, 76),
+    ("australia", "AU", "🇦🇺", 140000, 600000, 90, 66),
+    ("brazil", "BR", "🇧🇷", 80000, 300000, 60, 74),
+    ("canada", "CA", "🇨🇦", 130000, 550000, 90, 67),
+    ("japan", "JP", "🇯🇵", 100000, 400000, 60, 71),
+    ("monaco", "MC", "🇲🇨", 160000, 700000, 60, 65),
+    ("ethiopia", "ET", "🇪🇹", 20000, 60000, 30, 83),
+    ("tanzania", "TZ", "🇹🇿", 22000, 70000, 30, 82),
+    ("uganda", "UG", "🇺🇬", 18000, 60000, 30, 83),
+    ("senegal", "SN", "🇸🇳", 16000, 50000, 30, 84),
+    ("spain", "ES", "🇪🇸", 105000, 450000, 60, 70),
+    ("italy", "IT", "🇮🇹", 105000, 450000, 60, 70),
+    ("netherlands", "NL", "🇳🇱", 110000, 450000, 60, 70),
+    ("singapore", "SG", "🇸🇬", 95000, 400000, 30, 72),
+    ("turkey", "TR", "🇹🇷", 70000, 250000, 60, 75),
+)
+EMBASSY: dict[str, dict[str, Any]] = {
+    dest: {"code": code, "flag": flag,
+           "septorch_fee": sfee, "fee": int(sfee * 0.8),
+           "proof_target": proof, "visa_days": days,
+           "base_odds": base}
+    for dest, code, flag, sfee, proof, days, base
+    in _EMBASSY_ROWS}
+_EMBASSY_ALIASES = {"south": "southafrica", "america": "usa",
+                    "us": "usa", "britain": "uk",
+                    "england": "uk", "dubai": "uae",
+                    "emirates": "uae"}
+_PASSPORT_FEE = 50000
+_PASSPORT_DAYS = 180
+_RENEW_FEE = 20000
+_LOST_FEE = 30000
+_DUAL_FEE = 100000
+_DECLINE_COOLDOWN = 2 * 3600  # Septorch 12h
+_CIVIC_TITLES = ((0, "Resident"), (10, "Citizen"),
+                 (50, "Chief"), (150, "High Chief"),
+                 (400, "Elder"), (1000, "Paramount Ruler"))
+
 FLEET: dict[str, dict[str, Any]] = {
     "gulfstream": {"name": "Gulfstream Jet", "price": 50_000_000},
     "yacht": {"name": "Mega Yacht", "price": 80_000_000},
@@ -660,7 +729,7 @@ _HELP_CATS["admin"] = _HELP_CATS["admin"][0], (
         "antiviewchannel", "bridgequeue"))
 _HELP_CATS["federation"] = _HELP_CATS["federation"][0], (
     _HELP_CATS["federation"][1] + (
-        "travel", "buypassport", "torchpass", "councilspend"))
+        "travel", "buypassport", "torchpass", "councilspend") + WAVE11_COMMANDS)
 _HELP_CATS["land"] = _HELP_CATS["land"][0], (
     _HELP_CATS["land"][1] + (
         "sellplot", "giftplot", "upgrade", "taxes"))
@@ -712,6 +781,13 @@ _HELP_CATS["economy"] = _HELP_CATS["economy"][0], (
         "score", "scores", "nextmatch", "settlematch"))
 _HELP_CATS["games"] = (_HELP_CATS["games"][0],
     _HELP_CATS["games"][1] + WAVE10_COMMANDS)
+_HELP_DESC.update({
+    'embassy': 'Embassy fees + odds before you pay',
+    'appeal': 'Appeal a visa decline with new proof',
+    'stamps': 'Visa stamp collection',
+    'travelhistory': 'Your travel history',
+    'passport': 'E-passport dossier card, renew/lost/dual',
+    'visa': 'Visa quote: odds + shortfall before fee'})
 _HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
     'slotodds': 'Slots odds + payout table disclosed'})
 _HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Maths game', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
@@ -719,7 +795,9 @@ _HELP_USAGE = {
     "crash": ".crash 5000 2.5x", "help": ".help [category|cmd|page]",
     "marry": ".marry @user", "loan": ".loan 20000",
     "rain": ".rain 5000000 10", "matchbet": ".matchbet EPL1 1 5000",
-    "visa": ".visa uk", "fly": ".fly uk", "vote": ".vote @user",
+    "visa": ".visa togo [confirm]", "fly": ".fly uk",
+    "embassy": ".embassy [country]", "appeal": ".appeal togo",
+    "passport": ".passport [home <state>|renew|lost|dual <c>]", "vote": ".vote @user",
     "postwork": ".postwork build 50000 details",
     "nightshield": ".nightshield on 22:00 06:00",
     "safe": ".safe [statement|deposit <amount|all|half|percent>"
@@ -1008,6 +1086,12 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     if raw.lower().startswith("floor:slots"):
         parts = raw.split(":")[2:]
         return "slots", [p for p in parts if p]
+    if raw.lower().startswith("floor:visa"):
+        parts = raw.split(":")[2:]
+        return "visa", [p for p in parts if p]
+    if raw.lower().startswith("floor:appeal"):
+        parts = raw.split(":")[2:]
+        return "appeal", [p for p in parts if p]
     if raw.lower().startswith("floor:safe"):
         parts = raw.split(":")[2:]
         return "safe", [p for p in parts if p]
@@ -1081,6 +1165,28 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "slots", [m.group(1).replace(",", "")]
     if low in ("slots odds", "slot odds", "slots payout"):
         return "slotodds", []
+    if re.search(r"\b(show|open|check|my)\b.*\bpassport\b",
+                 low) or low == "passport":
+        return "passport", []
+    m = re.search(r"\b(?:apply\s+(?:for\s+)?)?visa\s+"
+                  r"(?:for\s+)?(\w+)(\s+confirm)?", low)
+    if m and (_EMBASSY_ALIASES.get(m.group(1), m.group(1))
+              in EMBASSY):
+        dest = _EMBASSY_ALIASES.get(m.group(1), m.group(1))
+        return "visa", [dest] + (["confirm"] if m.group(2)
+                                 else [])
+    m = re.search(r"\bappeal\s+(\w+)", low)
+    if m and (_EMBASSY_ALIASES.get(m.group(1), m.group(1))
+              in EMBASSY):
+        return "appeal", [_EMBASSY_ALIASES.get(m.group(1),
+                                               m.group(1))]
+    if re.search(r"\bembassy\b", low):
+        m = re.search(r"embassy\s+(\w+)", low)
+        if m and (_EMBASSY_ALIASES.get(m.group(1), m.group(1))
+                  in EMBASSY):
+            return "embassy", [_EMBASSY_ALIASES.get(
+                m.group(1), m.group(1))]
+        return "embassy", []
     if low in ("beg for money", "beg"):
         return "beg", []
     if low in ("claim daily", "daily reward"):
@@ -1325,7 +1431,10 @@ class Floor:
                 ("torch_pass", False), ("fbi_fines", 0),
                 ("heat", 0),
                 ("shards", 0), ("xp", 0),
-                ("slot_streak", 0), ("slot_spins", 0)):
+                ("slot_streak", 0), ("slot_spins", 0),
+                ("passport_doc", None), ("visa_records", {}),
+                ("stamps", []), ("travel_history", []),
+                ("dual_citizenship", [])):
             player.setdefault(key, default)
         return player
 
@@ -1424,6 +1533,11 @@ class Floor:
             if not args:
                 args = [p for p in command.split(":")[2:] if p]
             command = "slots"
+        if command.startswith("floor:visa") or \
+                command.startswith("floor:appeal"):
+            if not args:
+                args = [p for p in command.split(":")[2:] if p]
+            command = command.split(":")[1]
         if command == "floor:safe" or \
                 command.startswith("floor:safe:"):
             # Ìpamọ button taps dispatch into _cmd_safe with
@@ -3567,80 +3681,351 @@ class Floor:
     def _citizen_level(player) -> int:
         return 1 + int(player.get("xp") or 0) // 10
 
-    def _cmd_passport(self, state, player, member, args, *, role, now):
-        level = int(player.get("passport_level") or 0)
-        citizen = self._citizen_level(player)
-        if not level:
-            return self._no(
-                "passport",
-                f"🛂 E-passport locked — needs citizen Lvl10+ "
-                f"(you are Lvl{citizen}) + ₦50,000 · .buypassport")
-        if args and args[0].lower() in ("upgrade", "buy"):
+    # ── wave11 passport / embassy ────────────────────────────
+    def _passport_doc(self, player, member, now):
+        doc = player.get("passport_doc")
+        if doc:
+            return doc
+        if int(player.get("passport_level") or 0):
+            # legacy issued passport migrates with a document
+            doc = self._issue_doc(player, member, now,
+                                  fee=0)
+            return doc
+        return None
+
+    def _issue_doc(self, player, member, now, *, fee):
+        seq = int(player.get("passport_seq") or 0) + 1
+        player["passport_seq"] = seq
+        digest = hashlib.sha256(
+            f"{member}:{seq}:{now}".encode()).hexdigest()
+        number = (f"NG-{int(digest[:6], 16) % 9000000 + 1000000}"
+                  f"-{seq:02d}")
+        doc = {"number": number, "issued_at": now,
+               "expires_at": now + _PASSPORT_DAYS * 86400,
+               "fee": fee, "lost": False, "renewals": 0}
+        player["passport_doc"] = doc
+        if not any(s.get("code") == "NG"
+                   for s in player.setdefault("stamps", [])):
+            player["stamps"].append(
+                {"code": "NG", "flag": "🇳🇬", "dest": "nigeria",
+                 "at": now, "kind": "citizen"})
+        return doc
+
+    @staticmethod
+    def _civic_title(player) -> str:
+        xp = int(player.get("xp") or 0)
+        title = _CIVIC_TITLES[0][1]
+        for need, name in _CIVIC_TITLES:
+            if xp >= need:
+                title = name
+        return title
+
+    def _legal_record(self, player, now) -> tuple[str, list]:
+        issues = []
+        heat = int(player.get("heat") or 0)
+        if heat:
+            issues.append(f"heat {heat}")
+        if float(player.get("watchlist_until") or 0) > now:
+            issues.append("watchlisted")
+        if float(player.get("jailed_until") or 0) > now:
+            issues.append("in jail")
+        fines = int(player.get("fbi_fines") or 0)
+        if fines:
+            issues.append(f"FBI fines ₦{fines:,}")
+        tax = int(player.get("property_tax_due") or 0)
+        if tax:
+            issues.append(f"property tax ₦{tax:,}")
+        return ("🟢 Clean Record" if not issues
+                else "🟠 " + ", ".join(issues)), issues
+
+    def _passport_card(self, player, member, now) -> dict:
+        doc = self._passport_doc(player, member, now)
+        home = player.get("home_state") or "fct"
+        current_state = player.get("location_state") or home
+        location = player.get("location") or "nigeria"
+        legal, issues = self._legal_record(player, now)
+        stamps = list(player.get("stamps") or [])
+        status = "not_acquired"
+        if doc:
+            status = ("lost" if doc.get("lost") else
+                      "expired" if doc["expires_at"] <= now
+                      else "valid")
+        return {
+            "messages": 1, "edit_in_place": True,
+            "citizen": member, "home_state": home,
+            "home_name": STATES.get(home, {}).get(
+                "name", home),
+            "current_state": current_state,
+            "current_location": location,
+            "passport_no": doc["number"] if doc else None,
+            "issued_at": doc["issued_at"] if doc else None,
+            "expires_at": doc["expires_at"] if doc else None,
+            "status": status,
+            "level": int(player.get("passport_level") or 0),
+            "citizen_level": self._citizen_level(player),
+            "civic_title": self._civic_title(player),
+            "legal_record": legal, "legal_issues": issues,
+            "heat": int(player.get("heat") or 0),
+            "stamps": stamps, "stamp_count": len(stamps),
+            "stamp_total": len(EMBASSY) + 1,
+            "dual": list(player.get("dual_citizenship") or []),
+            "torch_pass": bool(player.get("torch_pass")),
+            "wallet": int(player.get("wallet") or 0),
+            "bank": int(player.get("bank") or 0),
+        }
+
+    @staticmethod
+    def _passport_menu():
+        return _menu("Passport", [
+            {"id": "floor:embassy", "label": "🏛️ Embassy"},
+            {"id": "floor:stamps", "label": "🗺️ Stamps"},
+            {"id": "floor:travelhistory",
+             "label": "🧳 Travel history"},
+            {"id": "floor:visa:ghana", "label": "🇬🇭 Visa Ghana"},
+            {"id": "floor:visa:uk", "label": "🇬🇧 Visa UK"},
+            {"id": "floor:travel", "label": "✈️ 36 states+FCT"}])
+
+    def _passport_reply(self, card) -> str:
+        stamp_line = " ".join(
+            f"{s['flag']} {s['code']}" for s in card["stamps"]
+        ) or "none yet"
+        lines = [
+            "🛂✨ NIGERIAN FEDERAL E-PASSPORT & CIVIC DOSSIER",
+            f"👤 Citizen: @{card['citizen']}",
+            f"🏠 Home State: 🏛️ {card['home_name']} "
+            f"(36 states + FCT)",
+            f"📍 Current: {card['current_location']} · "
+            f"{STATES.get(card['current_state'], {}).get('name', card['current_state'])}",
+        ]
+        if card["status"] == "not_acquired":
+            lines.append(
+                "🛂 International E-Passport: 🔒 NOT ACQUIRED "
+                f"— ₦{_PASSPORT_FEE:,} via .buypassport "
+                "(Lvl10+)")
+        else:
+            lines += [
+                f"🛂 Passport No: {card['passport_no']} · "
+                f"{card['status'].upper()} · level "
+                f"{card['level']}",
+                f"📅 Expires in "
+                f"{max(0, int((card['expires_at'] - card['issued_at']) // 86400))}d "
+                f"validity · renew ₦{_RENEW_FEE:,} "
+                "(.passport renew) · lost "
+                f"₦{_LOST_FEE:,} (.passport lost)",
+            ]
+        lines += [
+            f"🎖️ Civic Title: {card['civic_title']} "
+            f"(citizen Lvl{card['citizen_level']})",
+            f"⚖️ Legal Record: {card['legal_record']}",
+            f"🗺️ Visa Stamps ({card['stamp_count']}/"
+            f"{card['stamp_total']}): {stamp_line}",
+        ]
+        if card["dual"]:
+            lines.append("🌍 Dual citizenship: "
+                         + ", ".join(card["dual"]))
+        lines.append("🏛️ Embassy odds BEFORE fee: .embassy · "
+                     ".visa togo")
+        return "\n".join(lines)
+
+    def _cmd_passport(self, state, player, member, args, *,
+                      role, now):
+        sub = args[0].lower() if args else ""
+        if sub == "home" and len(args) > 1:
+            home = args[1].lower().replace("-", "").replace(
+                "_", "")
+            home = {"abuja": "fct"}.get(home, home)
+            if home not in STATES:
+                return self._no(
+                    "passport",
+                    f"unknown state '{args[1]}' — .states "
+                    "lists all 36 + FCT")
+            player["home_state"] = home
+            if not player.get("location_state"):
+                player["location_state"] = home
+        elif sub in ("upgrade", "buy"):
+            level = int(player.get("passport_level") or 0)
+            if not level:
+                return self._no(
+                    "passport",
+                    "e-passport first — .buypassport")
             if level >= 10:
                 return self._ok("passport",
                                 "🛂 E-Passport level 10 (max)",
-                                {"level": 10})
+                                {"level": 10,
+                                 "card": self._passport_card(
+                                     player, member, now)},
+                                menu=self._passport_menu())
             cost = 20000 * level
             if player["wallet"] < cost:
-                return self._no("passport",
-                                f"passport upgrade ₦{cost:,}")
+                return self._no(
+                    "passport",
+                    f"passport upgrade ₦{cost:,}, wallet "
+                    f"₦{player['wallet']:,}")
             player["wallet"] -= cost
             player["passport_level"] = level + 1
+            card = self._passport_card(player, member, now)
             return self._ok(
                 "passport",
-                f"🛂 E-Passport level {player['passport_level']}",
-                {"level": player["passport_level"], "cost": cost})
+                f"🛂 E-Passport level {player['passport_level']}"
+                f"\n{self._passport_reply(card)}",
+                {"level": player["passport_level"],
+                 "cost": cost, "card": card},
+                menu=self._passport_menu())
+        elif sub == "renew":
+            doc = self._passport_doc(player, member, now)
+            if not doc:
+                return self._no(
+                    "passport",
+                    "no passport to renew — .buypassport")
+            if player["wallet"] < _RENEW_FEE:
+                return self._no(
+                    "passport",
+                    f"renewal ₦{_RENEW_FEE:,}, wallet "
+                    f"₦{player['wallet']:,}")
+            player["wallet"] -= _RENEW_FEE
+            state["council_pool"] = int(
+                state.get("council_pool") or 0) + _RENEW_FEE
+            doc["expires_at"] = (
+                max(now, doc["expires_at"])
+                + _PASSPORT_DAYS * 86400)
+            doc["lost"] = False
+            doc["renewals"] = int(doc.get("renewals") or 0) + 1
+        elif sub == "lost":
+            doc = self._passport_doc(player, member, now)
+            if not doc:
+                return self._no(
+                    "passport",
+                    "no passport on record — .buypassport")
+            if player["wallet"] < _LOST_FEE:
+                return self._no(
+                    "passport",
+                    f"lost-passport replacement ₦{_LOST_FEE:,}"
+                    f", wallet ₦{player['wallet']:,}")
+            old = doc["number"]
+            player["wallet"] -= _LOST_FEE
+            state["council_pool"] = int(
+                state.get("council_pool") or 0) + _LOST_FEE
+            doc = self._issue_doc(player, member, now,
+                                  fee=_LOST_FEE)
+            card = self._passport_card(player, member, now)
+            return self._ok(
+                "passport",
+                f"🛂 Lost passport {old} invalidated — "
+                f"replacement {doc['number']} issued "
+                f"(₦{_LOST_FEE:,} to Federal Treasury)\n"
+                f"{self._passport_reply(card)}",
+                {"card": card, "passport_no": doc["number"],
+                 "invalidated": old, "fee": _LOST_FEE},
+                menu=self._passport_menu())
+        elif sub == "dual" and len(args) > 1:
+            dest = self._embassy_dest(args[1])
+            if dest is None:
+                return self._no(
+                    "passport",
+                    f"dual citizenship where? .embassy lists "
+                    f"{len(EMBASSY)} countries")
+            if dest in (player.get("dual_citizenship") or []):
+                return self._no(
+                    "passport",
+                    f"already a dual citizen of {dest}")
+            record = (player.get("visa_records") or {}).get(
+                dest) or {}
+            if dest not in (player.get("visas") or []) \
+                    and record.get("status") != "approved":
+                return self._no(
+                    "passport",
+                    f"dual citizenship needs an approved "
+                    f"{dest} visa first — .visa {dest}")
+            if player["wallet"] < _DUAL_FEE:
+                return self._no(
+                    "passport",
+                    f"dual citizenship ₦{_DUAL_FEE:,}, wallet "
+                    f"₦{player['wallet']:,}")
+            player["wallet"] -= _DUAL_FEE
+            state["council_pool"] = int(
+                state.get("council_pool") or 0) + _DUAL_FEE
+            player.setdefault("dual_citizenship", []).append(
+                dest)
+            self._add_stamp(player, dest, now, "dual")
+        card = self._passport_card(player, member, now)
+        if card["status"] == "not_acquired":
+            return self._ok(
+                "passport", self._passport_reply(card),
+                {"card": card, "level": 0,
+                 "citizen_level": card["citizen_level"]},
+                menu=_menu("Passport", [
+                    {"id": "floor:buypassport",
+                     "label": "🛂 Buy E-Passport ₦50,000"},
+                    {"id": "floor:embassy",
+                     "label": "🏛️ Embassy"},
+                    {"id": "floor:travel",
+                     "label": "🇳🇬 36 states+FCT"}]))
         return self._ok(
-            "passport",
-            f"🛂 E-Passport level {level} · citizen Lvl{citizen}"
-            + (" · 🔥 Torch Pass" if player.get("torch_pass")
-               else " · Torch Pass at Lvl11+ (.torchpass)"),
-            {"level": level, "citizen_level": citizen,
-             "torch_pass": bool(player.get("torch_pass"))},
-            menu=_menu("Passport", [
-                {"id": "floor:visa:ghana", "label": "🛂 Visa Ghana"},
-                {"id": "floor:torchpass", "label": "🔥 Torch Pass"},
-                {"id": "floor:travel", "label": "✈️ Travel terminal"}]))
+            "passport", self._passport_reply(card),
+            {"card": card, "level": card["level"],
+             "citizen_level": card["citizen_level"],
+             "torch_pass": card["torch_pass"],
+             "passport_no": card["passport_no"],
+             "dual": card["dual"]},
+            menu=self._passport_menu())
 
     def _cmd_buypassport(self, state, player, member, args, *,
                          role, now):
         if int(player.get("passport_level") or 0):
-            return self._no("buypassport",
-                            "e-passport already issued — .passport")
+            card = self._passport_card(player, member, now)
+            return self._no(
+                "buypassport",
+                "e-passport already issued — .passport\n"
+                + self._passport_reply(card),
+                menu=self._passport_menu())
         citizen = self._citizen_level(player)
         if citizen < 10:
             return self._no(
                 "buypassport",
                 f"🛂 E-passport locked Lvl10+ — you are "
                 f"Lvl{citizen}, earn XP (.work/.quest)")
-        cost = 50000
-        if player["wallet"] < cost:
-            return self._no("buypassport",
-                            f"e-passport ₦{cost:,}, wallet "
-                            f"₦{player['wallet']:,}")
-        player["wallet"] -= cost
+        if player["wallet"] < _PASSPORT_FEE:
+            return self._no(
+                "buypassport",
+                f"e-passport ₦{_PASSPORT_FEE:,}, wallet "
+                f"₦{player['wallet']:,}, shortfall "
+                f"₦{_PASSPORT_FEE - player['wallet']:,}")
+        player["wallet"] -= _PASSPORT_FEE
+        state["council_pool"] = int(
+            state.get("council_pool") or 0) + _PASSPORT_FEE
         player["passport_level"] = 1
+        doc = self._issue_doc(player, member, now,
+                              fee=_PASSPORT_FEE)
+        card = self._passport_card(player, member, now)
         return self._ok(
             "buypassport",
-            "🛂 E-Passport issued (level 1) — .visa ghana, "
-            "cool countries need Torch Pass Lvl11+",
-            {"level": 1, "cost": cost,
+            "🛂🇳🇬 NIGERIAN INTERNATIONAL E-PASSPORT ISSUED! ✅\n"
+            f"🪪 Passport No: {doc['number']}\n"
+            f"💸 Fee Paid → Federal Treasury: "
+            f"-₦{_PASSPORT_FEE:,}\n"
+            "🏛️ Next: embassy odds BEFORE fee — .embassy · "
+            ".visa ghana · .visa uk (ungated)\n"
+            + self._passport_reply(card),
+            {"level": 1, "cost": _PASSPORT_FEE,
+             "fee": _PASSPORT_FEE, "treasury": _PASSPORT_FEE,
+             "passport_no": doc["number"], "card": card,
              "citizen_level": citizen},
-            menu=_menu("Passport", [
-                {"id": "floor:visa:ghana", "label": "🛂 Visa Ghana"},
-                {"id": "floor:travel", "label": "✈️ Travel"}]))
+            menu=self._passport_menu())
 
     def _cmd_torchpass(self, state, player, member, args, *,
                        role, now):
         if player.get("torch_pass"):
-            return self._ok("torchpass", "🔥 Torch Pass held",
-                            {"torch_pass": True})
+            return self._ok(
+                "torchpass",
+                "🔥 Torch Pass held — embassy odds bonus, "
+                "no country is gated behind it",
+                {"torch_pass": True})
         citizen = self._citizen_level(player)
         if citizen < 11:
             return self._no(
                 "torchpass",
                 f"🔥 Torch Pass locked Lvl11+ — you are "
-                f"Lvl{citizen}")
+                f"Lvl{citizen} (embassy itself is ungated)")
         if not player.get("passport_level"):
             return self._no("torchpass",
                             "e-passport first — .buypassport")
@@ -3651,44 +4036,488 @@ class Floor:
         player["torch_pass"] = True
         return self._ok(
             "torchpass",
-            "🔥 Torch Pass issued — cool countries unlocked "
-            "(Monaco/UAE/USA/UK/Japan/Canada/South Africa)",
+            "🔥 Torch Pass issued — +5 embassy odds "
+            "everywhere (countries ungated either way)",
             {"torch_pass": True, "cost": cost})
 
-    def _cmd_visa(self, state, player, member, args, *, role, now):
-        dest = (args[0].lower() if args else "")
-        if dest not in COUNTRIES:
-            return self._no("visa", f"visa where? {', '.join(COUNTRIES)}")
-        if not player.get("passport_level"):
-            return self._no("visa", "passport first — .buypassport")
-        if dest in _COOL_COUNTRIES and \
-                not player.get("torch_pass"):
-            return self._no(
-                "visa", f"🔥 {COUNTRIES[dest]['name']} is a cool "
-                "country — Torch Pass Lvl11+ required "
-                "(.torchpass)")
-        cost = 50000
-        if dest not in player.get("visas", []):
-            if player["wallet"] < cost:
-                return self._no("visa", f"visa fee ₦{cost:,}")
-            player["wallet"] -= cost
-            player.setdefault("visas", []).append(dest)
-        return self._ok("visa", f"🛂 Visa approved: {COUNTRIES[dest]['name']}",
-                        {"visas": list(player["visas"])})
+    @staticmethod
+    def _embassy_dest(raw) -> str | None:
+        dest = str(raw or "").lower().replace("-", "").replace(
+            "_", "").replace(" ", "")
+        dest = _EMBASSY_ALIASES.get(dest, dest)
+        return dest if dest in EMBASSY else None
 
-    def _cmd_fly(self, state, player, member, args, *, role, now):
-        dest = (args[0].lower() if args else "")
-        if dest not in COUNTRIES:
-            return self._no("fly", f"fly where? {', '.join(COUNTRIES)}")
-        if dest != "nigeria" and dest not in player.get("visas", []):
-            return self._no("fly", f"no visa for {dest} — .passport then .visa {dest}")
-        fare = 30000
+    def _visa_quote(self, player, dest, now) -> dict:
+        emb = EMBASSY[dest]
+        bank = int(player.get("bank") or 0)
+        proof = bank + int(player.get("safe") or 0)
+        target = emb["proof_target"]
+        ratio = min(1.5, proof / target) if target else 1.5
+        factors = []
+        odds = float(emb["base_odds"])
+        factors.append(f"base {emb['base_odds']}%")
+        bank_adj = round((ratio - 0.5) * 30)
+        odds += bank_adj
+        factors.append(
+            f"bank proof ₦{proof:,}/₦{target:,} "
+            f"{bank_adj:+d}%")
+        tax = int(player.get("property_tax_due") or 0)
+        if tax:
+            odds -= 12
+            factors.append(f"tax due ₦{tax:,} -12%")
+        else:
+            odds += 4
+            factors.append("taxes clear +4%")
+        heat = int(player.get("heat") or 0)
+        if heat:
+            adj = -min(25, heat * 2)
+            odds += adj
+            factors.append(f"heat {heat} {adj}%")
+        else:
+            odds += 4
+            factors.append("heat 0 +4%")
+        if float(player.get("watchlist_until") or 0) > now:
+            odds -= 20
+            factors.append("watchlisted -20%")
+        if float(player.get("jailed_until") or 0) > now:
+            odds -= 20
+            factors.append("in jail -20%")
+        fines = int(player.get("fbi_fines") or 0)
+        if fines:
+            odds -= 10
+            factors.append(f"FBI fines ₦{fines:,} -10%")
+        level = int(player.get("passport_level") or 0)
+        if level > 1:
+            adj = min(8, (level - 1) * 2)
+            odds += adj
+            factors.append(f"passport lvl{level} +{adj}%")
+        if player.get("torch_pass"):
+            odds += 5
+            factors.append("Torch Pass +5%")
+        stamps = len(player.get("stamps") or [])
+        if stamps > 1:
+            adj = min(6, stamps - 1)
+            odds += adj
+            factors.append(f"{stamps} stamps +{adj}%")
+        odds = max(5, min(98, round(odds)))
+        reasons = []
+        if proof < target:
+            reasons.append(
+                f"bank proof low: ₦{proof:,} of "
+                f"₦{target:,} target")
+        if tax:
+            reasons.append(f"property tax due ₦{tax:,}")
+        if heat:
+            reasons.append(f"heat {heat} — cool to 0")
+        if float(player.get("watchlist_until") or 0) > now:
+            reasons.append("watchlisted")
+        return {
+            "dest": dest, "name": COUNTRIES.get(
+                dest, {}).get("name", dest.title()),
+            "code": emb["code"], "flag": emb["flag"],
+            "fee": emb["fee"],
+            "septorch_fee": emb["septorch_fee"],
+            "proof_target": target, "bank_proof": proof,
+            "bank_shortfall": max(0, target - proof),
+            "odds_pct": odds, "factors": factors,
+            "risks": reasons, "visa_days": emb["visa_days"],
+            "cooldown_hours": _DECLINE_COOLDOWN // 3600,
+            "appeal_fee": max(1000, emb["fee"] // 4),
+        }
+
+    def _add_stamp(self, player, dest, now, kind):
+        emb = EMBASSY[dest]
+        stamps = player.setdefault("stamps", [])
+        if not any(s.get("code") == emb["code"]
+                   for s in stamps):
+            stamps.append({"code": emb["code"],
+                           "flag": emb["flag"], "dest": dest,
+                           "at": now, "kind": kind})
+        return {"code": emb["code"], "flag": emb["flag"],
+                "dest": dest, "at": now, "kind": kind}
+
+    @staticmethod
+    def _stamp_frames(stamp, decision):
+        return [
+            {"frame": 1, "text": "🏛️ Officer reviewing…"},
+            {"frame": 2, "text": f"{stamp['flag']} "
+                                 f"{stamp['code']} stamp "
+                                 "raised…"},
+            {"frame": 3, "text": f"{stamp['flag']} "
+                                 f"{stamp['code']} "
+                                 f"{decision.upper()} 🛂"},
+        ]
+
+    def _visa_decide(self, state, player, member, dest, now,
+                     *, fee, appeal=False):
+        quote = self._visa_quote(player, dest, now)
+        odds = quote["odds_pct"] + (10 if appeal else 0)
+        odds = min(98, odds)
+        records = player.setdefault("visa_records", {})
+        record = records.get(dest) or {}
+        attempt = int(record.get("attempts") or 0) + 1
+        roll = int(hashlib.sha256(
+            f"{member}:{dest}:{attempt}:{appeal}".encode()
+        ).hexdigest()[:8], 16) % 100
+        approved = roll < odds
+        player["wallet"] -= fee
+        state["council_pool"] = int(
+            state.get("council_pool") or 0) + fee
+        base = {
+            "stage": "decision", "dest": dest,
+            "name": quote["name"], "odds_pct": odds,
+            "roll": roll, "fee": fee, "fee_taken": fee,
+            "wallet": int(player["wallet"]),
+            "bank_shortfall": quote["bank_shortfall"],
+            "factors": quote["factors"],
+            "messages": 1, "edit_in_place": True,
+            "attempt": attempt, "appeal": appeal,
+        }
+        if approved:
+            expires = now + quote["visa_days"] * 86400
+            records[dest] = {
+                "status": "approved", "issued_at": now,
+                "expires_at": expires, "fee": fee,
+                "odds_pct": odds, "attempts": attempt}
+            if dest not in player.setdefault("visas", []):
+                player["visas"].append(dest)
+            stamp = self._add_stamp(player, dest, now, "visa")
+            base.update({
+                "decision": "approved", "expires_at": expires,
+                "visa_days": quote["visa_days"],
+                "stamp": stamp,
+                "frames": self._stamp_frames(stamp,
+                                             "approved"),
+                "visas": list(player["visas"])})
+            reply = (
+                f"✅ {quote['flag']} {quote['name']} visa "
+                f"APPROVED — odds were {odds}% before fee, "
+                f"fee ₦{fee:,} (Septorch "
+                f"₦{quote['septorch_fee']:,}), valid "
+                f"{quote['visa_days']} days · stamp "
+                f"{stamp['code']} collected · .fly {dest}")
+            menu = _menu("Embassy", [
+                {"id": f"floor:fly:{dest}",
+                 "label": f"✈️ Fly {quote['name']}"},
+                {"id": "floor:stamps", "label": "🗺️ Stamps"},
+                {"id": "floor:embassy",
+                 "label": "🏛️ Embassy"}])
+        else:
+            cooldown_until = now + _DECLINE_COOLDOWN
+            records[dest] = {
+                "status": "declined", "declined_at": now,
+                "cooldown_until": cooldown_until, "fee": fee,
+                "odds_pct": odds, "attempts": attempt,
+                "bank_proof": quote["bank_proof"],
+                "tax_due": int(
+                    player.get("property_tax_due") or 0),
+                "heat": int(player.get("heat") or 0),
+                "reasons": quote["risks"] or [
+                    "officer discretion at quoted odds"]}
+            base.update({
+                "decision": "declined",
+                "reasons": records[dest]["reasons"],
+                "cooldown_hours": _DECLINE_COOLDOWN // 3600,
+                "cooldown_until": cooldown_until,
+                "appeal_fee": quote["appeal_fee"],
+                "frames": self._stamp_frames(
+                    {"flag": quote["flag"],
+                     "code": quote["code"]}, "declined")})
+            reply = (
+                f"❌ {quote['flag']} {quote['name']} visa "
+                f"DECLINED — odds were {odds}% before fee, "
+                f"fee ₦{fee:,} non-refundable (disclosed "
+                "before confirm)\nReasons: "
+                + "; ".join(base["reasons"])
+                + f"\nCooldown {_DECLINE_COOLDOWN // 3600}h "
+                "(Septorch 12h) · appeal with NEW proof "
+                f"₦{quote['appeal_fee']:,} (.appeal {dest}) "
+                "— deposit to bank / .paytax / cool heat")
+            menu = _menu("Embassy", [
+                {"id": f"floor:appeal:{dest}",
+                 "label": f"⚖️ Appeal {quote['name']} "
+                          f"₦{quote['appeal_fee']:,}"},
+                {"id": "floor:embassy",
+                 "label": "🏛️ Embassy"}])
+        return reply, base, menu
+
+    def _cmd_embassy(self, state, player, member, args, *,
+                     role, now):
+        if args:
+            dest = self._embassy_dest(args[0])
+            if dest is None:
+                return self._no(
+                    "embassy",
+                    f"unknown country '{args[0]}' — .embassy "
+                    "lists all")
+            return self._cmd_visa(state, player, member,
+                                  [dest], role=role, now=now)
+        lines = [f"🏛️ EMBASSY — {len(EMBASSY)} countries, "
+                 "ungated, odds BEFORE fee, Devon fee = 80% "
+                 "of Septorch"]
+        rows = []
+        for dest, emb in EMBASSY.items():
+            q = self._visa_quote(player, dest, now)
+            lines.append(
+                f"{emb['flag']} {q['name']} ({emb['code']}) "
+                f"· fee ₦{emb['fee']:,} (Septorch "
+                f"₦{emb['septorch_fee']:,}) · odds "
+                f"{q['odds_pct']}% · proof "
+                f"₦{emb['proof_target']:,} · "
+                f"{emb['visa_days']}d")
+            rows.append({"id": f"floor:visa:{dest}",
+                         "label": f"{emb['flag']} {q['name']} "
+                                  f"{q['odds_pct']}%",
+                         "blurb": f"fee ₦{emb['fee']:,}"})
+        return self._ok(
+            "embassy", "\n".join(lines),
+            {"countries": len(EMBASSY),
+             "embassy": {d: dict(e) for d, e in EMBASSY.items()},
+             "messages": 1, "edit_in_place": True},
+            menu=_menu("Embassy", rows[:10]))
+
+    def _cmd_visa(self, state, player, member, args, *,
+                  role, now):
+        if not args:
+            return self._cmd_embassy(state, player, member,
+                                     [], role=role, now=now)
+        dest = self._embassy_dest(args[0])
+        if dest is None:
+            return self._no(
+                "visa",
+                f"visa where? .embassy lists {len(EMBASSY)} "
+                "countries with fees + odds")
+        if not player.get("passport_level"):
+            return self._no(
+                "visa",
+                "passport first — .buypassport (Lvl10+, "
+                f"₦{_PASSPORT_FEE:,})")
+        card = self._passport_card(player, member, now)
+        if card["status"] in ("expired", "lost"):
+            return self._no(
+                "visa",
+                f"passport {card['status']} — "
+                ".passport renew / .passport lost first")
+        quote = self._visa_quote(player, dest, now)
+        record = (player.get("visa_records") or {}).get(
+            dest) or {}
+        confirm = len(args) > 1 and args[1].lower() in (
+            "confirm", "yes", "apply")
+        if record.get("status") == "approved" and \
+                float(record.get("expires_at") or 0) > now \
+                and not confirm:
+            return self._ok(
+                "visa",
+                f"✅ {quote['flag']} {quote['name']} visa "
+                "already approved and valid · "
+                f".fly {dest}",
+                {"stage": "approved", "decision": "approved",
+                 "dest": dest, "visas": list(
+                     player.get("visas") or []),
+                 "fee_taken": 0, "wallet": player["wallet"]},
+                menu=_menu("Embassy", [
+                    {"id": f"floor:fly:{dest}",
+                     "label": f"✈️ Fly {quote['name']}"}]))
+        if not confirm:
+            reply = (
+                f"🏛️ {quote['flag']} {quote['name']} embassy "
+                f"quote — BEFORE any fee\n"
+                f"🎲 Approval odds: {quote['odds_pct']}% "
+                f"({'; '.join(quote['factors'])})\n"
+                f"💸 Fee on confirm: ₦{quote['fee']:,} "
+                f"non-refundable (Septorch "
+                f"₦{quote['septorch_fee']:,}, revealed "
+                "after paying there)\n"
+                f"🏦 Bank proof: ₦{quote['bank_proof']:,} / "
+                f"₦{quote['proof_target']:,} target · exact "
+                f"shortfall ₦{quote['bank_shortfall']:,}\n"
+                f"📅 Visa {quote['visa_days']} days · decline "
+                f"cooldown {quote['cooldown_hours']}h · "
+                f"appeal ₦{quote['appeal_fee']:,} with new "
+                "proof\n"
+                + ("⚠️ Risks: " + "; ".join(quote["risks"])
+                   + "\n" if quote["risks"] else
+                   "✅ No risk flags\n")
+                + f"Tap Confirm or .visa {dest} confirm — "
+                "no fee taken yet")
+            return self._ok(
+                "visa", reply,
+                {"stage": "quote", "fee_taken": 0,
+                 "wallet": int(player["wallet"]), **quote},
+                menu=_menu("Embassy", [
+                    {"id": f"floor:visa:{dest}:confirm",
+                     "label": f"✅ Confirm {quote['name']} "
+                              f"₦{quote['fee']:,}"},
+                    {"id": "floor:embassy",
+                     "label": "🏛️ All embassies"}]))
+        cooldown = float(record.get("cooldown_until") or 0)
+        if record.get("status") == "declined" \
+                and cooldown > now:
+            return self._no(
+                "visa",
+                f"{quote['name']} decline cooldown "
+                f"{int(cooldown - now)}s left — or appeal "
+                f"with new proof: .appeal {dest} "
+                f"(₦{quote['appeal_fee']:,})")
+        if player["wallet"] < quote["fee"]:
+            return self._no(
+                "visa",
+                f"visa fee ₦{quote['fee']:,}, wallet "
+                f"₦{player['wallet']:,}, shortfall "
+                f"₦{quote['fee'] - player['wallet']:,} — "
+                "no fee taken")
+        reply, result, menu = self._visa_decide(
+            state, player, member, dest, now,
+            fee=quote["fee"])
+        return self._ok("visa", reply, result, menu=menu)
+
+    def _cmd_appeal(self, state, player, member, args, *,
+                    role, now):
+        if not args:
+            return self._no("appeal", "usage: .appeal <country>")
+        dest = self._embassy_dest(args[0])
+        if dest is None:
+            return self._no("appeal",
+                            f"unknown country '{args[0]}'")
+        record = (player.get("visa_records") or {}).get(
+            dest) or {}
+        if record.get("status") != "declined":
+            return self._no(
+                "appeal",
+                f"no {dest} decline to appeal — .visa {dest} "
+                "quotes odds before fee")
+        quote = self._visa_quote(player, dest, now)
+        new_proof = (
+            quote["bank_proof"] > int(
+                record.get("bank_proof") or 0)
+            or int(player.get("property_tax_due") or 0)
+            < int(record.get("tax_due") or 0)
+            or int(player.get("heat") or 0)
+            < int(record.get("heat") or 0))
+        if not new_proof:
+            return self._no(
+                "appeal",
+                "appeal needs NEW proof since decline — "
+                f"bank proof was ₦{int(record.get('bank_proof') or 0):,}, "
+                f"now ₦{quote['bank_proof']:,} (target "
+                f"₦{quote['proof_target']:,}, shortfall "
+                f"₦{quote['bank_shortfall']:,}); deposit to "
+                "bank / .paytax / cool heat to 0 — no fee "
+                "taken")
+        fee = quote["appeal_fee"]
+        if player["wallet"] < fee:
+            return self._no(
+                "appeal",
+                f"appeal fee ₦{fee:,}, wallet "
+                f"₦{player['wallet']:,}, shortfall "
+                f"₦{fee - player['wallet']:,} — no fee taken")
+        reply, result, menu = self._visa_decide(
+            state, player, member, dest, now, fee=fee,
+            appeal=True)
+        return self._ok("appeal", "⚖️ Appeal heard (+10% "
+                        "odds, new proof). " + reply,
+                        result, menu=menu)
+
+    def _cmd_stamps(self, state, player, member, args, *,
+                    role, now):
+        card = self._passport_card(player, member, now)
+        lines = [f"🗺️ Stamp collection "
+                 f"{card['stamp_count']}/{card['stamp_total']}"]
+        for emb_dest, emb in EMBASSY.items():
+            got = any(s.get("code") == emb["code"]
+                      for s in card["stamps"])
+            lines.append(
+                f"{'✅' if got else '⬜'} {emb['flag']} "
+                f"{emb['code']} "
+                f"{COUNTRIES.get(emb_dest, {}).get('name', emb_dest.title())}")
+        return self._ok(
+            "stamps", "\n".join(lines),
+            {"stamps": card["stamps"],
+             "stamp_count": card["stamp_count"],
+             "stamp_total": card["stamp_total"],
+             "messages": 1, "edit_in_place": True},
+            menu=self._passport_menu())
+
+    def _cmd_travelhistory(self, state, player, member, args,
+                           *, role, now):
+        trips = list(player.get("travel_history") or [])
+        lines = ["🧳 Travel history"]
+        lines += [f"• {t.get('flag', '✈️')} {t['dest']} "
+                  f"fare ₦{int(t.get('fare') or 0):,}"
+                  for t in trips] or ["• no trips yet — "
+                                       ".embassy"]
+        return self._ok(
+            "travelhistory", "\n".join(lines),
+            {"trips": trips, "messages": 1,
+             "edit_in_place": True},
+            menu=self._passport_menu())
+
+    def _cmd_fly(self, state, player, member, args, *,
+                 role, now):
+        if not args:
+            return self._cmd_embassy(state, player, member,
+                                     [], role=role, now=now)
+        dest = self._embassy_dest(args[0]) or args[0].lower()
+        if dest != "nigeria" and dest not in EMBASSY \
+                and dest not in COUNTRIES:
+            return self._no(
+                "fly",
+                f"fly where? .embassy lists {len(EMBASSY)} "
+                "countries")
+        if dest != "nigeria":
+            card = self._passport_card(player, member, now)
+            if card["status"] in ("expired", "lost",
+                                  "not_acquired"):
+                return self._no(
+                    "fly",
+                    f"passport {card['status']} — "
+                    ".buypassport / .passport renew first")
+            record = (player.get("visa_records") or {}).get(
+                dest) or {}
+            visa_ok = (
+                dest in (player.get("dual_citizenship") or [])
+                or (record.get("status") == "approved"
+                    and float(record.get("expires_at") or 0)
+                    > now)
+                or (dest in (player.get("visas") or [])
+                    and not record))
+            if not visa_ok:
+                return self._no(
+                    "fly",
+                    f"no valid visa for {dest} — .visa {dest} "
+                    "quotes odds before fee")
+        fare = 30000 if dest != "nigeria" else 0
         if player["wallet"] < fare:
-            return self._no("fly", f"fare ₦{fare:,}")
+            return self._no(
+                "fly",
+                f"fare ₦{fare:,}, wallet "
+                f"₦{player['wallet']:,}, shortfall "
+                f"₦{fare - player['wallet']:,}")
         player["wallet"] -= fare
         player["location"] = dest
-        return self._ok("fly", f"✈️ Landed {COUNTRIES[dest]['name']}",
-                        {"location": dest})
+        name = COUNTRIES.get(dest, {}).get(
+            "name", dest.title())
+        stamp = (self._add_stamp(player, dest, now, "entry")
+                 if dest in EMBASSY else
+                 {"code": "NG", "flag": "🇳🇬", "dest": dest,
+                  "at": now, "kind": "entry"})
+        trip = {"dest": dest, "name": name, "fare": fare,
+                "at": now, "flag": stamp["flag"]}
+        player.setdefault("travel_history", []).append(trip)
+        return self._ok(
+            "fly",
+            f"✈️ Landed {stamp['flag']} {name} · stamp "
+            f"{stamp['code']} · fare ₦{fare:,}",
+            {"location": dest, "fare": fare, "stamp": stamp,
+             "frames": self._stamp_frames(stamp, "entry"),
+             "messages": 1, "edit_in_place": True},
+            menu=_menu("Travel", [
+                {"id": "floor:stamps", "label": "🗺️ Stamps"},
+                {"id": "floor:travelhistory",
+                 "label": "🧳 History"},
+                {"id": "floor:embassy",
+                 "label": "🏛️ Embassy"}]))
+
 
     def _cmd_vote(self, state, player, member, args, *, role, now):
         if not args:

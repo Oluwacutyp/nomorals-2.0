@@ -352,7 +352,7 @@ SCHEMA_HANDLER_CEILING = {
     "unknown": 25,
 }
 
-CONTROL_COMMAND_CENSUS = 1315
+CONTROL_COMMAND_CENSUS = 1319
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -368,8 +368,9 @@ CONTROL_COMMAND_CENSUS = 1315
 #: verb-scoped personal, living verbs public via scope).
 #: 559 after wave-56; 566 after wave-57; 855 after Septorch
 #: floor (+289 public arena_floor primaries, measured live).
-#: 857 after Septorch wave10 slots (+2 public arena_floor).
-PUBLIC_COMMAND_CENSUS = 859
+#: 857 after Septorch wave10 slots (+2 public arena_floor);
+#: 863 after Septorch wave11 embassy (+4 public arena_floor).
+PUBLIC_COMMAND_CENSUS = 863
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

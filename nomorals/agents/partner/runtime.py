@@ -18523,6 +18523,10 @@ class PartnerRuntime(
                     "arena_floor_webdashboard",
                     "arena_floor_slots",
                     "arena_floor_slotodds",
+                    "arena_floor_embassy",
+                    "arena_floor_appeal",
+                    "arena_floor_stamps",
+                    "arena_floor_travelhistory",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",

@@ -406,21 +406,29 @@ def test_travel_36_states_passport_president(tmp_path):
     pp = f.dispatch("g", "ada", "buypassport", [], now=1100.0,
                     op_id="pp1")
     assert pp["ok"] and pp["result"]["cost"] == 50000
-    visa = f.dispatch("g", "ada", "visa", ["ghana"], now=1101.0,
-                      op_id="v1")
-    assert visa["ok"]
-    # cool country needs Torch Pass Lvl11+
+    f.dispatch("g", "ada", "deposit", ["800000"], now=1100.5,
+               op_id="dep1")
+    quote = f.dispatch("g", "ada", "visa", ["ghana"],
+                       now=1101.0, op_id="vq1")
+    assert quote["ok"] and quote["result"]["fee_taken"] == 0
+    visa = f.dispatch("g", "ada", "visa", ["ghana", "confirm"],
+                      now=1101.5, op_id="v1")
+    assert visa["ok"] and visa["result"]["decision"] == \
+        "approved"
+    # wave11: cool countries ungated — Torch is odds bonus only
     cool = f.dispatch("g", "ada", "visa", ["monaco"], now=1102.0)
-    assert not cool["ok"] and "torch" in cool["reply"].lower()
+    assert cool["ok"] and cool["result"]["stage"] == "quote"
     for i in range(3):
         f.dispatch("g", "ada", "work", ["10"], now=1110.0 + i,
                    op_id=f"wkx{i}")
     torch = f.dispatch("g", "ada", "torchpass", [], now=1200.0,
                        op_id="tp1")
     assert torch["ok"], torch
-    cool2 = f.dispatch("g", "ada", "visa", ["monaco"],
-                       now=1201.0, op_id="v2")
-    assert cool2["ok"]
+    cool2 = f.dispatch("g", "ada", "visa",
+                       ["monaco", "confirm"], now=1201.0,
+                       op_id="v2")
+    assert cool2["ok"] and cool2["result"]["decision"] == \
+        "approved"
     # president + voted tax rate
     gov = f.dispatch("g", "ada", "gov", [], now=1202.0)
     assert gov["result"]["federal_tax_rate"] == 0.05

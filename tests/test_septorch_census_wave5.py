@@ -148,8 +148,13 @@ def test_federation_states_gov_passport_visa_fly_vote(tmp_path):
     torch = f.dispatch("g", "ada", "torchpass", [], now=1021.0,
                        op_id="tp1")
     assert torch["ok"]  # Lvl11+ cool countries
-    visa = f.dispatch("g", "ada", "visa", ["uk"], now=1022.0,
-                      op_id="v1")
+    f.dispatch("g", "ada", "deposit", ["600000"], now=1021.5,
+               op_id="dep1")
+    quote = f.dispatch("g", "ada", "visa", ["uk"], now=1022.0,
+                       op_id="vq1")
+    assert quote["ok"] and quote["result"]["fee_taken"] == 0
+    visa = f.dispatch("g", "ada", "visa", ["uk", "confirm"],
+                      now=1022.5, op_id="v1")
     assert visa["ok"] and "uk" in visa["result"]["visas"]
     fly = f.dispatch("g", "ada", "fly", ["uk"], now=1023.0,
                      op_id="f1")
