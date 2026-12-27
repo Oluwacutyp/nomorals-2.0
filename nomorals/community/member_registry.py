@@ -2047,6 +2047,14 @@ class MemberRegistry:
             if a_kind == "phone_jid" else (b_id, a_id)
         _ca = self._surface_canonical("whatsapp", a_id)
         _cb = self._surface_canonical("whatsapp", b_id)
+        if (_ca or _cb) and _ca != _cb:
+            with self._lock:
+                if (_ca and self._identity_opted_out(
+                        "*", _ca)) or (
+                        _cb and self._identity_opted_out(
+                            "*", _cb)):
+                    return {"ok": False,
+                            "error": "bridge_opted_out"}
         if _ca and _cb and _ca != _cb:
             with self._lock:
                 if self._identity_opted_out("*", _ca) or \
@@ -2845,6 +2853,150 @@ class MemberRegistry:
                 "platform": plat,
                 "user_id": mask_surface_id(plat, uid),
                 "membership_written": False}
+
+    def attest_contact_share(
+            self, platform: str, user_id: str, phone: Any,
+            *, at: float | None = None) -> dict[str, Any]:
+        """Tier-1 contact-share attestation for ONE surface.
+
+        Adapter-internal door: the gateway calls this only
+        after proving the shared contact IS the sender
+        (shared phone == sender phone-JID/alt digits, or
+        shared user_id == sender_id) — a third-party contact
+        card never reaches here.  Provenance is fixed to
+        explicit_contact_share; the caller cannot name a
+        label.  Opt-out fails closed before minting, a
+        tier>=1 phone bound to another canonical refuses
+        (nothing duplicated), and success is verified from
+        the stored row, not assumed.  Digits never echo."""
+        plat = _canon_platform(platform)
+        uid = _canon_surface_id(
+            plat, str(user_id or "").strip())
+        digits = strong_phone_digits(
+            "+" + "".join(
+                c for c in str(phone or "") if c.isdigit()))
+        if plat not in ("telegram", "whatsapp",
+                        "discord") or not uid or len(uid) > 256 \
+                or any(ord(c) < 32 or ord(c) == 127
+                       for c in plat + uid) or uid in (
+                        "1087968824", "136817688",
+                        "777000"):
+            return {"ok": False,
+                    "error": "surface_identity_required"}
+        if not digits:
+            return {"ok": False,
+                    "error": "contact_phone_not_strong"}
+        if plat == "whatsapp" and _whatsapp_id_kind(uid) \
+                in ("group", "other"):
+            return {"ok": False,
+                    "error": "surface_kind_refused"}
+        with self._lock:
+            checker = self.identity_optout_checker
+            if checker is not None:
+                try:
+                    if checker("*", uid):
+                        return {"ok": False,
+                                "error": "opted_out",
+                                "opted_out": True}
+                except Exception:  # noqa: BLE001
+                    return {"ok": False,
+                            "error": "opted_out",
+                            "opted_out": True,
+                            "optout_checker_failed": True}
+            existing = self._surface_canonical(plat, uid)
+            if existing and self._identity_opted_out(
+                    "*", existing):
+                return {"ok": False, "error": "opted_out",
+                        "opted_out": True}
+            phone_h = self._phone_hmac("+" + digits)
+            owner, owner_tier, ambiguous = \
+                self._phone_owner(phone_h)
+            if ambiguous and not existing:
+                return {"ok": False,
+                        "error": "contact_phone_ambiguous"}
+            if owner and existing and owner != existing \
+                    and owner_tier >= 1:
+                # Gateway feeding mints the sender surface
+                # before this door, so an existing surface
+                # with NO tier>=1 phone of its own is the
+                # same-human-second-platform shape: join.
+                # An existing DIFFERENT tier>=1 phone is a
+                # real conflict: refuse, never duplicate.
+                _own_phones = {
+                    str(r["phone_hmac"]) for r in
+                    self._db.execute(
+                        "SELECT phone_hmac, phone_source"
+                        " FROM identity_surfaces WHERE"
+                        " canonical_id=? AND"
+                        " phone_hmac<>''", (existing,))
+                    if _phone_tier(
+                        str(r["phone_source"])) >= 1}
+                _own_phones |= {
+                    str(r["phone_hmac"]) for r in
+                    self._db.execute(
+                        "SELECT phone_hmac, phone_source"
+                        " FROM identities WHERE"
+                        " canonical_id=? AND"
+                        " phone_hmac<>''", (existing,))
+                    if _phone_tier(
+                        str(r["phone_source"])) >= 1}
+                if _own_phones - {phone_h}:
+                    return {"ok": False,
+                            "error":
+                            "contact_phone_conflict"}
+            try:
+                canonical = self._resolve_identity(
+                    platform=plat, user_id=uid,
+                    phone="+" + digits,
+                    phone_provenance=
+                    "explicit_contact_share",
+                    phone_dedupe=False, at=at)
+                if owner and owner_tier >= 1 and \
+                        canonical != owner:
+                    # Unregistered surface, phone already
+                    # tier-1 bound: same human on a second
+                    # platform (ownership proven at the
+                    # gateway door).  Join onto the owner
+                    # canonical instead of duplicating.
+                    self._db.commit()
+                    merged = self.merge_identities(
+                        owner, canonical,
+                        reason="contact-share "
+                               "sender-owned join")
+                    if not merged.get("ok"):
+                        return {"ok": False,
+                                "error":
+                                "contact_phone_conflict"}
+                    canonical = owner
+                    with self._lock:
+                        self._db.execute(
+                            "UPDATE identity_surfaces SET"
+                            " phone_hmac=?,"
+                            " phone_source="
+                            "'explicit_contact_share'"
+                            " WHERE platform=? AND"
+                            " surface_user_id=?",
+                            (phone_h, plat, uid))
+                        self._db.commit()
+                else:
+                    self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+            row = self._db.execute(
+                "SELECT phone_source FROM identity_surfaces"
+                " WHERE platform=? AND surface_user_id=?"
+                " AND phone_hmac=?",
+                (plat, uid, phone_h)).fetchone()
+            stored = str(row["phone_source"]) if row else ""
+            if stored not in ("explicit_contact_share",
+                              "whatsapp_jid"):
+                return {"ok": False,
+                        "error": "contact_share_not_stored",
+                        "canonical_id": canonical}
+        return {"ok": True, "canonical_id": canonical,
+                "phone_source": stored,
+                "basis": "contact_share_sender_owned"}
 
     def register_member(self, group_key: str, *, platform: str,
                         user_id: str, name: str = "",

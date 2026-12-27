@@ -43,6 +43,13 @@ Protocol (one JSON object per line):
     # channel post conversed with — channels stay silent and are
     # only noted into the channel registry (§16/P4).
     {"type":"receipt","chat":"<jid>","ids":["<msg id>",...],"kind":"delivered|read"}
+    {"type":"lid_mapping","lid":"<lid>@lid","pn":"<digits>@s.whatsapp.net"}
+    # Baileys lid-mapping.update, closed shape: the gateway
+    # coordinator attests it into both identity stores.
+    # A message carrying a contact card also carries
+    # "contact":{"name","phone"} (TEL extracted bridge-side,
+    # raw vCard never on the wire) and from.alt (the
+    # sender's LID <-> phone-JID other form).
     {"id":"<req>","ok":true,"error":""}          # response to a command
     # send/send_media responses also carry "message_id": the real
     # WhatsApp message id (the receipt key space) — "id" alone is the
@@ -3773,6 +3780,21 @@ class WhatsAppAdapter(ChatAdapter):
                     with self._guard_lock:
                         self._guard_note_bridge_text(
                             "bridge state: " + state)
+        elif kind == "lid_mapping":
+            # Bridge lid-mapping event (Baileys
+            # lid-mapping.update / Go bridge equivalent):
+            # {"type":"lid_mapping","lid":"<lid>@lid",
+            #  "pn":"<digits>@s.whatsapp.net"}.  Closed
+            # extraction — only the two id fields ride to
+            # the gateway door; attestor is fixed there,
+            # never read from the payload.  Unwired (no
+            # gateway) journals nothing and drops: a
+            # mapping nobody attested merges nobody.
+            _lid_ev = str(obj.get("lid") or "").strip()
+            _pn_ev = str(obj.get("pn") or "").strip()
+            if _lid_ev and _pn_ev:
+                self._emit_lid_mapping(
+                    {"lid": _lid_ev, "pn": _pn_ev})
         elif kind == "receipt":
             # Delivery receipts from the bridge's messages.update feed:
             # {"type":"receipt","chat":"<jid>","ids":[...],"kind":"delivered|read"}
@@ -4395,6 +4417,47 @@ class WhatsAppAdapter(ChatAdapter):
                 wa_msg.meta["media_unavailable"] = _wa_missed
             _wa_stamp_quoted(wa_msg, obj)
             _wa_stamp_location(wa_msg, obj)
+            _shared_list = obj.get("contacts")
+            if isinstance(_shared_list, list) and \
+                    _shared_list:
+                # Card array: closed shapes, NO user_id —
+                # on WhatsApp that is vCard-authored
+                # (waid=) and sender-craftable; ownership
+                # is phone-equality only at the gateway.
+                wa_msg.meta["shared_contacts"] = [{
+                    "phone": str(
+                        c.get("phone") or "")[:32],
+                    "name": str(
+                        c.get("name") or "")[:120],
+                } for c in _shared_list[:8]
+                    if isinstance(c, dict)
+                    and c.get("phone")]
+            _shared = obj.get("contact")
+            if isinstance(_shared, dict) and (
+                    _shared.get("phone")
+                    or _shared.get("vcard")):
+                # Contact card arrival: stamp the closed
+                # shape only.  The gateway consumes and
+                # strips the digits at intake and attests
+                # tier-1 ONLY if the card is the sender's
+                # own — a third-party card stores nothing.
+                _card_phone = str(
+                    _shared.get("phone") or "")[:32]
+                if not _card_phone and _shared.get("vcard"):
+                    # Older bridge shape: TEL out of the
+                    # vCard here, card itself discarded.
+                    _tel = re.search(
+                        r"TEL[^:\r\n]*:([^\r\n]+)",
+                        str(_shared.get("vcard"))[:4096],
+                        re.IGNORECASE)
+                    if _tel:
+                        _card_phone = re.sub(
+                            r"[^+\d]", "", _tel.group(1))[:32]
+                wa_msg.meta["shared_contact"] = {
+                    "phone": _card_phone,
+                    "name": str(
+                        _shared.get("name") or "")[:120],
+                }
             _alt = str((obj.get("from") or {}).get("alt") or "").strip()
             if _alt:
                 # The sender's other addressing form (LID ↔ phone

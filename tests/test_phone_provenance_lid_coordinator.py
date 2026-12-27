@@ -97,7 +97,11 @@ def test_member_typed_claim_kept_on_load_forged_scrubbed(
     }}))
     store = _store(tmp_path)
     people = {p.person_id: p for p in store.people()}
-    assert people["p1"].identities[0].phone == PHONE
+    # tier-0 claim kept as salted HMAC only: plaintext
+    # digits never persist (typed-digits fix)
+    assert people["p1"].identities[0].phone == ""
+    assert len(
+        people["p1"].identities[0].phone_claim_hmac) == 64
     assert people["p1"].identities[0].phone_source == \
         "explicit_member_typed"
     assert people["p2"].identities[0].phone == ""

@@ -885,6 +885,28 @@ class ChatAdapter(ABC):
         self._last_crash = ""
         self._last_crash_at = 0.0
         self._gave_up = False
+        #: Adapter-internal lid-mapping event door, wired
+        #: by the gateway for the WhatsApp seat only
+        #: (set_lid_mapping_handler).  None = unwired:
+        #: mapping events journal and drop, never guess.
+        self._lid_mapping_handler: Any = None
+
+    def set_lid_mapping_handler(self, fn: Any) -> None:
+        """Gateway wiring: fn(event_dict) -> verdict for
+        adapter lid-mapping events (WhatsApp LID <-> PN).
+        Adapter-internal trust — the gateway only wires
+        the WhatsApp seat, and the coordinator fixes the
+        attestor itself."""
+        self._lid_mapping_handler = fn
+
+    def _emit_lid_mapping(self, event: dict[str, Any]) -> None:
+        fn = getattr(self, "_lid_mapping_handler", None)
+        if not callable(fn):
+            return
+        try:
+            fn(event)
+        except Exception:  # noqa: BLE001 - never kills feed
+            pass
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def run(self, handler: IncomingHandler) -> None:  # pragma: no cover - abstract

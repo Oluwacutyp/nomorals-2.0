@@ -41,6 +41,7 @@ from ...storage.db import Database
 from ...core.cross_stack_bridge import (
     LidMappingCoordinator,
     canon_surface_id,
+    whatsapp_id_kind,
 )
 from ..identity import IdentityStore
 from .base import (
@@ -563,6 +564,19 @@ class ChatGateway:
                                    tuple[str, float]] = {}
         #: New-surface mint budget window (timestamps).
         self._registry_mints: list[float] = []
+        #: Adapter lid-mapping pair coalescing: canon pair
+        #: -> applied_at.  The bridge reports sender alt on
+        #: EVERY message; the coordinator runs once an hour
+        #: per pair, not per message.
+        self._lid_pair_seen: dict[tuple[str, str], float] = {}
+        self._lid_mapping_stats = {"applied": 0,
+                                   "refused": 0,
+                                   "skipped": 0}
+        self._contact_share_stats = {"attested": 0,
+                                     "third_party": 0,
+                                     "refused": 0}
+        self._contact_attested_seen: dict[
+            tuple[str, str], float] = {}
         #: Inbound-file artifact registration (see __init__
         #: docstring).  Duck-typed ArtifactStore or None.
         self.artifact_store = artifact_store
@@ -745,6 +759,7 @@ class ChatGateway:
                     self.adapters.pop(name, None)
         started: list[str] = []
         for name, adapter in self._snapshot_adapters().items():
+            self._wire_lid_mapping(name, adapter)
             if adapter.start(self._on_inbound):
                 started.append(name)
         _log.info("chat gateway up: %s (dry_run=%s)", ",".join(started) or "none", self.dry_run)
@@ -881,8 +896,14 @@ class ChatGateway:
                 return {"ok": False, "error": f"{name} is already running"}
             self._known[name] = adapter
             self.adapters[name] = adapter
+            self._wire_lid_mapping(name, adapter)
+            # Hot-start delivers through the SAME funnel as
+            # boot start: shared-contact strip, identity
+            # doors, rate limit.  adapter.start(handler)
+            # here bypassed all of it.
+            self._inbound = handler
             try:
-                started = adapter.start(handler)
+                started = adapter.start(self._on_inbound)
             except Exception as exc:  # noqa: BLE001 - report, don't crash the session
                 # adapter.start runs preflight internally; its exception may
                 # carry a token-bearing URL — redact before it leaves here.
@@ -1252,6 +1273,14 @@ class ChatGateway:
                        "registry_canonical_id",
                        "registry_fed", "registry_feed_skip"):
             message.meta.pop(_stamp, None)
+        # Shared-contact digits leave meta NOW, before
+        # total recall / observers / brain: the card phone
+        # is identity evidence for one door, not content.
+        # It rides a private attribute to
+        # _apply_shared_contact, which stamps verdict only.
+        message._shared_contact_pending = (
+            message.meta.pop("shared_contacts", None)
+            or message.meta.pop("shared_contact", None))
         row = self.register_chat(message.chat)
         self.touch(message.chat)
         # Owner messages are NEVER rate-limited: the cap exists to protect
@@ -1504,6 +1533,15 @@ class ChatGateway:
         # cross-stack consumers; person_id (IdentityStore)
         # remains a separate id space, never conflated.
         self._feed_member_registry(message)
+        # Adapter lid-mapping: the WhatsApp bridge reports
+        # the sender's other addressing form (LID <-> phone
+        # JID) on the message key; fold both surfaces into
+        # one person in BOTH stores through the coordinator
+        # instead of minting a twin per form.  Then the
+        # shared-contact door: a contact card is tier-1
+        # evidence ONLY when the card IS the sender.
+        self._apply_sender_alt_mapping(message)
+        self._apply_shared_contact(message)
         # Wave 32 observers: the message has survived every
         # intake filter and is about to dispatch (pending-sparks
         # delivery, then the brain handler). Synchronous, so a
@@ -1740,6 +1778,284 @@ class ChatGateway:
                 and out.get("opted_out")
                 else "refused")
 
+    def _wire_lid_mapping(self, name: str,
+                          adapter: Any) -> None:
+        """Hand the WhatsApp adapter the lid-mapping event
+        door.  Only the whatsapp/baileys seat gets it: the
+        handler is adapter-internal trust (attestor fixed
+        in the coordinator), never a member-content path,
+        so no other platform may reach it."""
+        if str(name or "").strip().lower() not in (
+                "whatsapp", "baileys", "wa"):
+            return
+        setter = getattr(adapter, "set_lid_mapping_handler",
+                         None)
+        if callable(setter):
+            setter(self.apply_lid_mapping_event)
+
+    def _identity_event_guard(
+            self, message: ChatMessage) -> str:
+        """Skip reason for adapter identity events, or "".
+        Same trust bar as registry feeding: dispatched,
+        incoming, person sender, never service/bot/own/
+        shared/group surfaces."""
+        meta = message.meta or {}
+        if not message.incoming:
+            return "not_incoming"
+        if meta.get("service"):
+            return "service_feed"
+        if meta.get("sender_is_bot") is True:
+            return "bot_sender"
+        if meta.get("from_owner") is True or meta.get(
+                "self_chat") is True or meta.get(
+                "own_message") is True:
+            return "own_account"
+        sender = str(message.sender_id or "").strip()
+        if not sender:
+            return "no_sender_id"
+        if sender in self._REGISTRY_SHARED_SENDER_IDS:
+            return "shared_sender_id"
+        if sender.endswith(("@g.us", "@broadcast",
+                            "@newsletter")):
+            return "chat_not_person"
+        if str(getattr(message.chat, "kind", "") or "") \
+                == "channel":
+            return "channel_post"
+        return ""
+
+    def _apply_sender_alt_mapping(
+            self, message: ChatMessage) -> None:
+        """Bridge-reported sender alt (LID <-> PN) -> both
+        stores via the coordinator.  WhatsApp seat only:
+        a sender_alt_id asserted by any other platform (or
+        a webhook caller) is stripped, never trusted.
+        Fail-open: identity bookkeeping never drops a
+        message; the verdict stamps kinds only."""
+        meta = message.meta
+        alt = str(meta.pop("sender_alt_id", "") or "").strip()
+        if not alt:
+            return
+        platform = str(getattr(message.chat, "platform", "")
+                       or "").strip().lower()
+        platform = {"wa": "whatsapp",
+                    "baileys": "whatsapp"}.get(
+                        platform, platform)
+        if platform != "whatsapp":
+            self._lid_mapping_stats["skipped"] += 1
+            return
+        # Alt rides a private attribute to the contact
+        # door, never meta: a phone-JID alt is plaintext
+        # digits and must not reach observers/brain/logs.
+        message._sender_alt_pending = canon_surface_id(
+            "whatsapp", alt)
+        skip = self._identity_event_guard(message)
+        sender = canon_surface_id(
+            "whatsapp", str(message.sender_id or ""))
+        alt_c = canon_surface_id("whatsapp", alt)
+        kinds = {whatsapp_id_kind(sender),
+                 whatsapp_id_kind(alt_c)}
+        if skip or sender == alt_c or kinds not in (
+                {"lid", "phone_jid"}, {"lid", "bare"}):
+            self._lid_mapping_stats["skipped"] += 1
+            meta["lid_mapping"] = {
+                "ok": False,
+                "error": skip or "alt_pair_shape_refused"}
+            return
+        pair = tuple(sorted((sender, alt_c)))
+        now = self.clock()
+        seen = self._lid_pair_seen.get(pair)
+        if seen is not None and now - seen < 3600.0:
+            meta["lid_mapping"] = {"ok": True,
+                                   "coalesced": True}
+            return
+        try:
+            out = self.apply_lid_mapping(
+                sender, alt_c, attestor="adapter-pn",
+                signal="adapter sender alt",
+                register_missing=True)
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                "gateway.lid_mapping.sender_alt", exc)
+            out = {"ok": False, "error": "apply_raised"}
+        if out.get("ok"):
+            self._lid_mapping_stats["applied"] += 1
+            if len(self._lid_pair_seen) >= 10000:
+                self._lid_pair_seen.pop(
+                    next(iter(self._lid_pair_seen)), None)
+            self._lid_pair_seen[pair] = now
+            # Canonical may have moved: re-feed so the
+            # stamp on THIS message is the joined m_.
+            self._feed_member_registry(message)
+            if out.get("person_id"):
+                meta["person_id"] = out["person_id"]
+        else:
+            self._lid_mapping_stats["refused"] += 1
+        meta["lid_mapping"] = {
+            "ok": bool(out.get("ok")),
+            "error": str(out.get("error") or ""),
+            "kinds": sorted(kinds)}
+
+    def _apply_shared_contact(
+            self, message: ChatMessage) -> None:
+        """Shared contact card -> tier-1 attestation ONLY
+        when the card is the sender's own.
+
+        Ownership proof, either: the card's platform
+        user_id IS the sender_id (Telegram contact share),
+        or the card's phone digits equal the sender's
+        phone-JID / alt-PN digits (WhatsApp).  A card for
+        anybody else is third-party data: nothing is
+        stored against the sender, nothing is stored
+        against the card's owner, and the digits are
+        stripped from meta either way — they never reach
+        the brain, logs, or total recall downstream of
+        this door.  Fail-open, verdict kinds only."""
+        meta = message.meta
+        shared = getattr(message,
+                         "_shared_contact_pending", None)
+        message._shared_contact_pending = None
+        meta.pop("shared_contact", None)
+        meta.pop("shared_contacts", None)
+        if shared is None:
+            return
+        if isinstance(shared, list):
+            # Card array: ownership-check each; first
+            # sender-owned attests, the rest are named
+            # third-party and store nothing.
+            verdicts = []
+            for card in shared[:8]:
+                message._shared_contact_pending = card
+                self._apply_shared_contact(message)
+                verdicts.append(str(meta.get(
+                    "shared_contact_ownership") or ""))
+                if verdicts[-1] == \
+                        "sender_owned_attested":
+                    break
+            meta["shared_contact_cards"] = len(verdicts)
+            return
+        platform = str(getattr(message.chat, "platform", "")
+                       or "").strip().lower()
+        platform = {"wa": "whatsapp",
+                    "baileys": "whatsapp",
+                    "telegram-bot": "telegram",
+                    "telegram-personal": "telegram",
+                    "tg": "telegram"}.get(platform, platform)
+        if platform not in ("whatsapp", "telegram") \
+                or not isinstance(shared, dict):
+            self._contact_share_stats["refused"] += 1
+            meta["shared_contact_ownership"] = \
+                "platform_refused"
+            return
+        skip = self._identity_event_guard(message)
+        if skip:
+            self._contact_share_stats["refused"] += 1
+            meta["shared_contact_ownership"] = skip
+            return
+        import unicodedata as _ud
+        digits = "".join(
+            c if c.isascii() else str(_ud.digit(c))
+            for c in str(shared.get("phone") or "")
+            if c.isdigit())
+        if digits.startswith("00"):
+            digits = digits[2:]
+        strong = digits if 10 <= len(digits) <= 15 \
+            and not digits.startswith("0") else ""
+        card_user = str(shared.get("user_id") or "").strip()
+        sender = str(message.sender_id or "").strip()
+        # Alt PN counts as sender phone ONLY when the
+        # lid-mapping door joined/coalesced the pair — a
+        # refused mapping (conflict: alt belongs to
+        # somebody else) must not launder card ownership.
+        _alt_trusted = bool(
+            (meta.get("lid_mapping") or {}).get("ok"))
+        sender_phones = set()
+        for raw in (sender,
+                    str(getattr(message,
+                                "_sender_alt_pending", "")
+                        or "") if _alt_trusted else ""):
+            canon = canon_surface_id("whatsapp", raw) \
+                if platform == "whatsapp" else raw
+            if whatsapp_id_kind(canon) == "phone_jid":
+                sender_phones.add(
+                    canon.split("@", 1)[0].split(":", 1)[0])
+        # card user_id is platform-set on Telegram only;
+        # on WhatsApp it is vCard-authored (waid=) and
+        # sender-craftable — phone equality only there.
+        owned = bool(
+            (platform == "telegram" and card_user
+             and card_user == sender)
+            or (strong and strong in sender_phones))
+        if not owned or not strong:
+            self._contact_share_stats["third_party"] += 1
+            meta["shared_contact_ownership"] = (
+                "third_party_refused" if strong
+                else "card_phone_not_strong")
+            return
+        import hashlib as _hl
+        _seen_key = (platform, sender, _hl.sha256(
+            strong.encode()).hexdigest()[:16])
+        _seen_at = self._contact_attested_seen.get(_seen_key)
+        if _seen_at is not None and \
+                self.clock() - _seen_at < 3600.0:
+            meta["shared_contact_ownership"] = \
+                "sender_owned_attested"
+            meta["shared_contact_coalesced"] = True
+            return
+        attested = []
+        _registry_refused = False
+        if self.member_registry is not None:
+            try:
+                out = self.member_registry \
+                    .attest_contact_share(
+                        platform, sender, strong)
+                if out.get("ok"):
+                    attested.append("member_registry")
+                    if out.get("canonical_id"):
+                        meta["registry_canonical"] = \
+                            out["canonical_id"]
+                        meta["registry_canonical_id"] = \
+                            out["canonical_id"]
+                else:
+                    meta["shared_contact_registry_error"] = \
+                        str(out.get("error") or "")
+                    _registry_refused = True
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "gateway.contact_share.registry", exc)
+        if not _registry_refused:
+            if self.identity_store is not None:
+                try:
+                    person = self.identity_store.register(
+                        platform, sender,
+                        display_name=message.sender or "",
+                        username=message.sender_username or "",
+                        phone="+" + strong,
+                        phone_provenance=
+                        "explicit_contact_share")
+                    meta["person_id"] = person.person_id
+                    attested.append("identity_store")
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "gateway.contact_share.identity", exc)
+        if attested:
+            if len(self._contact_attested_seen) >= 10000:
+                self._contact_attested_seen.pop(
+                    next(iter(
+                        self._contact_attested_seen)), None)
+            _bound = (1 if self.identity_store else 0) + \
+                (1 if self.member_registry else 0)
+            if len(attested) >= _bound:
+                self._contact_attested_seen[_seen_key] = \
+                    self.clock()
+            self._contact_share_stats["attested"] += 1
+            meta["shared_contact_ownership"] = \
+                "sender_owned_attested"
+            meta["shared_contact_attested"] = attested
+        else:
+            self._contact_share_stats["refused"] += 1
+            meta["shared_contact_ownership"] = \
+                "attestation_refused"
+
     def apply_lid_mapping(
             self, first_id: str, second_id: str, *,
             attestor: str, signal: str = "",
@@ -1778,11 +2094,41 @@ class ChatGateway:
         """Baileys lid-mapping event -> both stores.
         Attestor fixed to the adapter; payload fields
         closed-extracted in the coordinator."""
+        # Event-door coalescing + mint budget: a mapping
+        # flood must not mint unbounded surfaces around
+        # the registry feed budget.
+        _lid = canon_surface_id(
+            "whatsapp", str((event or {}).get("lid")
+                            or "")) if isinstance(
+                                event, dict) else ""
+        _pn = canon_surface_id(
+            "whatsapp", str((event or {}).get("pn")
+                            or "")) if isinstance(
+                                event, dict) else ""
+        _pair = tuple(sorted((_lid, _pn)))
+        _now = self.clock()
+        if _lid and _pn:
+            _seen = self._lid_pair_seen.get(_pair)
+            if _seen is not None and _now - _seen < 3600.0:
+                return {"ok": True, "coalesced": True,
+                        "applied": []}
+            self._registry_mints = [
+                t for t in self._registry_mints
+                if _now - t < 3600.0]
+            if len(self._registry_mints) >= 5000:
+                return {"ok": False,
+                        "error": "mint_budget"}
+            self._registry_mints.append(_now)
         coordinator = LidMappingCoordinator(
             identity_store=self.identity_store,
             registry=self.member_registry)
         out = coordinator.apply_event(
             event, register_missing=register_missing)
+        if out.get("ok") and _lid and _pn:
+            if len(self._lid_pair_seen) >= 10000:
+                self._lid_pair_seen.pop(
+                    next(iter(self._lid_pair_seen)), None)
+            self._lid_pair_seen[_pair] = _now
         if out.get("ok") or out.get("applied"):
             # Canonical may have moved for either side;
             # drop every whatsapp cache entry rather

@@ -1202,6 +1202,25 @@ async function connect() {
   });
   wa.ev.on('creds.update', saveCreds);
 
+  // LID <-> phone-number mapping (Baileys lid-mapping.update
+  // on LID-migrated builds; absent event on older builds is
+  // harmless — the sender-alt on message keys still rides).
+  // Closed shape only: the two ids, nothing else from the
+  // payload.  The Python gateway attests through its
+  // coordinator; this bridge never merges anyone itself.
+  try {
+    wa.ev.on('lid-mapping.update', (u) => {
+      try {
+        const lid = jidNormalizedUser(String(u?.lid || ''));
+        const pn = jidNormalizedUser(String(u?.pn || ''));
+        if (lid.endsWith('@lid')
+            && pn.endsWith('@s.whatsapp.net')) {
+          broadcast({ type: 'lid_mapping', lid, pn });
+        }
+      } catch { /* mapping feed never kills the socket */ }
+    });
+  } catch { /* older Baileys: no such event */ }
+
   // Pairing-code stability: Baileys rotates the qr ref roughly every
   // 20s while unregistered, and EVERY pairing-code request mints a
   // new code and kills the previous one.  Requesting on every qr
@@ -1558,11 +1577,57 @@ async function connect() {
         // should-speak-in-group exactly like Telegram mentions.
         const mentioned = mentionedJidOf(mm).some(
           (j) => jidNormalizedUser(String(j)) === meJid);
+        // Sender alt (LID <-> PN) + shared contact card:
+        // identity evidence for the gateway doors, closed
+        // shapes only.  Contact phone is extracted from
+        // the vCard TEL here so the raw card (emails,
+        // addresses, notes) never rides the wire.
+        // Exclusive alt pairing: participant alt pairs
+        // with the participant sender, remoteJidAlt with
+        // the DM peer — never cross-paired in groups.
+        const senderAlt = m.key.participant
+          ? (m.key.participantAlt
+            ? jidNormalizedUser(m.key.participantAlt) : '')
+          : (m.key.remoteJidAlt
+            ? jidNormalizedUser(m.key.remoteJidAlt) : '');
+        // mm is the WAMessage; content lives under
+        // mm.message, possibly wrapped (ephemeral /
+        // viewOnce / documentWithCaption).
+        let inner = mm.message || {};
+        for (let i = 0; i < 4; i++) {
+          const next = inner.ephemeralMessage?.message
+            || inner.viewOnceMessage?.message
+            || inner.viewOnceMessageV2?.message
+            || inner.viewOnceMessageV2Extension?.message
+            || inner.documentWithCaptionMessage?.message;
+          if (!next) break;
+          inner = next;
+        }
+        const cardMsgs = inner.contactMessage
+          ? [inner.contactMessage]
+          : (inner.contactsArrayMessage?.contacts || []);
+        const contacts = cardMsgs.slice(0, 8).map((c) => {
+          const vcard = String(c.vcard || '')
+            .replace(/\r\n[ \t]/g, '');
+          const tels = [...vcard.matchAll(
+            /TEL[^:\r\n]*:([^\r\n]+)/gi)]
+            .map((t) => t[1].split(';')[0]
+              .replace(/[^+\d]/g, ''))
+            .filter((t) => t.replace(/\D/g, '').length
+              >= 10);
+          return {
+            name: String(c.displayName || '').slice(0, 120),
+            phone: (tels[0] || '').slice(0, 32),
+          };
+        }).filter((c) => c.phone);
+        const contact = contacts[0] || null;
         const out = {
           type: 'message',
           id: m.key.id || '',
           chat: { id: jid, kind, title },
-          from: { id: senderId, name: m.pushName || '' },
+          from: { id: senderId, name: m.pushName || '',
+            ...(senderAlt ? { alt: senderAlt } : {}) },
+          ...(contacts.length ? { contacts } : {}),
           // The message's full original key (gapfix166): the
           // adapter stamps it on the delivered message so a
           // reaction to it can carry the key WhatsApp assigned
@@ -1585,8 +1650,22 @@ async function connect() {
           ts: tsMs,
           ...(await quotedPayload(mm)),
         };
-        if (m.key.id) msgCache.set(m.key.id, m);
-        remember(jid, { ...out, incoming: true, sender: m.pushName || '', key: m.key });
+        if (m.key.id) {
+          // Cache for quoted replies without the raw
+          // vCard: contact digits are identity evidence
+          // for one gateway door, not bridge memory.
+          const cached = contacts.length
+            ? { ...m, message: { ...inner,
+                contactMessage: undefined,
+                contactsArrayMessage: undefined } }
+            : m;
+          msgCache.set(m.key.id, cached);
+        }
+        const { contacts: _cards, ...remembered } = out;
+        remember(jid, { ...remembered,
+          from: { id: senderId, name: m.pushName || '' },
+          incoming: true, sender: m.pushName || '',
+          key: m.key });
         broadcast(out);
       } catch (e) {
         log('upsert handler error:', e.message);

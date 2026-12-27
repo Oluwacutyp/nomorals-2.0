@@ -3207,6 +3207,20 @@ class TelegramAdapter(ChatAdapter):
                 and str(chat_id) == str(self._me_id):
             service_meta["self_chat"] = True
             service_meta["from_owner"] = True
+        # Shared contact card (MTProto MessageMediaContact,
+        # duck-typed): same closed shape / gateway door as
+        # the Bot API stamp.  vCard body never rides meta.
+        _media_obj = getattr(message, "media", None)
+        if _media_obj is not None and "Contact" in type(
+                _media_obj).__name__ and getattr(
+                _media_obj, "phone_number", ""):
+            service_meta["shared_contact"] = {
+                "phone": str(getattr(
+                    _media_obj, "phone_number", ""))[:32],
+                "name": str(getattr(
+                    _media_obj, "first_name", "") or "")[:120],
+                "user_id": str(getattr(
+                    _media_obj, "user_id", "") or "")[:64]}
         handler_msg = ChatMessage(
             chat=ChatRef(
                 platform=self.name,
@@ -8172,6 +8186,20 @@ class TelegramBotAdapter(ChatAdapter):
                     "lat": supplied_lat, "lon": supplied_lon,
                     "live": supplied_loc.get("live_period")
                     is not None}
+        # Shared contact card (Bot API msg.contact): closed
+        # shape for the gateway ownership door — tier-1
+        # only when user_id IS the sender; digits are
+        # stripped at gateway intake either way.
+        _contact = msg.get("contact")
+        if isinstance(_contact, dict) and _contact.get(
+                "phone_number"):
+            meta["shared_contact"] = {
+                "phone": str(
+                    _contact.get("phone_number") or "")[:32],
+                "name": str(
+                    _contact.get("first_name") or "")[:120],
+                "user_id": str(
+                    _contact.get("user_id") or "")[:64]}
         if replied_audio_file_id:
             meta["replied_audio_file_id"] = replied_audio_file_id
         # /steal support (§21): the replied message's visual media

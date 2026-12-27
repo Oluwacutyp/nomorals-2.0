@@ -35,7 +35,11 @@ Design rules:
 from __future__ import annotations
 
 import copy
+import hashlib
+import hmac
 import json
+import secrets
+import threading
 import re
 import time
 from dataclasses import dataclass, field
@@ -81,6 +85,13 @@ class PlatformIdentity:
     #: | "" (legacy unlabelled).
     #: A phone key is only as trustworthy as its provenance.
     phone_source: str = ""
+    #: Tier-0 claims (member-typed / legacy explicit) are
+    #: NEVER stored as plaintext digits: only this salted
+    #: HMAC of the claimed number, enough for a same-number
+    #: tier>=1 re-attestation to upgrade the label, useless
+    #: as a phone book if the JSON leaks.  ``phone`` stays
+    #: "" for tier-0 rows.
+    phone_claim_hmac: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,6 +101,8 @@ class PlatformIdentity:
             "username": self.username,
             "phone": self.phone,
             "phone_source": self.phone_source,
+            **({"phone_claim_hmac": self.phone_claim_hmac}
+               if self.phone_claim_hmac else {}),
         }
 
 
@@ -235,7 +248,56 @@ class PersonIdentityStore:
         self.path = path
         self._people: dict[str, Person] = {}
         self._by_platform: dict[tuple[str, str], str] = {}
+        #: Salt for tier-0 phone-claim HMACs, persisted in
+        #: the JSON root beside the people it protects.
+        self._claim_salt = ""
+        #: One lock for every mutation + save: adapter
+        #: reader threads (lid event, inbound register,
+        #: contact attestation) race on the same .tmp
+        #: path otherwise.  RLock: bridge -> merge -> save.
+        self._lock = threading.RLock()
         self._load()
+
+    # ── tier-0 phone claims (HMAC only, never plaintext) ──
+    def _claim_hmac(self, digits: str) -> str:
+        if not digits:
+            return ""
+        if not self._claim_salt:
+            self._claim_salt = secrets.token_hex(32)
+        return hmac.new(
+            self._claim_salt.encode(),
+            f"phone-claim:{digits}".encode(),
+            hashlib.sha256).hexdigest()
+
+    def _phone_fields(self, digits: str,
+                      source: str) -> dict[str, str]:
+        """Storage fields for a phone claim: tier>=1 keeps
+        digits (a trusted key other surfaces resolve on);
+        tier-0 keeps only the claim HMAC."""
+        if not digits or not source:
+            return {"phone": "", "phone_source": "",
+                    "phone_claim_hmac": ""}
+        if _phone_tier(source) >= 1:
+            return {"phone": digits, "phone_source": source,
+                    "phone_claim_hmac": ""}
+        return {"phone": "", "phone_source": source,
+                "phone_claim_hmac": self._claim_hmac(digits)}
+
+    def _set_phone(self, ident: "PlatformIdentity",
+                   digits: str, source: str) -> None:
+        fields = self._phone_fields(digits, source)
+        ident.phone = fields["phone"]
+        ident.phone_source = fields["phone_source"]
+        ident.phone_claim_hmac = fields["phone_claim_hmac"]
+
+    def _claim_matches(self, ident: "PlatformIdentity",
+                       digits: str) -> bool:
+        if not digits:
+            return False
+        if _digits(ident.phone) == digits:
+            return True
+        return bool(ident.phone_claim_hmac) and hmac.compare_digest(
+            ident.phone_claim_hmac, self._claim_hmac(digits))
 
     # ── persistence ──────────────────────────────────────────────
     def _load(self) -> None:
@@ -244,6 +306,10 @@ class PersonIdentityStore:
                 raw = json.load(fh)
         except (OSError, ValueError):
             return
+        _folded = False
+        _salt = str(raw.get("phone_claim_salt") or "")
+        if re.fullmatch(r"[0-9a-f]{32,128}", _salt):
+            self._claim_salt = _salt
         for pid, prow in (raw.get("people") or {}).items():
             try:
                 person = Person(
@@ -276,6 +342,13 @@ class PersonIdentityStore:
                         phone=_digits(irow.get("phone", "")),
                         phone_source=str(
                             irow.get("phone_source", "") or ""),
+                        phone_claim_hmac=str(
+                            irow.get("phone_claim_hmac", "")
+                            or "") if re.fullmatch(
+                                r"[0-9a-f]{64}", str(
+                                    irow.get(
+                                        "phone_claim_hmac", "")
+                                    or "")) else "",
                     )
                     # Remember poison rows BEFORE scrubbing:
                     # phone == own id digits on a non-phone-JID
@@ -296,8 +369,9 @@ class PersonIdentityStore:
                     # as a claim (tier 0, never trusted);
                     # forged/unknown labels scrub.
                     _keep_claim = (
-                        ident.phone_source
-                        == "explicit_member_typed"
+                        ident.phone_source in (
+                            "explicit_member_typed",
+                            "explicit")
                         and _strong_digits(ident.phone)
                         and not (
                             ident.phone == _digits(_local)
@@ -306,9 +380,21 @@ class PersonIdentityStore:
                                 ident.platform_id)))
                     if ident.phone \
                             and not _trusted_phone(ident) \
+                            and _keep_claim:
+                        # Tier-0 plaintext on disk (pre-fix
+                        # rows): fold to claim HMAC at load;
+                        # the next save rewrites the file
+                        # without the digits.
+                        self._set_phone(
+                            ident, ident.phone,
+                            ident.phone_source)
+                        _folded = True
+                    elif ident.phone \
+                            and not _trusted_phone(ident) \
                             and not _keep_claim:
                         ident.phone = ""
                         ident.phone_source = ""
+                        ident.phone_claim_hmac = ""
                     elif ident.phone and not ident.phone_source \
                             and _phone_from_jid(
                                 ident.platform_id) == ident.phone:
@@ -383,6 +469,11 @@ class PersonIdentityStore:
                 self._people[pid] = person
             except Exception:  # noqa: BLE001 — one bad row, not all
                 _log.warning("identity store: skipping bad row %s", pid)
+        if _folded:
+            # Plaintext tier-0 digits folded in memory must
+            # leave the DISK now, not at some unrelated
+            # future save (crash/read-only = never).
+            self._save()
 
     def _save(self) -> bool:
         import os
@@ -392,7 +483,8 @@ class PersonIdentityStore:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(
-                    {"people": {p: q.to_dict() for p, q in self._people.items()}},
+                    {"phone_claim_salt": self._claim_salt,
+                     "people": {p: q.to_dict() for p, q in self._people.items()}},
                     fh,
                     ensure_ascii=False,
                 )
@@ -441,7 +533,11 @@ class PersonIdentityStore:
         return None
 
     # ── registration ─────────────────────────────────────────────
-    def register(
+    def register(self, *args: Any, **kwargs: Any) -> Person:
+        with self._lock:
+            return self._register_locked(*args, **kwargs)
+
+    def _register_locked(
         self,
         platform: str,
         platform_id: str,
@@ -494,16 +590,23 @@ class PersonIdentityStore:
                                 _ident.platform,
                                 _ident.platform_id) \
                             == platform_id:
-                        if not _ident.phone:
-                            _ident.phone = _digits_in
-                            _ident.phone_source = _src_in
+                        if not _ident.phone and \
+                                not _ident.phone_claim_hmac:
+                            self._set_phone(
+                                _ident, _digits_in, _src_in)
                             self._save()
-                        elif _digits(_ident.phone) \
-                                == _digits_in and \
+                        elif self._claim_matches(
+                                _ident, _digits_in) and \
                                 _phone_tier(_src_in) > \
                                 _phone_tier(
                                     _ident.phone_source):
-                            _ident.phone_source = _src_in
+                            # Same number, stronger channel:
+                            # tier-0 HMAC claim upgrades to
+                            # the tier>=1 digits row.  A
+                            # DIFFERENT number never
+                            # overwrites a claim.
+                            self._set_phone(
+                                _ident, _digits_in, _src_in)
                             self._save()
                         break
             return existing
@@ -554,8 +657,7 @@ class PersonIdentityStore:
                         platform_id=platform_id,
                         display_name=display_name,
                         username=username,
-                        phone=digits,
-                        phone_source=source,
+                        **self._phone_fields(digits, source),
                     )
                 )
                 self._by_platform[(platform, platform_id)] = linked.person_id
@@ -582,8 +684,7 @@ class PersonIdentityStore:
                 platform_id=platform_id,
                 display_name=display_name,
                 username=username,
-                phone=digits,
-                phone_source=source,
+                **self._phone_fields(digits, source),
             )
         )
         self._people[pid] = person
@@ -591,7 +692,11 @@ class PersonIdentityStore:
         self._save()
         return person
 
-    def link(
+    def link(self, *args: Any, **kwargs: Any) -> bool:
+        with self._lock:
+            return self._link_locked(*args, **kwargs)
+
+    def _link_locked(
         self,
         person_id: str,
         platform: str,
@@ -649,8 +754,7 @@ class PersonIdentityStore:
                     platform_id=platform_id,
                     display_name=display_name,
                     username=username,
-                    phone=digits,
-                    phone_source=source,
+                    **self._phone_fields(digits, source),
                 )
             )
             self._by_platform[(platform, platform_id)] = person_id
@@ -694,7 +798,11 @@ class PersonIdentityStore:
                     break
         return suggestions
 
-    def merge(self, keep_id: str, absorb_id: str, *,
+    def merge(self, *args: Any, **kwargs: Any) -> bool:
+        with self._lock:
+            return self._merge_locked(*args, **kwargs)
+
+    def _merge_locked(self, keep_id: str, absorb_id: str, *,
               signal: str = "owner-confirmed") -> bool:
         """Owner-confirmed merge: fold ``absorb_id``'s identities into
         ``keep_id``. The audit trail records WHY. The inverse of
@@ -796,6 +904,18 @@ class PersonIdentityStore:
                         "error": "bare_jid_digit_mismatch"}
         first = self.find("whatsapp", a_id)
         second = self.find("whatsapp", b_id)
+        if (first is not None and first.quarantine) or \
+                (second is not None and second.quarantine):
+            # Known-side quarantine outranks unknown: the
+            # coordinator must not mint the missing side
+            # behind a quarantine refusal.
+            if not (first is not None
+                    and second is not None
+                    and first.person_id
+                    == second.person_id):
+                return {"ok": False,
+                        "error":
+                        "quarantined_split_review"}
         if first is None or second is None:
             return {"ok": False,
                     "error": "unknown_surface",

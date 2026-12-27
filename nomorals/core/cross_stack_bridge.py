@@ -574,40 +574,73 @@ class LidMappingCoordinator:
         _rank = {"phone_jid": 0, "bare": 1, "lid": 2}
         sides.sort(key=lambda s: _rank.get(
             whatsapp_id_kind(s), 3))
-        if register_missing:
-            if attestor not in ("baileys-lid-mapping",
-                                "adapter-pn"):
-                return {"ok": False, "error":
-                        "register_missing_adapter_only"}
+        if register_missing and attestor not in (
+                "baileys-lid-mapping", "adapter-pn"):
+            return {"ok": False, "error":
+                    "register_missing_adapter_only"}
+
+        def _preflight() -> dict[str, Any] | None:
+            # Preflight both: a refusal anywhere applies
+            # nowhere (no divergence by design).
+            refusals = []
+            for name, store in (
+                    ("registry", self.registry),
+                    ("identity_store",
+                     self.identity_store)):
+                if store is None:
+                    continue
+                try:
+                    out = store.bridge_whatsapp_surfaces(
+                        sides[0], sides[1],
+                        attestor=attestor,
+                        **({"reason": signal}
+                           if name == "registry"
+                           else {"signal": signal}),
+                        dry_run=True)
+                except Exception:  # noqa: BLE001
+                    out = {"ok": False,
+                           "error": "store_raised"}
+                if not out.get("ok"):
+                    refusals.append((name, out))
+            if not refusals:
+                return None
+            # A non-unknown refusal anywhere blocks the
+            # mint even when another store only lacks the
+            # surface: minting first would leave rows
+            # behind a quarantine/conflict/opt-out.
+            for name, out in refusals:
+                if out.get("error") != "unknown_surface":
+                    return {"ok": False,
+                            "error": "preflight_refused",
+                            "refused_by": name,
+                            "store_error":
+                            out.get("error", ""),
+                            "applied": [],
+                            "diverged": False}
+            name, out = refusals[0]
+            return {"ok": False,
+                    "error": "preflight_refused",
+                    "refused_by": name,
+                    "store_error": out.get("error", ""),
+                    "applied": [],
+                    "diverged": False}
+
+        # Preflight BEFORE minting: register_missing used
+        # to mint both sides first, so a quarantine /
+        # conflict / opt-out refusal still left duplicate
+        # phone-key rows behind.  Only an unknown-surface
+        # refusal earns the mint, then preflight reruns.
+        refused = _preflight()
+        if refused is not None:
+            if not register_missing or refused[
+                    "store_error"] != "unknown_surface":
+                return refused
             fed = self._register_missing(sides)
             if not fed.get("ok"):
                 return fed
-        # Preflight both: a refusal anywhere applies
-        # nowhere (no divergence by design).
-        pre: dict[str, Any] = {}
-        for name, store in (
-                ("registry", self.registry),
-                ("identity_store", self.identity_store)):
-            if store is None:
-                continue
-            try:
-                out = store.bridge_whatsapp_surfaces(
-                    sides[0], sides[1], attestor=attestor,
-                    **({"reason": signal}
-                       if name == "registry"
-                       else {"signal": signal}),
-                    dry_run=True)
-            except Exception:  # noqa: BLE001
-                out = {"ok": False,
-                       "error": "store_raised"}
-            pre[name] = out
-            if not out.get("ok"):
-                return {"ok": False,
-                        "error": "preflight_refused",
-                        "refused_by": name,
-                        "store_error": out.get("error", ""),
-                        "applied": [],
-                        "diverged": False}
+            refused = _preflight()
+            if refused is not None:
+                return refused
         applied: list[str] = []
         results: dict[str, Any] = {}
         for name, store in (
