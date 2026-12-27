@@ -355,6 +355,84 @@ def resolve_separated_salt(*, env_name: str, salt_path: str,
             "fingerprint_mismatch": mismatch}
 
 
+def purge_legacy_salt_files(salt_path: str,
+                            primary: str) -> dict:
+    """Operator purge of verify-only legacy salts.
+
+    Deletes ``<salt_path>.legacy`` and, when the salt file
+    itself holds a differing (legacy) salt while the caller
+    primary comes from env, rewrites the salt file to the
+    primary (0600, fsync) so a file-only replica adopts the
+    current primary instead of re-adding the legacy salt as
+    a secondary on next boot or minting fresh.  Caller must
+    have proven no stored rep still needs a legacy salt;
+    this helper only touches files, never a store.
+    Returns counts/fingerprints only, never salt values.
+    """
+    if not _valid_salt(primary or ""):
+        return {"ok": False, "error": "primary_salt_invalid"}
+    legacy_path = salt_path + ".legacy"
+    if os.path.islink(salt_path) or \
+            os.path.islink(legacy_path):
+        return {"ok": False, "error": "salt_path_symlink"}
+    legacy = _read_legacy_salts(legacy_path)
+    filed = _read_salt_file(salt_path)
+    rewrote = False
+    if os.path.lexists(salt_path) and filed != primary:
+        tmp = salt_path + ".purge-tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT
+                         | os.O_TRUNC
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                data = (primary + "\n").encode()
+                while data:
+                    data = data[os.write(fd, data):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, salt_path)
+            rewrote = True
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return {"ok": False,
+                    "error": "salt_file_rewrite_failed"}
+        if _read_salt_file(salt_path) != primary:
+            return {"ok": False,
+                    "error": "salt_file_rewrite_unverified"}
+    removed_legacy = 0
+    if os.path.lexists(legacy_path):
+        # A symlinked .legacy is never followed/deleted
+        # through: unlink removes the link itself only.
+        try:
+            os.unlink(legacy_path)
+            removed_legacy = len(legacy)
+        except OSError:
+            return {"ok": False,
+                    "error": "legacy_salt_file_remove_failed",
+                    "salt_file_rewritten": rewrote,
+                    "partial": True}
+    try:
+        dfd = os.open(os.path.dirname(salt_path) or ".",
+                      os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+    return {"ok": True,
+            "legacy_salts_purged": removed_legacy,
+            "purged_fps": sorted(
+                salt_fingerprint(v) for v in legacy
+                if v != primary),
+            "salt_file_rewritten": rewrote}
+
+
 def canon_platform(platform: Any) -> str:
     """Canonical platform spelling (the union above)."""
     plat = str(platform or "").strip().lower()

@@ -110,6 +110,7 @@ from ..core.cross_stack_bridge import (
     normalize_explicit_phone_provenance
     as _normalize_phone_provenance,
     phone_provenance_tier as _phone_tier,
+    purge_legacy_salt_files as _purge_salt_files,
     resolve_separated_salt as _resolve_salt,
     salt_fingerprint as _salt_fp,
     whatsapp_id_kind as _whatsapp_id_kind)
@@ -269,6 +270,13 @@ CREATE TABLE IF NOT EXISTS identity_dispositions (
     keep_canonical_id TEXT NOT NULL DEFAULT '',
     attestor TEXT NOT NULL DEFAULT '',
     detail_json TEXT NOT NULL DEFAULT '{}',
+    at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS phone_retirements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    canonical_id TEXT NOT NULL,
+    attestor TEXT NOT NULL,
+    rows_cleared INTEGER NOT NULL,
+    sources_json TEXT NOT NULL DEFAULT '{}',
     at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS identity_optouts (
     group_key TEXT NOT NULL,
@@ -1005,6 +1013,9 @@ class MemberRegistry:
             except Exception:
                 self._db.close()
                 raise
+            self._salt_file_path = \
+                str(self._path) + ".phone-salt"
+            self._resolved_salt_source = _resolved["source"]
             _priors = ([_legacy] if _legacy else []) + [
                 v for v in _resolved["legacy_salts"]
                 if v != _legacy]
@@ -1438,7 +1449,8 @@ class MemberRegistry:
             if _bad:
                 self._db.execute(
                     "UPDATE identity_surfaces SET"
-                    " phone_hmac='', phone_source=''"
+                    " phone_hmac='', phone_source='',"
+                    " phone_salt_fp=''"
                     " WHERE platform=? AND surface_user_id=?",
                     (_r["platform"], _r["surface_user_id"]))
         rows = self._db.execute(
@@ -1528,10 +1540,13 @@ class MemberRegistry:
                 " THEN ? ELSE phone_hmac END,"
                 " phone_source=CASE WHEN phone_hmac=''"
                 " THEN ? ELSE phone_source END,"
+                " phone_salt_fp=CASE WHEN phone_hmac=''"
+                " THEN ? ELSE phone_salt_fp END,"
                 " first_seen_at=?, last_seen_at=?"
                 " WHERE platform=? AND surface_user_id=?",
                 (row["username"], row["phone_hmac"],
                  row["phone_source"],
+                 row["phone_salt_fp"],
                  min(firsts) if firsts else None,
                  max(lasts) if lasts else None, plat, sid))
             self._db.execute(
@@ -1687,7 +1702,8 @@ class MemberRegistry:
                     row["phone_hmac"]:
                 self._db.execute(
                     "UPDATE identities SET phone_hmac='',"
-                    " phone_source='', updated_at=?"
+                    " phone_source='', phone_salt_fp='',"
+                    " updated_at=?"
                     " WHERE canonical_id=?", (now, loser))
                 counts["phone_cleared_duplicate_of_keep"] = \
                     True
@@ -1719,23 +1735,192 @@ class MemberRegistry:
         return {"canonical_id": loser,
                 "disposition": disposition, **counts}
 
-    def identity_dispositions(self) -> list[dict]:
+    def _disposition_live_counts(
+            self, canonical_id: str) -> dict:
+        """Live recompute of a disposition's counts (the
+        stored detail_json is a snapshot at resolve time;
+        revival/merge/opt-out since then makes it stale).
+        Counts only — no digits/HMACs/surface ids.  Caller
+        holds the lock."""
+        row = self._db.execute(
+            "SELECT phone_hmac, display_name, username,"
+            " aliases_json, merged_into FROM identities"
+            " WHERE canonical_id=?",
+            (canonical_id,)).fetchone()
+        counts = {}
+        for name, sql in (
+                ("surfaces",
+                 "SELECT COUNT(*) FROM identity_surfaces"
+                 " WHERE canonical_id=?"),
+                ("memberships",
+                 "SELECT COUNT(*) FROM memberships"
+                 " WHERE canonical_id=?"),
+                ("optouts",
+                 "SELECT COUNT(*) FROM identity_optouts"
+                 " WHERE canonical_id=?"),
+                ("history",
+                 "SELECT COUNT(*) FROM identity_history"
+                 " WHERE canonical_id=?"),
+                ("removal_audit",
+                 "SELECT COUNT(*) FROM removal_audit"
+                 " WHERE canonical_id=?"),
+                ("merged_into_inbound",
+                 "SELECT COUNT(*) FROM identities WHERE"
+                 " merged_into=?")):
+            counts[name] = int(self._db.execute(
+                sql, (canonical_id,)).fetchone()[0])
+        counts["open_conflicts"] = int(self._db.execute(
+            "SELECT COUNT(*) FROM"
+            " surface_migration_conflicts WHERE resolved=''"
+            " AND (canonical_id=? OR"
+            " conflict_canonical_id=?)",
+            (canonical_id, canonical_id)).fetchone()[0])
+        def _plan_names(raw):
+            try:
+                cands = json.loads(raw or "[]")
+            except (TypeError, ValueError):
+                return canonical_id in str(raw or "")
+            return isinstance(cands, list) and \
+                canonical_id in [str(c) for c in cands]
+        counts["removal_plans"] = sum(
+            1 for r in self._db.execute(
+                "SELECT candidates_json FROM removal_plans"
+                " WHERE status IN ('pending','executing')")
+            if _plan_names(r[0]))
+        counts["identity_present"] = row is not None
+        counts["merged_into"] = bool(
+            row is not None and row["merged_into"])
+        counts["phone_present"] = bool(
+            row is not None and row["phone_hmac"]) or bool(
+            self._db.execute(
+                "SELECT 1 FROM identity_surfaces WHERE"
+                " canonical_id=? AND phone_hmac<>''"
+                " LIMIT 1", (canonical_id,)).fetchone())
+        counts["named"] = bool(row is not None and (
+            row["display_name"] or row["username"]
+            or json.loads(row["aliases_json"] or "[]")))
+        return counts
+
+    @staticmethod
+    def _page_args(limit, offset):
+        if isinstance(limit, bool) or \
+                isinstance(offset, bool):
+            return None
+        if limit is not None and not isinstance(limit, int):
+            return None
+        if not isinstance(offset, int):
+            return None
+        limit = 100 if limit is None else limit
+        if not 1 <= limit <= 500 or offset < 0:
+            return None
+        return limit, offset
+
+    def identity_dispositions(
+            self, *, limit: int | None = None,
+            offset: int = 0,
+            disposition: str = "") -> list[dict]:
         """Operator listing of loser dispositions (counts
-        only — no digits, no HMACs, no surface ids)."""
+        only — no digits, no HMACs, no surface ids).
+
+        ``detail`` is the resolve-time snapshot;
+        ``detail_live`` recomputes counts now and ``stale``
+        names any drift (revival, merge, new opt-out...).
+        Stable order (at, canonical_id); limit 1..500
+        (default 100), offset >= 0.  Invalid paging raises
+        ValueError rather than silently listing everything.
+        """
+        page = self._page_args(limit, offset)
+        if page is None:
+            raise ValueError("invalid limit/offset")
+        if disposition and disposition not in (
+                "orphaned_retained", "purged_empty",
+                "retained_live_surfaces"):
+            raise ValueError("unknown disposition filter")
+        limit, offset = page
         with self._lock:
-            return [{
-                "canonical_id": r["canonical_id"],
-                "disposition": r["disposition"],
-                "reason": r["reason"],
-                "keep_canonical_id":
-                    r["keep_canonical_id"],
-                "attestor": r["attestor"],
-                "detail": json.loads(
-                    r["detail_json"] or "{}"),
-                "at": r["at"],
-            } for r in self._db.execute(
+            rows = self._db.execute(
                 "SELECT * FROM identity_dispositions"
-                " ORDER BY at")]
+                " WHERE (?='' OR disposition=?)"
+                " ORDER BY at, canonical_id"
+                " LIMIT ? OFFSET ?",
+                (str(disposition or ""),
+                 str(disposition or ""), limit, offset)
+            ).fetchall()
+            out = []
+            for r in rows:
+                try:
+                    detail = json.loads(
+                        r["detail_json"] or "{}")
+                    if not isinstance(detail, dict):
+                        raise ValueError("not a dict")
+                    malformed = False
+                except (TypeError, ValueError):
+                    detail, malformed = {}, True
+                live = self._disposition_live_counts(
+                    r["canonical_id"])
+                keep_row = self._db.execute(
+                    "SELECT merged_into FROM identities"
+                    " WHERE canonical_id=?",
+                    (r["keep_canonical_id"],)).fetchone() \
+                    if r["keep_canonical_id"] else None
+                keep_live = bool(keep_row is not None
+                                 and not keep_row[0])
+                stale = malformed or any(
+                    detail.get(k) != live.get(k)
+                    for k in live
+                    if k in detail) or (
+                    r["disposition"] == "orphaned_retained"
+                    and (live["surfaces"] > 0
+                         or live["merged_into"])) or (
+                    r["disposition"] == "purged_empty"
+                    and live["identity_present"]) or (
+                    bool(r["keep_canonical_id"])
+                    and not keep_live)
+                out.append({
+                    "canonical_id": r["canonical_id"],
+                    "disposition": r["disposition"],
+                    "reason": r["reason"],
+                    "keep_canonical_id":
+                        r["keep_canonical_id"],
+                    "attestor": r["attestor"],
+                    "detail": None if malformed else detail,
+                    "detail_malformed": malformed,
+                    "keep_live": keep_live,
+                    "detail_live": live,
+                    "stale": bool(stale),
+                    "at": r["at"],
+                })
+            return out
+
+    def identity_dispositions_page(
+            self, *, limit: int | None = None,
+            offset: int = 0,
+            disposition: str = "") -> dict:
+        """Paginated disposition listing with total +
+        next_offset (None when exhausted)."""
+        page = self._page_args(limit, offset)
+        if page is None:
+            return {"ok": False,
+                    "error": "invalid_limit_offset"}
+        limit, offset = page
+        if disposition and disposition not in (
+                "orphaned_retained", "purged_empty",
+                "retained_live_surfaces"):
+            return {"ok": False,
+                    "error": "unknown_disposition_filter"}
+        with self._lock:
+            total = int(self._db.execute(
+                "SELECT COUNT(*) FROM identity_dispositions"
+                " WHERE (?='' OR disposition=?)",
+                (str(disposition or ""),
+                 str(disposition or ""))).fetchone()[0])
+            items = self.identity_dispositions(
+                limit=limit, offset=offset,
+                disposition=disposition)
+        nxt = offset + len(items)
+        return {"ok": True, "items": items, "total": total,
+                "limit": limit, "offset": offset,
+                "next_offset": nxt if nxt < total else None}
 
     def resolve_surface_conflict(
             self, platform: str, surface_user_id: str, *,
@@ -1820,6 +2005,7 @@ class MemberRegistry:
                 # JID canon surface recomputes its own phone.
                 _ph, _ps = (target["phone_hmac"],
                             target["phone_source"])
+                _pfp = target["phone_salt_fp"]
                 if plat == "whatsapp" and sid.endswith(
                         "@s.whatsapp.net"):
                     _jd = strong_phone_digits(
@@ -1829,9 +2015,26 @@ class MemberRegistry:
                             self._hmac_digits(
                                 self._target_salt(), _jd)
                         _ps = "whatsapp_jid"
+                        _pfp = _salt_fp(
+                            self._target_salt()) if _ph == \
+                            self._hmac_digits(
+                                self._target_salt(), _jd) \
+                            else ""
+                    # stored_rep may be a legacy-era rep;
+                    # its fp is whatever row carries it,
+                    # never assumed target.
+                    if _ph and not _pfp:
+                        _r = self._db.execute(
+                            "SELECT phone_salt_fp FROM"
+                            " identity_surfaces WHERE"
+                            " phone_hmac=? AND"
+                            " phone_salt_fp<>'' LIMIT 1",
+                            (_ph,)).fetchone()
+                        _pfp = str(_r[0]) if _r else ""
                 elif not _ph and legacy["phone_hmac"]:
                     _ph, _ps = (legacy["phone_hmac"],
                                 legacy["phone_source"])
+                    _pfp = legacy["phone_salt_fp"]
                 elif _ph == legacy["phone_hmac"] and \
                         _phone_tier(
                             legacy["phone_source"]) > \
@@ -1840,9 +2043,10 @@ class MemberRegistry:
                 self._db.execute(
                     "UPDATE identity_surfaces SET"
                     " canonical_id=?, phone_hmac=?,"
-                    " phone_source=? WHERE platform=?"
+                    " phone_source=?, phone_salt_fp=?"
+                    " WHERE platform=?"
                     " AND surface_user_id=?",
-                    (keep_canonical_id, _ph, _ps,
+                    (keep_canonical_id, _ph, _ps, _pfp,
                      plat, sid))
             elif target is None:
                 self._db.execute(
@@ -2148,6 +2352,418 @@ class MemberRegistry:
                          _salt_fp(self._target_salt())))}
                 if rot.get("status") == "pending" else {},
             }
+
+    def dormant_phone_candidates(
+            self, *, limit: int | None = None,
+            offset: int = 0) -> dict:
+        """Canonicals whose stored phone reps still block
+        salt rotation (fp != target), counts/sources/
+        last-seen only — never digits/HMACs/surface ids.
+        Operator reviews these, then retires per canonical.
+        Empty unless a rotation is pending."""
+        page = self._page_args(limit, offset)
+        if page is None:
+            return {"ok": False,
+                    "error": "invalid_limit_offset"}
+        limit, offset = page
+        with self._lock:
+            self._sync_rotation_state()
+            rot = getattr(self, "_rotation", {}) or {}
+            if rot.get("status") != "pending" or not \
+                    getattr(self, "_pending_salt", ""):
+                return {"ok": True, "items": [], "total": 0,
+                        "limit": limit, "offset": offset,
+                        "next_offset": None,
+                        "rotation_status":
+                            rot.get("status", "none")}
+            if rot.get("to_fp") != _salt_fp(
+                    self._pending_salt):
+                return {"ok": False,
+                        "error":
+                            "rotation_direction_elsewhere"}
+            target_fp = _salt_fp(self._pending_salt)
+            rows = self._db.execute(
+                "SELECT canonical_id, phone_source,"
+                " phone_hmac FROM identities WHERE"
+                " phone_hmac<>'' AND phone_salt_fp<>?"
+                " UNION ALL SELECT canonical_id,"
+                " phone_source, phone_hmac FROM"
+                " identity_surfaces WHERE phone_hmac<>''"
+                " AND phone_salt_fp<>?",
+                (target_fp, target_fp)).fetchall()
+            by_canon: dict = {}
+            rep_owners: dict = {}
+            for r in rows:
+                rep_owners.setdefault(
+                    r["phone_hmac"], set()).add(
+                    r["canonical_id"])
+            for r in rows:
+                ent = by_canon.setdefault(
+                    r["canonical_id"],
+                    {"canonical_id": r["canonical_id"],
+                     "rows": 0, "sources": {},
+                     "shared_rep": False})
+                ent["rows"] += 1
+                src = r["phone_source"] or \
+                    "legacy_unlabelled"
+                ent["sources"][src] = \
+                    ent["sources"].get(src, 0) + 1
+                if len(rep_owners[r["phone_hmac"]]) > 1:
+                    ent["shared_rep"] = True
+            items = []
+            for cid in sorted(by_canon):
+                ent = by_canon[cid]
+                seen = self._db.execute(
+                    "SELECT MAX(last_seen_at) FROM"
+                    " identity_surfaces WHERE canonical_id=?",
+                    (cid,)).fetchone()[0]
+                ent["last_surface_seen_at"] = seen
+                _irow = self._db.execute(
+                    "SELECT merged_into FROM identities"
+                    " WHERE canonical_id=?",
+                    (cid,)).fetchone()
+                ent["merged_into"] = str(
+                    _irow[0] or "") if _irow else ""
+                ent["present_memberships"] = int(
+                    self._db.execute(
+                        "SELECT COUNT(*) FROM memberships"
+                        " WHERE canonical_id=? AND"
+                        " status='present'",
+                        (cid,)).fetchone()[0])
+                ent["opted_out"] = bool(self._db.execute(
+                    "SELECT 1 FROM identity_optouts WHERE"
+                    " canonical_id=? LIMIT 1",
+                    (cid,)).fetchone())
+                items.append(ent)
+            total = len(items)
+            items = items[offset:offset + limit]
+            nxt = offset + len(items)
+            return {"ok": True, "items": items,
+                    "total": total, "limit": limit,
+                    "offset": offset,
+                    "next_offset":
+                        nxt if nxt < total else None,
+                    "rotation_status": "pending"}
+
+    def retire_dormant_phone(
+            self, canonical_id: str, *, attestor: str,
+            confirm: bool = False,
+            allow_active: bool = False,
+            expected_rows: int | None = None) -> dict:
+        """Operator retire of a dormant number blocking
+        salt rotation, exact canonical only (never follows
+        merged_into — a merged-away row is its own target).
+        Dry-run preview unless ``confirm=True``;
+        ``expected_rows`` binds confirm to the previewed
+        row count (drift refuses preview_stale).  Present
+        memberships require ``allow_active=True``.
+        Non-JID reps clear (phone joins stop until a later
+        sighting re-mints under target); reps backed by a
+        WhatsApp phone-JID surface REKEY from the surface
+        digits instead of clearing — clearing would split
+        the person and re-mint on next reconcile anyway.
+        Shared reps act only here; other owners still
+        block, named.  Audited counts/sources only."""
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        with self._lock:
+            self._sync_rotation_state()
+            rot = getattr(self, "_rotation", {}) or {}
+            if rot.get("status") != "pending" or not \
+                    getattr(self, "_pending_salt", ""):
+                return {"ok": False,
+                        "error": "no_pending_rotation",
+                        "rotation_status":
+                            rot.get("status", "none")}
+            if getattr(self, "_rotation_blocked", ""):
+                return {"ok": False,
+                        "error": "rotation_blocked",
+                        "blocked": self._rotation_blocked}
+            if rot.get("to_fp") != _salt_fp(
+                    self._pending_salt):
+                return {"ok": False,
+                        "error":
+                            "rotation_direction_elsewhere"}
+            live = str(canonical_id or "")
+            row = self._db.execute(
+                "SELECT merged_into FROM identities WHERE"
+                " canonical_id=?", (live,)).fetchone()
+            if row is None:
+                return {"ok": False,
+                        "error": "unknown_canonical"}
+            aliases = {live} | {str(r[0]) for r in
+                self._db.execute(
+                    "SELECT canonical_id FROM identities"
+                    " WHERE merged_into=?", (live,))}
+            if row["merged_into"]:
+                aliases.add(str(row["merged_into"]))
+            for _plan in self._db.execute(
+                    "SELECT candidates_json FROM"
+                    " removal_plans WHERE"
+                    " status='executing'"):
+                try:
+                    _cands = json.loads(_plan[0] or "[]")
+                except (TypeError, ValueError):
+                    _cands = None
+                if isinstance(_cands, list):
+                    _hit = bool(aliases & {
+                        str(c) for c in _cands})
+                else:
+                    _hit = any(a in str(_plan[0] or "")
+                               for a in aliases)
+                if _hit:
+                    return {"ok": False,
+                            "error": "identity_in_executing_"
+                                     "removal_plan"}
+            present = int(self._db.execute(
+                "SELECT COUNT(*) FROM memberships WHERE"
+                " canonical_id=? AND status='present'",
+                (live,)).fetchone()[0])
+            opted_out = bool(self._db.execute(
+                "SELECT 1 FROM identity_optouts WHERE"
+                " canonical_id=? LIMIT 1",
+                (live,)).fetchone())
+            target_fp = _salt_fp(self._pending_salt)
+            reps = self._db.execute(
+                "SELECT phone_hmac, phone_source FROM"
+                " identities WHERE canonical_id=? AND"
+                " phone_hmac<>'' AND phone_salt_fp<>?"
+                " UNION ALL SELECT phone_hmac, phone_source"
+                " FROM identity_surfaces WHERE"
+                " canonical_id=? AND phone_hmac<>'' AND"
+                " phone_salt_fp<>?",
+                (live, target_fp, live, target_fp)).fetchall()
+            sources: dict = {}
+            for r in reps:
+                src = r["phone_source"] or \
+                    "legacy_unlabelled"
+                sources[src] = sources.get(src, 0) + 1
+            rep_values = {r["phone_hmac"] for r in reps}
+            shared = any(self._db.execute(
+                "SELECT 1 FROM identities WHERE"
+                " phone_hmac=? AND canonical_id<>?"
+                " UNION ALL SELECT 1 FROM identity_surfaces"
+                " WHERE phone_hmac=? AND canonical_id<>?"
+                " LIMIT 1", (v, live, v, live)).fetchone()
+                for v in rep_values)
+            # JID-backed reps: digits recoverable from a
+            # phone-JID surface of THIS canonical.
+            jid_reps = {}
+            for r in self._db.execute(
+                    "SELECT surface_user_id FROM"
+                    " identity_surfaces WHERE canonical_id=?"
+                    " AND platform='whatsapp'", (live,)):
+                sid = str(r[0])
+                if _whatsapp_id_kind(sid) != "phone_jid":
+                    continue
+                digits = strong_phone_digits(
+                    sid, platform_jid=True)
+                if not digits:
+                    continue
+                for salt in self._candidate_salts():
+                    cand = self._hmac_digits(salt, digits)
+                    if cand in rep_values:
+                        jid_reps[cand] = digits
+            preview = {"ok": True, "canonical_id": live,
+                       "merged_into":
+                           str(row["merged_into"] or ""),
+                       "present_memberships": present,
+                       "opted_out": opted_out,
+                       "rows_to_clear": len(reps),
+                       "distinct_reps": len(rep_values),
+                       "jid_backed_reps": len(jid_reps),
+                       "sources": sources,
+                       "shared_rep": bool(shared),
+                       "dry_run": not confirm}
+            if not reps:
+                preview["already_retired"] = True
+                return preview
+            if not confirm:
+                return preview
+            if expected_rows is not None and \
+                    expected_rows != len(reps):
+                return {"ok": False,
+                        "error": "preview_stale",
+                        "rows_to_clear": len(reps)}
+            if present and not allow_active:
+                return {"ok": False,
+                        "error":
+                            "active_canonical_override_owed",
+                        "present_memberships": present}
+            now = self._now()
+            rekeyed = 0
+            for cand, digits in jid_reps.items():
+                target = self._hmac_digits(
+                    self._pending_salt, digits)
+                for table in ("identities",
+                              "identity_surfaces"):
+                    rekeyed += self._db.execute(
+                        f"UPDATE {table} SET phone_hmac=?,"
+                        " phone_salt_fp=? WHERE"
+                        " canonical_id=? AND phone_hmac=?",
+                        (target, target_fp, live,
+                         cand)).rowcount
+            cleared = 0
+            for table in ("identities",
+                          "identity_surfaces"):
+                cleared += self._db.execute(
+                    f"UPDATE {table} SET phone_hmac='',"
+                    " phone_source='', phone_salt_fp=''"
+                    " WHERE canonical_id=? AND"
+                    " phone_hmac<>'' AND phone_salt_fp<>?",
+                    (live, target_fp)).rowcount
+            self._db.execute(
+                "INSERT INTO phone_retirements(canonical_id,"
+                " attestor, rows_cleared, sources_json, at)"
+                " VALUES(?,?,?,?,?)",
+                (live, attestor, cleared,
+                 json.dumps({**sources,
+                             "_rekeyed_rows": rekeyed}),
+                 now))
+            persisted = self._load_rotation_state()
+            if persisted.get("status") == "pending":
+                self._rotation = persisted
+                present_reps = {str(r[0]) for r in
+                    self._db.execute(
+                        "SELECT phone_hmac FROM identities"
+                        " WHERE phone_hmac<>'' UNION SELECT"
+                        " phone_hmac FROM identity_surfaces"
+                        " WHERE phone_hmac<>''")}
+                self._rotation["remaining"] = [
+                    v for v in self._rotation.get(
+                        "remaining", [])
+                    if v in present_reps]
+                self._rotation["retired_rows"] = int(
+                    self._rotation.get(
+                        "retired_rows", 0)) + cleared
+                self._save_rotation_state()
+                self._maybe_complete_rotation()
+            self._db.commit()
+            preview.update({
+                "dry_run": False, "rows_cleared": cleared,
+                "rows_rekeyed": rekeyed,
+                "rotation_status": (
+                    getattr(self, "_rotation", {}) or {}
+                ).get("status", "none")})
+            return preview
+
+    def purge_legacy_salts(
+            self, *, attestor: str,
+            confirm: bool = False) -> dict:
+        """Post-completion purge of legacy phone salts:
+        ``.legacy`` file, co-located meta copy, differing
+        salt file (rewritten to primary), in-memory
+        secondaries.  Dry-run unless ``confirm=True``;
+        confirm attests every replica runs the current
+        primary (env/file) — an old-env replica would lose
+        its lookup salt, which is exactly the point, but
+        only once the operator says none remain.
+        Refuses while rotation pending/blocked, while any
+        stored rep is not target-fp tagged, while *_PREV
+        env is still set (next boot would re-add it), or
+        on fingerprint mismatch.  Audited by fingerprint
+        in meta; idempotent."""
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        with self._lock:
+            self._sync_rotation_state()
+            rot = getattr(self, "_rotation", {}) or {}
+            if rot.get("status") == "pending":
+                return {"ok": False,
+                        "error": "rotation_pending"}
+            if getattr(self, "_rotation_blocked", ""):
+                return {"ok": False,
+                        "error": "rotation_blocked",
+                        "blocked": self._rotation_blocked}
+            if getattr(self, "_salt_fp_mismatch", False):
+                return {"ok": False,
+                        "error": "fingerprint_mismatch"}
+            if rot.get("status") == "complete" and \
+                    rot.get("to_fp") != _salt_fp(self._salt):
+                # Replica still on the old primary: purging
+                # would rewrite the salt file backwards.
+                return {"ok": False,
+                        "error":
+                            "rotation_target_not_primary"}
+            if getattr(self, "_resolved_salt_source", "") \
+                    in ("legacy_colocated",
+                        "ephemeral_unpersisted"):
+                # Primary itself is not persisted outside
+                # the store/process; meta may hold the only
+                # copy.  Separation first, purge after.
+                return {"ok": False,
+                        "error": "primary_not_separated",
+                        "source": getattr(
+                            self, "_resolved_salt_source",
+                            "")}
+            if (os.environ.get(
+                    "NM_MEMBER_REGISTRY_PHONE_SALT_PREV")
+                    or "").strip():
+                return {"ok": False,
+                        "error": "prev_env_still_set"}
+            primary_fp = _salt_fp(self._salt)
+            untagged = int(self._db.execute(
+                "SELECT (SELECT COUNT(*) FROM identities"
+                " WHERE phone_hmac<>'' AND"
+                " phone_salt_fp<>?) + (SELECT COUNT(*)"
+                " FROM identity_surfaces WHERE"
+                " phone_hmac<>'' AND phone_salt_fp<>?)",
+                (primary_fp, primary_fp)).fetchone()[0])
+            if untagged:
+                return {"ok": False,
+                        "error": "non_primary_rows_present",
+                        "rows": untagged}
+            legacy_fps = sorted({
+                _salt_fp(v) for v in getattr(
+                    self, "_legacy_salts", [])
+                if v and v != self._salt})
+            meta_legacy = bool(self._db.execute(
+                "SELECT 1 FROM meta WHERE key='phone_salt'"
+            ).fetchone())
+            preview = {"ok": True, "dry_run": not confirm,
+                       "legacy_salt_fps": legacy_fps,
+                       "meta_legacy_present": meta_legacy,
+                       "primary_fp": primary_fp}
+            if not confirm:
+                return preview
+            out = _purge_salt_files(
+                getattr(self, "_salt_file_path",
+                        str(self._path) + ".phone-salt"),
+                self._salt)
+            if not out.get("ok"):
+                return {"ok": False,
+                        "error": out.get(
+                            "error", "purge_failed")}
+            self._db.execute(
+                "DELETE FROM meta WHERE key='phone_salt'")
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('legacy_salt_purge', ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps({
+                    "at": self._now(),
+                    "attestor": attestor,
+                    "purged_fps": sorted(set(
+                        legacy_fps
+                        + out.get("purged_fps", []))),
+                    "salt_file_rewritten": bool(
+                        out.get("salt_file_rewritten")),
+                }),))
+            self._db.commit()
+            self._legacy_salts = [
+                v for v in getattr(
+                    self, "_legacy_salts", [])
+                if v == self._salt]
+            preview.update({
+                "dry_run": False,
+                "legacy_salts_purged": out.get(
+                    "legacy_salts_purged", 0),
+                "salt_file_rewritten": bool(
+                    out.get("salt_file_rewritten"))})
+            return preview
 
     def _ensure_group(self, group_key: str, now: float,
                       title: str = "") -> None:
@@ -3233,18 +3849,22 @@ class MemberRegistry:
             drop_rank = _rank.get(
                 str(drop_row["phone_source"] or ""), 0) \
                 if drop_row["phone_hmac"] else -1
+            phone_fp = ""
             if drop_rank > keep_rank:
                 phone_h = drop_row["phone_hmac"]
                 phone_source = drop_row["phone_source"]
+                phone_fp = drop_row["phone_salt_fp"]
             elif keep_row["phone_hmac"]:
                 phone_h = keep_row["phone_hmac"]
                 phone_source = keep_row["phone_source"]
+                phone_fp = keep_row["phone_salt_fp"]
                 if phone_h == drop_row["phone_hmac"] \
                         and drop_rank > keep_rank:
                     phone_source = drop_row["phone_source"]
             else:
                 phone_h = drop_row["phone_hmac"]
                 phone_source = drop_row["phone_source"]
+                phone_fp = drop_row["phone_salt_fp"]
             first_seen = min(
                 [t for t in (keep_row["first_seen_at"],
                              drop_row["first_seen_at"])
@@ -3258,12 +3878,14 @@ class MemberRegistry:
                 " is_bot=MAX(is_bot, ?),"
                 " account_deleted=MAX(account_deleted, ?),"
                 " phone_hmac=?, phone_source=?,"
+                " phone_salt_fp=?,"
                 " first_seen_at=?, updated_at=?"
                 " WHERE canonical_id=?",
                 (json.dumps(aliases), drop_row["display_name"],
                  drop_row["username"], drop_row["is_bot"],
                  drop_row["account_deleted"], phone_h,
-                 phone_source, first_seen, now, keep))
+                 phone_source, phone_fp, first_seen, now,
+                 keep))
             self._db.execute(
                 "UPDATE identities SET merged_into=?, updated_at=?"
                 " WHERE canonical_id=?", (keep, now, drop))
@@ -3766,10 +4388,13 @@ class MemberRegistry:
                             "UPDATE identity_surfaces SET"
                             " phone_hmac=?,"
                             " phone_source="
-                            "'explicit_contact_share'"
+                            "'explicit_contact_share',"
+                            " phone_salt_fp=?"
                             " WHERE platform=? AND"
                             " surface_user_id=?",
-                            (phone_h, plat, uid))
+                            (phone_h,
+                             _salt_fp(self._target_salt()),
+                             plat, uid))
                         self._db.commit()
                 else:
                     self._db.commit()
