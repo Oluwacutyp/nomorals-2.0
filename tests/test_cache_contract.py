@@ -1,7 +1,6 @@
 import unittest
 
-from nomorals.agents.cache_contract import (
-    KINDS, check_ratchet, identities, scan_sources)
+from nomorals.agents.cache_contract import KINDS, check_ratchet, identities, scan_sources
 
 IMP = "from functools import cache, lru_cache, cached_property\n"
 

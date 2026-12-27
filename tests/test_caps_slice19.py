@@ -32,7 +32,6 @@ from nomorals.tools.core_surfaces import (
 )
 
 # ── registry completeness ────────────────────────────────────────────
-
 from tests.caps_census import (  # noqa: E402
     CAPS_PROTECTIVE,
     CAPS_TOTAL,

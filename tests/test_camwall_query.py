@@ -12,11 +12,24 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.media.camwall import (
-    CamWallError, drop_wall, get_wall, list_served, list_walls,
-    load_config, load_wall, reset_walls, stop_wall)
+    CamWallError,
+    drop_wall,
+    get_wall,
+    list_served,
+    list_walls,
+    load_config,
+    load_wall,
+    reset_walls,
+    stop_wall,
+)
 from nomorals.tools.camwall import (
-    CAMWALL_QUERY_ACTIONS, camwall_is_write, camwall_query,
-    camwall_sync, format_camwall_query, register)
+    CAMWALL_QUERY_ACTIONS,
+    camwall_is_write,
+    camwall_query,
+    camwall_sync,
+    format_camwall_query,
+    register,
+)
 
 JPEG = b"\xff\xd8" + b"\x00" * 32 + b"\xff\xd9"
 
@@ -290,11 +303,9 @@ def test_error_kinds_and_no_secret_echo(tmp_path, server):
 
 
 def test_organ_garbage_types_root_fixed(tmp_path, server):
-    from nomorals.media.camwall import (
-        RequestQueue, Wall, dump_config, export_web, serve_wall)
+    from nomorals.media.camwall import RequestQueue, Wall, dump_config, export_web, serve_wall
     from nomorals.media.camwall.config import camera_from_dict
-    from nomorals.media.camwall.fetch import (
-        fetch_mjpeg_frame, fetch_snapshot)
+    from nomorals.media.camwall.fetch import fetch_mjpeg_frame, fetch_snapshot
 
     for entry in (
             {"name": 42, "full-url": "http://x/a.jpg"},
@@ -459,7 +470,7 @@ def test_endpoint_brain_chat_cli_parity(tmp_path, monkeypatch,
                                     command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/camwall", "devon_camwall") in ROUTES
     assert ("POST", "/v1/devon/camwall",
             "devon_camwall") in ROUTES
@@ -504,8 +515,7 @@ def test_endpoint_brain_chat_cli_parity(tmp_path, monkeypatch,
                            "full-url": "ftp://x/a.jpg"}]}})
     assert bad["ok"] is False and bad["kind"] == "bad_url"
 
-    from nomorals.agents.partner.runtime_camwall import (
-        RuntimeCamwallMixin)
+    from nomorals.agents.partner.runtime_camwall import RuntimeCamwallMixin
     mixin = RuntimeCamwallMixin()
     assert "home" in mixin._control_camwall("list", "t")
     assert "Front" in mixin._control_camwall("cameras home", "t")

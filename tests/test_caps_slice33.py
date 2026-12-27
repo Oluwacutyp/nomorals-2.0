@@ -47,7 +47,6 @@ Registry: 954 -> 994 caps (unlimited 224 -> 256, protective
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import subprocess
@@ -186,7 +185,6 @@ from tests.caps_census import (  # noqa: E402
     EXPECTED_AREAS,
 )
 
-
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice33():
@@ -321,8 +319,7 @@ def test_env_zero_unlimits_module_constants():
 def test_tool_max_result_chars_resolver(monkeypatch):
     """Tool result chars: default 200000; 0 = unlimited (no cap —
     _maybe_truncate returns the whole result at limit <= 0)."""
-    from nomorals.tools.registry import (
-        _default_max_result_chars, _maybe_truncate)
+    from nomorals.tools.registry import _default_max_result_chars, _maybe_truncate
 
     monkeypatch.delenv("NM_TOOL_MAX_RESULT_CHARS", raising=False)
     assert _default_max_result_chars() == 200_000
@@ -350,8 +347,7 @@ def test_mesh_payload_limit_resolver(monkeypatch):
 def test_webnav_max_sessions_resolver(monkeypatch):
     """Webnav sessions: default 0 = unlimited (no semaphore); a
     positive value bounds live Chromium sessions."""
-    from nomorals.social.chat.webnav import (
-        _nav_slot_semaphore, max_nav_sessions)
+    from nomorals.social.chat.webnav import _nav_slot_semaphore, max_nav_sessions
 
     monkeypatch.delenv("NM_WEBNAV_MAX_SESSIONS", raising=False)
     assert max_nav_sessions() == 0
@@ -399,8 +395,7 @@ def test_lyric_video_max_bytes_resolver(monkeypatch):
 def test_plugin_caps_resolvers(monkeypatch):
     """Plugin size caps: both default 100 MiB; 0 = unlimited.
     shipping.py shares the NM_PLUGIN_MAX_BYTES knob."""
-    from nomorals.plugins.registry import (
-        max_download_bytes, max_plugin_bytes)
+    from nomorals.plugins.registry import max_download_bytes, max_plugin_bytes
 
     monkeypatch.delenv("NM_PLUGIN_MAX_BYTES", raising=False)
     monkeypatch.delenv("NM_PLUGIN_MAX_DOWNLOAD_BYTES", raising=False)
@@ -419,7 +414,8 @@ def test_plugin_caps_resolvers(monkeypatch):
 def test_ta_resolvers(monkeypatch):
     """TA evidence chars (0 = no truncation) and max bars (0 =
     unlimited fetch)."""
-    from nomorals.ta.evidence import _cap as _ta_cap, _max_chars
+    from nomorals.ta.evidence import _cap as _ta_cap
+    from nomorals.ta.evidence import _max_chars
     from nomorals.ta.feeds import _max_bars
 
     monkeypatch.delenv("NM_TA_EVIDENCE_MAX_CHARS", raising=False)
@@ -499,8 +495,7 @@ def test_relay_caps_resolvers(monkeypatch):
 def test_prefs_caps_resolvers(monkeypatch):
     """Preferences display limits (0 = unlimited) and the reader
     adjustment clamp (0.0 = unlimited)."""
-    from nomorals.preferences.config import (
-        rank_limit, reader_max_adj, signals_limit)
+    from nomorals.preferences.config import rank_limit, reader_max_adj, signals_limit
 
     monkeypatch.delenv("NM_PREFS_RANK_LIMIT", raising=False)
     monkeypatch.delenv("NM_PREFS_SIGNALS_LIMIT", raising=False)
@@ -525,8 +520,7 @@ def test_prefs_caps_resolvers(monkeypatch):
 def test_games_boost_caps_resolvers(monkeypatch):
     """Onboarding boost caps: unset / 0 = unlimited, a positive
     integer is a flat daily cap, 'decay' is the legacy schedule."""
-    from nomorals.games.onboarding import (
-        boost_cap_coins, boost_cap_xp, resolve_boost_cap)
+    from nomorals.games.onboarding import boost_cap_coins, boost_cap_xp, resolve_boost_cap
 
     monkeypatch.delenv("NM_GAMES_ONBOARDING_BOOST_CAP_XP", raising=False)
     monkeypatch.delenv("NM_GAMES_ONBOARDING_BOOST_CAP_COINS", raising=False)
@@ -676,8 +670,12 @@ def test_planning_caps_resolvers(monkeypatch):
     """Planning list / MC / failures caps: all default 0 =
     unlimited (or no clamp, for iterations)."""
     from nomorals.planning.config import (
-        cap_list, max_failures, max_list, mc_max_iterations,
-        mc_max_steps)
+        cap_list,
+        max_failures,
+        max_list,
+        mc_max_iterations,
+        mc_max_steps,
+    )
 
     for key in ("NM_PLANNING_MAX_LIST", "NM_PLANNING_MAX_MC_ITERATIONS",
                 "NM_PLANNING_MAX_MC_STEPS", "NM_PLANNING_MAX_FAILURES"):

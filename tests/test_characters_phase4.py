@@ -7,11 +7,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nomorals.characters.character import Character
-from nomorals.characters.voice import (
-    VoiceFingerprint, fingerprint, consistency, distinctness,
-)
 from nomorals.characters.context import CharacterContextBuilder
 from nomorals.characters.memory import CharacterMemory
+from nomorals.characters.voice import (
+    VoiceFingerprint,
+    consistency,
+    distinctness,
+    fingerprint,
+)
 from nomorals.core.text import approx_token_count
 
 

@@ -11,10 +11,7 @@ from __future__ import annotations
 import tempfile
 import time
 import unittest
-from types import SimpleNamespace
 from unittest import mock
-
-import pytest
 
 from nomorals.agents.context import build_context
 from nomorals.agents.partner.chat_jobs import (

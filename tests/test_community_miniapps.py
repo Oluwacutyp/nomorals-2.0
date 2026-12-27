@@ -1,6 +1,5 @@
 """Tests for group mini-apps: poll / expenses / rsvp logic, store, chat wiring."""
 
-import json
 from pathlib import Path
 
 import pytest

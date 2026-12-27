@@ -1,9 +1,11 @@
 """Wave 236: careers parity query."""
-import json
 from pathlib import Path
+
 import pytest
+
 from nomorals.careers.query import careers_is_write, careers_query, format_careers_query
 from nomorals.careers.store import Application, CareerError, CareerStore
+
 
 @pytest.fixture()
 def path(tmp_path): return str(tmp_path/"careers"/"applications.json")

@@ -25,14 +25,13 @@ import pytest
 
 from nomorals.audio.caps import CAPS as AUDIO_CAPS
 from nomorals.core.limits import cap_value, registered_caps
-from nomorals.security.limits import KNOBS as SECURITY_KNOBS
 from nomorals.security.limits import _DEFAULTS as SECURITY_DEFAULTS
+from nomorals.security.limits import KNOBS as SECURITY_KNOBS
 from nomorals.tools.core_surfaces import CAP_OWNER_MODULES, caps_data
 from nomorals.triggers.config import TRIGGER_CAPS
 from nomorals.visuals.limits import LIMIT_SPECS as VISUALS_LIMIT_SPECS
 
 # ── registry completeness ────────────────────────────────────────────
-
 from tests.caps_census import (  # noqa: E402
     CAPS_PROTECTIVE,
     CAPS_TOTAL,
@@ -326,8 +325,7 @@ def test_trigger_digest_floor_enforced(monkeypatch):
 
 def test_trigger_stale_after_floor_enforced(monkeypatch):
     """models._validate_schedule_options: floor 60 s; env 0 lifts it."""
-    from nomorals.triggers.models import (
-        TriggerError, _validate_schedule_options)
+    from nomorals.triggers.models import TriggerError, _validate_schedule_options
 
     with pytest.raises(TriggerError, match="stale_after_s"):
         _validate_schedule_options({"stale_after_s": 30})
@@ -443,8 +441,7 @@ def test_visuals_flight_knobs_enforced(monkeypatch):
 
 def test_visuals_bridge_knobs_enforced(monkeypatch):
     """Rate window 0 = all-time window; body/requests 0 = unlimited."""
-    from nomorals.visuals.bridge import (
-        max_body_bytes, rate_limit_requests, rate_limit_window_s)
+    from nomorals.visuals.bridge import max_body_bytes, rate_limit_requests, rate_limit_window_s
 
     monkeypatch.delenv("NM_VISUALS_BRIDGE_MAX_BODY_BYTES", raising=False)
     monkeypatch.delenv("NM_VISUALS_BRIDGE_RATE_REQUESTS", raising=False)
@@ -459,8 +456,7 @@ def test_visuals_bridge_knobs_enforced(monkeypatch):
 
 
 def test_media_convert_knobs_enforced(monkeypatch):
-    from nomorals.social.chat.media_convert import (
-        convert_timeout_s, max_input_bytes)
+    from nomorals.social.chat.media_convert import convert_timeout_s, max_input_bytes
 
     monkeypatch.delenv("NM_MEDIA_CONVERT_MAX_INPUT_BYTES", raising=False)
     monkeypatch.delenv("NM_MEDIA_CONVERT_TIMEOUT_S", raising=False)

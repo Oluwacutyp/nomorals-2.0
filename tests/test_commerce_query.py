@@ -9,8 +9,7 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.commerce.commands import handle_store_commerce
-from nomorals.tools.commerce import (commerce_is_write, commerce_query,
-                                     format_commerce_query)
+from nomorals.tools.commerce import commerce_is_write, commerce_query, format_commerce_query
 
 
 def _ctx(tmp_path):

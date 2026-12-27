@@ -7,8 +7,6 @@ and success paths (mocked). Never hits real STT/vision/TTS.
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 
 def _mixin():
     """Minimal mixin instance with mocked context/gateway."""

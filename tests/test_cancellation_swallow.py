@@ -1,8 +1,11 @@
 import unittest
 
 from nomorals.agents.cancellation_swallow import (
-    check_ratchet, make_baseline, scan_cancellation_swallow,
-    validate_baseline_transition)
+    check_ratchet,
+    make_baseline,
+    scan_cancellation_swallow,
+    validate_baseline_transition,
+)
 
 NOW = "2026-12-26T12:00:00+00:00"
 HDR = "import asyncio\n"

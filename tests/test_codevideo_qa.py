@@ -26,12 +26,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nomorals.media.edit_engine import qa_measure as qm  # noqa: E402
-from nomorals.media.edit_engine.audio import (  # noqa: E402
-    detect_onsets, normalize_loudness)
+from nomorals.media.edit_engine.audio import detect_onsets, normalize_loudness  # noqa: E402
 from nomorals.media.edit_engine.qc import measure_render  # noqa: E402
 from nomorals.music.lyric_video import (  # noqa: E402
-    JobContext, LyricScript, QaDept, QAReport, TimedWord,
-    build_lyric_video)
+    JobContext,
+    LyricScript,
+    QaDept,
+    QAReport,
+    TimedWord,
+    build_lyric_video,
+)
 from nomorals.music.lyric_video import benchmark as bench_mod  # noqa: E402
 from nomorals.music.lyric_video.lyrics import LyricsDept  # noqa: E402
 from nomorals.music.lyric_video.rendering import RenderingDept  # noqa: E402
@@ -152,6 +156,7 @@ def _text_video(tmp_path, name, *, text, color, bg, x=20, y=100):
 def _clicks_wav(tmp_path):
     """Clicks at 0.5 s intervals — onsets with known times."""
     import numpy as np
+
     from nomorals.audio.dsp import write_mono_wav
     sr = 22050
     t = np.arange(0, 4.0, 1 / sr)
@@ -167,6 +172,7 @@ def _clicks_wav(tmp_path):
 
 def _loud_wav(tmp_path):
     import numpy as np
+
     from nomorals.audio.dsp import write_mono_wav
     sr = 22050
     t = np.arange(0, 4.0, 1 / sr)

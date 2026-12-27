@@ -4,10 +4,7 @@ All offline: the STT backend and ffmpeg are mocked; .ass/.srt generation,
 grouping, styles, transcript decoupling, and intent wiring are real.
 """
 
-import json
 import re
-import sys
-import types
 from pathlib import Path
 from unittest.mock import patch
 

@@ -37,10 +37,10 @@ from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.social.chat.control import (
     MAX_STACK_DEPTH,
     NON_STACKABLE_COMMANDS,
-    expand_prev_placeholders,
-    split_command_stack,
     detailed_help,
+    expand_prev_placeholders,
     help_text,
+    split_command_stack,
 )
 from nomorals.storage.db import Database
 

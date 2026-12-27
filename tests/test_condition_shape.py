@@ -1,5 +1,7 @@
 import unittest
-from nomorals.agents.condition_shape import scan, ratchet
+
+from nomorals.agents.condition_shape import ratchet, scan
+
 
 def kinds(src, path="pkg/mod.py", **kw):
     r = scan({path: src}, **kw)

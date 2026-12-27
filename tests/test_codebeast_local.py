@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nomorals.core.config import LLMSettings, _ENV_MAP
-from nomorals.llm.lifecycle import LifecycleError, ModelLifecycle
+from nomorals.core.config import _ENV_MAP, LLMSettings
+from nomorals.llm.lifecycle import ModelLifecycle
 
 
 class HfTokenTests(unittest.TestCase):
@@ -97,6 +97,7 @@ class FetchGgufSignatureTests(unittest.TestCase):
         # Regression: fetch_gguf passed expected_size= which download_file
         # never accepted → TypeError at download time.
         import inspect
+
         from nomorals.llm.download import HuggingFaceDownloader
         params = inspect.signature(HuggingFaceDownloader.download_file).parameters
         self.assertNotIn("expected_size", params)
@@ -105,8 +106,9 @@ class FetchGgufSignatureTests(unittest.TestCase):
         # The call site must only use kwargs download_file accepts.
         import inspect
         import re
-        from nomorals.llm.download import HuggingFaceDownloader
+
         from nomorals.llm import local_server
+        from nomorals.llm.download import HuggingFaceDownloader
         src = inspect.getsource(local_server.GGUFServerManager.fetch_gguf)
         valid = set(inspect.signature(HuggingFaceDownloader.download_file).parameters)
         valid.discard("self")

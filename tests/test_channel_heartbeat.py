@@ -17,10 +17,11 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.agents.channel_heartbeat import (
-    HEARTBEAT_JOB, channel_transport,
-    ensure_channel_heartbeat_job, run_channel_heartbeat_once)
-from nomorals.social.chat.group_surface import (
-    GroupStore, GroupSurface)
+    channel_transport,
+    ensure_channel_heartbeat_job,
+    run_channel_heartbeat_once,
+)
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
 # pinned to midday UTC: period boundaries must not flake
 NOW = time.time() - (time.time() % 86400) + 12 * 3600
@@ -298,10 +299,8 @@ def test_caps_configurable_unlimited_default(tmp_path):
 
 
 def test_console_menu_has_posts_and_series(tmp_path):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
-    from nomorals.social.chat.group_surface import \
-        default_surface
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
+    from nomorals.social.chat.group_surface import default_surface
 
     class _Runtime(RuntimeGroupMixin):
         def __init__(self):
@@ -343,8 +342,7 @@ def test_console_menu_has_posts_and_series(tmp_path):
 
 
 def test_designated_wa_channel_visible_to_linked_admin(tmp_path):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     surface = _surface(tmp_path)
     surface.note_channel_seen(WA, title="WA Channel")
@@ -373,8 +371,11 @@ def test_designated_wa_channel_visible_to_linked_admin(tmp_path):
 
 def test_orchestration_kind_cancel_sequence_refusal(tmp_path):
     from nomorals.community.orchestration import (
-        Orchestrator, OrchestratorStore, SequenceStep,
-        derive_target_kind)
+        Orchestrator,
+        OrchestratorStore,
+        SequenceStep,
+        derive_target_kind,
+    )
 
     assert derive_target_kind(
         "whatsapp", "whatsapp:123@newsletter") == "channel"
@@ -399,8 +400,7 @@ def test_orchestration_kind_cancel_sequence_refusal(tmp_path):
 
 
 def test_draft_schedule_shim_on_agents_scheduler(tmp_path):
-    from nomorals.social.drafts import (
-        DraftQueue, schedule_post)
+    from nomorals.social.drafts import DraftQueue, schedule_post
 
     queue = DraftQueue(tmp_path / "drafts.db")
     draft = queue.create_draft("hello world", platforms=["x"])

@@ -17,10 +17,18 @@ from nomorals.community import groups as gmod
 from nomorals.community import meetups as mmod
 from nomorals.community import miniapps
 from nomorals.community.miniapps import (
-    MiniAppStore, apply_action, create_miniapp, render_miniapp,
+    MiniAppStore,
+    apply_action,
+    create_miniapp,
+    render_miniapp,
 )
 from nomorals.community.registry import (
-    COMMUNITY_TOOL_NAMES, coin, community_registry, pick, roll, shuffle,
+    COMMUNITY_TOOL_NAMES,
+    coin,
+    community_registry,
+    pick,
+    roll,
+    shuffle,
 )
 
 
@@ -529,7 +537,6 @@ def test_room_scheduling_and_stats(tmp_path: Path):
 
 
 def test_room_chat_commands(tmp_path: Path, monkeypatch):
-    import os
     monkeypatch.setenv("HOME", str(tmp_path))
     gs = gmod.GroupStore(data_dir=tmp_path / "g")
     g = gs.create_group("Club", "talk", created_by="Ada")

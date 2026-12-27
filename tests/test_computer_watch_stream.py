@@ -42,7 +42,6 @@ from nomorals.computer.watch import (
     WatchRecordStore,
 )
 from nomorals.storage.db import Database
-
 from tests.frozen_clock import MIDDAY_TS
 
 # Clock discipline (H24): every direct clock read in this file is

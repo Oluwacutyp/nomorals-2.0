@@ -3,9 +3,15 @@ import tempfile
 from pathlib import Path
 
 from nomorals.characters import (
-    Character, CharacterStore, converse, character_initiate,
-    AgentSeat, run_agent_match, register_with_engine,
-    CHAR_KEY_PREFIX, BRAIN_KEY,
+    BRAIN_KEY,
+    CHAR_KEY_PREFIX,
+    AgentSeat,
+    Character,
+    CharacterStore,
+    character_initiate,
+    converse,
+    register_with_engine,
+    run_agent_match,
 )
 
 

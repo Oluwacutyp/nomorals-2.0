@@ -10,7 +10,6 @@ Registry: 484 -> 525 caps (187 -> 203 unlimited, 163 -> 170 protective).
 
 from __future__ import annotations
 
-import os
 from collections import Counter
 from types import SimpleNamespace
 
@@ -30,7 +29,6 @@ from nomorals.tools.core_surfaces import CAP_OWNER_MODULES, caps_data
 from nomorals.training.caps import CAPS as TRAIN_CAPS
 
 # ── registry completeness ────────────────────────────────────────────
-
 from tests.caps_census import (  # noqa: E402
     CAPS_PROTECTIVE,
     CAPS_TOTAL,

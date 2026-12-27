@@ -3,8 +3,6 @@
 import os
 import tempfile
 
-import pytest
-
 from nomorals.planning.congestion import (
     ContentionMonitor,
     format_status,

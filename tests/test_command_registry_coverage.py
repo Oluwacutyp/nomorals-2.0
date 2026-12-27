@@ -44,7 +44,6 @@ from nomorals.core.config import load_settings
 from nomorals.core.self_heal import _probe_inner as heal_probe_inner
 from nomorals.social.chat.base import (
     ChatAdapter,
-    ChatKind,
     ChatRef,
     SendResult,
 )

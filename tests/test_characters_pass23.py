@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.characters import Character, CharacterStore
-from nomorals.characters.relationships import RelationshipGraph, BRAIN_ID
+from nomorals.characters.relationships import BRAIN_ID, RelationshipGraph
 
 
 def _distinguishing_suggest(prompt: str) -> str:

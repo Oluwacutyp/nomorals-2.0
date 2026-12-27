@@ -33,8 +33,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.social.chat.base import ChatRef
-from nomorals.social.chat.group_surface import GroupStore, \
-    GroupSurface
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
 NOW = time.time()
 CHAN = ChatRef(platform="telegram", chat_id="-100222",

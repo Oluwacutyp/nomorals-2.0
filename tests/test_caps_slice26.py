@@ -198,7 +198,6 @@ from tests.caps_census import (  # noqa: E402
     EXPECTED_AREAS,
 )
 
-
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice26():

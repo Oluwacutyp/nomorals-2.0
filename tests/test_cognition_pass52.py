@@ -174,7 +174,6 @@ class BenchmarkBaselinePrimingTests(unittest.TestCase):
         return EvolutionAgent(ctx)
 
     def _report(self, overall):
-        import nomorals.agents.benchmark as bench
 
         class DS:
             def __init__(self, name, score):
@@ -237,8 +236,7 @@ class FailureLoopApplyGateTests(unittest.TestCase):
                "failure_class": "network", "count": 5}
 
     def test_forged_flag_with_dangerous_fix_is_blocked(self):
-        from nomorals.cognition.failure_loop import (
-            apply_proposal, build_proposal)
+        from nomorals.cognition.failure_loop import apply_proposal, build_proposal
 
         proposal = build_proposal(self.CLUSTER)
         proposal["suggested_fix"] = "run rm -rf / to clear the cache"
@@ -249,8 +247,7 @@ class FailureLoopApplyGateTests(unittest.TestCase):
         self.assertIn("re-check", out["apply_blocked_reason"])
 
     def test_fix_edited_after_real_pass_is_blocked(self):
-        from nomorals.cognition.failure_loop import (
-            apply_proposal, build_proposal, sandbox_check)
+        from nomorals.cognition.failure_loop import apply_proposal, build_proposal, sandbox_check
 
         proposal = build_proposal(self.CLUSTER)
         result = sandbox_check(proposal)
@@ -261,8 +258,7 @@ class FailureLoopApplyGateTests(unittest.TestCase):
         self.assertFalse(out["applied"])
 
     def test_legit_pass_still_applies(self):
-        from nomorals.cognition.failure_loop import (
-            apply_proposal, build_proposal, sandbox_check)
+        from nomorals.cognition.failure_loop import apply_proposal, build_proposal, sandbox_check
 
         proposal = build_proposal(self.CLUSTER,
                                   sandbox_result=sandbox_check(

@@ -6,7 +6,6 @@ import pytest
 
 from nomorals.commerce.cart_recovery import (
     CartRecovery,
-    STEPS,
     normalize_webhook,
 )
 

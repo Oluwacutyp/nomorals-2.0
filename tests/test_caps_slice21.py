@@ -40,7 +40,6 @@ from nomorals.voice.standalone import _CAPS as VOICE_CAPS
 from nomorals.voice.standalone import _VOICE_CAP_DEFAULTS
 
 # ── registry completeness ────────────────────────────────────────────
-
 from tests.caps_census import (  # noqa: E402
     CAPS_PROTECTIVE,
     CAPS_TOTAL,

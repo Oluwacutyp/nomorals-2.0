@@ -30,7 +30,6 @@ from nomorals.core.limits import caps_status, registered_caps
 from nomorals.tools.core_surfaces import CAP_OWNER_MODULES, caps_data
 
 # ── registry completeness ────────────────────────────────────────────
-
 from tests.caps_census import (  # noqa: E402
     CAPS_PROTECTIVE,
     CAPS_TOTAL,
