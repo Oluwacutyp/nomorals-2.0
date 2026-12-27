@@ -520,5 +520,73 @@ class ContradictoryShapeTests(unittest.TestCase):
             self.assertEqual(replay["verdict"], want, stored)
 
 
+class GatewayProducerPrBTests(unittest.TestCase):
+    """PR-B: gateway never drops a stored verdict and
+    re-stamps delivered from ok/message_id alone."""
+
+    def test_replayed_delivered_is_stand_down_not_mintable(self):
+        from nomorals.social.chat.gateway import _stored_send_result
+        result = _stored_send_result(
+            "telegram",
+            {"ok": True, "state": "sent", "verdict": "delivered",
+             "message_id": "winner-1"}, replayed=True)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.stand_down)
+        self.assertFalse(result.mintable)
+        self.assertEqual(result.message_id, "winner-1")
+
+    def test_fresh_delivered_still_mintable(self):
+        from nomorals.social.chat.gateway import _stored_send_result
+        result = _stored_send_result(
+            "telegram",
+            {"ok": True, "state": "sent", "verdict": "delivered",
+             "message_id": "fresh-1"})
+        self.assertTrue(result.ok)
+        self.assertTrue(result.mintable)
+
+    def test_stuck_verdict_and_escalation_propagate(self):
+        from nomorals.social.chat.gateway import _stored_send_result
+        result = _stored_send_result(
+            "telegram",
+            {"ok": False, "verdict": "queued_escalated",
+             "message_id": "job-1", "queued": True,
+             "escalated": True, "age_s": 900.0,
+             "escalate_at": 123.0})
+        self.assertEqual(result.verdict, "queued_escalated")
+        self.assertTrue(result.unresolved)
+        self.assertTrue(result.non_retryable)
+        self.assertFalse(result.mintable)
+        self.assertEqual(result.age_s, 900.0)
+
+    def test_garbage_stored_fields_bad_input_no_echo(self):
+        from nomorals.social.chat.gateway import _stored_send_result
+        for data, field in (
+                ({"verdict": "sekrit-value"}, "verdict"),
+                ({"verdict": "queued", "age_s": "sekrit"}, "age_s"),
+                ("sekrit", "stored_result")):
+            result = _stored_send_result("telegram", data)
+            self.assertFalse(result.ok)
+            self.assertEqual(result.verdict, "delivery_unknown")
+            self.assertEqual(result.error, f"bad_input: {field}")
+            self.assertNotIn("sekrit", result.error)
+            self.assertFalse(result.mintable)
+
+    def test_gateway_producer_shapes_wired(self):
+        # Source census: every PR-B producer door carries its
+        # verdict; replay truth rides submit_receipt (D7/D2).
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1]
+               / "nomorals/social/chat/gateway.py").read_text()
+        for marker in ("submit_receipt", "SendVerdict.SKIPPED",
+                       "SendVerdict.DRY_RUN",
+                       "SendVerdict.QUEUED",
+                       "escalate_stale_notifications",
+                       "resolve_notification_unknown",
+                       "_stored_send_result"):
+            self.assertIn(marker, src)
+        self.assertNotIn(
+            "ok=True, platform=platform, message_id=job_id", src)
+
+
 if __name__ == "__main__":
     unittest.main()

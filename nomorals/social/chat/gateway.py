@@ -52,6 +52,7 @@ from .base import (
     IncomingHandler,
     MediaRef,
     SendResult,
+    SendVerdict,
     is_owner_chat,
 )
 from .chunking import (
@@ -90,6 +91,80 @@ PLATFORM_CATALOGUE = (
     "discord", "whatsapp", "webhook", "sms", "web")
 
 _log = get_logger(__name__)
+
+_KNOWN_SEND_VERDICTS = frozenset(v.value for v in SendVerdict)
+
+
+def _finite_nonnegative(value: Any) -> float | None:
+    try:
+        number = float(value or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")) \
+            or number < 0:
+        return None
+    return number
+
+
+def _stored_send_result(platform: str, data: Any, *,
+                        replayed: bool = False) -> SendResult:
+    """Closed SendResult from a stored/outbox outcome dict (PR-B).
+
+    The gateway is a producer: it must never drop the stored
+    verdict and re-stamp ``delivered`` from ``ok``/message_id
+    alone.  A replayed delivery is ``already_delivered``
+    stand-down, garbage verdict/age fields are ``bad_input``
+    named by field (never echoed) and fail closed to
+    ``delivery_unknown`` — unknown never mints.
+    """
+    if not isinstance(data, dict):
+        return SendResult(
+            ok=False, platform=platform,
+            error="bad_input: stored_result",
+            verdict=SendVerdict.DELIVERY_UNKNOWN.value,
+            suppressed_reason=SendVerdict.DELIVERY_UNKNOWN.value,
+            delivery_unknown=True)
+    verdict = str(data.get("verdict") or "").strip().lower()
+    state = str(data.get("state") or "").strip().lower()
+    if not verdict and state == "sent":
+        verdict = SendVerdict.DELIVERED.value
+    elif not verdict and state in _KNOWN_SEND_VERDICTS:
+        verdict = state
+    age_s = _finite_nonnegative(data.get("age_s"))
+    escalate_at = _finite_nonnegative(data.get("escalate_at"))
+    if verdict not in _KNOWN_SEND_VERDICTS or age_s is None \
+            or escalate_at is None:
+        field = ("verdict" if verdict not in _KNOWN_SEND_VERDICTS
+                 else "age_s" if age_s is None else "escalate_at")
+        return SendResult(
+            ok=False, platform=platform,
+            message_id=str(data.get("message_id") or ""),
+            error=f"bad_input: {field}",
+            verdict=SendVerdict.DELIVERY_UNKNOWN.value,
+            suppressed_reason=SendVerdict.DELIVERY_UNKNOWN.value,
+            delivery_unknown=True)
+    if replayed and verdict == SendVerdict.DELIVERED.value:
+        verdict = SendVerdict.ALREADY_DELIVERED.value
+    suppressed = str(
+        data.get("suppressed_reason") or "").strip().lower()
+    if verdict != SendVerdict.DELIVERED.value and not suppressed:
+        suppressed = verdict
+    return SendResult(
+        ok=(verdict == SendVerdict.DELIVERED.value
+            and bool(data.get("ok"))),
+        platform=platform,
+        message_id=str(data.get("message_id") or ""),
+        error=str(data.get("error") or ""),
+        verdict=verdict,
+        suppressed_reason=suppressed,
+        delivery_unknown=bool(
+            data.get("delivery_unknown")
+            or verdict.startswith("delivery_unknown")),
+        queued=bool(data.get("queued")
+                    or verdict.startswith("queued")),
+        escalated=bool(data.get("escalated")
+                       or verdict.endswith("_escalated")),
+        age_s=age_s, escalate_at=escalate_at)
 
 #: Signals that a text is written in the house dialect (markdown-ish:
 #: ``**bold**``, `` `code` ``, ``[text](url)``) or already carries
@@ -2810,8 +2885,12 @@ class ChatGateway:
         total = len(chunks)
 
         def _do() -> SendResult:
-            last = SendResult(ok=True, platform=platform,
-                              message_id=new_short_id("skip"))
+            last = SendResult(
+                ok=False, platform=platform,
+                message_id=new_short_id("skip"),
+                error="skipped: no chunks",
+                verdict=SendVerdict.SKIPPED.value,
+                suppressed_reason=SendVerdict.SKIPPED.value)
             for i, chunk in enumerate(chunks):
                 is_last = i == total - 1
                 result, _attempts = self._send_one_chunk(
@@ -2852,9 +2931,19 @@ class ChatGateway:
                         ok=False, platform=platform,
                         message_id=str(result.message_id or ""),
                         error=f"chunk {i + 1}/{total}: {result.error}",
+                        verdict=str(getattr(result, "verdict", "")
+                                    or ""),
+                        suppressed_reason=str(getattr(
+                            result, "suppressed_reason", "") or ""),
                         delivery_unknown=bool(getattr(
                             result, "delivery_unknown", False)),
-                        queued=bool(getattr(result, "queued", False)))
+                        queued=bool(getattr(result, "queued", False)),
+                        escalated=bool(getattr(
+                            result, "escalated", False)),
+                        age_s=float(getattr(result, "age_s", 0.0)
+                                    or 0.0),
+                        escalate_at=float(getattr(
+                            result, "escalate_at", 0.0) or 0.0))
                 last = result
             return last
 
@@ -2917,11 +3006,11 @@ class ChatGateway:
         group_id = (f"intent:{intent_id}" if intent_id
                     else new_id("send"))
 
-        def _submit() -> list[str]:
-            job_ids: list[str] = []
+        def _submit() -> list[dict[str, Any]]:
+            receipts: list[dict[str, Any]] = []
             for i, chunk in enumerate(chunks):
                 is_last = i == total - 1
-                job_ids.append(self.outbox.submit(
+                receipts.append(self.outbox.submit_receipt(
                     platform=platform, chat=chat, text=chunk,
                     reply_to=reply_to if i == 0 else "",
                     buttons=buttons if is_last else None,
@@ -2948,7 +3037,7 @@ class ChatGateway:
                     intent_id=(f"{intent_id}:{i}/{total}"
                                if intent_id else ""),
                 ))
-            return job_ids
+            return receipts
 
         def _receipt(job_ids: list[str]) -> SendResult:
             # Wave 86 (breaker F11): a notification row sitting in
@@ -2956,27 +3045,35 @@ class ChatGateway:
             # claim ledgers mark delivered and a later dead-letter
             # became silent loss. Named queued verdict instead;
             # conversational sends keep the receipt-handle shape.
-            if system_notification or notification_event_id:
-                return SendResult(
-                    ok=False, platform=platform,
-                    message_id=job_ids[0] if job_ids else "",
-                    error="queued for delivery on reconnect "
-                          "(durable outbox row)",
-                    queued=True)
+            # PR-B D2 flip: a receipt handle is queued for every
+            # caller class, never a fresh delivered/mintable ok.
             return SendResult(
-                ok=True, platform=platform,
-                message_id=job_ids[0] if job_ids else "")
+                ok=False, platform=platform,
+                message_id=job_ids[0] if job_ids else "",
+                error="queued for delivery on reconnect "
+                      "(durable outbox row)",
+                verdict=SendVerdict.QUEUED.value,
+                suppressed_reason=SendVerdict.QUEUED.value,
+                queued=True)
+
+        def _finish(receipts: list[dict[str, Any]]) -> SendResult:
+            # D7: replay truth rides the submit receipt — a
+            # repeat intent stands down / stays unresolved with
+            # its stored verdict, never drains into a second
+            # mintable delivered.
+            for receipt in receipts:
+                if receipt.get("replayed"):
+                    return _stored_send_result(
+                        platform, receipt, replayed=True)
+            job_ids = [str(r["job_id"]) for r in receipts]
+            if not self.durable_drain_sync:
+                return _receipt(job_ids)
+            return self._collect_durable(platform, chat, job_ids)
 
         if ordered:
             with self._lock_for(chat):
-                job_ids = _submit()
-                if not self.durable_drain_sync:
-                    return _receipt(job_ids)
-                return self._collect_durable(platform, chat, job_ids)
-        job_ids = _submit()
-        if not self.durable_drain_sync:
-            return _receipt(job_ids)
-        return self._collect_durable(platform, chat, job_ids)
+                return _finish(_submit())
+        return _finish(_submit())
 
     def _collect_durable(
         self, platform: str, chat: ChatRef, job_ids: list[str],
@@ -2991,35 +3088,27 @@ class ChatGateway:
         if len(job_ids) == 1:
             stored = self.outbox.job_result(job_ids[0])
             if stored is not None:
-                return SendResult(
-                    ok=bool(stored["ok"]), platform=platform,
-                    message_id=str(stored.get("message_id") or ""),
-                    error=str(stored.get("error") or ""),
-                    delivery_unknown=bool(
-                        stored.get("delivery_unknown")),
-                    queued=bool(stored.get("queued")))
+                # A terminal row found before this drain is a
+                # replay, not this call's fresh delivery.
+                return _stored_send_result(
+                    platform, stored, replayed=True)
         outcomes = self.outbox.deliver_chat(
             chat.key, platform, self._deliver_outbox_payload)
         by_job = {o["job_id"]: o for o in outcomes}
         last_id = ""
+        fresh_delivered = 0
         for job_id in job_ids:
             outcome = by_job.get(job_id)
             if outcome is None:
                 stored = self.outbox.job_result(job_id)
-                if stored is not None and stored["ok"]:
-                    last_id = str(stored.get("message_id") or last_id)
-                    continue
-                if stored is not None and (
-                        stored.get("delivery_unknown")
-                        or stored.get("queued")):
-                    return SendResult(
-                        ok=False, platform=platform,
-                        message_id=str(
-                            stored.get("message_id") or ""),
-                        error=str(stored.get("error") or ""),
-                        delivery_unknown=bool(
-                            stored.get("delivery_unknown")),
-                        queued=bool(stored.get("queued")))
+                if stored is not None:
+                    replay = _stored_send_result(
+                        platform, stored, replayed=True)
+                    if replay.stand_down:
+                        last_id = str(
+                            stored.get("message_id") or last_id)
+                        continue
+                    return replay
                 # Wave 86 (breaker F11): the row WILL drain once;
                 # a clean-failure verdict opened failover/next-tick
                 # copies that landed beside the original.
@@ -3027,17 +3116,139 @@ class ChatGateway:
                     ok=False, platform=platform,
                     error="queued for retry (see: nm sent --to "
                           f"{chat.key})",
+                    verdict=SendVerdict.QUEUED.value,
+                    suppressed_reason=SendVerdict.QUEUED.value,
                     queued=True)
             if not outcome["ok"]:
-                return SendResult(
-                    ok=False, platform=platform,
-                    message_id=str(outcome.get("message_id") or ""),
-                    error=str(outcome["error"]),
-                    delivery_unknown=bool(
-                        outcome.get("delivery_unknown")),
-                    queued=bool(outcome.get("queued")))
+                return _stored_send_result(platform, outcome)
+            fresh_delivered += 1
             last_id = str(outcome.get("message_id") or last_id)
-        return SendResult(ok=True, platform=platform, message_id=last_id)
+        if not fresh_delivered:
+            # Every job was a replay stand-down: no fresh
+            # delivery in this call, never mintable.
+            return SendResult(
+                ok=False, platform=platform, message_id=last_id,
+                error="deduped:already_delivered — already "
+                      "delivered, stand-down",
+                verdict=SendVerdict.ALREADY_DELIVERED.value,
+                suppressed_reason=(
+                    SendVerdict.ALREADY_DELIVERED.value))
+        return SendResult(
+            ok=True, platform=platform, message_id=last_id,
+            verdict=SendVerdict.DELIVERED.value)
+
+    def escalate_stale_notifications(
+        self, *, now: float | None = None,
+        owner_notice: Any = None, limit: int = 100,
+    ) -> dict[str, Any]:
+        """D7 sweep: escalate due stuck rows in BOTH stores
+        (notification ledger + durable outbox) and hand each
+        newly escalated row to ``owner_notice`` exactly once —
+        both stores CAS to ``*_escalated``, so a second sweep
+        returns nothing for the same row.  Escalation never
+        resends, never mints, never drops the row.  Garbage
+        ``now``/``limit`` is ``bad_input`` by field, no echo."""
+        if now is not None and _finite_nonnegative(now) is None:
+            return {"ok": False, "error": "bad_input: now",
+                    "escalated": [], "notice_errors": []}
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1 or limit > 1000:
+            return {"ok": False, "error": "bad_input: limit",
+                    "escalated": [], "notice_errors": []}
+        escalated: list[dict[str, Any]] = []
+        ledger = getattr(self, "notification_ledger", None)
+        if ledger is not None:
+            for entry in ledger.escalate_stale_delivery_unknown(
+                    now=now, limit=limit):
+                escalated.append({
+                    "store": "notification_ledger",
+                    "state": str(entry.get("state") or ""),
+                    "verdict": str(entry.get("verdict")
+                                   or entry.get("state") or ""),
+                    "person_key": str(
+                        entry.get("person_key") or ""),
+                    "surface": str(entry.get("surface") or ""),
+                    "event_key": str(
+                        entry.get("event_key") or ""),
+                    "age_s": float(entry.get("age_s") or 0.0),
+                    "escalate_at": float(
+                        entry.get("escalate_at") or 0.0)})
+        if self.outbox is not None:
+            for entry in self.outbox.escalate_stale_delivery_unknown(
+                    now=now, limit=limit):
+                escalated.append({
+                    "store": "outbox",
+                    "state": str(entry.get("state") or ""),
+                    "verdict": str(entry.get("verdict")
+                                   or entry.get("state") or ""),
+                    "job_id": str(entry.get("job_id") or ""),
+                    "chat_key": str(entry.get("chat_key") or ""),
+                    "age_s": float(entry.get("age_s") or 0.0),
+                    "escalate_at": float(
+                        entry.get("escalate_at") or 0.0)})
+        notice_errors: list[str] = []
+        if owner_notice is not None:
+            for entry in escalated:
+                try:
+                    owner_notice(dict(entry))
+                except Exception as exc:  # noqa: BLE001
+                    # Notice failure is named, never swallowed;
+                    # the escalated state persists for resolve.
+                    notice_errors.append(
+                        f"{entry['store']}: "
+                        f"{type(exc).__name__}")
+        return {"ok": not notice_errors,
+                "error": ("owner_notice_failed"
+                          if notice_errors else ""),
+                "escalated": escalated,
+                "notice_errors": notice_errors}
+
+    def resolve_notification_unknown(
+        self, *, person: str = "", event_key: str = "",
+        job_id: str = "", delivered: Any = None,
+        message_id: str = "", now: float | None = None,
+    ) -> dict[str, Any]:
+        """D7 resolve-both-stores: one owner verdict moves the
+        stuck ledger row and/or outbox row.  ``delivered`` must
+        be an exact bool; garbage fields are ``bad_input`` by
+        field, never echoed.  Nothing stuck is named
+        ``not_stuck``, never a fake resolution."""
+        if not isinstance(delivered, bool):
+            return {"ok": False, "error": "bad_input: delivered"}
+        for field, value in (("person", person),
+                             ("event_key", event_key),
+                             ("job_id", job_id),
+                             ("message_id", message_id)):
+            if not isinstance(value, str):
+                return {"ok": False,
+                        "error": f"bad_input: {field}"}
+        if bool(event_key.strip()) != bool(person.strip()):
+            return {"ok": False,
+                    "error": "bad_input: person/event_key"}
+        if not event_key.strip() and not job_id.strip():
+            return {"ok": False,
+                    "error": "bad_input: event_key/job_id"}
+        if now is not None and _finite_nonnegative(now) is None:
+            return {"ok": False, "error": "bad_input: now"}
+        ledger_state = ""
+        ledger = getattr(self, "notification_ledger", None)
+        if event_key.strip() and ledger is not None:
+            ledger_state = ledger.resolve_delivery_unknown(
+                person.strip(), event_key.strip(),
+                delivered=delivered, message_id=message_id,
+                now=now)
+        outbox_state = ""
+        if job_id.strip() and self.outbox is not None:
+            receipt = self.outbox.resolve_delivery_unknown(
+                job_id.strip(), delivered=delivered,
+                message_id=message_id, now=now)
+            if receipt is not None:
+                outbox_state = str(receipt.get("state") or "")
+        resolved = bool(ledger_state or outbox_state)
+        return {"ok": resolved,
+                "error": "" if resolved else "not_stuck",
+                "ledger_state": ledger_state,
+                "outbox_state": outbox_state}
 
     def receipts(
         self,
@@ -3418,9 +3629,21 @@ class ChatGateway:
                 except Exception as exc:  # noqa: BLE001
                     out = exc
                 if isinstance(out, dict) and out.get("ok"):
+                    _mid = out.get("message_id")
+                    if not isinstance(_mid, (str, int)) \
+                            or not str(_mid).strip():
+                        return SendResult(
+                            ok=False, platform=chat.platform,
+                            error="bad_input: message_id",
+                            verdict=(
+                                SendVerdict.DELIVERY_UNKNOWN.value),
+                            suppressed_reason=(
+                                SendVerdict.DELIVERY_UNKNOWN.value),
+                            delivery_unknown=True)
                     return SendResult(
                         ok=True, platform=chat.platform,
-                        message_id=str(out.get("message_id") or ""))
+                        message_id=str(_mid),
+                        verdict=SendVerdict.DELIVERED.value)
                 if ephemeral_outcome_unknown(out):
                     # Wave 86 (breaker F8): ack may be lost after
                     # Telegram accepted the ephemeral — a DM
@@ -3625,9 +3848,9 @@ class ChatGateway:
         by content fingerprint, and recorded so the inbound
         echo is recognised as our own — never conversation.  A
         suppressed duplicate preserves the ledger verdict
-        (wave 86): only ``already_delivered`` returns ``ok=True``
-        with a ``deduped:`` message id; ``in_flight`` /
-        ``delivery_unknown`` return ok=False + delivery_unknown
+        (wave 86, PR-B D2 flip): ``already_delivered`` is a
+        stand-down (ok=False, never mintable, winner id kept);
+        ``in_flight`` / stuck states return their verdict
         (winner may still fail — never mark delivered, never
         fail over), ``exhausted`` returns ok=False clean failure.
         ``allow_own_account_dm`` is the producer's explicit
@@ -3680,11 +3903,21 @@ class ChatGateway:
         if adapter is None:
             return SendResult(ok=False, platform=platform, error=f"no adapter for {platform!r}")
         if not text.strip():
-            return SendResult(ok=True, platform=platform, message_id=new_short_id("skip"))
+            return SendResult(
+                ok=False, platform=platform,
+                message_id=new_short_id("skip"),
+                error="skipped: empty text",
+                verdict=SendVerdict.SKIPPED.value,
+                suppressed_reason=SendVerdict.SKIPPED.value)
         if self.dry_run:
             self._bump("dry_run_sends")
             _log.info("DRY-RUN send %s: %s", chat.key, text[:120])
-            return SendResult(ok=True, platform=platform, message_id=new_short_id("dry"))
+            return SendResult(
+                ok=False, platform=platform,
+                message_id=new_short_id("dry"),
+                error="dry_run: not sent",
+                verdict=SendVerdict.DRY_RUN.value,
+                suppressed_reason=SendVerdict.DRY_RUN.value)
 
         # F1 presentation: house-dialect text bound for the Telegram
         # family is converted to Bot API HTML here (see
@@ -3813,7 +4046,9 @@ class ChatGateway:
                 ok=False, platform=platform,
                 error="start-gate: personal notification DM on "
                       "own-account surface without opt-in "
-                      "(queue pending for bot start instead)")
+                      "(queue pending for bot start instead)",
+                verdict=SendVerdict.REFUSED.value,
+                suppressed_reason=SendVerdict.REFUSED.value)
         if _is_notification_send and text.strip():
             # Phone redaction at the system-send boundary: a
             # quoted/labelled number never rides a system card
@@ -3851,29 +4086,38 @@ class ChatGateway:
                     # must neither mark delivered nor fail over);
                     # exhausted is a clean failure nobody has.
                     _reason = str(_notif_claim.reason or "")
+                    _verdict = str(
+                        getattr(_notif_claim, "verdict", "")
+                        or _reason or "delivery_unknown")
                     _mid = (_notif_claim.message_id
-                            or f"deduped:{_reason}")
-                    if _reason == "already_delivered":
-                        return SendResult(
-                            ok=True, platform=platform,
-                            message_id=_mid)
-                    if _reason in ("in_flight",
-                                   "delivery_unknown") \
-                            or _notif_claim.delivery_unknown \
-                            or _notif_claim.queued:
-                        return SendResult(
-                            ok=False, platform=platform,
-                            message_id=_mid,
-                            error=f"deduped:{_reason} — delivery "
-                                  "unconfirmed, withheld",
-                            delivery_unknown=bool(
-                                _notif_claim.delivery_unknown
-                                or not _notif_claim.queued),
-                            queued=bool(_notif_claim.queued))
+                            or f"deduped:{_verdict}")
+                    # PR-B: ClaimResult.verdict rides verbatim —
+                    # already_delivered stand-down, stuck states
+                    # unresolved, exhausted clean failure.  ok is
+                    # fresh-delivered only; unknown never mints.
                     return SendResult(
                         ok=False, platform=platform,
                         message_id=_mid,
-                        error=f"deduped:{_reason} — not delivered")
+                        error=(f"deduped:{_verdict} — "
+                               + ("already delivered, stand-down"
+                                  if _verdict
+                                  == "already_delivered"
+                                  else "not delivered"
+                                  if _verdict == "exhausted"
+                                  else "delivery unconfirmed, "
+                                       "withheld")),
+                        verdict=_verdict,
+                        suppressed_reason=_verdict,
+                        delivery_unknown=bool(
+                            _notif_claim.delivery_unknown),
+                        queued=bool(_notif_claim.queued),
+                        escalated=bool(getattr(
+                            _notif_claim, "escalated", False)),
+                        age_s=float(getattr(
+                            _notif_claim, "age_s", 0.0) or 0.0),
+                        escalate_at=float(getattr(
+                            _notif_claim, "escalate_at", 0.0)
+                            or 0.0))
         use_durable = durable if durable is not None else self.durable_outbox
         if use_durable and self.outbox is not None:
             result = self._send_durable(
@@ -4204,7 +4448,7 @@ class ChatGateway:
         if use_durable and self.outbox is not None:
             group_id = new_id("send")
             with self._lock_for(chat):
-                job_id = self.outbox.submit(
+                receipt = self.outbox.submit_receipt(
                     platform=platform, chat=chat, kind="chat_send_file",
                     durable_kind=durable_kind, group_id=group_id,
                     media={"path": target, "mime": "", "kind": kind,
@@ -4216,9 +4460,19 @@ class ChatGateway:
                            "view_once": bool(view_once)},
                     caption_rest=caption_rest,
                 )
+                job_id = str(receipt["job_id"])
+                if receipt.get("replayed"):
+                    return _stored_send_result(
+                        platform, receipt, replayed=True)
                 if not self.durable_drain_sync:
-                    return SendResult(ok=True, platform=platform,
-                                      message_id=job_id)
+                    return SendResult(
+                        ok=False, platform=platform,
+                        message_id=job_id,
+                        error="queued for delivery on reconnect "
+                              "(durable outbox row)",
+                        verdict=SendVerdict.QUEUED.value,
+                        suppressed_reason=SendVerdict.QUEUED.value,
+                        queued=True)
                 return self._collect_durable(platform, chat, [job_id])
 
         def _do() -> SendResult:
