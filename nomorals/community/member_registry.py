@@ -957,6 +957,9 @@ class MemberRegistry:
             aliases = json.loads(row["aliases_json"] or "[]")
             if name and name not in aliases:
                 aliases.append(name)
+                # Rotating display names must not bloat the
+                # row unbounded (gateway feeding path).
+                aliases = aliases[-50:]
             self._db.execute(
                 "UPDATE identities SET"
                 " display_name=CASE WHEN ?<>'' THEN ?"
@@ -997,7 +1000,8 @@ class MemberRegistry:
                 " ELSE phone_source END,"
                 " phone_hmac=CASE WHEN phone_hmac=''"
                 " THEN excluded.phone_hmac ELSE phone_hmac END,"
-                " last_seen_at=excluded.last_seen_at",
+                " last_seen_at=MAX(last_seen_at, "
+                 "excluded.last_seen_at)",
                 (platform, user_id, canonical, username, phone_h,
                  phone_source, now, now))
         return canonical
@@ -1877,6 +1881,89 @@ class MemberRegistry:
                 "SELECT created_at FROM groups WHERE group_key=?",
                 (group_key,)).fetchone()
         return float(row["created_at"]) if row else None
+
+    def observe_surface(self, platform: str, user_id: str, *,
+                        name: str = "", username: str = "",
+                        is_bot: bool = False,
+                        group_key: str = "",
+                        at: float | None = None
+                        ) -> dict[str, Any]:
+        """Identity-only surface sighting (gateway feeding door).
+
+        Registers/refreshes the identity + surface row a
+        platform-authenticated sender arrived on, WITHOUT
+        writing a group membership: a DM speaker is not a
+        group member, and a group speaker's membership truth
+        stays with observe_activity / roster reconcile.  This
+        is what un-empties a bound registry — cross-stack
+        stamps require a registered surface row, and until
+        the gateway fed sightings here every stamp degraded
+        to operator-attested.
+
+        No ``phone=`` parameter by design: a caller-supplied
+        number is an explicit claim and must never ride the
+        gateway path.  A WhatsApp phone JID derives its
+        HMAC inside _resolve_identity with whatsapp_jid
+        provenance; bare digits / LIDs never hash as phones.
+
+        Opt-out fails closed: a global (``*``) or group-scope
+        identity opt-out — registry row or injected checker,
+        checked BEFORE minting so an opted-out stranger is
+        never created — skips the feed entirely (no profile
+        refresh, no alias growth, no last-seen touch)."""
+        plat = _canon_platform(platform)
+        uid = str(user_id or "").strip()
+        if not plat or plat == "unknown" or not uid:
+            return {"ok": False, "fed": False,
+                    "error": "surface_identity_required",
+                    "canonical_id": ""}
+        if len(plat) > 64 or len(uid) > 256 or any(
+                ord(c) < 32 or ord(c) == 127
+                for c in plat + uid):
+            return {"ok": False, "fed": False,
+                    "error": "surface_identity_malformed",
+                    "canonical_id": ""}
+        scope = str(group_key or "").strip() or "*"
+        with self._lock:
+            checker = self.identity_optout_checker
+            if checker is not None:
+                try:
+                    if checker(scope, uid):
+                        return {"ok": True, "fed": False,
+                                "opted_out": True,
+                                "canonical_id":
+                                    self._surface_canonical(
+                                        plat, uid)}
+                except Exception:  # noqa: BLE001
+                    # Privacy fails closed: a broken checker
+                    # never mints an identity.
+                    return {"ok": True, "fed": False,
+                            "opted_out": True,
+                            "optout_checker_failed": True,
+                            "canonical_id": ""}
+            existing = self._surface_canonical(plat, uid)
+            if existing and self._identity_opted_out(
+                    scope, existing):
+                return {"ok": True, "fed": False,
+                        "opted_out": True,
+                        "canonical_id": existing}
+            try:
+                canonical = self._resolve_identity(
+                    platform=plat, user_id=uid,
+                    name=str(name or "")[:200],
+                    username=str(username or "")[:200],
+                    is_bot=bool(is_bot), at=at)
+                self._db.commit()
+            except Exception:
+                # One transaction: a failed feed never leaves
+                # poisoned state for the next sighting.
+                self._db.rollback()
+                raise
+        return {"ok": True, "fed": True,
+                "canonical_id": canonical,
+                "platform": plat,
+                "user_id": mask_surface_id(plat, uid),
+                "membership_written": False}
 
     def register_member(self, group_key: str, *, platform: str,
                         user_id: str, name: str = "",

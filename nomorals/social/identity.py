@@ -161,6 +161,11 @@ class PersonIdentityStore:
             _log.warning("identity store: save failed: %s", exc)
 
     # ── lookup ───────────────────────────────────────────────────
+    def people(self) -> list[Person]:
+        """Snapshot of every person record (backfill /
+        integrator door — callers never reach into _people)."""
+        return list(self._people.values())
+
     def find(self, platform: str, platform_id: str) -> Person | None:
         pid = self._by_platform.get((platform, str(platform_id)))
         return self._people.get(pid) if pid else None

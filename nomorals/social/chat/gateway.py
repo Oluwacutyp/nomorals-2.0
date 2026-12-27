@@ -402,6 +402,7 @@ class ChatGateway:
         adapter_builder: Callable[[str], ChatAdapter | None] | None = None,
         session_bridge: Any = None,
         identity_store: IdentityStore | None = None,
+        member_registry: Any = None,
         artifact_store: Any = None,
         inbound_artifact_hook: Callable[[Any, bytes], Any] | None = None,
         durable_outbox: bool | None = None,
@@ -434,6 +435,20 @@ class ChatGateway:
         phone number) and the unified ``person_id`` is stamped on
         ``message.meta`` for downstream memory/relationship consumers,
         the same seam as the owner verdict and the OS session id.
+
+        ``member_registry`` is the community MemberRegistry
+        surface-feeding door (duck-typed ``observe_surface``).
+        ``None`` (default) binds the env-configured shared
+        registry lazily on first dispatched inbound
+        (``NM_MEMBER_REGISTRY_DB`` / ``NM_BIND_MEMBER_REGISTRY=1``,
+        the same instance septorch/devon/gang/guild bind);
+        unconfigured stays honestly unbound.  ``False`` is the
+        explicit-unbound sentinel.  An injected instance wins.
+        Feeding is identity-only (no membership written),
+        fail-open for intake, and guarded: only dispatched,
+        platform-authenticated senders feed — webhook only
+        when HMAC-signed, never local/console/sms/web,
+        service, bot, or shared anonymous/service ids.
 
         ``artifact_store`` is an optional ArtifactStore (injected —
         this module is L4 and must not import ``storage.artifacts``).
@@ -510,6 +525,40 @@ class ChatGateway:
         self._inbound: IncomingHandler | None = None
         #: Cross-platform identity store (see __init__ docstring).
         self.identity_store = identity_store
+        #: MemberRegistry feeding state: injected instance,
+        #: False = explicit-unbound, None = resolve shared
+        #: lazily.  _registry_resolved latches the lazy door
+        #: (including failure — a broken configured store is
+        #: journaled once, never retried per message).
+        if member_registry is False:
+            self.member_registry = None
+        elif member_registry is not None:
+            if not callable(getattr(member_registry,
+                                    "observe_surface", None)):
+                raise TypeError(
+                    "member_registry must provide "
+                    "observe_surface()")
+            self.member_registry = member_registry
+        else:
+            # Resolve the env-configured shared registry ONCE
+            # at construction, fail-fast like every other
+            # stack's bind: a configured-but-unopenable store
+            # raises here, never catch-and-degrade per message.
+            from ...community.member_registry import (
+                shared_member_registry)
+            self.member_registry = shared_member_registry()
+        self._registry_resolved = True
+        self._registry_feed_stats = {"fed": 0, "skipped": 0,
+                                     "failed": 0}
+        #: Known-surface coalescing cache: (platform, sender)
+        #: -> (canonical, fed_at).  Repeat sightings inside
+        #: an hour stamp from cache with no sqlite write, so
+        #: a busy group does not serialize adapter threads on
+        #: the registry lock per message.
+        self._registry_known: dict[tuple[str, str],
+                                   tuple[str, float]] = {}
+        #: New-surface mint budget window (timestamps).
+        self._registry_mints: list[float] = []
         #: Inbound-file artifact registration (see __init__
         #: docstring).  Duck-typed ArtifactStore or None.
         self.artifact_store = artifact_store
@@ -892,6 +941,11 @@ class ChatGateway:
         with self._stats_lock:
             out["_stats"] = dict(self.stats)
         out["_delivery_mode"] = self.delivery_mode
+        out["_member_registry"] = {
+            "bound": bool(self.member_registry),
+            "resolved": bool(self._registry_resolved),
+            **self._registry_feed_stats,
+        }
         try:
             out["_outbox_lanes"] = self.outbox_lane_stats()
         except Exception:  # noqa: BLE001 - status never raises
@@ -1186,6 +1240,14 @@ class ChatGateway:
     # ── inbound ──────────────────────────────────────────────────────────────
     def _on_inbound(self, message: ChatMessage) -> None:
         self._bump("inbound")
+        # Forged-stamp strip: identity stamps are gateway-
+        # minted only.  A caller-supplied meta value must
+        # never flow downstream when the store/registry is
+        # unbound or feeding fails.
+        for _stamp in ("person_id", "registry_canonical",
+                       "registry_canonical_id",
+                       "registry_fed", "registry_feed_skip"):
+            message.meta.pop(_stamp, None)
         row = self.register_chat(message.chat)
         self.touch(message.chat)
         # Owner messages are NEVER rate-limited: the cap exists to protect
@@ -1417,6 +1479,15 @@ class ChatGateway:
         # the identity/session seams above: the method records its
         # own failures and never raises into the feed.
         self._register_inbound_artifacts(message)
+        # MemberRegistry surface feeding: the message has
+        # survived service/chatter/rate filters and will
+        # dispatch, so its sender is a real platform-
+        # authenticated sighting.  Identity-only, fail-open,
+        # guarded inside (webhook HMAC-only etc.).  Stamps
+        # meta["registry_canonical_id"] for downstream
+        # cross-stack consumers; person_id (IdentityStore)
+        # remains a separate id space, never conflated.
+        self._feed_member_registry(message)
         # Wave 32 observers: the message has survived every
         # intake filter and is about to dispatch (pending-sparks
         # delivery, then the brain handler). Synchronous, so a
@@ -1489,6 +1560,261 @@ class ChatGateway:
                 mirror(message)
             except Exception as exc:  # noqa: BLE001 - mirror must never break the feed
                 record_failure('gateway.ChatGateway._on_inbound', exc)
+
+    # ── member-registry surface feeding ─────────────────────────
+    #: Platforms whose sender_id is NOT a platform-
+    #: authenticated person surface: local/console are the
+    #: operator seat, sms sender ids are raw phone numbers
+    #: (never stored clear), web sessions are not a stable
+    #: person surface.  Webhook is conditional (HMAC only).
+    _REGISTRY_SKIP_PLATFORMS = frozenset(
+        {"local", "console", "sms", "web", ""})
+    #: Adapter-authenticated person platforms (canon
+    #: spellings).  Anything else — unknown adapters whose
+    #: sender is asserted, not authenticated — never mints
+    #: stamp-grade surface rows.  Webhook is conditional.
+    _REGISTRY_PLATFORMS = frozenset(
+        {"telegram", "discord", "whatsapp"})
+    #: Shared/service sender ids that name many humans or
+    #: the platform itself — feeding one would merge every
+    #: anonymous admin into a single canonical person.
+    _REGISTRY_SHARED_SENDER_IDS = frozenset({
+        "1087968824",   # Telegram GroupAnonymousBot
+        "136817688",    # Telegram Channel_Bot
+        "777000",       # Telegram service notifications
+    })
+
+    def _registry_feed_guard(self, message: ChatMessage,
+                             platform: str,
+                             sender_id: str) -> str:
+        """Skip reason for a sighting, or "" to feed.  The
+        registry surface row is stamp-grade evidence, so
+        only platform-authenticated person senders mint
+        one: caller-asserted webhook ids (token/open),
+        operator seats, raw-phone sms ids, service feed,
+        bots, and shared anonymous/service ids never do."""
+        if not message.incoming:
+            return "not_incoming"
+        if not sender_id:
+            return "no_sender_id"
+        if platform in self._REGISTRY_SKIP_PLATFORMS:
+            return f"platform_{platform or 'unknown'}"
+        if platform == "webhook":
+            if (message.meta or {}).get(
+                    "webhook_auth") != "hmac":
+                return "webhook_unsigned"
+        elif platform not in self._REGISTRY_PLATFORMS:
+            return f"platform_untrusted_{platform}"
+        if str(getattr(message.chat, "kind", "") or "") \
+                == "channel":
+            return "channel_post"
+        own_ids = {
+            str(getattr(a, "_me_id", "") or "").strip()
+            for a in self._snapshot_adapters().values()
+        } - {""}
+        if sender_id in own_ids:
+            return "own_account"
+        meta = message.meta or {}
+        if meta.get("service"):
+            return "service_feed"
+        if meta.get("sender_is_bot") is True:
+            return "bot_sender"
+        if sender_id in self._REGISTRY_SHARED_SENDER_IDS:
+            return "shared_sender_id"
+        if sender_id.endswith(("@g.us", "@broadcast",
+                               "@newsletter")):
+            return "chat_not_person"
+        return ""
+
+    def _feed_member_registry(self, message: ChatMessage) -> None:
+        """Feed one dispatched sender sighting to the bound
+        MemberRegistry (identity-only).  Fail-open: any
+        failure is journaled + counted, the message flows.
+        On success stamps meta["registry_canonical_id"]
+        (the m_ canonical — distinct from IdentityStore
+        person_id) and meta["registry_fed"]."""
+        platform = str(getattr(message.chat, "platform", "")
+                       or "").strip().lower()
+        # Canon spelling union (telegram-bot -> telegram)
+        # without importing the registry on the skip path.
+        platform = {
+            "telegram-bot": "telegram",
+            "telegram-personal": "telegram",
+            "telegram_bot": "telegram",
+            "tg": "telegram", "wa": "whatsapp",
+            "baileys": "whatsapp",
+        }.get(platform, platform)
+        sender_id = str(message.sender_id or "").strip()
+        if platform == "whatsapp" and "@" in sender_id:
+            # Strip :device — one person, one surface row.
+            local, _, domain = sender_id.partition("@")
+            sender_id = f"{local.split(':', 1)[0]}@{domain}"
+        if platform in ("telegram", "discord") \
+                and sender_id.isdigit():
+            sender_id = str(int(sender_id))
+        skip = self._registry_feed_guard(
+            message, platform, sender_id)
+        if skip:
+            self._registry_feed_stats["skipped"] += 1
+            message.meta["registry_fed"] = False
+            message.meta["registry_feed_skip"] = skip
+            return
+        registry = self.member_registry
+        if registry is None:
+            message.meta["registry_fed"] = False
+            message.meta["registry_feed_skip"] = "unbound"
+            return
+        now = self.clock()
+        cached = self._registry_known.get(
+            (platform, sender_id))
+        if cached and now - cached[1] < 3600.0:
+            message.meta["registry_fed"] = True
+            message.meta["registry_canonical"] = cached[0]
+            message.meta["registry_canonical_id"] = cached[0]
+            return
+        if not cached:
+            # New-surface mint budget: raid-shaped distinct
+            # sender floods cannot mint unbounded rows.
+            self._registry_mints = [
+                t for t in self._registry_mints
+                if now - t < 3600.0]
+            if len(self._registry_mints) >= 5000:
+                self._registry_feed_stats["skipped"] += 1
+                message.meta["registry_fed"] = False
+                message.meta["registry_feed_skip"] = \
+                    "mint_budget"
+                return
+            self._registry_mints.append(now)
+        kind = str(getattr(message.chat, "kind", "") or "")
+        group_key = message.chat.key if kind in (
+            "group", "channel") else ""
+        try:
+            out = registry.observe_surface(
+                platform, sender_id,
+                name=message.sender or "",
+                username=message.sender_username or "",
+                group_key=group_key)
+        except Exception as exc:  # noqa: BLE001 - never drops
+            self._registry_feed_stats["failed"] += 1
+            message.meta["registry_fed"] = False
+            message.meta["registry_feed_skip"] = "feed_failed"
+            record_failure(
+                "gateway.member_registry.feed", exc)
+            return
+        canonical = str(out.get("canonical_id") or "") \
+            if isinstance(out, dict) else ""
+        if isinstance(out, dict) and out.get("fed") \
+                and canonical.startswith("m_"):
+            self._registry_feed_stats["fed"] += 1
+            message.meta["registry_fed"] = True
+            # registry_canonical is the key existing
+            # cross-stack consumers read; _id is the alias.
+            message.meta["registry_canonical"] = canonical
+            message.meta["registry_canonical_id"] = canonical
+            if len(self._registry_known) >= 10000:
+                self._registry_known.pop(
+                    next(iter(self._registry_known)), None)
+            self._registry_known[(platform, sender_id)] = \
+                (canonical, now)
+        else:
+            self._registry_feed_stats["skipped"] += 1
+            message.meta["registry_fed"] = False
+            message.meta["registry_feed_skip"] = (
+                "opted_out" if isinstance(out, dict)
+                and out.get("opted_out")
+                else "refused")
+
+    def sync_identity_store_to_registry(self) -> dict[str, Any]:
+        """Backfill: feed every IdentityStore surface into
+        the bound MemberRegistry (explicit operator door,
+        never automatic at construction — stored identities
+        predate the guards).  Same platform guards as live
+        feeding (webhook/local/sms/web/bot/shared ids skip;
+        stored phone digits are NEVER passed as an explicit
+        claim — a WhatsApp JID derives its own HMAC).
+        Surfaces of one person join into one canonical ONLY
+        where IdentityStore recorded a HIGH-confidence link
+        for that surface; medium username links feed as
+        separate canonicals, never merged here."""
+        registry = self.member_registry
+        if registry is None or self.identity_store is None:
+            return {"ok": False, "fed": 0, "joined": 0,
+                    "skipped": 0,
+                    "error": "registry or identity_store "
+                             "unbound"}
+        people_fn = getattr(self.identity_store, "people",
+                            None)
+        people = list(people_fn()) if callable(people_fn) \
+            else list(getattr(self.identity_store, "_people",
+                              {}).values())
+        fed = joined = skipped = 0
+        for person in people:
+            links = getattr(person, "links", {}) or {}
+            anchor: tuple[str, str] | None = None
+            for ident in getattr(person, "identities", []):
+                platform = str(getattr(ident, "platform", "")
+                               or "").strip().lower()
+                platform = {
+                    "telegram-bot": "telegram",
+                    "telegram-personal": "telegram",
+                    "telegram_bot": "telegram",
+                    "tg": "telegram", "wa": "whatsapp",
+                    "baileys": "whatsapp",
+                }.get(platform, platform)
+                sender_id = str(
+                    getattr(ident, "platform_id", "")
+                    or "").strip()
+                if platform not in self._REGISTRY_PLATFORMS \
+                        or platform == "webhook" \
+                        or not sender_id \
+                        or sender_id in \
+                        self._REGISTRY_SHARED_SENDER_IDS \
+                        or sender_id.endswith(
+                            ("@g.us", "@broadcast",
+                             "@newsletter")):
+                    skipped += 1
+                    continue
+                try:
+                    out = registry.observe_surface(
+                        platform, sender_id,
+                        name=getattr(ident, "display_name", "")
+                        or "",
+                        username=getattr(ident, "username", "")
+                        or "")
+                except Exception as exc:  # noqa: BLE001
+                    skipped += 1
+                    record_failure(
+                        "gateway.member_registry.backfill",
+                        exc)
+                    continue
+                if not (isinstance(out, dict)
+                        and out.get("fed")):
+                    skipped += 1
+                    continue
+                fed += 1
+                link = links.get(f"{platform}:{sender_id}")
+                high = isinstance(link, dict) and str(
+                    link.get("confidence") or "") == "high"
+                if anchor is None:
+                    anchor = (platform, sender_id)
+                elif high:
+                    try:
+                        res = registry.join_surfaces(
+                            anchor[0], anchor[1],
+                            platform, sender_id,
+                            reason="identity_store "
+                                   "high-confidence link "
+                                   "backfill")
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "gateway.member_registry."
+                            "backfill_join", exc)
+                        continue
+                    if isinstance(res, dict) and res.get("ok"):
+                        joined += 1
+        return {"ok": True, "fed": fed, "joined": joined,
+                "skipped": skipped,
+                "people": len(people)}
 
     # ── inbound artifact registration (WS1-P6) ──────────────────────
     def _register_inbound_artifacts(self, message: ChatMessage) -> None:
