@@ -391,6 +391,7 @@ ARENA_FLOOR_COMMANDS: tuple[str, ...] = (
     'arena_floor_buybot', 'arena_floor_redeem', 'arena_floor_webdashboard',
     'arena_floor_slots', 'arena_floor_slotodds',
     'arena_floor_embassy', 'arena_floor_appeal', 'arena_floor_stamps', 'arena_floor_travelhistory',
+    'arena_floor_mathboard',
     'arena_floor_pres', 'arena_floor_referendum', 'arena_floor_impeach', 'arena_floor_debate',
 )
 DESIGN_COMMANDS: tuple[str, ...] = (
@@ -1759,6 +1760,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_floor_appeal': (0, None),
     'arena_floor_stamps': (0, None),
     'arena_floor_travelhistory': (0, None),
+    'arena_floor_mathboard': (0, None),
     'arena_floor_pres': (0, None),
     'arena_floor_referendum': (0, None),
     'arena_floor_impeach': (0, None),

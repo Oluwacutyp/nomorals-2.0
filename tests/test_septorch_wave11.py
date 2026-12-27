@@ -184,4 +184,4 @@ def test_wave11_nl_dot_tap_census(tmp_path):
     for cmd in ("embassy", "appeal", "stamps", "travelhistory"):
         assert cmd in FLOOR_COMMANDS, cmd
     from nomorals.arena.binding import FLOOR_KINDS
-    assert len(FLOOR_KINDS) == len(FLOOR_COMMANDS) == 299
+    assert len(FLOOR_KINDS) == len(FLOOR_COMMANDS) == 300

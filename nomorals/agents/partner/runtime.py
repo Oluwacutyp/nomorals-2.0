@@ -18527,6 +18527,7 @@ class PartnerRuntime(
                     "arena_floor_appeal",
                     "arena_floor_stamps",
                     "arena_floor_travelhistory",
+                    "arena_floor_mathboard",
                     "arena_floor_pres",
                     "arena_floor_referendum",
                     "arena_floor_impeach",

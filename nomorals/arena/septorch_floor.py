@@ -449,7 +449,7 @@ RIDDLES_ES = [
 _GAME_COMMANDS = frozenset({
     "rr", "cf", "crash", "cityheist", "bankheist", "clash",
     "rob", "shoot", "nuke", "matchbet", "scamraid", "hack",
-    "tictactoe", "mathgame", "guess", "dice", "flip", "roll",
+    "tictactoe", "mathgame", "mathboard", "guess", "dice", "flip", "roll",
     "asawo", "club", "beg", "spray", "surrender",
     "forcesurrender", "slots",
 })
@@ -467,6 +467,7 @@ WAVE9_COMMANDS = ("buybot", "redeem", "webdashboard")
 WAVE10_COMMANDS = ("slots", "slotodds")
 WAVE11_COMMANDS = ("embassy", "appeal", "stamps",
                    "travelhistory")
+WAVE13_COMMANDS = ("mathboard",)
 # Wave12 elections: Septorch voting centre beaten — all
 # 36+FCT governors, live tally bars, debates/polls,
 # campaign actions, manifesto tax enacted, referendum
@@ -475,7 +476,8 @@ WAVE12_COMMANDS = ("pres", "referendum", "impeach", "debate")
 FLOOR_COMMANDS = (FLOOR_COMMANDS + WAVE6_COMMANDS
                   + WAVE7_COMMANDS + WAVE8_COMMANDS
                   + WAVE9_COMMANDS + WAVE10_COMMANDS
-                  + WAVE11_COMMANDS + WAVE12_COMMANDS)
+                  + WAVE11_COMMANDS + WAVE12_COMMANDS
+                  + WAVE13_COMMANDS)
 BOT_PLANS = {
     "starter": {"price": 500_000, "days": 30, "vip": False,
                 "blurb": "Arena bot for your group, 30 days"},
@@ -790,7 +792,7 @@ _HELP_CATS["economy"] = _HELP_CATS["economy"][0], (
         "kingmakers", "waste", "livescore", "livematch",
         "score", "scores", "nextmatch", "settlematch"))
 _HELP_CATS["games"] = (_HELP_CATS["games"][0],
-    _HELP_CATS["games"][1] + WAVE10_COMMANDS)
+    _HELP_CATS["games"][1] + WAVE10_COMMANDS + WAVE13_COMMANDS)
 _HELP_DESC.update({
     'embassy': 'Embassy fees + odds before you pay',
     'appeal': 'Appeal a visa decline with new proof',
@@ -800,7 +802,7 @@ _HELP_DESC.update({
     'visa': 'Visa quote: odds + shortfall before fee'})
 _HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
     'slotodds': 'Slots odds + payout table disclosed'})
-_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Maths game', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
+_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Math challenge, instant-close table', 'mathboard': 'Math leaderboard + streaks', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
 _HELP_CATS["federation"] = (_HELP_CATS["federation"][0],
     _HELP_CATS["federation"][1] + WAVE12_COMMANDS)
 _HELP_DESC.update({
@@ -815,6 +817,8 @@ _HELP_USAGE = {
     "marry": ".marry @user", "loan": ".loan 20000",
     "rain": ".rain 5000000 10", "matchbet": ".matchbet EPL1 1 5000",
     "visa": ".visa togo [confirm]", "fly": ".fly uk",
+    "mathgame": ".mathgame [easy|medium|hard|impossible]",
+    "mathboard": ".mathboard", "answer": ".answer <number>",
     "embassy": ".embassy [country]", "appeal": ".appeal togo",
     "passport": ".passport [home <state>|renew|lost|dual <c>]", "vote": ".vote @user",
     "postwork": ".postwork build 50000 details",
@@ -838,7 +842,7 @@ _HELP_USAGE.update({
               ".debate poll [pres|gov <state>] <candidate>"})
 _HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
     'slotodds': 'Slots odds + payout table disclosed'})
-_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Maths game', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
+_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Math challenge, instant-close table', 'mathboard': 'Math leaderboard + streaks', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
 _HELP_PAGE = 8
 
 
@@ -1110,6 +1114,100 @@ def _live_prices() -> dict[str, float]:
     return out
 
 
+MATH_LADDER = {
+    "easy": {"seconds": 30, "reward": 1000, "xp": 50,
+             "attempts": 3},
+    "medium": {"seconds": 45, "reward": 5000, "xp": 150,
+               "attempts": 3},
+    "hard": {"seconds": 60, "reward": 25000, "xp": 600,
+             "attempts": 3},
+    "impossible": {"seconds": 90, "reward": 100000, "xp": 2500,
+                   "attempts": 3},
+}
+
+
+def _math_roll(*parts) -> float:
+    digest = hashlib.sha256(
+        ":".join(str(x) for x in parts).encode()).hexdigest()
+    return int(digest[:12], 16) / float(16 ** 12)
+
+
+def math_question(difficulty: str, member: str,
+                  now: float) -> dict[str, Any]:
+    """Deterministic challenge: category, question, answer,
+    worked explanation (shown only after the table closes)."""
+    diff = difficulty if difficulty in MATH_LADDER else "medium"
+    r = lambda tag, lo, hi: lo + int(  # noqa: E731
+        _math_roll(diff, member, now, tag) * (hi - lo + 1))
+    cats = {
+        "easy": ["arithmetic", "percentage"],
+        "medium": ["arithmetic", "percentage", "geometric"],
+        "hard": ["quadratic sequence", "modular arithmetic",
+                 "algebra", "geometric"],
+        "impossible": ["Olympiad Quadratic Sequence",
+                       "Olympiad Modular Arithmetic",
+                       "Olympiad Geometric Sequence",
+                       "Olympiad Algebra"],
+    }[diff]
+    cat = cats[r("cat", 0, len(cats) - 1)]
+    if "Quadratic" in cat or cat == "quadratic sequence":
+        a, d1, step = r("a", 3, 20), r("d", 4, 14), r("s", 2, 6)
+        terms, cur, d = [], a, d1
+        for _ in range(5):
+            terms.append(cur)
+            cur += d
+            d += step
+        return {"category": cat, "answer": cur,
+                "question": ("Find the 6th term (?) in the "
+                             "sequence: " + ", ".join(
+                                 map(str, terms)) + ", ?"),
+                "explanation": (
+                    f"Differences rise by {step} each time; "
+                    f"next difference is {d}, so "
+                    f"{terms[-1]} + {d} = {cur}.")}
+    if "Modular" in cat or cat == "modular arithmetic":
+        a, b, c, m = r("a", 12, 29), r("b", 40, 89), \
+            r("c", 18, 59), r("m", 13, 29)
+        ans = (a ** 3 + b * c) % m
+        return {"category": cat, "answer": ans,
+                "question": (f"Compute the exact remainder: "
+                             f"({a}³ + {b} × {c}) mod {m} = ?"),
+                "explanation": (
+                    f"{a}³ + {b}×{c} = {a ** 3 + b * c}; "
+                    f"mod {m} leaves {ans}.")}
+    if "Geometric" in cat or cat == "geometric":
+        a, ratio = r("a", 2, 9), r("r", 2, 4)
+        terms = [a * ratio ** i for i in range(5)]
+        ans = a * ratio ** 5
+        return {"category": cat, "answer": ans,
+                "question": ("Find the 6th term (?) in the "
+                             "sequence: " + ", ".join(
+                                 map(str, terms)) + ", ?"),
+                "explanation": (
+                    f"Each term multiplies by {ratio}; "
+                    f"{terms[-1]} × {ratio} = {ans}.")}
+    if "Algebra" in cat or cat == "algebra":
+        x, a, b = r("x", 4, 30), r("a", 3, 12), r("b", 5, 60)
+        return {"category": cat, "answer": x,
+                "question": f"Solve for x: {a}x + {b} = {a * x + b}",
+                "explanation": (
+                    f"{a}x = {a * x + b} − {b} = {a * x}, "
+                    f"so x = {x}.")}
+    if cat == "percentage":
+        base, pct = r("a", 4, 40) * 100, r("p", 1, 9) * 5
+        ans = base * pct // 100
+        return {"category": cat, "answer": ans,
+                "question": f"What is {pct}% of {base:,}?",
+                "explanation": f"{pct}/100 × {base:,} = {ans:,}."}
+    a, b = r("a", 12, 99), r("b", 3, 29)
+    op = ["+", "−", "×"][r("op", 0, 2)]
+    ans = a + b if op == "+" else a - b if op == "−" else a * b
+    return {"category": cat, "answer": ans,
+            "question": f"{a} {op} {b} = ?",
+            "explanation": f"{a} {op} {b} = {ans}."}
+
+
+
 def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     """Dot-command or NL -> (command, args), or None."""
     raw = str(text or "").strip()
@@ -1123,6 +1221,9 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     if raw.lower().startswith("floor:visa"):
         parts = raw.split(":")[2:]
         return "visa", [p for p in parts if p]
+    if raw.lower().startswith("floor:mathgame"):
+        parts = raw.split(":")[2:]
+        return "mathgame", [x for x in parts if x]
     if raw.lower().startswith("floor:appeal"):
         parts = raw.split(":")[2:]
         return "appeal", [p for p in parts if p]
@@ -1145,6 +1246,14 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
                 return verb, parts[1:]
         return None
     low = raw.lower()
+    if re.fullmatch(r"-?\d+", low):
+        return "answer", [low]
+    m = re.search(r"\bmath(?:s)?\s+challenge\s*"
+                  r"(easy|medium|hard|impossible)?", low)
+    if m:
+        return "mathgame", [m.group(1)] if m.group(1) else []
+    if low in ("math leaderboard", "mathboard"):
+        return "mathboard", []
     m = re.search(
         r"\b(buy|long)\s+(\w+)(?:\s+with)?\s+([\d,]+[km]?)"
         r"(?:\s+at)?\s*(\d+(?:\.\d+)?x)?", low)
@@ -1611,6 +1720,10 @@ class Floor:
             if not args:
                 args = [p for p in command.split(":")[2:] if p]
             command = "slots"
+        if command.startswith("floor:mathgame"):
+            if not args:
+                args = [x for x in command.split(":")[2:] if x]
+            command = "mathgame"
         if command.startswith("floor:visa") or \
                 command.startswith("floor:appeal"):
             if not args:
@@ -7010,36 +7123,175 @@ class Floor:
                         {"won": False, "hint": hint,
                          "tries": pending["tries"]})
 
+    def _math_stats(self, player):
+        return player.setdefault("math_stats", {
+            "wins": 0, "streak": 0, "best_streak": 0,
+            "earned": 0, "xp": 0, "played": 0})
+
     def _cmd_mathgame(self, state, player, member, args, *,
                       role, now):
-        a = 2 + int(self._roll(member, now, "a") * 48)
-        b = 2 + int(self._roll(now, member, "b") * 12)
-        op = ["+", "-", "×"][int(self._roll(member, "op", now)
-                                 * 3) % 3]
-        answer = a + b if op == "+" else a - b if op == "-" \
-            else a * b
-        player["pending_game"] = {"kind": "math",
-                                  "secret": answer, "tries": 0}
-        return self._ok("mathgame",
-                        f"🧮 {a} {op} {b} = ? · .answer <n>",
-                        {"question": f"{a} {op} {b}"})
+        diff = (args[0].lower() if args else "medium")
+        if diff not in MATH_LADDER:
+            return self._no(
+                "mathgame",
+                "🧠 .mathgame [easy|medium|hard|impossible] — "
+                "impossible: 90s · +₦100,000 · +2500 XP")
+        table = state.get("math_table") or {}
+        if table.get("status") == "open" and \
+                now <= table.get("deadline", 0):
+            left = int(table["deadline"] - now)
+            return self._ok(
+                "mathgame",
+                f"🧠 Table already OPEN ({table['difficulty']}"
+                f" · {table['category']}) — {left}s left.\n"
+                f"{table['question']}\n"
+                "Reply with your answer number — first correct "
+                "answer closes the table instantly.",
+                {"table": "open", "difficulty":
+                 table["difficulty"], "category":
+                 table["category"], "question":
+                 table["question"], "seconds_left": left,
+                 "reward": table["reward"], "xp": table["xp"],
+                 "messages": 1, "edit_in_place": True})
+        spec = MATH_LADDER[diff]
+        q = math_question(diff, member, now)
+        state["math_table"] = {
+            "status": "open", "difficulty": diff,
+            "category": q["category"], "question": q["question"],
+            "answer": q["answer"],
+            "explanation": q["explanation"],
+            "reward": spec["reward"], "xp": spec["xp"],
+            "opened_by": member, "opened_at": now,
+            "deadline": now + spec["seconds"],
+            "attempts_left": spec["attempts"], "attempts": {}}
+        frames = [f"⏳ {t}s" for t in
+                  (spec["seconds"], spec["seconds"] * 2 // 3,
+                   spec["seconds"] // 3, 10, 0)]
+        reply = (
+            f"🧠 MATH CHALLENGE: {diff.upper()}\n"
+            f"Category: {q['category']}\n{q['question']}\n"
+            f"🧭 Time Limit: {spec['seconds']} seconds · "
+            f"⚡ Reward: +₦{spec['reward']:,} | "
+            f"+{spec['xp']} XP · {spec['attempts']} wrong "
+            "attempts close the table\n"
+            "💡 Reply with your answer number — a correct "
+            "answer registers instantly and closes the table.")
+        return self._ok(
+            "mathgame", reply,
+            {"table": "open", "difficulty": diff,
+             "category": q["category"], "question": q["question"],
+             "seconds": spec["seconds"],
+             "reward": spec["reward"], "xp": spec["xp"],
+             "attempts": spec["attempts"],
+             "deadline": now + spec["seconds"],
+             "timer_frames": frames, "messages": 1,
+             "edit_in_place": True},
+            menu=_menu("Math Challenge", [
+                {"id": "floor:mathboard",
+                 "label": "🏆 Math Leaderboard"},
+                {"id": "floor:mathgame:impossible",
+                 "label": "🧠 Impossible · ₦100,000"}]))
 
-    def _cmd_acertijo(self, state, player, member, args, *,
-                      role, now):
-        riddle, answer = RIDDLES_ES[int(
-            self._roll(member, now, "acert") * len(RIDDLES_ES))
-            % len(RIDDLES_ES)]
-        player["pending_game"] = {"kind": "riddle",
-                                  "secret": answer, "tries": 0}
-        return self._ok("acertijo", f"🧩 {riddle} · .answer <…>",
-                        {"riddle": riddle})
+    def _close_math_table(self, state, table, *, winner=None):
+        table["status"] = "closed"
+        table["winner"] = winner
+        state["math_table"] = table
+        state.setdefault("math_history", []).append({
+            "difficulty": table["difficulty"],
+            "category": table["category"], "winner": winner,
+            "reward": table["reward"] if winner else 0})
 
     def _cmd_answer(self, state, player, member, args, *, role,
                     now):
+        table = state.get("math_table") or {}
+        if table.get("status") == "open":
+            stats = self._math_stats(player)
+            given = " ".join(args).replace(",", "").strip()
+            if now > table.get("deadline", 0):
+                self._close_math_table(state, table)
+                stats["streak"] = 0
+                return self._ok(
+                    "answer",
+                    "⏳ Time's up — table closed. Answer: "
+                    f"{table['answer']}. {table['explanation']}",
+                    {"correct": False, "table": "closed",
+                     "timed_out": True, "prize": 0,
+                     "explanation": table["explanation"],
+                     "streak": 0, "messages": 1,
+                     "edit_in_place": True})
+            try:
+                value = int(float(given))
+            except ValueError:
+                return self._no(
+                    "answer",
+                    "🧠 Reply with your answer number.")
+            if value == int(table["answer"]):
+                # THE Septorch bug fix: register instantly,
+                # close now, pay once (op_id receipt guards
+                # duplicates; closed table refuses late pays).
+                self._close_math_table(state, table,
+                                       winner=member)
+                player["wallet"] += table["reward"]
+                player["xp"] = int(player.get("xp") or 0) \
+                    + table["xp"]
+                stats["wins"] += 1
+                stats["played"] += 1
+                stats["streak"] += 1
+                stats["best_streak"] = max(
+                    stats["best_streak"], stats["streak"])
+                stats["earned"] += table["reward"]
+                stats["xp"] += table["xp"]
+                secs = round(now - table["opened_at"], 1)
+                return self._ok(
+                    "answer",
+                    f"✅ {member} solved it in {secs}s — "
+                    f"+₦{table['reward']:,} · +{table['xp']} XP"
+                    f" · 🔥 streak {stats['streak']}\n"
+                    f"Table closed instantly. "
+                    f"{table['explanation']}",
+                    {"correct": True, "table": "closed",
+                     "closed_instantly": True,
+                     "prize": table["reward"],
+                     "xp_gained": table["xp"],
+                     "wallet": player["wallet"],
+                     "streak": stats["streak"],
+                     "explanation": table["explanation"],
+                     "solve_seconds": secs, "messages": 1,
+                     "edit_in_place": True},
+                    menu=_menu("Math Challenge", [
+                        {"id": "floor:mathgame:impossible",
+                         "label": "🧠 Next Impossible"},
+                        {"id": "floor:mathboard",
+                         "label": "🏆 Math Leaderboard"}]))
+            table["attempts"][member] = \
+                int(table["attempts"].get(member) or 0) + 1
+            table["attempts_left"] -= 1
+            if table["attempts_left"] <= 0:
+                self._close_math_table(state, table)
+                stats["streak"] = 0
+                stats["played"] += 1
+                return self._ok(
+                    "answer",
+                    "❌ Wrong — attempts exhausted, table "
+                    f"closed. Answer: {table['answer']}. "
+                    f"{table['explanation']}",
+                    {"correct": False, "table": "closed",
+                     "attempts_left": 0, "prize": 0,
+                     "explanation": table["explanation"],
+                     "streak": 0, "messages": 1,
+                     "edit_in_place": True})
+            return self._ok(
+                "answer",
+                f"❌ Wrong — {table['attempts_left']} "
+                "attempt(s) left, table still open.",
+                {"correct": False, "table": "open",
+                 "attempts_left": table["attempts_left"],
+                 "messages": 1, "edit_in_place": True})
         pending = player.get("pending_game") or {}
         if not pending:
-            return self._no("answer",
-                            "no game pending — .mathgame")
+            return self._no(
+                "answer",
+                "no table open — .mathgame impossible")
         given = " ".join(args).lower().strip()
         secret = pending.get("secret")
         ok = (given == str(secret).lower())
@@ -7055,6 +7307,41 @@ class Floor:
         return self._ok("answer", "❌ Try again",
                         {"correct": False,
                          "tries": pending["tries"]})
+
+    def _cmd_mathboard(self, state, player, member, args, *,
+                       role, now):
+        leaders = []
+        for name, p in state["players"].items():
+            st = p.get("math_stats") or {}
+            if st.get("wins") or st.get("played"):
+                leaders.append({
+                    "member": name, "wins": int(st.get("wins") or 0),
+                    "streak": int(st.get("streak") or 0),
+                    "best_streak": int(st.get("best_streak") or 0),
+                    "earned": int(st.get("earned") or 0),
+                    "xp": int(st.get("xp") or 0)})
+        leaders.sort(key=lambda x: (-x["wins"], -x["earned"]))
+        lines = ["🏆 Math Leaderboard"]
+        for i, row in enumerate(leaders[:10], 1):
+            lines.append(
+                f"{i}. {row['member']} — {row['wins']} wins · "
+                f"🔥 {row['streak']} (best {row['best_streak']})"
+                f" · ₦{row['earned']:,} earned")
+        if not leaders:
+            lines.append("No solves yet — .mathgame impossible")
+        lines.append("Ladder: " + " · ".join(
+            f"{d} {v['seconds']}s ₦{v['reward']:,}/{v['xp']}XP"
+            for d, v in MATH_LADDER.items()))
+        return self._ok(
+            "mathboard", "\n".join(lines),
+            {"leaders": leaders[:10],
+             "ladder": MATH_LADDER, "messages": 1,
+             "edit_in_place": True},
+            menu=_menu("Math", [
+                {"id": "floor:mathgame:impossible",
+                 "label": "🧠 Impossible · ₦100,000"},
+                {"id": "floor:mathgame:hard",
+                 "label": "🧠 Hard · ₦25,000"}]))
 
     def _cmd_tictactoe(self, state, player, member, args, *,
                        role, now):

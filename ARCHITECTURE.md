@@ -36,8 +36,8 @@ Diagram regenerated 2026-12-23 (wave-34 suite builder A) from
 this diagram is a rendering of it, not a second source of truth).
 Command census (2026-12-24, wave-57): 258 `nm` CLI commands with
 131 aliases (`nomorals/cmdline/parser.py::command_index`), 1316 chat
-131 aliases (`nomorals/cmdline/parser.py::command_index`), 1323 chat
-commands (867 public, all 1323 listed) in
+131 aliases (`nomorals/cmdline/parser.py::command_index`), 1324 chat
+commands (868 public, all 1324 listed) in
 `nomorals/social/chat/control.py`.
 
 ```

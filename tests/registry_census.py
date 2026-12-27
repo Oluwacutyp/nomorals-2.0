@@ -352,7 +352,7 @@ SCHEMA_HANDLER_CEILING = {
     "unknown": 25,
 }
 
-CONTROL_COMMAND_CENSUS = 1323
+CONTROL_COMMAND_CENSUS = 1324
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -372,7 +372,7 @@ CONTROL_COMMAND_CENSUS = 1323
 #: 863 after Septorch wave11 embassy (+4 public arena_floor).
 #: 863 after Septorch wave12 elections (+4 public arena_floor:
 #: pres/referendum/impeach/debate).
-PUBLIC_COMMAND_CENSUS = 867
+PUBLIC_COMMAND_CENSUS = 868
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97
