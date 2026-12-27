@@ -45,6 +45,16 @@ into the one system, never parallel truth:
   (also runnable as a plain script path) exercises the whole
   department on synthetic seams: no network, no credentials.
 
+Parity surface (wave 302): ``python -m nomorals.music_sources
+actions`` counts the surface and scoped verbs compute
+statelessly over caller source rows/tracks/stations; the same
+composition answers through the brain
+``music_sources_department`` tool parity verbs (catalog reads
+create nothing; caller rows, filters and writes tenant+owner
+fail-closed). Legacy department verbs are preserved. Search,
+probe, download, registry play and live radio stay on their
+service surfaces — the parity query opens no socket.
+
 Truly free posture: nothing here filters or moralises the
 owner's work; control mechanisms exist for owner sovereignty,
 reliability and honest reporting — unverified is always labeled
@@ -87,10 +97,10 @@ PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
                  "workstation")
 
 #: Every module in the package — QA fails on an uncovered module.
-MODULES = ('__init__', '_learning', 'chat', 'department', 'downloader', 'enrichment', 'focus_mixes', 'health', 'live', 'placements', 'play', 'radio', 'registry', 'registry_bridge')
+MODULES = ('__init__', '_learning', 'chat', 'department', 'downloader', 'enrichment', 'focus_mixes', 'health', 'live', 'placements', 'play', 'radio', 'registry', 'registry_bridge', 'query', '__main__')
 
 #: Canonical capability set — identical on every profile.
-CAPABILITIES = ('registry_census', 'source_search', 'health_probe', 'enrichment', 'download_plans', 'registry_play', 'radio_directory', 'radio_health', 'radio_sample', 'focus_mixes', 'placements', 'live_journey', 'registry_bridge', 'chat_surface', 'pipeline_lanes', 'learning_evolution', 'qa_doctor', 'recovery')
+CAPABILITIES = ('registry_census', 'source_search', 'health_probe', 'enrichment', 'download_plans', 'registry_play', 'radio_directory', 'radio_health', 'radio_sample', 'focus_mixes', 'placements', 'live_journey', 'registry_bridge', 'chat_surface', 'pipeline_lanes', 'learning_evolution', 'qa_doctor', 'recovery', 'parity_query')
 
 
 @dataclass(frozen=True)
@@ -192,6 +202,12 @@ SPECIALISTS: tuple[Specialist, ...] = (
         'nomorals.music_sources.placements.lookup',
         'Soundtrack placements with provenance/confidence trust model and batch seeding.'),
     Specialist(
+        'parity-query', 'query',
+        ('parity_query',),
+        ('validated-composition',),
+        'nomorals.music_sources.query.music_sources_query',
+        'One validated parity surface: catalog counts create nothing, caller source rows/tracks/stations tenant+owner scoped, corrupt/symlinked store refused never emptied.'),
+    Specialist(
         'chat-surface', 'chat',
         ('chat_surface',),
         ('chat-control', 'cli-control'),
@@ -228,7 +244,8 @@ def specialist_registry() -> dict[str, Any]:
         "unowned_capabilities": [c for c in CAPABILITIES
                                  if c not in owners],
         "modules": list(MODULES),
-        "uncovered_modules": [m for m in MODULES if m not in units],
+        "uncovered_modules": [m for m in MODULES if m not in units
+                              and m != "__main__"],
     }
 
 
@@ -248,6 +265,9 @@ def music_sources_sizing(profile_kind: str = "") -> dict[str, Any]:
     set alongside is the invariant — same on Termux as on a
     workstation; fast never means design down.
     """
+    if profile_kind is not None \
+            and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     cache_key = (kind, os.environ.get("NM_MUSIC_SOURCES_WORKERS", ""),
                  os.environ.get("NM_MUSIC_SOURCES_OWNER_RESERVE", ""))
@@ -422,6 +442,21 @@ def record_music_sources_outcome(action: str, success: bool, *,
     never success), stale=failure, permission/pending never
     success. Fail-open: learning never breaks work.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms,
                     label=label)
@@ -1090,14 +1125,43 @@ def demo() -> dict[str, Any]:
 # -- tool dispatch (coordinator wires this into the registry) ---------
 
 def run_music_sources_department(action: str, args: str = "",
-                          context: Any = None) -> dict[str, Any]:
+                          context: Any = None,
+                          **kwargs: Any) -> dict[str, Any]:
     """Dispatch one department action for the ``music_sources_department`` tool.
 
-    Raises ValueError on an unknown action; known actions record
-    success/failure into learning. No action touches the network
-    or real credentials — synthetic seams carry the proof.
+    Raises ValueError on an unknown action; known legacy
+    actions record success/failure into learning. Parity verbs
+    (or any verb with parity fields) delegate to the validated
+    parity query, which records nothing on reads/computes. No
+    action touches the network or real credentials — synthetic
+    seams carry the proof.
     """
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
     act = (action or "").strip().lower().replace("-", "_")
+    _legacy = ("department_status", "health", "metrics",
+               "learning", "capabilities", "qa", "census",
+               "demo", "speed_proof")
+    if act not in _legacy or kwargs:
+        from .query import (MUSIC_SOURCES_QUERY_ACTIONS,
+                            music_sources_query)
+        if act in MUSIC_SOURCES_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return music_sources_query(act, context=context,
+                                       **kwargs)
+        if kwargs:
+            return {"department": DEPARTMENT, "ok": False,
+                    "error_kind": "bad_input",
+                    "error": "unknown music_sources action"}
     started = time.perf_counter()
     try:
         if act == "department_status":

@@ -770,6 +770,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/media_edit", "devon_media_edit"),
     ("GET", "/v1/devon/stream", "devon_stream"),
     ("POST", "/v1/devon/stream", "devon_stream"),
+    ("GET", "/v1/devon/music_sources", "devon_music_sources"),
+    ("POST", "/v1/devon/music_sources", "devon_music_sources"),
     ("GET", "/v1/devon/storage", "devon_storage"),
     ("POST", "/v1/devon/storage", "devon_storage"),
     ("GET", "/v1/devon/builders", "devon_builders"),
@@ -1195,6 +1197,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/media_edit": 'Media Edit outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/backends/ops/intent scoped reads (JSON {action, text, args, contains, query, name, detail, kind, ops, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller ops/instruction/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 op parameter honoured and workers 0 sized to the work and unknown intent kind named never fallen back, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied ops/instruction - never edits media, opens files, downloads, stores caller ops or echoes paths/ids/instruction)',
     "GET /v1/devon/stream": 'Stream status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance stream organ, no path/content/record echoed)',
     "POST /v1/devon/stream": 'Stream outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/profile/events/frame scoped reads (JSON {action, text, args, contains, query, name, detail, kind, events, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller events/text/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 event value honoured and workers 0 sized to the work and unknown profile kind named never fallen back, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied events/text on a hermetic throwaway hub - never starts a server, streams live, stores caller events or echoes paths/ids/topics/text)',
+    "GET /v1/devon/music_sources": 'Music sources status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance music_sources organ, no path/content/record echoed)',
+    "POST /v1/devon/music_sources": 'Music sources outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/registry/mix/radio scoped reads (JSON {action, text, args, contains, query, name, detail, kind, sources, tracks, stations, target_minutes, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller rows/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied sources/tracks/stations - never probes, downloads, plays or echoes paths/ids/rows)',
     "GET /v1/devon/storage": 'Storage status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance storage organ, no path/content/record echoed)',
     "POST /v1/devon/storage": 'Storage outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/digest/canonical scoped reads (JSON {action, text, args, contains, query, name, detail, prev, value, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and value 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied values - never stores caller content or echoes paths/ids)',
     "GET /v1/devon/builders": 'Builders status/home/actions/help/specialists/capabilities/catalog/modules/templates reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance builders organ, no path/content/record echoed)',
@@ -12568,6 +12572,62 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "stream_failed"), str(out.get("error") or "stream failed")[:400])
         return 200, "application/json", _json_bytes(_stream_public(out, include_content=is_post))
 
+    def h_devon_music_sources(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 302: composed music_sources query; GET catalog reads
+        # only, content/writes POST-only, tenant+owner
+        # fail-closed.
+        from types import SimpleNamespace
+        from nomorals.music_sources.query import (
+            GET_READS, music_sources_is_write, music_sources_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['text', 'args', 'contains', 'query', 'name', 'detail', 'kind', 'sources', 'tracks', 'stations', 'target_minutes', 'success', 'latency_ms', 'workers', 'home', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset', 'action'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action", "limit", "offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if music_sources_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"music_sources {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms', 'target_minutes']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n, _ in [['limit', 20], ['offset', 0], ['workers', None]]} - set(['latency_ms', 'target_minutes']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = music_sources_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind") or "music_sources_failed"), str(out.get("error") or "music_sources failed")[:400])
+        return 200, "application/json", _json_bytes(_music_sources_public(out, include_content=is_post))
+
     def h_devon_storage(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 295: composed storage query; GET catalog reads
         # only, content/writes POST-only, tenant+owner
@@ -22623,6 +22683,19 @@ def _stream_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_stream_public(item, include_content=include_content) for item in value]
+    return value
+def _music_sources_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ('home', 'root', 'path', 'tenant_id', 'owner_id', 'api_key', 'secret', 'token', 'password', 'authorization', 'store', 'last_error', 'state_dir'):
+                continue
+            if not include_content and key in ['reply', 'items', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands', 'sizing'] + ['sources', 'tracks', 'stations', 'registry', 'mix', 'radio']:
+                continue
+            out[key] = _music_sources_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_music_sources_public(item, include_content=include_content) for item in value]
     return value
 def _storage_public(value: Any, *, include_content: bool) -> Any:
     if isinstance(value, dict):
