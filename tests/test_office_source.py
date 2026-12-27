@@ -1,0 +1,151 @@
+"""3D office slice4: live board/GitHub source binding."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from nomorals.agents.office_source import (
+    bind_live_sources, fetch_github_source, load_board_snapshot)
+from nomorals.agents.office_truth import OfficeTruthError
+from nomorals.tools.office import office, office_query
+
+NOW = 1_800_000_000.0
+ROSTER = [{"agent_id": "striker"}, {"agent_id": "merlin"}]
+HEAD = "87f7e2a4" + "0" * 32
+LOG = [
+    {"id": 660, "actorName": "relayer", "createdAt": NOW - 300,
+     "text": "striker CLAIM office slice4 main 87f7e2a4"},
+    {"id": 661, "actorName": "relayer", "createdAt": NOW - 60,
+     "text": "striker office LANDED 87f7e2a4 open0"},
+]
+COMMITS = [{"sha": HEAD, "author": {"login": "Oluwacutyp"},
+            "commit": {"message": "office LANDED",
+                       "author": {"date": NOW - 50}}}]
+
+
+class FakeConnector:
+    def __init__(self, commits=COMMITS, error=None):
+        self.commits, self.error, self.calls = commits, error, []
+
+    def list_commits(self, repo, *, limit=30):
+        self.calls.append(("connected", repo, limit))
+        if self.error:
+            raise self.error
+        return self.commits
+
+    def list_public_commits(self, repo, *, limit=30):
+        self.calls.append(("keyless", repo, limit))
+        if self.error:
+            raise self.error
+        return self.commits
+
+
+def test_fetch_modes_and_provenance_no_credential():
+    fake = FakeConnector()
+    out = fetch_github_source(fake, "Oluwacutyp/nomorals-2.0")
+    assert out["ok"] and out["provenance"]["head_sha"] == HEAD
+    out = fetch_github_source(fake, "Oluwacutyp/nomorals-2.0",
+                              mode="keyless_public", limit=5)
+    assert fake.calls[-1] == ("keyless",
+                              "Oluwacutyp/nomorals-2.0", 5)
+    assert "token" not in json.dumps(out).lower()
+
+
+def test_fetch_garbage_refused_no_echo():
+    for kw in ({"repo": "bad repo!"}, {"repo": "a/b",
+               "mode": "telepathy"}, {"repo": "a/b", "limit": 0},
+               {"repo": "a/b", "limit": True}):
+        with pytest.raises(OfficeTruthError) as exc:
+            fetch_github_source(FakeConnector(), **kw)
+        assert exc.value.code == "bad_input"
+        assert "telepathy" not in exc.value.message
+
+
+def test_fetch_failures_named_not_echoed():
+    class Boom(Exception):
+        status_code = 429
+    out = fetch_github_source(
+        FakeConnector(error=Boom("secret detail")),
+        "Oluwacutyp/nomorals-2.0")
+    assert out["ok"] is False
+    assert out["error_kind"] == "github_rate_limited"
+    assert "secret detail" not in json.dumps(out)
+    out = fetch_github_source(None, "Oluwacutyp/nomorals-2.0")
+    assert out["error_kind"] == "github_not_connected"
+
+
+def test_board_snapshot_named_findings(tmp_path, monkeypatch):
+    monkeypatch.delenv("NM_OFFICE_BOARD_SNAPSHOT", raising=False)
+    out = load_board_snapshot()
+    assert out["findings"][0]["finding"] == \
+        "board_source_unconfigured"
+    out = load_board_snapshot(str(tmp_path / "missing.json"))
+    assert out["findings"][0]["finding"] == "board_source_missing"
+    bad = tmp_path / "bad.json"; bad.write_text("{nope")
+    out = load_board_snapshot(str(bad))
+    assert out["findings"][0]["finding"] == "board_source_corrupt"
+    secret = tmp_path / "s.json"
+    secret.write_text(json.dumps(
+        {"log": [{"id": 1, "text": "token=abc123"}]}))
+    out = load_board_snapshot(str(secret))
+    assert out["findings"][0]["finding"] == \
+        "board_source_secret_shaped"
+    assert "abc123" not in json.dumps(out)
+
+
+def test_board_snapshot_strips_emails_and_unknown(tmp_path):
+    snap = tmp_path / "board.json"
+    snap.write_text(json.dumps({"data": {
+        "log": [dict(LOG[0], updatedBy="a@example.com")],
+        "claims": []}}))
+    out = load_board_snapshot(str(snap))
+    assert out["provenance"]["log_rows"] == 1
+    assert "example.com" not in json.dumps(out)
+
+
+def test_shared_login_credits_no_desk_head_verified():
+    bound = bind_live_sources(ROSTER, board_log=LOG,
+                              github_commits=COMMITS)
+    assert bound["verified_heads"] == ["87f7e2a4"]
+    assert bound["commits_seen"] == 1
+    performers = {e.get("performer") for e in bound["events"]}
+    assert performers == {"striker"}  # board marker only
+
+
+def test_head_not_in_fetched_commits_named():
+    other = [{"sha": "f" * 40, "author": {"login": "Oluwacutyp"},
+              "commit": {"message": "x",
+                         "author": {"date": NOW - 400}}}]
+    bound = bind_live_sources(ROSTER, board_log=LOG,
+                              github_commits=other)
+    assert any(f["finding"] == "head_not_in_fetched_commits"
+               for f in bound["findings"])
+
+
+def test_live_action_end_to_end(tmp_path, monkeypatch):
+    snap = tmp_path / "board.json"
+    snap.write_text(json.dumps({"log": LOG, "claims": []}))
+    monkeypatch.setenv("NM_OFFICE_BOARD_SNAPSHOT", str(snap))
+    out = office(action="live", roster=json.dumps(ROSTER),
+                 repo="Oluwacutyp/nomorals-2.0", now_s=NOW,
+                 connector=FakeConnector())
+    assert out["ok"], out
+    rooms = {r["agent_id"]: r for r in out["floor"]["rooms"]}
+    assert rooms["striker"]["state"] == "working"
+    assert rooms["striker"]["animated"] is True
+    assert rooms["striker"]["receipt"]["relayed_by"] == "relayer"
+    assert rooms["merlin"]["state"] == "unknown"
+    assert out["verified_heads"] == ["87f7e2a4"]
+    assert out["provenance"]["github"]["fetch_mode"] == "connected"
+    # No snapshot configured: named, desks still/unknown, no fake.
+    monkeypatch.delenv("NM_OFFICE_BOARD_SNAPSHOT")
+    out = office(action="live", roster=json.dumps(ROSTER),
+                 now_s=NOW, connector=FakeConnector())
+    assert any(f["finding"] == "board_source_unconfigured"
+               for f in out["adapter_findings"])
+    rooms = {r["agent_id"]: r for r in out["floor"]["rooms"]}
+    assert rooms["striker"]["animated"] is False
+    # Sender spoof through HTTP params refused by name.
+    out = office_query({"action": "live", "sender": "merlin"})
+    assert out["ok"] is False and "sender" in out["error"]

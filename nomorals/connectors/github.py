@@ -89,7 +89,7 @@ class GitHubConnector(Connector):
     PUBLIC_ACTIONS = (
         "get_public_repo", "list_public_repos",
         "get_public_compare", "get_public_pull_request",
-        "list_public_pull_files",
+        "list_public_pull_files", "list_public_commits",
     )
     CATEGORY = "dev"
     PROVISIONABLE = (
@@ -625,6 +625,50 @@ class GitHubConnector(Connector):
             page += 1
         return self._shape_pull_files(items[:cap])
 
+
+    @staticmethod
+    def _shape_commits(items: Any) -> list[dict[str, Any]]:
+        """Minimal commit shape; emails/urls never carried."""
+        out = []
+        for c in items if isinstance(items, list) else []:
+            if not isinstance(c, dict):
+                continue
+            commit = c.get("commit") or {}
+            author = commit.get("author") or {}
+            login = (c.get("author") or {}).get("login")
+            out.append({
+                "sha": c.get("sha", ""),
+                "commit": {
+                    "message": str(commit.get("message", ""))[:4000],
+                    "author": {"date": author.get("date", "")},
+                },
+                "author": {"login": login} if login else None,
+            })
+        return out
+
+    @staticmethod
+    def _require_commit_limit(limit: Any) -> int:
+        if not isinstance(limit, int) or isinstance(limit, bool) \
+                or not 1 <= limit <= 100:
+            raise GitHubError("limit must be an int in 1..100")
+        return limit
+
+    def list_public_commits(
+            self, full_name: str, *,
+            limit: int = 30) -> list[dict[str, Any]]:
+        """Recent commits of a PUBLIC repo — no token needed.
+
+        Shaped minimal (sha/message/date/login, no emails).
+        Garbage repo/limit refused before any call, value never
+        echoed.  A private repo reads as 404 downstream.
+        """
+        repo = self._require_public_repo(full_name)
+        cap = self._require_commit_limit(limit)
+        raw = self._public_api(
+            "GET", f"/repos/{repo}/commits",
+            params={"per_page": cap})
+        return self._shape_commits(raw)
+
     # ── issues / pull requests / contents / search ─────────────
 
     def _api_page(
@@ -888,6 +932,22 @@ class GitHubConnector(Connector):
             "GET",
             f"/repos/{full_name}/compare/{base}...{head}")
         return self._shape_compare(raw)
+
+
+    def list_commits(
+            self, full_name: str, *,
+            limit: int = 30) -> list[dict[str, Any]]:
+        """Recent commits through the connected credential.
+
+        Same minimal shape as ``list_public_commits`` (no
+        emails).  Garbage repo/limit refused before any call,
+        value never echoed.  Read-only.
+        """
+        repo = self._require_public_repo(full_name)
+        cap = self._require_commit_limit(limit)
+        raw = self._api("GET", f"/repos/{repo}/commits",
+                        params={"per_page": cap})
+        return self._shape_commits(raw)
 
     def create_pull_request(
         self, full_name: str, head: str, base: str, title: str,

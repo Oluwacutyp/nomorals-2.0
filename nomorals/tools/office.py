@@ -31,10 +31,13 @@ from typing import Any
 
 __all__ = ["office", "register", "OFFICE_ACTIONS", "office_query"]
 
-OFFICE_ACTIONS = ("status", "floor", "walk", "inspect", "html")
+OFFICE_ACTIONS = ("status", "floor", "walk", "inspect", "html",
+                  "live")
+_ACQUIRE = object()  # sentinel: build connector from context
 _MAX_JSON_CHARS = 1_000_000
 _STR_FIELDS = ("action", "roster", "board_log", "board_claims",
-               "github_commits", "login_map", "agent_id")
+               "github_commits", "login_map", "agent_id", "repo",
+               "fetch_mode")
 
 
 def _bad(field: str, detail: str) -> dict[str, Any]:
@@ -63,7 +66,10 @@ def office(action: str = "status", roster: str = "",
            board_log: str = "", board_claims: str = "",
            github_commits: str = "", login_map: str = "",
            agent_id: str = "", now_s: float = 0,
-           stale_after_s: float = 900) -> dict[str, Any]:
+           stale_after_s: float = 900, repo: str = "",
+           fetch_mode: str = "connected", limit: int = 30,
+           connector: Any = _ACQUIRE,
+           context: Any = None) -> dict[str, Any]:
     """Office door.  All payload params are JSON strings (flat
     schema); ``now_s`` 0 means the caller's wall clock."""
     for name, value in (("action", action), ("roster", roster),
@@ -71,7 +77,8 @@ def office(action: str = "status", roster: str = "",
                         ("board_claims", board_claims),
                         ("github_commits", github_commits),
                         ("login_map", login_map),
-                        ("agent_id", agent_id)):
+                        ("agent_id", agent_id), ("repo", repo),
+                        ("fetch_mode", fetch_mode)):
         if not isinstance(value, str):
             return _bad(name, f"{name} must be a string")
     if action not in OFFICE_ACTIONS:
@@ -87,7 +94,8 @@ def office(action: str = "status", roster: str = "",
         return {"ok": True, "action": "status",
                 "organs": ["agents.office_truth",
                            "agents.office_surface",
-                           "agents.office_feed"],
+                           "agents.office_feed",
+                           "agents.office_source"],
                 "actions": list(OFFICE_ACTIONS),
                 "honesty": "animated only claim + fresh receipt + "
                            "verified performer; fake/stale/idle/"
@@ -117,6 +125,12 @@ def office(action: str = "status", roster: str = "",
         return err
     if action in ("walk", "inspect") and not agent_id.strip():
         return _bad("agent_id", "agent_id is required")
+    if action == "live":
+        return _office_live(
+            roster_v, login_v, repo=repo, fetch_mode=fetch_mode,
+            limit=limit, now_s=now_s,
+            stale_after_s=stale_after_s, connector=connector,
+            context=context)
     try:
         adapted = adapt_feed(
             roster_v if roster_v is not None
@@ -149,6 +163,76 @@ def office(action: str = "status", roster: str = "",
             "inspect": inspect_desk(packet["floor"], agent_id)}
 
 
+def _office_live(roster_v, login_v, *, repo, fetch_mode, limit,
+                 now_s, stale_after_s, connector, context):
+    """Server-side source binding: fetch commits + board snapshot.
+
+    Board snapshot path is server configuration only
+    (NM_OFFICE_BOARD_SNAPSHOT), never a request field.  Shared
+    GitHub login credits no desk without an explicit login map;
+    commits verify board receipt heads.  Fetch/snapshot failures
+    are named findings and the floor still renders unknown/still
+    desks -- never fake presence, never a clean empty success.
+    """
+    from nomorals.agents.office_feed import DEFAULT_ROSTER
+    from nomorals.agents.office_source import (
+        bind_live_sources, fetch_github_source,
+        load_board_snapshot)
+    from nomorals.agents.office_surface import live_office
+    from nomorals.agents.office_truth import OfficeTruthError
+    roster_rows = roster_v if roster_v is not None else \
+        [dict(r) for r in DEFAULT_ROSTER]
+    keyless = fetch_mode == "keyless_public"
+    if connector is None and not keyless:
+        conn = None
+    elif connector is None or connector is _ACQUIRE:
+        try:
+            if keyless:
+                from ..connectors.github import GitHubConnector
+                conn = GitHubConnector(None)  # vault-free
+            else:
+                from .services import _get_connector_instance
+                conn = _get_connector_instance("github", context)
+                status = conn.status()
+                if not bool(getattr(status, "connected", False)):
+                    res = conn.connect()
+                    if not bool(getattr(res, "ok", False)):
+                        conn = None
+        except Exception:  # noqa: BLE001 - named downstream
+            conn = None
+    else:
+        conn = connector
+    try:
+        fetched = fetch_github_source(
+            conn, repo or "Oluwacutyp/nomorals-2.0",
+            mode=fetch_mode, limit=limit)
+        snapshot = load_board_snapshot()
+        bound = bind_live_sources(
+            roster_rows, board_log=snapshot["board_log"],
+            board_claims=snapshot["board_claims"],
+            github_commits=fetched["commits"],
+            login_map=login_v)
+        packet = live_office(
+            roster_rows, bound["events"],
+            now_s=float(now_s) if now_s else time.time(),
+            stale_after_s=float(stale_after_s))
+    except OfficeTruthError as exc:
+        return {"ok": False, "error_kind": exc.code,
+                "error": exc.message}
+    findings = list(snapshot["findings"]) + bound["findings"]
+    if not fetched["ok"]:
+        findings.append({"finding": fetched["error_kind"]})
+    return {"ok": True, "action": "live",
+            "floor": packet["floor"], "scene": packet["scene"],
+            "adapter_findings": findings,
+            "feed_findings": packet["feed_findings"],
+            "verified_heads": bound["verified_heads"],
+            "provenance": {
+                "github": fetched["provenance"],
+                "board": snapshot["provenance"],
+                "commits_seen": bound["commits_seen"]}}
+
+
 def office_query(params: dict[str, Any]) -> dict[str, Any]:
     """HTTP adapter: query/JSON params -> office(), unknown refused.
 
@@ -163,7 +247,7 @@ def office_query(params: dict[str, Any]) -> dict[str, Any]:
     if spoof:
         return _bad("params", "sender/asserted fields refused: "
                     + ",".join(spoof))
-    allowed = set(_STR_FIELDS) | {"now_s", "stale_after_s"}
+    allowed = set(_STR_FIELDS) | {"now_s", "stale_after_s", "limit"}
     unknown = sorted(set(params) - allowed)
     if unknown:
         return _bad("params", "unknown field: "
@@ -184,8 +268,15 @@ def office_query(params: dict[str, Any]) -> dict[str, Any]:
             kwargs[name] = float(value)
         except (TypeError, ValueError):
             return _bad(name, f"{name} must be a number")
+    if params.get("limit") not in (None, ""):
+        try:
+            kwargs["limit"] = int(params["limit"])
+        except (TypeError, ValueError):
+            return _bad("limit", "limit must be an integer")
     if not kwargs["action"]:
         kwargs["action"] = "status"
+    if not kwargs["fetch_mode"]:
+        kwargs["fetch_mode"] = "connected"
     return office(**kwargs)
 
 
@@ -205,12 +296,14 @@ def register(registry: Any) -> None:
             "'show the office', 'walk to striker desk', "
             "'inspect merlin desk', 'who is actually working'. "
             "Actions: " + ", ".join(OFFICE_ACTIONS)),
-        capability=Capability.VERIFY_RUN,
+        capability=Capability.NET_OUT,
         action_capabilities={
-            name: Capability.VERIFY_RUN for name in OFFICE_ACTIONS},
+            name: (Capability.NET_OUT if name == "live"
+                   else Capability.VERIFY_RUN)
+            for name in OFFICE_ACTIONS},
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
-                     "open_world": False},
+                     "open_world": True},
         metadata={"graph": {
             "inputs": ["board.log", "github.commits",
                        "office.roster"],
@@ -231,6 +324,9 @@ def register(registry: Any) -> None:
             "agent_id": "str — desk for walk/inspect",
             "now_s": "number — caller clock epoch (0 = wall)",
             "stale_after_s": "number — receipt freshness window",
+            "repo": "str — owner/name for live fetch",
+            "fetch_mode": "str — connected|keyless_public",
+            "limit": "number — live commit limit 1..100",
         },
         examples=["show the office", "walk to striker desk",
                   "inspect merlin desk",
@@ -240,10 +336,15 @@ def register(registry: Any) -> None:
                     board_log: str = "", board_claims: str = "",
                     github_commits: str = "", login_map: str = "",
                     agent_id: str = "", now_s: float = 0,
-                    stale_after_s: float = 900) -> dict[str, Any]:
+                    stale_after_s: float = 900, repo: str = "",
+                    fetch_mode: str = "connected",
+                    limit: int = 30) -> dict[str, Any]:
         return office(action=action, roster=roster,
                       board_log=board_log,
                       board_claims=board_claims,
                       github_commits=github_commits,
                       login_map=login_map, agent_id=agent_id,
-                      now_s=now_s, stale_after_s=stale_after_s)
+                      now_s=now_s, stale_after_s=stale_after_s,
+                      repo=repo, fetch_mode=fetch_mode,
+                      limit=limit,
+                      context=getattr(registry, "context", None))
