@@ -180,6 +180,31 @@ class LearnedApplyTests(unittest.TestCase):
         self.assertIsNone(out["updated_store"])
         self.assertNotIn("lifecycle", store[0])
 
+    def test_apply_resolves_store_once_and_rederives(self):
+        store = [entry(last_success_at=FRESH)]
+        approval = self.approval(store)
+        calls = []
+
+        class Swap:
+            def snapshot(self):
+                calls.append(1)
+                if len(calls) == 1:
+                    return store
+                return [entry(learned_id="swapped",
+                              last_success_at=FRESH)]
+
+        out = self.apply(Swap(), approval=approval, dry_run=False)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(out["status"], "applied_to_copy")
+        self.assertEqual(
+            out["updated_store"][0]["learned_id"], "learned-1")
+        # A forged/backdated proposal receipt is never an input:
+        # without named approval binding the re-derived
+        # lifecycle_id + fingerprint, nothing applies.
+        out = self.apply(store, approval=None, dry_run=False)
+        self.assertNotEqual(out["status"], "applied_to_copy")
+        self.assertFalse(out["store_persisted"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,17 @@ on:
       - tests/test_planetary_observatory.py
       - tests/test_verification_fabric.py
       - tests/test_plain_word.py
+      - tests/test_plain_word_handler.py
+      - tests/test_plain_word_handoff.py
+      - tests/test_plain_word_brain_check.py
+      - tests/test_plain_word_goal_execution.py
+      - tests/test_plain_word_learned_audit.py
+      - tests/test_plain_word_learned_lifecycle.py
+      - tests/test_plain_word_learned_apply.py
+      - tests/test_plain_word_learned_persist.py
+      - tests/test_plain_word_learned_recovery.py
+      - tests/test_plain_word_learned_recovery_audit.py
+      - tests/test_plain_word_learned_recovery_audit_watch.py
       - tests/test_team_os.py
       - tests/test_route_place_chem.py
       - tests/test_search_everything.py
@@ -82,6 +93,17 @@ on:
       - tests/test_planetary_observatory.py
       - tests/test_verification_fabric.py
       - tests/test_plain_word.py
+      - tests/test_plain_word_handler.py
+      - tests/test_plain_word_handoff.py
+      - tests/test_plain_word_brain_check.py
+      - tests/test_plain_word_goal_execution.py
+      - tests/test_plain_word_learned_audit.py
+      - tests/test_plain_word_learned_lifecycle.py
+      - tests/test_plain_word_learned_apply.py
+      - tests/test_plain_word_learned_persist.py
+      - tests/test_plain_word_learned_recovery.py
+      - tests/test_plain_word_learned_recovery_audit.py
+      - tests/test_plain_word_learned_recovery_audit_watch.py
       - tests/test_team_os.py
       - tests/test_route_place_chem.py
       - tests/test_search_everything.py

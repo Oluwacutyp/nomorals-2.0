@@ -12,6 +12,7 @@ Unknown surfaces are named, never defaulted to a chat format.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 __all__ = ["handle_plain_command", "surface_for_chat_key"]
@@ -43,7 +44,12 @@ def handle_plain_command(tail: str, chat_key: str,
 
     surface = surface_for_chat_key(chat_key)
     if surface is None:
-        platform = (chat_key or "").partition(":")[0].strip().lower()
+        # Named, not defaulted — and bounded/sanitised: the
+        # platform prefix is adapter input, never echoed raw.
+        platform = re.sub(
+            r"[^a-z0-9_-]", "",
+            (chat_key or "").partition(":")[0].strip().lower()
+        )[:32]
         return (f"plain-word plans are wired for telegram/whatsapp; "
                 f"surface {platform or 'unknown'!r} is not wired — "
                 f"named, not defaulted.")
