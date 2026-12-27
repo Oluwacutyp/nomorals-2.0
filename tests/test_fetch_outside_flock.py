@@ -169,12 +169,18 @@ class T(unittest.TestCase):
         r = septorch("close", player="ada",
                      store_path=self.store,
                      fetcher=swapping)
-        # cache miss on ETH -> stale retry -> fresh snapshot
-        # closes the swapped position, never fetches in flock
-        self.assertTrue(r.get("ok"), r)
+        # Intent bound to the BTC position id at first
+        # snapshot; it was swapped away while fetching,
+        # so close refuses by name and never substitutes
+        # the swapped-in ETH position (close-intent).
+        self.assertEqual(r.get("error_kind"), "not_found", r)
+        self.assertIn("no other position was closed",
+                      r.get("error", ""))
         st = json.loads(self.real.read_text())
         self.assertEqual(
-            st["players"]["ada"]["positions"], [])
+            [p["id"] for p in
+             st["players"]["ada"]["positions"]],
+            ["swapped00001"])
 
     def test_deduped_op_wins_over_rung_down_prefetch(self):
         r = septorch("buy", player="ada", symbol="BTC",

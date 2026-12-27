@@ -2961,6 +2961,13 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
                    for v in params.values()):
         return _err("bad_input", "button payload refused \u2014 "
                     "tap a fresh card")
+    if action == "close" and not (
+            isinstance(params.get("item"), str)
+            and params["item"]
+            and params["item"].strip() == params["item"]):
+        return _err("bad_input",
+                    "close button must name its position "
+                    "— tap a fresh card")
     if _SECRET.search(json.dumps(payload)):
         return _err("refused",
                     "secret-shaped button refused, not echoed")
@@ -3787,6 +3794,14 @@ def _ux_plan(player, actor, query, surface, scope,
                     _params, dict) or set(_params) - _UX_PARAM_KEYS:
             return _err("bad_input", "button action/params "
                         "refused — tap a fresh card")
+        if _act == "close" and not (
+                isinstance(_params.get("item"), str)
+                and _params["item"]
+                and _params["item"].strip()
+                == _params["item"]):
+            return _err("bad_input",
+                        "close button must name its "
+                        "position — tap a fresh card")
         _pp = str(_params.get("player") or "")
         if _pp and _alias_resolved(store_path, _pp, _snap) \
                 != _alias_resolved(store_path, bound, _snap):
@@ -5385,6 +5400,31 @@ _COMMIT_QUOTES = contextvars.ContextVar(
 _COMMIT_GUARD = contextvars.ContextVar(
     "septorch_commit_guard", default=False)
 
+#: Close-without-item intent: the position id resolved
+#: as "first" at the FIRST prefetch snapshot of this
+#: door call. Without it, execution re-reads
+#: positions[0] inside the flock and the door stale
+#: retry re-dispatches from scratch, so a concurrent
+#: close of the intended position between snapshot /
+#: execution / attempts silently substitutes the NEXT
+#: position — one the user never named. Bound intent
+#: matches exactly or refuses not_found naming that no
+#: substitute was closed. None = no door/dispatch owns
+#: it yet; "" = owned, unbound; str = bound position
+#: id. Item-named close never consults it. Bound
+#: value is the tuple (canonical store path, player
+#: key, position id, symbol): an alias flip or store
+#: switch between attempts refuses instead of
+#: matching a same-id position on another record.
+#: Semantics: "first" = first at the first prefetch
+#: snapshot that can see positions (corrupt/empty/
+#: not-joined snapshots bind nothing; a repaired
+#: store binds then-first on retry — named, not
+#: door-entry). Binding happens before the fetch, so
+#: a rung_down attempt still bound its intent.
+_CLOSE_INTENT = contextvars.ContextVar(
+    "septorch_close_intent", default=None)
+
 
 class _StaleQuoteCommit(Exception):
     """Commit-time stale quote; carries the err dict."""
@@ -5722,12 +5762,28 @@ def _prefetch_trade_quotes_inner(action, symbol, item, key,
             if not isinstance(positions, list):
                 return cache
             pos = None
+            _intent = _CLOSE_INTENT.get()
             if item:
                 pos = next((x for x in positions
                             if isinstance(x, dict)
                             and x.get("id") == item), None)
+            elif _intent:
+                # Retry attempt: same position or none.
+                # Gone/mismatched means execution refuses
+                # by name; fetching the next position's
+                # price here would arm a substitution.
+                if (_intent[0] == str(_store_path(store_path))
+                        and _intent[1] == key):
+                    _m = [x for x in positions
+                          if isinstance(x, dict)
+                          and x.get("id") == _intent[2]]
+                    pos = _m[0] if len(_m) == 1 else None
             elif positions and isinstance(positions[0], dict):
                 pos = positions[0]
+                if isinstance(pos.get("id"), str)                         and pos["id"]                         and isinstance(pos.get("symbol"), str):
+                    _CLOSE_INTENT.set(
+                        (str(_store_path(store_path)), key,
+                         pos["id"], pos["symbol"]))
             if pos is None or not isinstance(
                     pos.get("symbol"), str):
                 return cache
@@ -8113,15 +8169,69 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return _err("store_corrupt",
                             "positions malformed — named, "
                             "not reset")
+            if item not in ("", None) and not (
+                    isinstance(item, str) and item
+                    and item.strip() == item):
+                return _err("bad_input",
+                            "close item must be a position "
+                            "id string — nothing closed")
+            _intent = None if item else _CLOSE_INTENT.get()
+            if not isinstance(_intent, tuple):
+                _intent = None
             if not p["positions"]:
+                if _intent:
+                    return _err(
+                        "not_found",
+                        f"position {_intent[2]} you asked "
+                        "to close is already closed — "
+                        "no other position was closed")
                 return _err("bad_input", "no open positions")
+            if any(not isinstance(x, dict)
+                   or not isinstance(x.get("id"), str)
+                   or not x["id"]
+                   or not isinstance(x.get("symbol"), str)
+                   for x in p["positions"]):
+                return _err("store_corrupt",
+                            "positions malformed — named, "
+                            "nothing closed, not reset")
+            _ids = [x["id"] for x in p["positions"]]
+            if len(set(_ids)) != len(_ids):
+                return _err("store_corrupt",
+                            "duplicate position ids — "
+                            "named, nothing closed")
+            if _intent and (_intent[0] != str(path)
+                            or _intent[1] != key):
+                return _err("refused",
+                            "identity/store changed while "
+                            "this close was queued — "
+                            "nothing closed; retry")
+            _want = item or (_intent[2] if _intent else "")
             pos = p["positions"][0]
-            if item:
+            if _want:
                 match = [x for x in p["positions"]
-                         if x["id"] == item]
+                         if x["id"] == _want]
                 if not match:
-                    return _err("not_found", f"no position {item}")
+                    if _intent:
+                        return _err(
+                            "not_found",
+                            f"position {_intent[2]} you "
+                            "asked to close is already "
+                            "closed — no other position "
+                            "was closed; name one to "
+                            "close another")
+                    return _err("not_found",
+                                f"no position {item}")
                 pos = match[0]
+            if _intent and pos["symbol"] != _intent[3]:
+                return _err("refused",
+                            "position changed while this "
+                            "close was queued — nothing "
+                            "closed; retry")
+            if symbol and str(symbol).strip().upper()                     != str(pos["symbol"]).strip().upper():
+                return _err("bad_input",
+                            f"close named {symbol} but the "
+                            f"position is {pos['symbol']} — "
+                            "nothing closed")
             q = quote(pos["symbol"], fetcher=fetcher,
                       _legacy=True)
             if not q.get("ok"):
@@ -8133,7 +8243,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
             liquidated = payout == 0.0
             p["positions"].remove(pos)
             p["wallet_kobo"] += int(round(payout * 100))
+            _isrc = ("named" if item else
+                     "bound_first" if _intent else "first")
             return finish({"position": pos["id"],
+                           "intent_source": _isrc,
                            "as_of_age_s": q.get("as_of_age_s"),
                            "quote_age_s": q.get("quote_age_s"),
                            "provider": q["provider"],
@@ -8141,7 +8254,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
                            "exit": q["price"], "pnl_ngn": round(pnl, 2),
                            "payout_ngn": round(payout, 2),
                            "liquidated": liquidated},
-                          {"pnl_ngn": round(pnl, 2),
+                          {"position": pos["id"],
+                           "intent_source": _isrc,
+                           "pnl_ngn": round(pnl, 2),
                            "as_of_age_s": q.get(
                                "as_of_age_s"),
                            "quote_age_s": q.get(
@@ -11039,12 +11154,23 @@ def _septorch_dispatch(*args: Any, **kw: Any) -> dict[str, Any]:
     """
     _prior = _PREFETCHED_QUOTES.get()
     _prior_reg = _COMMIT_QUOTES.get()
+    _prior_intent = _CLOSE_INTENT.get()
     _COMMIT_QUOTES.set([])
+    if _prior_intent is None:
+        _CLOSE_INTENT.set("")
     try:
         return _septorch_dispatch_inner(*args, **kw)
     finally:
         _PREFETCHED_QUOTES.set(_prior)
         _COMMIT_QUOTES.set(_prior_reg)
+        if _prior_intent is None:
+            # Direct caller: leave context as found.
+            # Door-owned intent ("" / bound) is NOT
+            # restored here — restoring "" after
+            # attempt 1 would erase the binding and
+            # let the stale retry substitute the next
+            # position. The door restores its prior.
+            _CLOSE_INTENT.set(None)
 
 
 def septorch(action: str = "status", *, player: str = "",
@@ -11074,6 +11200,48 @@ def septorch(action: str = "status", *, player: str = "",
     try:
         with _door_deadline():
             _prior_cache = _PREFETCHED_QUOTES.get()
+            _prior_intent = _CLOSE_INTENT.get()
+            # Fresh intent per door call, carried across
+            # stale attempts: attempt 1 binds the first
+            # position, retries close THAT one or refuse
+            # — never the next in line. A nested door
+            # call (tap execute) rebinds its own and
+            # restores the outer on exit.
+            _CLOSE_INTENT.set("")
+            try:
+                return _septorch_door_attempts(
+                    action, player=player, target=target,
+                    symbol=symbol, amount=amount, qty=qty,
+                    leverage=leverage, item=item,
+                    country=country, op_id=op_id,
+                    actor=actor, query=query, page=page,
+                    limit=limit, kind=kind, symbols=symbols,
+                    clan=clan, hours=hours, setting=setting,
+                    fill_slots=fill_slots, value=value,
+                    sort=sort, store_path=store_path,
+                    fetcher=fetcher, _prior_cache=_prior_cache,
+                    **_kw)
+            finally:
+                _CLOSE_INTENT.set(_prior_intent)
+    except _StorePathError as exc:
+        return _store_err(exc)
+
+
+def _septorch_door_attempts(action, *, _prior_cache, **kw):
+    """Door stale-retry loop; intent owned by caller."""
+    player = kw.pop("player"); target = kw.pop("target")
+    symbol = kw.pop("symbol"); amount = kw.pop("amount")
+    qty = kw.pop("qty"); leverage = kw.pop("leverage")
+    item = kw.pop("item"); country = kw.pop("country")
+    op_id = kw.pop("op_id"); actor = kw.pop("actor")
+    query = kw.pop("query"); page = kw.pop("page")
+    limit = kw.pop("limit"); kind = kw.pop("kind")
+    symbols = kw.pop("symbols"); clan = kw.pop("clan")
+    hours = kw.pop("hours"); setting = kw.pop("setting")
+    fill_slots = kw.pop("fill_slots"); value = kw.pop("value")
+    sort = kw.pop("sort"); store_path = kw.pop("store_path")
+    fetcher = kw.pop("fetcher"); _kw = kw
+    if True:
             for _attempt in range(_PREFETCH_ATTEMPTS):
                 _PREFETCHED_QUOTES.set(None)
                 try:
@@ -11114,8 +11282,6 @@ def septorch(action: str = "status", *, player: str = "",
             if isinstance(out, dict):
                 out.pop("_prefetch_stale", None)
             return out
-    except _StorePathError as exc:
-        return _store_err(exc)
 
 
 def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
