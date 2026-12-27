@@ -261,7 +261,11 @@ def test_clone_fork_lineage(tmp_path):
         out2 = reg.write_purge_witness(
             str(wpath), attestor="operator",
             expected_existing_witness_hash=json.loads(
-                wpath.read_text())["witness_hash"])
+                wpath.read_text())["witness_hash"],
+            expected_current_checkpoint_hash=wit[
+                "lineage_checkpoint_hash"],
+            expected_current_lineage_tail_hash=wit[
+                "lineage_tail_hash"])
         assert out2["ok"] and out2["superseded"], out2
         assert json.loads(wpath.read_text())[
             "store_id"] == out["new_store_id"]

@@ -1,4 +1,4 @@
-"""Witness binding of lineage checkpoint hash (schema /3)."""
+"""Witness binding of lineage checkpoint hash (schema /4)."""
 import json
 import os
 import sqlite3
@@ -76,12 +76,15 @@ def _wit(reg):
 
 def _rebind(reg, wpath):
     existing = json.loads(wpath.read_text())
+    wit = _wit(reg)
     return reg.write_purge_witness(
         str(wpath), attestor="operator",
         expected_existing_witness_hash=existing[
             "witness_hash"],
-        expected_current_checkpoint_hash=_wit(reg)[
-            "lineage_checkpoint_hash"])
+        expected_current_checkpoint_hash=wit[
+            "lineage_checkpoint_hash"],
+        expected_current_lineage_tail_hash=wit[
+            "lineage_tail_hash"])
 
 
 def _compact(reg):
@@ -102,19 +105,25 @@ def test_compact_binds_checkpoint_rollback_alarms(tmp_path):
         reg = _purged(tmp_path)
         sid = _meta(tmp_path, "registry_store_id")
         rec = reg.purge_witness_record()["witness"]
-        assert rec["schema"] == "nomorals-purge-witness/3"
+        assert rec["schema"] == "nomorals-purge-witness/4"
         assert rec["lineage_checkpoint_hash"] == ""
         wpath = ext / "w.json"
         assert reg.write_purge_witness(
             str(wpath), attestor="operator")["ok"]
-        assert _meta(tmp_path, "witness_min_schema") == "3"
+        assert _meta(tmp_path, "witness_min_schema") == "4"
         reg.close()
         chain = _chain(sid)
         _set_meta(tmp_path, "registry_store_lineage",
                   json.dumps(chain))
         os.environ[WENV] = str(wpath)
         reg = _reg(tmp_path)
+        # Seeded chain differs from bound tail: alarm
+        # until attested rebind (tail binding).
+        assert _wit(reg)["alarm"] == \
+            "purge_witness_lineage_tail_mismatch"
+        assert _rebind(reg, wpath)["ok"]
         assert _wit(reg)["witness_checkpoint_bound"] is True
+        assert _wit(reg)["witness_tail_bound"] is True
         out = _compact(reg)
         # Compact auto-refreshed the configured witness.
         assert out["witness_binding_owed_after"] is False, out
@@ -139,10 +148,10 @@ def test_compact_binds_checkpoint_rollback_alarms(tmp_path):
         reg = _reg(tmp_path)
         wit = _wit(reg)
         assert wit["alarm"] == \
-            "purge_witness_checkpoint_mismatch", wit
+            "purge_witness_lineage_tail_mismatch", wit
         st = reg.salt_rotation_status()
         assert st["purge_tombstone"]["alarm"] == \
-            "purge_witness_checkpoint_mismatch"
+            "purge_witness_lineage_tail_mismatch"
         # fps still merged (same-store purge evidence).
         assert st["purge_tombstone"][
             "purged_salt_count"] >= 1
@@ -151,7 +160,7 @@ def test_compact_binds_checkpoint_rollback_alarms(tmp_path):
             attestor="operator", confirm=True)
         assert ack["ok"], ack
         assert _wit(reg)["alarm"] == \
-            "purge_witness_checkpoint_mismatch"
+            "purge_witness_lineage_tail_mismatch"
         # Purge auto-write refuses via preflight.
         out = reg.purge_legacy_salts(
             attestor="operator", confirm=True)
@@ -196,11 +205,11 @@ def test_v2_unbound_then_downgrade_after_floor3(tmp_path):
         assert wit["alarm"] == "", wit
         assert wit["owed"] == \
             "purge_witness_checkpoint_unbound", wit
-        # Refresh mints /3 and raises the floor.
+        # Refresh mints /4 and raises the floor.
         assert reg.write_purge_witness(
             str(wpath), attestor="operator")["ok"]
         assert json.loads(wpath.read_text())["schema"] == \
-            "nomorals-purge-witness/3"
+            "nomorals-purge-witness/4"
         reg.close()
         # Strip checkpoint + recompute as /2: downgrade,
         # merges nothing, non-blocking.
@@ -215,7 +224,7 @@ def test_v2_unbound_then_downgrade_after_floor3(tmp_path):
             path=str(wpath), attestor="operator",
             confirm=True)
         assert imp["error"] == "purge_witness_downgrade"
-        # Attested bound write rebinds /3.
+        # Attested bound write rebinds /4.
         assert _rebind(reg, wpath)["ok"]
         assert _wit(reg)["alarm"] == ""
         reg.close()
@@ -243,13 +252,14 @@ def test_checkpoint_stale_owed_then_refresh(tmp_path):
         assert _wit(reg)[
             "lineage_checkpoint_witness_owed"] is True
         reg.close()
-        # Witness minted pre-compaction: stale, not alarm.
+        # Witness minted pre-compaction binds the old
+        # tail: mismatch alarm (stronger than stale),
+        # attested rebind is the exit.
         os.environ[WENV] = str(wpath)
         reg = _reg(tmp_path)
         wit = _wit(reg)
-        assert wit["alarm"] == "", wit
-        assert wit["owed"] == \
-            "purge_witness_checkpoint_stale", wit
+        assert wit["alarm"] == \
+            "purge_witness_lineage_tail_mismatch", wit
         assert _rebind(reg, wpath)["ok"]
         assert _wit(reg)["witness_checkpoint_bound"] is True
         reg.close()
@@ -271,6 +281,7 @@ def test_inconsistent_pair_refuses_mint_repair_exit(tmp_path):
                   json.dumps(_chain(sid)))
         os.environ[WENV] = str(wpath)
         reg = _reg(tmp_path)
+        assert _rebind(reg, wpath)["ok"]
         _compact(reg)
         reg.close()
         # Orphan the compaction record (lineage reseeded
@@ -283,7 +294,7 @@ def test_inconsistent_pair_refuses_mint_repair_exit(tmp_path):
                       "at": 3000.0, "by": "operator"}]))
         reg = _reg(tmp_path)
         assert _wit(reg)["alarm"] == \
-            "purge_witness_checkpoint_mismatch"
+            "purge_witness_lineage_tail_mismatch"
         assert _wit(reg)[
             "lineage_checkpoint_consistent"] is False
         out = reg.purge_witness_record()
@@ -304,7 +315,7 @@ def test_inconsistent_pair_refuses_mint_repair_exit(tmp_path):
                      "registry_store_lineage_compaction") \
             is None
         assert _wit(reg)["alarm"] == \
-            "purge_witness_checkpoint_mismatch"
+            "purge_witness_lineage_tail_mismatch"
         assert _rebind(reg, wpath)["ok"]
         assert _wit(reg)["alarm"] == ""
         reg.close()
@@ -327,6 +338,7 @@ def test_import_mismatch_and_compact_refusal(tmp_path):
                   json.dumps(chain))
         os.environ[WENV] = str(wpath)
         reg = _reg(tmp_path)
+        assert _rebind(reg, wpath)["ok"]
         _compact(reg)
         bound = wpath.read_text()
         reg.close()
@@ -347,7 +359,7 @@ def test_import_mismatch_and_compact_refusal(tmp_path):
             expected_witness_hash=prev["witness_hash"])
         assert out["ok"], out
         assert _wit(reg)["alarm"] == \
-            "purge_witness_checkpoint_mismatch"
+            "purge_witness_lineage_tail_mismatch"
         # Compacting over disputed checkpoint refuses.
         prev = reg.compact_store_lineage(
             attestor="operator", keep_tail=8)
@@ -357,7 +369,7 @@ def test_import_mismatch_and_compact_refusal(tmp_path):
             expected_lineage_hash=prev["lineage_hash"],
             expected_preview_hash=prev["preview_hash"])
         assert out["error"] == \
-            "purge_witness_checkpoint_mismatch", out
+            "purge_witness_lineage_tail_mismatch", out
         assert bound == wpath.read_text()
         reg.close()
     finally:
@@ -378,6 +390,7 @@ def test_malformed_salvage_checkpoint_ack(tmp_path):
                   json.dumps(_chain(sid)))
         os.environ[WENV] = str(wpath)
         reg = _reg(tmp_path)
+        assert _rebind(reg, wpath)["ok"]
         _compact(reg)
         landed = json.loads(wpath.read_text())
         ckpt = landed["lineage_checkpoint_hash"]
@@ -427,6 +440,7 @@ def test_fork_keeps_floor_and_checkpoint(tmp_path):
                   json.dumps(_chain(sid)))
         os.environ[WENV] = str(wpath)
         reg = _reg(tmp_path)
+        assert _rebind(reg, wpath)["ok"]
         out = _compact(reg)
         ckpt = out["checkpoint_hash"]
         parent_hash = json.loads(
@@ -436,7 +450,7 @@ def test_fork_keeps_floor_and_checkpoint(tmp_path):
             expected_store_id=sid)
         assert fork["ok"] and fork["forked"], fork
         # Floor never lowers across fork persist.
-        assert _meta(tmp_path, "witness_min_schema") == "3"
+        assert _meta(tmp_path, "witness_min_schema") == "4"
         wit = _wit(reg)
         assert wit["alarm"] == \
             "purge_witness_store_mismatch", wit
@@ -444,7 +458,10 @@ def test_fork_keeps_floor_and_checkpoint(tmp_path):
         # Re-mint under the fork binds the same checkpoint.
         out = reg.write_purge_witness(
             str(wpath), attestor="operator",
-            expected_existing_witness_hash=parent_hash)
+            expected_existing_witness_hash=parent_hash,
+            expected_current_checkpoint_hash=ckpt,
+            expected_current_lineage_tail_hash=_wit(
+                reg)["lineage_tail_hash"])
         assert out["ok"], out
         landed = json.loads(wpath.read_text())
         assert landed["store_id"] == fork["new_store_id"]
@@ -470,6 +487,7 @@ def test_empty_checkpoint_replay_after_bound_alarms(tmp_path):
                   json.dumps(_chain(sid)))
         os.environ[WENV] = str(wpath)
         reg = _reg(tmp_path)
+        assert _rebind(reg, wpath)["ok"]
         _compact(reg)
         assert _wit(reg)[
             "witness_bound_checkpoint_hash"]
@@ -481,8 +499,8 @@ def test_empty_checkpoint_replay_after_bound_alarms(tmp_path):
         reg = _reg(tmp_path)
         wit = _wit(reg)
         assert wit["alarm"] == \
-            "purge_witness_checkpoint_mismatch", wit
-        assert wit["witness_floor"] == 3
+            "purge_witness_lineage_tail_mismatch", wit
+        assert wit["witness_floor"] == 4
         reg.close()
     finally:
         os.environ.pop(ENV, None)
@@ -502,7 +520,8 @@ def test_foreign_import_does_not_raise_floor(tmp_path):
             foreign["purged_fps"], foreign["primary_fp"],
             foreign["at"], foreign["store_id"],
             foreign["schema"],
-            foreign["lineage_checkpoint_hash"])
+            foreign["lineage_checkpoint_hash"],
+            foreign["lineage_tail_hash"])
         ext.mkdir(parents=True, exist_ok=True)
         wpath = ext / "foreign.json"
         wpath.write_text(json.dumps(foreign))
@@ -524,6 +543,9 @@ def test_foreign_import_does_not_raise_floor(tmp_path):
             tmp_path, "legacy_salt_purge"))
         assert tomb["witness_imported_checkpoint_hash"] \
             == foreign["lineage_checkpoint_hash"]
+        assert tomb[
+            "witness_imported_lineage_tail_hash"] \
+            == foreign["lineage_tail_hash"]
         reg.close()
     finally:
         os.environ.pop(ENV, None)
@@ -562,7 +584,7 @@ def test_ack_does_not_union_downgrade_fps(tmp_path):
         tomb = json.loads(_meta(
             tmp_path, "legacy_salt_purge"))
         assert "e" * 16 not in tomb["purged_fps"]
-        assert tomb["witness_min_schema"] == 3
+        assert tomb["witness_min_schema"] == 4
         reg.close()
     finally:
         os.environ.pop(ENV, None)
@@ -588,7 +610,8 @@ def test_cleanup_refuses_checkpoint_residue(tmp_path):
             temp_rec["purged_fps"],
             temp_rec["primary_fp"], temp_rec["at"],
             temp_rec["store_id"], temp_rec["schema"],
-            temp_rec["lineage_checkpoint_hash"])
+            temp_rec["lineage_checkpoint_hash"],
+            temp_rec["lineage_tail_hash"])
         tfp = hashlib.sha256(str(
             (ext.resolve() / "w.json")).encode()
             ).hexdigest()[:16]

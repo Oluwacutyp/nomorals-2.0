@@ -239,7 +239,8 @@ def test_compaction_guards_and_folded_adopt(tmp_path):
         forged["witness_hash"] = _witness_hash(
             forged["purged_fps"], forged["primary_fp"],
             forged["at"], folded_id, forged["schema"],
-            forged.get("lineage_checkpoint_hash", ""))
+            forged.get("lineage_checkpoint_hash", ""),
+            forged.get("lineage_tail_hash", ""))
         ext.mkdir(parents=True, exist_ok=True)
         wpath = ext / "folded.json"
         wpath.write_text(json.dumps(forged))
@@ -570,7 +571,9 @@ def test_cleanup_skips_live_and_foreign_residue(tmp_path):
             _witness_hash)
         rec["witness_hash"] = _witness_hash(
             rec["purged_fps"], rec["primary_fp"],
-            rec["at"], rec["store_id"], rec["schema"])
+            rec["at"], rec["store_id"], rec["schema"],
+            rec.get("lineage_checkpoint_hash", ""),
+            rec.get("lineage_tail_hash", ""))
         foreign.write_text(json.dumps(rec))
         os.utime(foreign, (old, old))
         import fcntl
