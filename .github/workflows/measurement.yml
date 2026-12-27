@@ -8,6 +8,7 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_paramspec_contract.py
+      - tests/test_getmembers_contract.py
       - tests/test_menu_pagination.py
       - tests/test_debt_markers.py
       - tests/test_semantic_merge.py
@@ -42,6 +43,7 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_paramspec_contract.py
+      - tests/test_getmembers_contract.py
       - tests/test_menu_pagination.py
       - tests/test_debt_markers.py
       - tests/test_semantic_merge.py
