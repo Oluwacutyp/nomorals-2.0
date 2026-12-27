@@ -198,6 +198,21 @@ class TestDocNumbersDerived(unittest.TestCase):
         self.assertIn(f"{c['test_files']:,} test files", self.readme)
         self.assertIn(f"Test files:** {c['test_files']:,}", self.suite)
 
+        # Every quoted occurrence must match, not just one: assertIn
+        # alone lets a duplicate census line drift stale (the same
+        # count is quoted three times in README; one wrong copy
+        # still passed the gate).
+        for name, text in (("README.md", self.readme),
+                           ("docs/SUITE_RUNTIME.md", self.suite)):
+            for pattern, expected in (
+                    (r"([\d,]+) test functions", c["test_defs"]),
+                    (r"([\d,]+) test files", c["test_files"]),
+                    (r"([\d,]+) non-blank", c["total_lines"])):
+                for found in re.findall(pattern, text):
+                    self.assertEqual(
+                        found, f"{expected:,}",
+                        f"{name}: stale census {found} != {expected:,}")
+
     def test_system_message_census_matches_catalog(self):
         from nomorals.social.chat.control import (
             CONTROL_COMMANDS,
