@@ -71,7 +71,9 @@ def _organ(name: str, provides: list[str], evidence_path: str,
 # capabilities compose; live GitHub fetch inside the review door
 # was a build then and tightened to compose when review_live_plan
 # landed (evidence: connector fetch methods + the door action);
-# a credentialed external reviewer with no credential held is an
+# keyless public fetch composed when get_public_compare +
+# fetch_mode=keyless_public landed; a credentialed external
+# reviewer with no credential held is an
 # honest blocker.  Improvements must tighten the committed baseline
 # through propose_gate_update, never by hand-editing entries (the
 # digest refuses hand edits by name).
@@ -144,6 +146,24 @@ PROBE_SITES: tuple[dict[str, Any], ...] = (
             _organ("merge_gate", ["review.door"],
                    "nomorals/tools/merge_gate.py",
                    "review_live_plan"),
+        ],
+        "constraints": {},
+    },
+    {
+        "id": "review-keyless-public-fetch",
+        "capability": "keyless_public_github_fetch_in_review_door",
+        "needs": ["changeset.build", "github.public_fetch",
+                  "review.door"],
+        "inventory": [
+            _organ("review_changeset", ["changeset.build"],
+                   "nomorals/agents/review_changeset.py",
+                   "def changeset_from_github_compare"),
+            _organ("github_connector", ["github.public_fetch"],
+                   "nomorals/connectors/github.py",
+                   "def get_public_compare"),
+            _organ("merge_gate", ["review.door"],
+                   "nomorals/tools/merge_gate.py",
+                   "keyless_public"),
         ],
         "constraints": {},
     },

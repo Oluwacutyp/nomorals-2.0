@@ -73,13 +73,19 @@ class GitHubConnector(Connector):
         "Create repos, push code, manage releases/webhooks/deploy keys, "
         "and back up repositories. Authenticates with a fine-grained "
         "personal access token. Public repos are readable without a "
-        "token (get_public_repo, list_public_repos)."
+        "token (get_public_repo, list_public_repos, "
+        "get_public_compare, get_public_pull_request, "
+        "list_public_pull_files)."
     )
     auth_methods = (AuthMethod.PAT,)
     #: Actions that work without any credential: public GitHub data is
     #: free to anyone, so these never touch the vault. The tool spine
     #: (service_call) and the CLI skip the connect gate for them.
-    PUBLIC_ACTIONS = ("get_public_repo", "list_public_repos")
+    PUBLIC_ACTIONS = (
+        "get_public_repo", "list_public_repos",
+        "get_public_compare", "get_public_pull_request",
+        "list_public_pull_files",
+    )
     CATEGORY = "dev"
     PROVISIONABLE = (
         "repo",
@@ -219,7 +225,16 @@ class GitHubConnector(Connector):
         *,
         params: dict[str, Any] | None = None,
     ) -> Any:
-        """Unauthenticated API call (public endpoints, e.g. username check)."""
+        """Unauthenticated API call (public endpoints, e.g. username check).
+
+        Host is pinned to ``API_BASE`` (api.github.com); ``path``
+        must be a single-slash API path built from validated
+        segments, never a caller-supplied URL.  No credential is
+        read and no Authorization header is sent.
+        """
+        if not isinstance(path, str) or not path.startswith("/") \
+                or path.startswith("//") or "://" in path:
+            raise GitHubError("invalid public api path")
         url = f"{API_BASE}{path}"
         try:
             resp = self.http.get(url, headers={
@@ -230,11 +245,13 @@ class GitHubConnector(Connector):
             raise GitHubError(f"github request failed: {exc}") from exc
         if resp.status == 404:
             raise GitHubError("not found", status_code=404)
-        if resp.status == 403 and "rate limit" in resp.text.lower():
+        if resp.status == 429 or (
+                resp.status == 403
+                and "rate limit" in resp.text.lower()):
             raise GitHubError(
                 "github unauthenticated rate limit hit (60/hr) — wait for "
                 "the window, or connect a token for 5,000/hr",
-                status_code=403,
+                status_code=resp.status,
             )
         if not resp.ok:
             raise GitHubError(
@@ -454,6 +471,150 @@ class GitHubConnector(Connector):
                 ) from exc
             raise
         return repos if isinstance(repos, list) else []
+
+    # ── public review reads (no token, public repos only) ─────
+
+    @staticmethod
+    def _valid_public_repo(full_name: Any) -> bool:
+        import re
+
+        return isinstance(full_name, str) and bool(re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/"
+            r"[A-Za-z0-9._-]{1,100}", full_name)) \
+            and ".." not in full_name \
+            and not full_name.endswith(".git")
+
+    @staticmethod
+    def _valid_public_ref(ref: Any) -> bool:
+        return isinstance(ref, str) and 0 < len(ref) <= 255 \
+            and ref.strip() == ref \
+            and not ref.startswith(("-", "/", ".")) \
+            and not ref.endswith(("/", ".", ".lock")) \
+            and ".." not in ref and "@{" not in ref \
+            and "//" not in ref \
+            and not any(c in ref for c in " \t\r\n\x00~^:?*[\\")
+
+    @classmethod
+    def _require_public_repo(cls, full_name: Any) -> str:
+        if not cls._valid_public_repo(full_name):
+            raise GitHubError("bad repo name — want 'owner/name'")
+        return full_name
+
+    @staticmethod
+    def _shape_pull_files(items: Any) -> list[dict[str, Any]]:
+        out = []
+        for i in items if isinstance(items, list) else []:
+            if not isinstance(i, dict):
+                continue
+            patch = i.get("patch") or ""
+            if not isinstance(patch, str):
+                patch = ""
+            out.append({
+                "filename": i.get("filename", ""),
+                "previous_filename": i.get(
+                    "previous_filename", ""),
+                "status": i.get("status", ""),
+                "additions": i.get("additions", 0),
+                "deletions": i.get("deletions", 0),
+                "changes": i.get("changes", 0),
+                "patch": patch[:4000],
+                # Truncation is named, never silent: a consumer
+                # anchoring review comments past the cut must
+                # know the patch it holds is incomplete.
+                "patch_truncated": len(patch) > 4000,
+                "patch_chars": len(patch),
+            })
+        return out
+
+    @classmethod
+    def _shape_compare(cls, raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise GitHubError("github compare returned no object")
+        files = cls._shape_pull_files(raw.get("files") or [])
+        commits = [
+            {"sha": c.get("sha", "")}
+            for c in raw.get("commits") or []
+            if isinstance(c, dict)]
+        return {
+            "status": raw.get("status", ""),
+            "ahead_by": raw.get("ahead_by", 0),
+            "behind_by": raw.get("behind_by", 0),
+            "total_commits": raw.get("total_commits", 0),
+            "base_commit": {
+                "sha": (raw.get("base_commit") or {}).get(
+                    "sha", "")},
+            "merge_base_commit": {
+                "sha": (raw.get("merge_base_commit") or {}).get(
+                    "sha", "")},
+            "commits": commits,
+            "files": files,
+            "files_at_ceiling": len(files) >= 300,
+        }
+
+    def get_public_compare(
+            self, full_name: str, base: str,
+            head: str) -> dict[str, Any]:
+        """Compare two refs of a PUBLIC repo — no token needed.
+
+        Same shaped payload as :meth:`get_compare` (the repo
+        door's shape, truncation/ceiling named), fetched
+        unauthenticated from api.github.com.  A private repo
+        reads as 404, named by the caller as not-found-or-
+        private; nothing here can reach private data.
+        """
+        repo = self._require_public_repo(full_name)
+        for field, ref in (("base", base), ("head", head)):
+            if not self._valid_public_ref(ref):
+                raise GitHubError(f"invalid compare {field} ref")
+        raw = self._public_api(
+            "GET", f"/repos/{repo}/compare/{base}...{head}")
+        return self._shape_compare(raw)
+
+    def get_public_pull_request(
+            self, full_name: str,
+            number: int) -> dict[str, Any]:
+        """One pull request of a PUBLIC repo — no token needed."""
+        repo = self._require_public_repo(full_name)
+        if not isinstance(number, int) \
+                or isinstance(number, bool) or number <= 0:
+            raise GitHubError(
+                "pull_number must be a positive integer")
+        raw = self._public_api(
+            "GET", f"/repos/{repo}/pulls/{number}")
+        return self._summarize_pr(
+            raw if isinstance(raw, dict) else {})
+
+    def list_public_pull_files(
+            self, full_name: str, number: int, *,
+            limit: int = 100) -> list[dict[str, Any]]:
+        """Files changed in a PUBLIC repo PR — no token needed.
+
+        Pages the unauthenticated files endpoint (100/page)
+        up to ``limit`` (clamped 1..300, the compare ceiling);
+        a shorter-than-changed list stays named-incomplete
+        downstream, never silently complete.
+        """
+        repo = self._require_public_repo(full_name)
+        if not isinstance(number, int) \
+                or isinstance(number, bool) or number <= 0:
+            raise GitHubError(
+                "pull_number must be a positive integer")
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise GitHubError("limit must be an integer")
+        cap = max(1, min(limit, 300))
+        items: list[dict[str, Any]] = []
+        page = 1
+        while len(items) < cap:
+            batch = self._public_api(
+                "GET", f"/repos/{repo}/pulls/{number}/files",
+                params={"per_page": 100, "page": page})
+            if not isinstance(batch, list) or not batch:
+                break
+            items.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        return self._shape_pull_files(items[:cap])
 
     # ── issues / pull requests / contents / search ─────────────
 
@@ -675,25 +836,7 @@ class GitHubConnector(Connector):
             f"/repos/{full_name}/pulls/{number}/files",
             {"per_page": 100}, limit=limit,
         )
-        out = []
-        for i in items:
-            patch = i.get("patch") or ""
-            out.append({
-                "filename": i.get("filename", ""),
-                "previous_filename": i.get(
-                    "previous_filename", ""),
-                "status": i.get("status", ""),
-                "additions": i.get("additions", 0),
-                "deletions": i.get("deletions", 0),
-                "changes": i.get("changes", 0),
-                "patch": patch[:4000],
-                # Truncation is named, never silent: a consumer
-                # anchoring review comments past the cut must
-                # know the patch it holds is incomplete.
-                "patch_truncated": len(patch) > 4000,
-                "patch_chars": len(patch),
-            })
-        return out
+        return self._shape_pull_files(items)
 
     def get_compare(
         self, full_name: str, base: str, head: str
@@ -717,44 +860,7 @@ class GitHubConnector(Connector):
         raw = self._api(
             "GET",
             f"/repos/{full_name}/compare/{base}...{head}")
-        if not isinstance(raw, dict):
-            raise GitHubError("github compare returned no object")
-        files = []
-        for i in raw.get("files") or []:
-            if not isinstance(i, dict):
-                continue
-            patch = i.get("patch") or ""
-            files.append({
-                "filename": i.get("filename", ""),
-                "previous_filename": i.get(
-                    "previous_filename", ""),
-                "status": i.get("status", ""),
-                "additions": i.get("additions", 0),
-                "deletions": i.get("deletions", 0),
-                "changes": i.get("changes", 0),
-                "patch": patch[:4000],
-                "patch_truncated": len(patch) > 4000,
-                "patch_chars": len(patch),
-            })
-        commits = [
-            {"sha": c.get("sha", "")}
-            for c in raw.get("commits") or []
-            if isinstance(c, dict)]
-        return {
-            "status": raw.get("status", ""),
-            "ahead_by": raw.get("ahead_by", 0),
-            "behind_by": raw.get("behind_by", 0),
-            "total_commits": raw.get("total_commits", 0),
-            "base_commit": {
-                "sha": (raw.get("base_commit") or {}).get(
-                    "sha", "")},
-            "merge_base_commit": {
-                "sha": (raw.get("merge_base_commit") or {}).get(
-                    "sha", "")},
-            "commits": commits,
-            "files": files,
-            "files_at_ceiling": len(files) >= 300,
-        }
+        return self._shape_compare(raw)
 
     def create_pull_request(
         self, full_name: str, head: str, base: str, title: str,

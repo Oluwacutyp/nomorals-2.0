@@ -25,6 +25,7 @@ EXPECTED = {
     "capability-solve": "compose_from_existing",
     "capability-ledger-baseline": "compose_from_existing",
     "review-live-github-fetch": "compose_from_existing",
+    "review-keyless-public-fetch": "compose_from_existing",
     "credentialed-external-review": "honest_blocker",
 }
 

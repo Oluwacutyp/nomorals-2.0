@@ -69,7 +69,14 @@ that one fetches GitHub through the connected connector):
   Fetch/auth/rate failures are named verdicts, never fake plans;
   patch text and exception detail are never echoed.  This is
   the one network action (``net.out``); every other action is
-  narrowed to ``verify.run``.
+  narrowed to ``verify.run``.  Request field ``fetch_mode`` is
+  ``connected`` (default, vault credential) or
+  ``keyless_public`` (unauthenticated api.github.com reads of a
+  PUBLIC repo only — no credential read, no Authorization sent;
+  a private repo reads as ``github_not_found_or_private``).
+  Every result/refusal carries ``fetch_route`` provenance
+  (``connected`` | ``keyless_public``); garbage ``fetch_mode``
+  is ``bad_input`` before any fetch.
 
 Garbage is refused by field name (``bad_input``), never defaulted
 and never echoed: JSON parse failures name the field only, so a
@@ -175,7 +182,8 @@ def _valid_ref(ref: Any) -> bool:
         and not any(c in ref for c in " \t\r\n\x00~^:?*[\\")
 
 
-def _fetch_refusal(exc: Exception) -> dict[str, Any]:
+def _fetch_refusal(exc: Exception,
+                   fetch_route: str = "connected") -> dict[str, Any]:
     """Named fetch verdict; exception detail is never echoed."""
     status = getattr(exc, "status_code", 0)
     if not isinstance(status, int) or isinstance(status, bool):
@@ -189,6 +197,10 @@ def _fetch_refusal(exc: Exception) -> dict[str, Any]:
             or "vault" in type(exc).__name__.lower() \
             or "credential" in text:
         kind = "github_not_connected"
+    elif status == 404 and fetch_route == "keyless_public":
+        # Unauthenticated GitHub cannot distinguish private
+        # from missing; name both, never guess, never fake.
+        kind = "github_not_found_or_private"
     elif status == 404:
         kind = "github_not_found"
     elif status == 403:
@@ -197,6 +209,7 @@ def _fetch_refusal(exc: Exception) -> dict[str, Any]:
         kind = "github_fetch_failed"
     out: dict[str, Any] = {"ok": False,
                            "action": "review_live_plan",
+                           "fetch_route": fetch_route,
                            "error_kind": kind,
                            "error": f"live GitHub fetch refused: {kind}"}
     if status:
@@ -233,7 +246,10 @@ def review_live_plan(request: str = "", constraints: str = "",
     passes the registry context and the connected GitHub
     connector is built through the service bridge (vault-held
     credential, never a chat-supplied token).  ``connector=None``
-    is the pure-door shape: named refusal, no network attempt.
+    is the pure-door shape: connected mode is the named
+    refusal with no network attempt, while ``keyless_public``
+    mode needs no credential and builds a vault-free public
+    connector (api.github.com pinned, no Authorization).
     """
     parsed, err = _parse_json(request, "request", dict)
     if err:
@@ -244,10 +260,15 @@ def review_live_plan(request: str = "", constraints: str = "",
         if err:
             return err
     allowed = {"repo", "base", "head", "pull_number",
-               "current_head_sha"}
+               "current_head_sha", "fetch_mode"}
     unknown = sorted(set(parsed) - allowed)
     if unknown:
         return _bad("request", f"unknown request fields: {unknown}")
+    fetch_route = parsed.get("fetch_mode", "connected")
+    if fetch_route not in ("connected", "keyless_public"):
+        return _bad("request.fetch_mode",
+                    "fetch_mode must be 'connected' or "
+                    "'keyless_public'")
     repo = parsed.get("repo")
     if not _valid_repo(repo):
         return _bad("request.repo",
@@ -272,56 +293,81 @@ def review_live_plan(request: str = "", constraints: str = "",
                 or isinstance(number, bool) or number <= 0:
             return _bad("request.pull_number",
                         "pull_number must be a positive integer")
-    if connector is None:
+    keyless = fetch_route == "keyless_public"
+    if connector is None and not keyless:
         return {"ok": False, "action": "review_live_plan",
+                "fetch_route": fetch_route,
                 "error_kind": "github_not_connected",
                 "error": "live fetch needs the registered tool "
                          "with a connected GitHub connector"}
-    if connector is _ACQUIRE:
-        try:
-            from .services import _get_connector_instance
-            connector = _get_connector_instance("github", context)
-            status = connector.status()
-            if not bool(getattr(status, "connected", False)):
-                res = connector.connect()
-                if not bool(getattr(res, "ok", False)):
-                    return {"ok": False,
-                            "action": "review_live_plan",
-                            "error_kind": "github_not_connected",
-                            "error": "github is not connected; "
-                                     "connect it first"}
-        except Exception as exc:  # noqa: BLE001 - named, not echoed
-            return _fetch_refusal(exc)
+    if connector is None or connector is _ACQUIRE:
+        if keyless:
+            try:
+                from ..connectors.github import GitHubConnector
+                # Vault-free by construction: the public path
+                # never reads a credential, so none is opened.
+                connector = GitHubConnector(None)  # type: ignore[arg-type]
+            except Exception as exc:  # noqa: BLE001 - named
+                return _fetch_refusal(exc, fetch_route)
+        elif connector is _ACQUIRE:
+            try:
+                from .services import _get_connector_instance
+                connector = _get_connector_instance(
+                    "github", context)
+                status = connector.status()
+                if not bool(getattr(status, "connected", False)):
+                    res = connector.connect()
+                    if not bool(getattr(res, "ok", False)):
+                        return {"ok": False,
+                                "action": "review_live_plan",
+                                "fetch_route": fetch_route,
+                                "error_kind":
+                                    "github_not_connected",
+                                "error": "github is not "
+                                         "connected; connect "
+                                         "it first"}
+            except Exception as exc:  # noqa: BLE001 - named
+                return _fetch_refusal(exc, fetch_route)
     from ..agents.review_changeset import build_review_request
     try:
+        get_compare = (connector.get_public_compare if keyless
+                       else connector.get_compare)
+        get_pull = (connector.get_public_pull_request if keyless
+                    else connector.get_pull_request)
+        list_files = (connector.list_public_pull_files if keyless
+                      else connector.list_pull_files)
         if has_compare:
-            payload = connector.get_compare(
+            payload = get_compare(
                 repo, parsed["base"], parsed["head"])
             built = build_review_request(
                 {"compare": payload,
                  "current_head_sha": current},
                 options or None)
-            return _plan_built(built, "review_live_plan",
-                               {"repo": repo, "fetched": "compare"})
+            return _plan_built(
+                built, "review_live_plan",
+                {"repo": repo, "fetched": "compare",
+                 "fetch_route": fetch_route})
         number = parsed["pull_number"]
-        pull = connector.get_pull_request(repo, number)
+        pull = get_pull(repo, number)
         if not isinstance(pull, dict):
             return _fetch_refusal(
-                RuntimeError("pull request payload not an object"))
+                RuntimeError("pull request payload not an object"),
+                fetch_route)
         changed = pull.get("changed_files")
         limit = changed if isinstance(changed, int) \
             and not isinstance(changed, bool) and changed > 0 else 100
-        files = connector.list_pull_files(
+        files = list_files(
             repo, number, limit=min(limit, 300))
         # Re-check the head after listing: files fetched under a
         # head that has since moved must never plan as current.
-        again = connector.get_pull_request(repo, number)
+        again = get_pull(repo, number)
         head_before = pull.get("head_sha") or ""
         head_after = again.get("head_sha") or "" \
             if isinstance(again, dict) else ""
         if head_before and head_after and head_before != head_after:
             return {"ok": False, "action": "review_live_plan",
                     "repo": repo, "fetched": "pull_request",
+                    "fetch_route": fetch_route,
                     "result": {"status": "stale_head", "packets": [],
                                "detail": "pull request head moved "
                                          "during fetch; refusing "
@@ -330,13 +376,13 @@ def review_live_plan(request: str = "", constraints: str = "",
             {"pull_request": pull, "files": files,
              "current_head_sha": current},
             options or None)
-        return _plan_built(built, "review_live_plan",
-                           {"repo": repo,
-                            "fetched": "pull_request",
-                            "pull_number": number})
+        return _plan_built(
+            built, "review_live_plan",
+            {"repo": repo, "fetched": "pull_request",
+             "fetch_route": fetch_route,
+             "pull_number": number})
     except Exception as exc:  # noqa: BLE001 - named, not echoed
-        return _fetch_refusal(exc)
-
+        return _fetch_refusal(exc, fetch_route)
 
 def merge_gate(action: str = "status", ballots: str = "",
                packet: str = "", policy: str = "advisory",
@@ -386,11 +432,18 @@ def merge_gate(action: str = "status", ballots: str = "",
                 "github_live_fetch":
                     "connectors.github get_compare/"
                     "get_pull_request/list_pull_files "
-                    "(review_live_plan)",
+                    "(review_live_plan connected)",
+                "github_keyless_public_fetch":
+                    "connectors.github get_public_compare/"
+                    "get_public_pull_request/"
+                    "list_public_pull_files (review_live_plan "
+                    "fetch_mode=keyless_public, public repos "
+                    "only, no credential)",
             },
             "actions": list(MERGE_GATE_ACTIONS),
             "read_only": True, "writes": False, "merges": False,
             "live_fetch_action": "review_live_plan",
+            "fetch_routes": ["connected", "keyless_public"],
             "gating_authorized": False,
             "verified_facts": "not_accepted_asserted_only",
             "live_proven": False,
@@ -585,7 +638,9 @@ def register(registry: Any) -> None:
             "'propose a capability baseline update', "
             "'plan this repo change "
             "deterministically', 'fetch this pull request "
-            "from GitHub and plan its review'. Actions: "
+            "from GitHub and plan its review', 'fetch this "
+            "public pull request without a token and plan "
+            "its review'. Actions: "
             + ", ".join(MERGE_GATE_ACTIONS)),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -631,7 +686,8 @@ def register(registry: Any) -> None:
             "today": "str — YYYY-MM-DD override (debt)",
             "request": "str — change-set, repo payload (compare/"
                        "pull_request+files/diff), live fetch "
-                       "{repo, base+head | pull_number} or "
+                       "{repo, base+head | pull_number, "
+                       "fetch_mode connected|keyless_public} or "
                        "capability request JSON object "
                        "(review_plan/review_repo_plan/"
                        "review_live_plan/capability_solve)",
@@ -663,7 +719,9 @@ def register(registry: Any) -> None:
                   "propose a capability baseline update",
                   "plan this repo change deterministically",
                   "fetch this pull request from GitHub and "
-                  "plan its review"],
+                  "plan its review",
+                  "fetch this public pull request without a "
+                  "token and plan its review"],
     )
     def merge_gate_tool(action: str = "status", ballots: str = "",
                         packet: str = "", policy: str = "advisory",

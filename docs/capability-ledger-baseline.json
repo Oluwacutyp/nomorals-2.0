@@ -1,14 +1,15 @@
 {
-  "digest": "aaec1626ddde44c7da12a3b3730c6bda7d0f9b38a39ee4dd20bc4891bd95612c",
+  "digest": "91a78be15e2bfe15a515ec20db1c154243ea5f193801d47655c60d9ef749c303",
   "entries": {
     "capability-ledger-baseline": "compose_from_existing",
     "capability-solve": "compose_from_existing",
     "credentialed-external-review": "honest_blocker",
     "ocr-repo-changeset": "compose_from_existing",
     "ocr-review-plan": "compose_from_existing",
+    "review-keyless-public-fetch": "compose_from_existing",
     "review-live-github-fetch": "compose_from_existing"
   },
-  "head_sha": "928e8702031b2922e6ae79749fe3a3c366010ff3",
+  "head_sha": "c7b7ea8fcb7328062bca5d0f38b6480c3dc0f85c",
   "schema": "capability-ledger/1",
   "source": "ocr-cap-slice5 probe sites"
 }
