@@ -213,6 +213,53 @@ class TestDevonCanary(unittest.TestCase):
             (Path(self.store) / "s.quarantine.json").read_text(),
             "{bad")
 
+    def test_judge_garbage_mode_seals_nothing(self):
+        out = self.run_("judge", name="g1", mode="explode",
+                        content="x\n")
+        self.assertFalse(out["ok"])
+        self.assertIn("nothing sealed", out["error"])
+        self.assertFalse(self.run_("status", name="g1")["sealed"])
+
+    def test_judge_same_op_id_twice_never_false_green(self):
+        for mode in ("flip_byte", "swap"):
+            out = self.run_("judge", name="j2", mode=mode,
+                            op_id="op-same", content="x y\n")
+            self.assertTrue(out["ok"], out)
+            self.assertEqual(out["verdict"],
+                             "caught_repaired_identical")
+            self.assertTrue(out["repaired"])
+            self.assertTrue(out["identical"])
+        self.assertFalse(self.run_("verify", name="j2")["tampered"])
+
+    def test_judge_verdict_and_format_surface(self):
+        vault = self.run_("judge", name="j3", mode="tamper_vault",
+                          content="x\n")
+        self.assertEqual(vault["verdict"], "caught_repair_refused")
+        txt = format_devon_canary_query(vault)
+        self.assertIn("caught=True", txt)
+        self.assertIn("vault_hash_mismatch", txt)
+        self.run_("judge", name="j4", mode="replay_receipt",
+                  content="x y\n")
+        q = format_devon_canary_query(
+            self.run_("quarantine", name="j4"))
+        self.assertIn("1 quarantined", q)
+        self.assertIn("hash-verified", q)
+        self.assertNotIn("tampered=None", q)
+        lat = format_devon_canary_query(
+            self.run_("latency", name="j4", budget_ms=60000))
+        self.assertIn("total", lat)
+        self.assertNotIn("tampered=None", lat)
+        rec = format_devon_canary_query(
+            self.run_("receipts", name="j4"))
+        self.assertIn("chain ok=True", rec)
+        self.assertIn("reexecute", rec)
+
+    def test_endpoint_advertises_quarantine_no_coercion(self):
+        src = (Path(__file__).resolve().parents[1] / "nomorals"
+               / "api" / "devon_endpoints.py").read_text()
+        self.assertTrue("latency/quarantine reads" in src)
+        self.assertTrue("devon_canary fields must be" in src)
+
 
 if __name__ == "__main__":
     unittest.main()

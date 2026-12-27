@@ -33,7 +33,13 @@ Honesty rules, load-bearing:
   redacted, corrupt quarantine store named not emptied.
 * Caps refuse by name, never clamp: oversize artifact, traversal
   names, secret-shaped content (refused, never echoed), unknown
-  sabotage mode. op_id dedupes repair/judge retries exactly-once.
+  sabotage mode. op_id dedupes repair retries exactly-once; a
+  judge run binds its repair op_id to that run's seal receipt, so
+  reusing an op_id on a new judge sabotage can never dedupe-skip
+  the repair and report ok over a still-tampered artifact. Judge
+  validates the sabotage mode before sealing (garbage mode seals
+  nothing) and returns a named verdict; ok only when caught +
+  repaired + reexecute identical.
 """
 
 from __future__ import annotations
@@ -511,28 +517,57 @@ def devon_canary(action: str = "status", name: str = "judge-artifact",
         if action in ("repair", "reexecute"):
             return _repair(store, name, op_id)
         if action == "judge":
+            mode_norm = str(mode).strip().lower()
+            if mode_norm not in SABOTAGE_MODES:
+                return _err("bad_input", f"unknown sabotage mode "
+                            f"{mode_norm!r}; modes: "
+                            f"{', '.join(SABOTAGE_MODES)}; "
+                            "nothing sealed")
             t0 = time.perf_counter()
             sealed = devon_canary("seal", name=name, content=content,
                                   content_b64=content_b64,
                                   store_path=store_path)
             if not sealed.get("ok"):
                 return sealed
-            sab = _sabotage(store, name, str(mode).strip().lower())
+            sab = _sabotage(store, name, mode_norm)
             if not sab.get("ok"):
                 return sab
             chk = _check(store, name)
-            rep = _repair(store, name, op_id)
+            repair_op = (f"{op_id}:"
+                         f"{sealed['receipt']['receipt_hash'][:16]}"
+                         if op_id else "")
+            rep = _repair(store, name, repair_op)
             total = (time.perf_counter() - t0) * 1000
             p = _paths(store, name)
             ledger = _load_ledger(p["ledger"])
-            return {"ok": bool(rep.get("ok")), "action": "judge",
-                    "name": name, "mode": mode,
+            caught = bool(chk["tampered"])
+            repaired = bool(rep.get("repaired", False))
+            identical = rep.get("identical")
+            if caught and repaired and identical is True \
+                    and rep.get("ok"):
+                verdict, ok, error = \
+                    "caught_repaired_identical", True, None
+            elif caught and not rep.get("ok"):
+                verdict, ok = "caught_repair_refused", False
+                error = rep.get("error")
+            elif not caught:
+                verdict, ok = "not_caught", False
+                error = ("sabotage was not caught; judge demo "
+                         "failed, not reported green")
+            else:
+                verdict, ok = "caught_not_repaired_identical", False
+                error = rep.get("error") or (
+                    "caught but repair/reexecute not identical; "
+                    "not reported green")
+            return {"ok": ok, "action": "judge",
+                    "name": name, "mode": mode_norm,
+                    "verdict": verdict,
                     "fixture": sealed["fixture"],
                     "sealed_sha256": sealed["sha256"],
-                    "caught": chk["tampered"],
+                    "caught": caught,
                     "findings": chk["findings"],
-                    "repaired": rep.get("repaired", False),
-                    "identical": rep.get("identical"),
+                    "repaired": repaired,
+                    "identical": identical,
                     "reexecuted": rep.get("reexecuted"),
                     "latency_ms": rep.get("latency_ms"),
                     "total_latency_ms": round(total, 3),
@@ -540,7 +575,8 @@ def devon_canary(action: str = "status", name: str = "judge-artifact",
                     "within_budget": total <= float(budget_ms),
                     "chain": _chain_ok(ledger),
                     "receipts": [r["stage"] for r in ledger],
-                    "error": rep.get("error")}
+                    "error": error,
+                    "error_kind": rep.get("error_kind")}
         if action == "receipts":
             ledger = _load_ledger(_paths(store, name)["ledger"])
             return {"ok": True, "action": "receipts", "name": name,
@@ -597,16 +633,61 @@ def devon_canary_query(**kw: Any) -> dict[str, Any]:
 
 
 def format_devon_canary_query(out: dict[str, Any]) -> str:
+    action = out.get("action")
+    if action == "judge" and "verdict" in out:
+        base = (f"judge sabotage {out.get('mode')}: verdict="
+                f"{out.get('verdict')} caught={out.get('caught')} "
+                f"{out.get('findings', [])} repaired="
+                f"{out.get('repaired')} reexecute identical="
+                f"{out.get('identical')} total "
+                f"{out.get('total_latency_ms')}ms budget "
+                f"{out.get('budget_ms')}ms within="
+                f"{out.get('within_budget')} chain "
+                f"{out.get('receipts', [])}")
+        return base + (f" error: {out['error']}"
+                       if out.get("error") else "")
     if not out.get("ok"):
         return f"canary refused: {out.get('error', 'failed')}"
-    if out.get("action") == "judge":
-        return (f"judge sabotage {out['mode']}: caught="
-                f"{out['caught']} {out['findings']} repaired="
-                f"{out['repaired']} reexecute identical="
-                f"{out['identical']} total {out['total_latency_ms']}ms "
-                f"budget {out['budget_ms']}ms within="
-                f"{out['within_budget']} chain {out['receipts']}")
-    return (f"canary {out.get('action')} {out.get('name')}: "
+    name = out.get("name")
+    if action == "quarantine":
+        entries = out.get("entries") or []
+        verified = sum(1 for e in entries
+                       if isinstance(e, dict)
+                       and e.get("hash_verified"))
+        return (f"canary quarantine {name}: "
+                f"{out.get('total_quarantined', 0)} quarantined "
+                f"receipt(s) in {len(entries)} entr"
+                f"{'y' if len(entries) == 1 else 'ies'}, "
+                f"{verified} hash-verified; evidence only, never "
+                "re-admitted to the chain")
+    if action == "latency":
+        return (f"canary latency {name}: stages "
+                f"{out.get('stage_latency_ms', {})} total "
+                f"{out.get('total_latency_ms')}ms budget "
+                f"{out.get('budget_ms')}ms within="
+                f"{out.get('within_budget')} (measured, this host)")
+    if action in ("receipts", "verify_chain"):
+        chain = out.get("chain") or {}
+        stages = [r.get("stage") for r in out.get("receipts") or []
+                  if isinstance(r, dict)]
+        return (f"canary {action} {name}: chain ok="
+                f"{chain.get('ok')} receipts="
+                f"{chain.get('receipts', len(stages))} "
+                f"stages={stages}")
+    if action == "seal":
+        return (f"canary seal {name}: sha256="
+                f"{str(out.get('sha256'))[:16]}... bytes="
+                f"{out.get('bytes')} fixture={out.get('fixture')}")
+    if action == "sabotage":
+        return (f"canary sabotage {name}: mode={out.get('mode')} "
+                "applied; verify must catch it")
+    if action in ("repair", "reexecute"):
+        return (f"canary repair {name}: tampered="
+                f"{out.get('tampered')} caught={out.get('caught')} "
+                f"repaired={out.get('repaired')} identical="
+                f"{out.get('identical')} findings="
+                f"{out.get('findings', [])}")
+    return (f"canary {action} {name}: sealed={out.get('sealed')} "
             f"tampered={out.get('tampered')} "
             f"findings={out.get('findings', [])}")
 
