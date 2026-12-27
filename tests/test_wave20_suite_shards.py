@@ -186,3 +186,47 @@ def test_build_cmd_shape_and_faulthandler(tmp_path):
     no_timeout = suite_shards.build_cmd(Path(sys.executable), chunk,
                                         tmp_path / "j.xml", [], None)
     assert not any("faulthandler" in a for a in no_timeout)
+
+
+def test_shrinking_pytest_args_and_garbage_build_refused_no_echo(tmp_path):
+    root = _fake_tree(tmp_path, {"test_a.py": 2})
+    for bad in (["-k", "test_a"], ["-mfoo"], ["--deselect=x"],
+                ["--ignore=tests/test_a.py"], ["--collect-only"],
+                ["-o", "addopts=-k x"], ["-p", "evil"], ["-x"],
+                ["--maxfail=1"], ["tests/test_a.py"]):
+        try:
+            suite_shards.validate_pytest_args(bad)
+        except ValueError as exc:
+            assert str(exc) == "bad_input:pytest_args"
+        else:
+            raise AssertionError(bad)
+    assert suite_shards.validate_pytest_args(["--tb=long"]) == ["--tb=long"]
+    try:
+        suite_shards.build_plan(root, 1, 0, build_sha="secret-shaped!!")
+    except ValueError as exc:
+        assert str(exc) == "bad_input:build_sha"
+        assert "secret" not in str(exc)
+    else:
+        raise AssertionError("garbage build accepted")
+    plan = suite_shards.build_plan(root, 1, 0, build_sha="d3910116")
+    assert plan.to_json()["build_sha"] == "d3910116"
+    assert plan.to_json()["build_identity_status"] == "configured"
+    assert suite_shards.build_plan(root, 1, 0).to_json()[
+        "build_identity_status"] == "unconfigured"
+
+
+def test_zero_executed_campaign_never_green(tmp_path):
+    root = _fake_tree(tmp_path / "repo", {"test_a.py": 2})
+    plan = suite_shards.build_plan(root, 1, 0, build_sha="d3910116")
+    result = suite_shards.ChunkResult(
+        slug="shard0-chunk000", shard=0, chunk=0, files=1, weight=2,
+        status="failed", exit_code=1, wall_seconds=0.0, collected=None,
+        executed=0, passed=0, failed=0, errors=0, skipped=0,
+        log="x.log", junit="x.xml", file_list=["tests/test_a.py"])
+    campaign = suite_shards.aggregate(
+        plan, [result], tmp_path, suite_shards.utc_now(), 0.0, None)
+    assert campaign["complete"] is False
+    assert campaign["green"] is False
+    assert campaign["verdict"] == "INCOMPLETE"
+    assert campaign["zero_executed_chunks"] == ["shard0-chunk000"]
+    assert campaign["build_sha"] == "d3910116"

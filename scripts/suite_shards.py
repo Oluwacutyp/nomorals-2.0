@@ -130,6 +130,49 @@ from pathlib import Path
 
 TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
 COLLECTED_RE = re.compile(r"collected (\d+) items?")
+BUILD_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+_SHRINKING_LONG = {
+    "--collect-only", "--co", "--deselect", "--ignore",
+    "--ignore-glob", "--last-failed", "--lf", "--exitfirst",
+    "--maxfail", "--override-ini", "--rootdir", "--confcutdir",
+}
+_SHRINKING_SHORT = set("kmxop")
+
+
+def validate_build_sha(value: object) -> tuple[str | None, str]:
+    """Exact-head stamp: configured hex, unconfigured, or refusal.
+
+    Garbage (including secret-shaped values) is ``bad_input`` and
+    is never echoed into plan/campaign records or errors.
+    """
+    if value is None or value == "":
+        return None, "unconfigured"
+    if not isinstance(value, str) or not BUILD_SHA_RE.fullmatch(value):
+        raise ValueError("bad_input:build_sha")
+    return value, "configured"
+
+
+def validate_pytest_args(args: list[str]) -> list[str]:
+    """Refuse extra args that can shrink the planned population.
+
+    A full-suite campaign must not mint GREEN over a -k/-m subset,
+    deselected/ignored files, collect-only, addopts/plugin
+    injection, early-stop, or extra positional paths.  The refused
+    value is never echoed (it may be secret-shaped).
+    """
+    out = list(args)
+    for arg in out:
+        if not isinstance(arg, str) or not arg.startswith("-") or arg == "-":
+            raise ValueError("bad_input:pytest_args")
+        name = arg.split("=", 1)[0]
+        if name in _SHRINKING_LONG:
+            raise ValueError("bad_input:pytest_args")
+        if name.startswith("--"):
+            continue
+        # Combined short flags: -kEXPR, -mEXPR, -x, -o..., -p...
+        if any(ch in _SHRINKING_SHORT for ch in name[1:]):
+            raise ValueError("bad_input:pytest_args")
+    return out
 # Message normalization for failure classes: strip addresses, tmp paths,
 # numbers and quoted payloads so one root cause groups together.
 _NORM_SUBS = [
@@ -255,6 +298,8 @@ class Plan:
     # construction, treated as exactly the planned files.
     discovered_files: list[str] = field(default_factory=list)
     measured_weight_files: list[str] = field(default_factory=list)
+    build_sha: str | None = None
+    build_identity_status: str = "unconfigured"
 
     @property
     def total_weight(self) -> int:
@@ -283,6 +328,8 @@ class Plan:
     def to_json(self) -> dict:
         return {
             "root": self.root,
+            "build_sha": self.build_sha,
+            "build_identity_status": self.build_identity_status,
             "shards": self.shards,
             "chunk_files": self.chunk_files,
             "file_count": len(self.files),
@@ -373,8 +420,10 @@ def load_duration_weights(path: Path) -> dict[str, int]:
 def build_plan(root: Path, shards: int, chunk_files: int,
                files: list[str] | None = None,
                tests_dir: str = "tests",
-               duration_weights: dict[str, int] | None = None
+               duration_weights: dict[str, int] | None = None,
+               build_sha: str | None = None
                ) -> Plan:
+    build_sha, build_status = validate_build_sha(build_sha)
     discovered = (discover_files(root, tests_dir)
                   if (root / tests_dir).is_dir() else [])
     if files is None:
@@ -413,7 +462,9 @@ def build_plan(root: Path, shards: int, chunk_files: int,
                 files=files, weights=weights, chunks=chunks,
                 discovered_files=discovered,
                 measured_weight_files=sorted(
-                    f for f in files if measured.get(f, 0) > 0))
+                    f for f in files if measured.get(f, 0) > 0),
+                build_sha=build_sha,
+                build_identity_status=build_status)
 
 
 def extension_chunks(existing: list[ChunkPlan], shards: int,
@@ -1105,7 +1156,9 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
     # INCOMPLETE with the excluded files named — never GREEN.
     chunk_files = [f for c in plan.chunks for f in c.files]
     chunk_coverage_complete = sorted(chunk_files) == sorted(plan.files)
-    complete = (not incomplete and len(results) == len(plan.chunks)
+    zero_executed = [r.slug for r in done if r.executed <= 0]
+    complete = (not incomplete and not zero_executed
+                and len(results) == len(plan.chunks)
                 and coverage["complete"] and chunk_coverage_complete)
     green = complete and totals["failed"] == 0 and totals["errors"] == 0
     classes: dict[str, dict] = {}
@@ -1142,6 +1195,8 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
         "started_at": started_at,
         "finished_at": utc_now(),
         "root": plan.root,
+        "build_sha": plan.build_sha,
+        "build_identity_status": plan.build_identity_status,
         "out": str(out),
         "shards": plan.shards,
         "chunk_files": plan.chunk_files,
@@ -1162,6 +1217,7 @@ def aggregate(plan: Plan, results: list[ChunkResult], out: Path,
         "chunks_planned": len(plan.chunks),
         "chunks_done": len(done),
         "chunks_incomplete": [r.slug for r in incomplete],
+        "zero_executed_chunks": zero_executed,
         "files_in_done_chunks": sum(r.files for r in done),
         "weight_in_done_chunks": sum(r.weight for r in done),
         "totals": totals,
@@ -1205,6 +1261,18 @@ def resolve_resume_plan(plan: Plan, out: Path, extend_plan: bool,
         raise SystemExit(
             "suite_shards: --resume shard shape changed since "
             "campaign start; use a fresh --out")
+    old_sha, old_status = validate_build_sha(old.get("build_sha"))
+    if plan.build_sha is not None and old_sha is None:
+        raise SystemExit(
+            "suite_shards: --resume build identity unverifiable "
+            "(stored plan unconfigured, exact head demanded); "
+            "use a fresh --out")
+    if (plan.build_sha is not None and old_sha is not None
+            and not (plan.build_sha.startswith(old_sha)
+                     or old_sha.startswith(plan.build_sha))):
+        raise SystemExit(
+            "suite_shards: --resume build_sha_mismatch; "
+            "use a fresh --out")
     root = Path(plan.root)
     missing = [f for f in old.get("files", [])
                if not (root / f).is_file()]
@@ -1309,7 +1377,11 @@ def resolve_resume_plan(plan: Plan, out: Path, extend_plan: bool,
             chunks=frozen_chunks + new_chunks,
             extensions=extensions,
             discovered_files=discovered,
-            measured_weight_files=sorted(set(measured_files)))
+            measured_weight_files=sorted(set(measured_files)),
+            build_sha=plan.build_sha or old_sha,
+            build_identity_status=(
+                plan.build_identity_status if plan.build_sha
+                else old_status))
         if write:
             _write_json_atomic(out / "plan.json", resolved.to_json())
         print(f"[resume] extended plan: {len(gained)} post-plan "
@@ -1340,6 +1412,7 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
                  slow_file_seconds: float = 60.0,
                  extend_plan: bool = False,
                  only_chunks: set[str] | None = None) -> dict:
+    extra_args = validate_pytest_args(extra_args)
     out.mkdir(parents=True, exist_ok=True)
     plan_path = out / "plan.json"
     if resume and plan_path.is_file():
@@ -1430,6 +1503,8 @@ def run_campaign(plan: Plan, out: Path, python: Path, parallel: int,
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", default=".", help="repo root to run in")
+    ap.add_argument("--build-sha", default=os.environ.get("NM_BUILD_SHA"),
+                    help="exact head stamp recorded in plan/campaign")
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--out", required=True, help="campaign output dir")
     ap.add_argument("--shards", type=int, default=4)
@@ -1482,6 +1557,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("pytest_args", nargs="*",
                     help="extra pytest args after --")
     args = ap.parse_args(argv)
+    try:
+        build_sha, _ = validate_build_sha(args.build_sha)
+        validate_pytest_args(args.pytest_args)
+    except ValueError as exc:
+        print(f"suite_shards: {exc}", file=sys.stderr)
+        return 3
     if args.extend_plan and not args.resume:
         print("suite_shards: --extend-plan requires --resume "
               "(without it a fresh plan would reshuffle chunks "
@@ -1513,7 +1594,8 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.durations_from).expanduser())
         if args.durations_from else None)
     plan = build_plan(root, args.shards, args.chunk_files, files,
-                      duration_weights=duration_weights)
+                      duration_weights=duration_weights,
+                      build_sha=build_sha)
     out = Path(args.out).expanduser()
     if args.recompute_summaries:
         if (out / "plan.json").is_file():
