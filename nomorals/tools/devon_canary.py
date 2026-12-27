@@ -25,6 +25,9 @@ Honesty rules, load-bearing:
 * Fixture sample content is labelled fixture=True; caller-supplied
   content is the external artifact. Latency is measured on this
   host for this run, never a promised SLA.
+* Reseal over a tampered artifact refuses (evidence preserved);
+* replayed/forged receipts are quarantined by hash on repair,
+  valid prefix kept, chain re-verifies clean after repair.
 * Caps refuse by name, never clamp: oversize artifact, traversal
   names, secret-shaped content (refused, never echoed), unknown
   sabotage mode. op_id dedupes repair/judge retries exactly-once.
@@ -97,7 +100,9 @@ def _paths(store: Path, name: str) -> dict[str, Path]:
 def _load_ledger(p: Path) -> list[dict[str, Any]]:
     try:
         data = json.loads(p.read_text())
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        return [r for r in data if isinstance(r, dict)]
     except (OSError, ValueError):
         return []
 
@@ -143,11 +148,16 @@ def _seal(store: Path, name: str, data: bytes, fixture: bool,
     manifest["manifest_hash"] = _sha(_canon(manifest))
     p["manifest"].write_text(json.dumps(manifest, indent=1,
                                          sort_keys=True))
-    ledger: list[dict[str, Any]] = []
-    r = _receipt(ledger, "seal",
-                 {"sha256": manifest["sha256"], "bytes": len(data),
-                  "fixture": fixture,
-                  "manifest_hash": manifest["manifest_hash"]},
+    ledger = _load_ledger(p["ledger"])
+    prev_seal = next((r for r in reversed(ledger)
+                      if r.get("stage") == "seal"), None)
+    detail = {"sha256": manifest["sha256"], "bytes": len(data),
+              "fixture": fixture,
+              "manifest_hash": manifest["manifest_hash"]}
+    if prev_seal is not None:
+        detail["previous_sha256"] = prev_seal.get(
+            "detail", {}).get("sha256")
+    r = _receipt(ledger, "seal", detail,
                  (time.perf_counter() - t0) * 1000, op_id)
     _save_ledger(p["ledger"], ledger)
     return {"ok": True, "action": "seal", "name": name,
@@ -165,6 +175,8 @@ def _check(store: Path, name: str) -> dict[str, Any]:
     findings: list[str] = []
     try:
         manifest = json.loads(p["manifest"].read_text())
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest not an object")
     except (OSError, ValueError):
         return {"sealed": True, "tampered": True,
                 "findings": ["manifest_unreadable"]}
@@ -172,13 +184,15 @@ def _check(store: Path, name: str) -> dict[str, Any]:
     if _sha(_canon(manifest)) != claimed:
         findings.append("manifest_forged")
     ledger = _load_ledger(p["ledger"])
-    seal_r = next((r for r in ledger if r.get("stage") == "seal"),
-                  None)
+    seal_r = next((r for r in reversed(ledger)
+                   if r.get("stage") == "seal"), None)
     if seal_r is None:
         findings.append("seal_receipt_missing")
-    elif seal_r["detail"].get("manifest_hash") != claimed:
+    elif not isinstance(seal_r.get("detail"), dict) or \
+            seal_r["detail"].get("manifest_hash") != claimed:
         findings.append("manifest_vs_chain_mismatch")
-    sealed_sha = (seal_r["detail"].get("sha256") if seal_r
+    sealed_sha = (seal_r["detail"].get("sha256")
+                  if seal_r and isinstance(seal_r.get("detail"), dict)
                   else manifest.get("sha256"))
     if manifest.get("sha256") != sealed_sha:
         findings.append("manifest_sha_vs_chain_mismatch")
@@ -215,6 +229,19 @@ def _chain_ok(ledger: list[dict[str, Any]]) -> dict[str, Any]:
     return {"ok": True, "receipts": len(ledger), "head": prev}
 
 
+def _valid_prefix(ledger: list[dict[str, Any]]) -> int:
+    """Length of the longest hash-valid receipt prefix."""
+    prev = "GENESIS"
+    for i, r in enumerate(ledger):
+        body = {k: v for k, v in r.items() if k != "receipt_hash"}
+        if r.get("seq") != i or r.get("prev_hash") != prev:
+            return i
+        if _sha(_canon(body)) != r.get("receipt_hash"):
+            return i
+        prev = r["receipt_hash"]
+    return len(ledger)
+
+
 def _sabotage(store: Path, name: str, mode: str) -> dict[str, Any]:
     p = _paths(store, name)
     if mode not in SABOTAGE_MODES:
@@ -236,7 +263,13 @@ def _sabotage(store: Path, name: str, mode: str) -> dict[str, Any]:
     elif mode == "delete":
         p["artifact"].unlink(missing_ok=True)
     elif mode == "forge_manifest":
-        m = json.loads(p["manifest"].read_text())
+        try:
+            m = json.loads(p["manifest"].read_text())
+            if not isinstance(m, dict):
+                raise ValueError("manifest not an object")
+        except (OSError, ValueError):
+            return _err("bad_input", "manifest unreadable, "
+                        "nothing to forge")
         m["sha256"] = _sha(b"forged")
         p["manifest"].write_text(json.dumps(m, indent=1,
                                              sort_keys=True))
@@ -247,6 +280,8 @@ def _sabotage(store: Path, name: str, mode: str) -> dict[str, Any]:
         ledger.append(dict(ledger[0]))
         _save_ledger(p["ledger"], ledger)
     elif mode == "tamper_vault":
+        if not p["vault"].exists() or not p["vault"].read_bytes():
+            return _err("bad_input", "empty vault, nothing to tamper")
         data = bytearray(p["vault"].read_bytes())
         data[0] ^= 0xFF
         p["vault"].write_bytes(bytes(data))
@@ -287,6 +322,20 @@ def _repair(store: Path, name: str, op_id: str) -> dict[str, Any]:
             return _err("refused", "vault tampered; repair refuses "
                         "to restore poison, findings: "
                         + ",".join(chk["findings"]))
+    quarantined = None
+    if "receipt_chain_broken" in chk["findings"]:
+        keep = _valid_prefix(ledger)
+        if not any(r.get("stage") == "seal" for r in ledger[:keep]):
+            _receipt(ledger, "repair_refused",
+                     {"findings": chk["findings"]}, detect_ms, op_id)
+            _save_ledger(p["ledger"], ledger)
+            return _err("refused", "receipt chain broken before "
+                        "any valid seal; repair refuses, findings: "
+                        + ",".join(chk["findings"]))
+        quarantined = {"broken_at": keep,
+                       "quarantined_receipts": len(ledger) - keep,
+                       "quarantined_hash": _sha(_canon(ledger[keep:]))}
+        ledger = ledger[:keep]
     t1 = time.perf_counter()
     data = p["vault"].read_bytes()
     # Rebuild manifest from vault bytes + chain seal receipt.
@@ -299,10 +348,12 @@ def _repair(store: Path, name: str, op_id: str) -> dict[str, Any]:
     p["manifest"].write_text(json.dumps(manifest, indent=1,
                                          sort_keys=True))
     repair_ms = (time.perf_counter() - t1) * 1000
-    _receipt(ledger, "tamper_detected",
-             {"findings": chk["findings"],
-              "expected_sha256": chk["expected_sha256"],
-              "actual_sha256": chk["actual_sha256"]},
+    detect_detail = {"findings": chk["findings"],
+                     "expected_sha256": chk["expected_sha256"],
+                     "actual_sha256": chk["actual_sha256"]}
+    if quarantined is not None:
+        detect_detail["quarantine"] = quarantined
+    _receipt(ledger, "tamper_detected", detect_detail,
              detect_ms, op_id)
     _receipt(ledger, "repair",
              {"restored_sha256": manifest["sha256"],
@@ -333,6 +384,13 @@ def devon_canary(action: str = "status", name: str = "judge-artifact",
                  mode: str = "flip_byte", op_id: str = "",
                  budget_ms: float = DEFAULT_BUDGET_MS,
                  store_path: str = "", **_kw: Any) -> dict[str, Any]:
+    if not isinstance(action, str) or not isinstance(name, str) \
+            or not isinstance(content, str) \
+            or not isinstance(content_b64, str) \
+            or not isinstance(mode, str) \
+            or not isinstance(op_id, str):
+        return _err("bad_input", "action/name/content/content_b64/"
+                    "mode/op_id must be strings")
     action = str(action or "status").strip().lower()
     name = str(name or "judge-artifact").strip()
     if action not in DEVON_CANARY_ACTIONS:
@@ -372,6 +430,12 @@ def devon_canary(action: str = "status", name: str = "judge-artifact",
                 return _err("refused", f"artifact {len(data)} bytes "
                             f"over cap {MAX_ARTIFACT_BYTES}, refused "
                             "not clamped")
+            prior = _check(store, name)
+            if prior["sealed"] and prior["tampered"]:
+                return _err("refused", "reseal refused: existing "
+                            "artifact is tampered ("
+                            + ",".join(prior["findings"])
+                            + "); repair first, evidence preserved")
             if _SECRET_RE.search(data.decode("utf-8", "ignore")):
                 return _err("refused", "secret-shaped content "
                             "refused, never echoed or sealed")
@@ -435,7 +499,10 @@ def devon_canary(action: str = "status", name: str = "judge-artifact",
                     "name": name, "chain": _chain_ok(ledger)}
         if action == "latency":
             ledger = _load_ledger(_paths(store, name)["ledger"])
-            stages = {r["stage"]: r["latency_ms"] for r in ledger}
+            stages = {r["stage"]: r["latency_ms"] for r in ledger
+                      if isinstance(r.get("stage"), str)
+                      and isinstance(r.get("latency_ms"),
+                                     (int, float))}
             total = round(sum(stages.values()), 3)
             return {"ok": True, "action": "latency", "name": name,
                     "stage_latency_ms": stages,

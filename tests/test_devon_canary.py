@@ -124,6 +124,50 @@ class TestDevonCanary(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertIn("judge", out["error"])
 
+    def test_replay_receipt_repair_restores_chain(self):
+        out = self.run_("judge", name="r", mode="replay_receipt",
+                        content="x y\n")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["chain"]["ok"], out)
+        self.assertFalse(self.run_("verify", name="r")["tampered"])
+        rec = self.run_("receipts", name="r")["receipts"]
+        detect = next(r for r in rec
+                      if r["stage"] == "tamper_detected")
+        self.assertEqual(
+            detect["detail"]["quarantine"]["quarantined_receipts"], 1)
+
+    def test_reseal_tampered_refused_evidence_preserved(self):
+        self.run_("seal", name="e", content="one\n")
+        self.run_("sabotage", name="e", mode="swap")
+        out = self.run_("seal", name="e", content="two\n")
+        self.assertFalse(out["ok"])
+        self.assertIn("evidence preserved", out["error"])
+        self.assertTrue(self.run_("repair", name="e")["identical"])
+        self.assertTrue(
+            self.run_("seal", name="e", content="two\n")["ok"])
+        stages = [r["stage"] for r in
+                  self.run_("receipts", name="e")["receipts"]]
+        self.assertEqual(stages, ["seal", "tamper_detected",
+                                  "repair", "reexecute", "seal"])
+
+    def test_garbage_types_refused_not_crash(self):
+        for kw in ({"content": 123}, {"content_b64": 123},
+                   {"name": 123, "content": "x"}):
+            out = devon_canary("seal", store_path=self.store, **kw)
+            self.assertFalse(out["ok"], kw)
+            self.assertEqual(out["error_kind"], "bad_input")
+
+    def test_garbage_manifest_and_empty_vault_named(self):
+        self.run_("seal", name="m", content="m\n")
+        (Path(self.store) / "m.manifest.json").write_text("[]")
+        v = self.run_("verify", name="m")
+        self.assertTrue(v["tampered"])
+        self.assertIn("manifest_unreadable", v["findings"])
+        self.run_("seal", name="v", content="v\n")
+        (Path(self.store) / "v.vault").write_bytes(b"")
+        out = self.run_("sabotage", name="v", mode="tamper_vault")
+        self.assertFalse(out["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
