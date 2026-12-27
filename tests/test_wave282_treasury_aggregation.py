@@ -41,9 +41,13 @@ def test_hub_aggregates_all_departments(arena):
                             display_name="Alice")
     snap = out["treasury_card"]["snapshot"]
     ids = {s["id"] for s in snap["sections"]}
+    # Canonical empire: bank counted once in bank_vault,
+    # no empire_vault section beside it.
     assert {"wallet_clean", "bank_vault", "markets",
             "land_plots", "vault_offshore",
-            "empire_pending", "empire_vault", "garage"} <= ids
+            "empire_pending", "garage"} <= ids
+    assert "empire_vault" not in ids
+    assert snap["net_worth"] == 200000
     assert snap["complete"] is True
     assert snap["unavailable"] == []
     assert snap["net_worth"] == snap["assets"] \

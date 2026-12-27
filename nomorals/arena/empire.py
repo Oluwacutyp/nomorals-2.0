@@ -50,7 +50,7 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
   options.  The provider leg is **fake/sandbox by construction**:
   no network, no real payment, labelled ``fake`` in every payload;
   confirmation is idempotent like a webhook replay.
-* **Bunker / rob / gun / diamonds** — diamonds stash in a bunker,
+* **Diamond Strongroom / rob / gun / diamonds** — diamonds stash in the strongroom (not the Shelter Bunker airlock),
   robbery targets wallet+diamonds, a gun raises defence (and a
   robber's gun raises attack); every spark/diamond moves, none
   is created by violence.
@@ -63,7 +63,7 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
   round, and one defence law — gun + mercenaries + vest charges
   + stance (combat stances) — answers both, instead of the
   floor/combat/empire split.  Loose ore is rob-exposed like
-  loose diamonds; the Personal Vault/bunker stay untouched.
+  loose diamonds; the Personal Vault/strongroom stay untouched.
 * **Council / jail / decree / bail / pardon** — council seats,
   decrees proposed/voted/enacted (tax rate, rent cap, amnesty),
   jail sentences, bail escrow to treasury, pardon by council.
@@ -75,10 +75,16 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
   per-plot rent decomposed (base, district-hold multiplier, pass
   boost, tax, upkeep, net), collectable by day.
 
-Money is conserved and auditable: ``minted - burned`` always
-equals wallets+banks (Personal Vaults, legacy safes folded
-in and counted once)+pending+treasury+escrow across all
-tenants (:meth:`EmpireWorld.audit_conservation`).  Display
+Money is conserved and auditable.  Bound to the canonical
+GroupEconomy ledger (the hub always binds), pocket / Personal
+Vault bank / treasury are mirrors of the one ledger — legacy
+empire balances migrate in exactly once, every operation
+journals its exact account deltas through the one bank door
+(blacklist + clean-money + frozen-vault rule), and there is
+no second empire money supply; pending/escrow/vault_held are
+named local claims.  Unbound standalone, ``minted - burned``
+equals wallets+banks+pending+treasury+escrow
+(:meth:`EmpireWorld.audit_conservation` both ways).  Display
 names are phone/JID-redacted; member keys never appear in
 replies.  No shared registries are edited; the integrator plugs
 :func:`empire_integrator_bundle` in.
@@ -114,6 +120,8 @@ __all__ = [
     "EXAM_MAX_WRONG", "EXAM_LOCK_S", "RIDE_COOLDOWN_S",
     "TAX_CLEARANCE_GATES",
     "empire_integrator_bundle", "audit_empire",
+    "STRONGROOM_LABEL", "SHELTER_BUNKER_LABEL",
+    "journal_account_deltas",
 ]
 
 _PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{6,}\d")
@@ -302,6 +310,16 @@ VAULT_PROTECTION = (
     "'safe' is now a plain alias for it, with no tier, cap "
     "or upgrade charge.")
 SAFE_PROTECTION = VAULT_PROTECTION  # legacy import name
+#: Bunker naming, converged: three different things wore one
+#: name.  The vaults airlock shelter is the Shelter Bunker
+#: (plain word ``bunker``); the empire diamond stash is the
+#: Diamond Strongroom (``arena_empire_bunker`` /
+#: ``empire_bunker`` ids stay as delivered aliases, state
+#: field ``bunker_diamonds`` unchanged); the floor HP shelter
+#: is the Fallout Shelter.  No surface calls two of them
+#: just "Bunker" any more.
+STRONGROOM_LABEL = "Diamond Strongroom"
+SHELTER_BUNKER_LABEL = "Shelter Bunker"
 
 
 def resolve_safe_amount(raw: Any, available: int) -> int | None:
@@ -429,11 +447,145 @@ def _seeded(*parts: Any) -> int:
         "|".join(str(p) for p in parts).encode()).hexdigest()[:16], 16)
 
 
+
+def journal_account_deltas(economy: Any, tenant: str,
+                           deltas: dict[str, int], *,
+                           op_id: str, reason: str,
+                           actor: str = "") -> list[dict]:
+    """Journal mirror deltas onto the canonical ledger.
+
+    THE one money door for bound departments (empire, floor):
+    account keys are ledger members (``""`` treasury, a member
+    key for the pocket, ``bank:<member>`` for the Personal
+    Vault).  Negative and positive deltas pair into
+    ``paired_move`` legs first — same-member pocket<->vault
+    pairs journal as ``bank_deposit`` / ``bank_withdraw`` so
+    the bank-deposit blacklist binds at the operation, every
+    door alike — and only the unpaired remainder is issuance
+    (``convert_credit``) or sink (``convert_debit``, routed
+    through the pocket for vault/treasury accounts).  A credit
+    into a blacklisted vault raises the ledger's
+    ``BankBlacklistedError``; callers pre-check and refuse by
+    name before mutating.  Legs carry deterministic op ids
+    under ``op_id`` so a crash-retry replays receipts and
+    moves nothing twice.  Returns the legs journaled."""
+    work = {str(k): int(v) for k, v in deltas.items() if int(v)}
+    legs: list[dict] = []
+    seq = 0
+
+    def leg_id(kind: str) -> str:
+        nonlocal seq
+        seq += 1
+        return f"{op_id}:{kind}:{seq}"
+
+    def pair(src: str, dst: str, amount: int) -> None:
+        if src and dst == f"bank:{src}":
+            kind = "bank_deposit"
+        elif dst and src == f"bank:{dst}":
+            kind = "bank_withdraw"
+        else:
+            kind = "empire_move"
+        ok = economy.paired_move(
+            tenant, src, dst, amount, kind, reason[:300],
+            op_id=leg_id(kind))
+        if not ok:
+            raise EmpireError(
+                f"canonical ledger refused {kind} leg "
+                f"({amount}) for {reason}; mirrors resync "
+                "from the ledger, nothing forks")
+        legs.append({"src": src, "dst": dst,
+                     "amount": amount, "kind": kind})
+        work[src] += amount
+        work[dst] -= amount
+
+    # Same-member pocket<->vault first: the bank door law.
+    for account in sorted(list(work)):
+        if account.startswith("bank:"):
+            member = account[len("bank:"):]
+            if work.get(member, 0) < 0 < work.get(account, 0):
+                pair(member, account, min(-work[member],
+                                          work[account]))
+            elif work.get(account, 0) < 0 < work.get(member, 0):
+                pair(account, member, min(-work[account],
+                                          work[member]))
+    # Then any remaining paired moves (charges to treasury,
+    # rob loot, auction escrow release, ...).
+    for src in sorted(list(work)):
+        while work.get(src, 0) < 0:
+            dst = next((d for d in sorted(work)
+                        if work[d] > 0), None)
+            if dst is None:
+                break
+            pair(src, dst, min(-work[src], work[dst]))
+    # Unpaired remainder: tracked issuance / sink.
+    for account in sorted(list(work)):
+        amount = work[account]
+        if amount > 0:
+            entry = economy.convert_credit(
+                tenant, account, amount, reason[:300],
+                ref="arena:canonical", op_id=leg_id("issue"))
+            if entry is None:
+                raise EmpireError(
+                    f"canonical issuance refused ({amount}) "
+                    f"for {reason}")
+            legs.append({"src": "", "dst": account,
+                         "amount": amount, "kind": "issue"})
+        elif amount < 0:
+            sink = -amount
+            if account.startswith("bank:"):
+                member = account[len("bank:"):]
+                if not economy.bank_withdraw(
+                        tenant, member, sink,
+                        op_id=leg_id("bank_withdraw")):
+                    raise EmpireError(
+                        "canonical vault sink refused for "
+                        f"{reason}")
+                if economy.convert_debit(
+                        tenant, member, sink, reason[:300],
+                        ref="arena:canonical",
+                        op_id=leg_id("sink")) is None:
+                    raise EmpireError(
+                        f"canonical sink refused for {reason}")
+            elif account == "":
+                route = actor or next(
+                    (a for a in sorted(deltas)
+                     if a and not a.startswith("bank:")),
+                    "")
+                if not route:
+                    raise EmpireError(
+                        "canonical treasury sink has no "
+                        f"routing member for {reason}")
+                if not economy.paired_move(
+                        tenant, "", route, sink,
+                        "empire_move", reason[:300],
+                        op_id=leg_id("empire_move")):
+                    raise EmpireError(
+                        "canonical treasury sink refused "
+                        f"for {reason}")
+                if economy.convert_debit(
+                        tenant, route, sink, reason[:300],
+                        ref="arena:canonical",
+                        op_id=leg_id("sink")) is None:
+                    raise EmpireError(
+                        f"canonical sink refused for {reason}")
+            else:
+                if economy.convert_debit(
+                        tenant, account, sink, reason[:300],
+                        ref="arena:canonical",
+                        op_id=leg_id("sink")) is None:
+                    raise EmpireError(
+                        f"canonical sink refused for {reason}")
+            legs.append({"src": account, "dst": "",
+                         "amount": sink, "kind": "sink"})
+    return legs
+
+
 class EmpireWorld:
     """One world, many tenants, conserved money, exactly-once."""
 
     def __init__(self, state: dict[str, Any] | None = None,
-                 price_fn: Any = None):
+                 price_fn: Any = None, economy: Any = None,
+                 bank_gate: Any = None):
         # Injectable oracle: price_fn("BTC") -> {price, quote_ts,
         # freshness}; None = lazy market_data.quote (real feed).
         self.price_fn = price_fn
@@ -443,6 +595,225 @@ class EmpireWorld:
         self.state.setdefault("minted", 0)
         self.state.setdefault("burned", 0)
         self._ensure_global_land()
+        # Canonical ledger binding (convergence lane): bound,
+        # pocket/bank/treasury are mirrors of the one
+        # GroupEconomy ledger — no second money supply.
+        # Unbound (standalone tests/tools) the world keeps its
+        # own conserved books, exactly as before.  bank_gate
+        # is the hub-wired one-bank-rule checker:
+        # (tenant, member, verb, amount) -> refusal dict|None
+        # for clean-money deposit / frozen-vault withdraw.
+        self.economy = None
+        self.bank_gate = bank_gate
+        self._txn_depth = 0
+        self._baseline: dict[str, int] = {}
+        self._synced: set[str] = set()
+        self._wrap_public()
+        if economy is not None:
+            self.bind_economy(economy)
+
+    @property
+    def bound(self) -> bool:
+        return self.economy is not None
+
+    def bind_economy(self, economy: Any,
+                     bank_gate: Any = None) -> "EmpireWorld":
+        """Bind to the canonical GroupEconomy ledger.
+
+        Legacy empire pocket/bank/treasury balances migrate
+        into the ledger exactly once per tenant (deterministic
+        op ids; a crash before the snapshot persists re-runs
+        and skips legs already journaled).  A bank balance
+        under an active deposit blacklist is held in the
+        treasury, named ``vault_held``, and lands in the
+        Personal Vault when the blacklist lifts — never
+        evaporated, never double-counted.  Rebinding to a
+        different economy is refused: silently re-pointing
+        money is how purses fork."""
+        if self.economy is economy:
+            if bank_gate is not None:
+                self.bank_gate = bank_gate
+            return self
+        if self.economy is not None:
+            raise ValueError(
+                "EmpireWorld already bound to another economy")
+        self.economy = economy
+        if bank_gate is not None:
+            self.bank_gate = bank_gate
+        for tenant in list(self.state["tenants"]):
+            self._sync_in(tenant)
+        return self
+
+    # -- canonical ledger sync / migration --------------------
+    def _ledger_map(self, tenant: str) -> dict[str, int]:
+        return {str(k): int(v) for k, v in
+                self.economy.balances(tenant).items()}
+
+    def _migrate_tenant(self, tenant: str, t: dict) -> None:
+        if t.get("canonical_migrated"):
+            return
+        th = hashlib.sha256(
+            str(tenant).encode()).hexdigest()[:16]
+        shortfall: dict[str, int] = {}
+
+        def issue(account: str, amount: int, label: str) -> None:
+            if amount > 0:
+                op = f"empire:migrate:{th}:{label}"
+                if not self.economy.receipt_exists(
+                        tenant, op, 1):
+                    entry = self.economy.convert_credit(
+                        tenant, account, amount,
+                        "empire legacy balance migration",
+                        ref="arena:empire:migrate", op_id=op)
+                    if entry is None:
+                        raise EmpireError(
+                            "empire migration issuance "
+                            f"refused for {label}")
+            elif amount < 0:
+                # A negative legacy balance cannot be debited
+                # into existence; name it, never invent money.
+                shortfall[label] = amount
+
+        for key in sorted(t["members"]):
+            m = t["members"][key]
+            self._fold_safe(m)
+            issue(key, int(m.get("wallet") or 0),
+                  f"wallet:{key}")
+            bank = int(m.get("bank") or 0)
+            if bank > 0 and self.economy.bank_blacklist(
+                    tenant, key) is not None:
+                # Held in treasury, earmarked, released by
+                # _release_held when the blacklist lifts.
+                issue("", bank, f"held:{key}")
+                m["vault_held"] = int(
+                    m.get("vault_held") or 0) + bank
+            else:
+                issue(f"bank:{key}", bank, f"bank:{key}")
+        issue("", int(t.get("treasury") or 0), "treasury")
+        if shortfall:
+            t["canonical_shortfall"] = shortfall
+        t["canonical_migrated"] = True
+
+    def _release_held(self, tenant: str, t: dict) -> None:
+        for key in sorted(t["members"]):
+            m = t["members"][key]
+            held = int(m.get("vault_held") or 0)
+            if held <= 0:
+                continue
+            th = hashlib.sha256(
+                str(tenant).encode()).hexdigest()[:16]
+            try:
+                moved = self.economy.treasury_to_bank_vault(
+                    tenant, key, held,
+                    op_id=f"empire:held-release:{th}:{key}:"
+                          f"{held}")
+            except Exception:  # noqa: BLE001 - blacklist holds
+                moved = False
+            if moved:
+                m["vault_held"] = 0
+                m["vault_held_released"] = int(
+                    m.get("vault_held_released") or 0) + held
+
+    def _sync_in(self, tenant: str) -> dict:
+        """Mirrors := canonical ledger (after one-time legacy
+        migration).  Baseline for the journal is recorded
+        here; members first touched mid-operation baseline
+        in _member."""
+        t = self._tenant(tenant)
+        if not self.bound:
+            return t
+        self._migrate_tenant(tenant, t)
+        self._release_held(tenant, t)
+        balances = self._ledger_map(tenant)
+        self._baseline = {"": balances.get("", 0)}
+        self._synced = set()
+        t["treasury"] = balances.get("", 0)
+        for key, m in t["members"].items():
+            self._fold_safe(m)
+            m["wallet"] = balances.get(key, 0)
+            m["bank"] = balances.get(f"bank:{key}", 0)
+            self._baseline[key] = m["wallet"]
+            self._baseline[f"bank:{key}"] = m["bank"]
+            self._synced.add(key)
+        return t
+
+    def _journal_out(self, tenant: str, t: dict, op_id: str,
+                     reason: str, actor: str = "") -> None:
+        deltas: dict[str, int] = {
+            "": int(t.get("treasury") or 0)
+            - self._baseline.get("", 0)}
+        for key, m in t["members"].items():
+            deltas[key] = int(m.get("wallet") or 0) \
+                - self._baseline.get(key, 0)
+            deltas[f"bank:{key}"] = int(m.get("bank") or 0) \
+                - self._baseline.get(f"bank:{key}", 0)
+        journal_account_deltas(
+            self.economy, tenant, deltas, op_id=op_id,
+            reason=reason, actor=actor)
+        # Mirrors resync from the ledger: the ledger is truth,
+        # a reply built on mirrors can never fork from it.
+        self._sync_in(tenant)
+
+    _PUBLIC_OPS = (
+        "grant", "balance", "treasury_read", "work",
+        "work_batch", "paytax", "transport_ride", "garage_buy",
+        "garage_status", "garage_upgrade", "licence_renew",
+        "promotion", "quest", "quest_claim", "collect",
+        "deposit", "vault_withdraw", "safe_withdraw",
+        "bank_withdraw", "vault_statement", "safe_statement",
+        "bank_statement", "vault_upgrade", "safe_upgrade",
+        "bunker_stash", "strongroom_stash", "grant_diamonds",
+        "buy_gun", "hub_board", "hire_mercenary", "buy_vest",
+        "mine", "ore_board", "sell_ore", "buy_ammo",
+        "set_defence", "shoot", "index_board", "index_open",
+        "index_close", "index_check", "rob", "land_board",
+        "land_buy", "bulk_build", "auction_open",
+        "auction_bid", "auction_settle", "rentinfo",
+        "pass_checkout", "pass_confirm", "council_appoint",
+        "decree_propose", "decree_vote", "jail", "bail",
+        "pardon", "hidden_status", "dispatch",
+        "audit_conservation")
+
+    def _wrap_public(self) -> None:
+        """Every public op is one canonical transaction when
+        bound: sync mirrors in, run the department law,
+        journal the exact account deltas out.  Nested calls
+        (safe alias -> vault, dispatch -> leaf) ride the
+        outermost transaction, so money journals once."""
+        import functools
+        for name in self._PUBLIC_OPS:
+            fn = getattr(self, name, None)
+            if fn is None or getattr(fn, "_canonical_wrapped",
+                                     False):
+                continue
+
+            @functools.wraps(fn)
+            def wrapped(*args, _fn=fn, _name=name, **kwargs):
+                if not self.bound or self._txn_depth:
+                    return _fn(*args, **kwargs)
+                if _name == "audit_conservation":
+                    return _fn(*args, **kwargs)
+                tenant = str(args[0]) if args else str(
+                    kwargs.get("tenant") or "")
+                actor = ""
+                if len(args) > 1 and isinstance(args[1], str):
+                    actor = canonical_member_key(args[1])
+                op_id = str(kwargs.get("op_id") or "")
+                journal_op = (
+                    f"empire:{op_id}" if op_id else
+                    f"empire:anon:{secrets.token_hex(12)}")
+                t = self._sync_in(tenant)
+                self._txn_depth += 1
+                try:
+                    return _fn(*args, **kwargs)
+                finally:
+                    self._txn_depth -= 1
+                    self._journal_out(
+                        tenant, t, journal_op,
+                        f"empire {_name}", actor=actor)
+
+            wrapped._canonical_wrapped = True  # type: ignore
+            setattr(self, name, wrapped)
 
     # -- plumbing -------------------------------------------------
     def _ensure_global_land(self) -> None:
@@ -502,6 +873,27 @@ class EmpireWorld:
         if name:
             m["name"] = safe_name(name, m["name"])
         self._fold_safe(m)
+        m.setdefault("vault_held", 0)
+        if self.bound and key not in self._synced:
+            # First touch of a member the sync-in had not seen
+            # (new to empire, maybe rich on the canonical
+            # ledger): mirrors and journal baseline come from
+            # the ledger, never from a guessed zero.  Tenant
+            # is recovered from the tenant dict identity.
+            tenant = next(
+                (name_ for name_, tt in
+                 self.state["tenants"].items() if tt is t), "")
+            if tenant:
+                if not t.get("canonical_migrated"):
+                    self._sync_in(tenant)
+                else:
+                    balances = self._ledger_map(tenant)
+                    m["wallet"] = balances.get(key, 0)
+                    m["bank"] = balances.get(f"bank:{key}", 0)
+                    self._baseline.setdefault(key, m["wallet"])
+                    self._baseline.setdefault(
+                        f"bank:{key}", m["bank"])
+                    self._synced.add(key)
         return m
 
     @staticmethod
@@ -617,10 +1009,11 @@ class EmpireWorld:
                 ("empire_land", "Districts", "arena_empire_land"),
                 ("empire_auction", "Auctions", "arena_empire_auction"),
                 ("empire_rentinfo", "Rent info", "arena_empire_rentinfo")]),
-            "vault": (f"🔐 {VAULT_LABEL} & Bunker", [
+            "vault": (f"🔐 {VAULT_LABEL} & {STRONGROOM_LABEL}", [
                 ("empire_vault", VAULT_LABEL, "arena_empire_safe",
                  ("statement",)),
-                ("empire_bunker", "Bunker", "arena_empire_bunker"),
+                ("empire_bunker", STRONGROOM_LABEL,
+                 "arena_empire_bunker"),
                 ("empire_deposit", "Deposit amount|all",
                  "arena_empire_deposit")]),
             "gov": ("🏛 Council & Justice", [
@@ -709,6 +1102,35 @@ class EmpireWorld:
                             wallet=m["wallet"])
 
     def audit_conservation(self) -> dict[str, Any]:
+        if self.bound:
+            # Bound proof from the canonical ledger itself:
+            # every tenant mirror resyncs to the ledger, local
+            # claims (pending/escrow/vault_held) are named,
+            # and there is no empire money supply beside it.
+            tenants = {}
+            for tenant in list(self.state["tenants"]):
+                t = self._sync_in(tenant)
+                balances = self._ledger_map(tenant)
+                tenants[tenant] = {
+                    "treasury": balances.get("", 0),
+                    "members": {
+                        k: {"wallet": balances.get(k, 0),
+                            "bank": balances.get(
+                                f"bank:{k}", 0),
+                            "pending": int(
+                                m.get("pending") or 0),
+                            "vault_held": int(
+                                m.get("vault_held") or 0)}
+                        for k, m in t["members"].items()},
+                    "escrow": int(t.get("escrow") or 0),
+                    "canonical_migrated": bool(
+                        t.get("canonical_migrated")),
+                    "shortfall": dict(
+                        t.get("canonical_shortfall") or {})}
+            return {"ok": True, "canonical": True,
+                    "tenants": tenants,
+                    "minted": self.state["minted"],
+                    "burned": self.state["burned"]}
         held = 0
         for t in self.state["tenants"].values():
             held += t["treasury"] + t["escrow"]
@@ -731,17 +1153,25 @@ class EmpireWorld:
         return {"name": m["name"], "wallet": m["wallet"],
                 "pocket": m["wallet"], "purse": m["wallet"],
                 "bank": m["bank"], "vault": m["bank"],
+                "personal_vault": m["bank"],
                 "vault_fmt": format_big(m["bank"]),
-                # Legacy duplicate, drained by the fold: kept
-                # as explicit zeros so no reader counts the
-                # vault twice (bank + safe/locked).
-                "safe": 0, "locked": 0,
+                # One balance snapshot, every door: safe/locked
+                # are alias reads of the one bank vault (the
+                # vaults-department law), counted ONCE in
+                # total — never bank + safe as two holdings.
+                "safe": m["bank"], "locked": m["bank"],
+                "canonical": self.bound,
+                "vault_held": int(m.get("vault_held") or 0),
+                "total": m["wallet"] + m["bank"],
+                "total_with_pending": (
+                    m["wallet"] + m["bank"] + m["pending"]),
                 "safe_fmt": format_big(m["bank"]),
                 "safe_folded": True,
                 "safe_folded_amount": int(
                     m.get("safe_folded_amount") or 0),
                 "pending": m["pending"], "diamonds": m["diamonds"],
                 "bunker_diamonds": m["bunker_diamonds"],
+                "strongroom_diamonds": m["bunker_diamonds"],
                 "ore": {k: int(m["ore"].get(k) or 0)
                         for k in ORES},
                 "ammo": {k: int(m["ammo"].get(k) or 0)
@@ -1548,6 +1978,33 @@ class EmpireWorld:
                             collected=amount, rent=rent,
                             wallet=m["wallet"], world_first=wf)
 
+    def _bank_refusal(self, tenant: str, member: str,
+                      verb: str, amount: int,
+                      now: float) -> dict | None:
+        """THE one bank rule, every door: deposit blacklist
+        (ledger law) + hub-wired clean-money / frozen-vault
+        gate.  A refusal moves nothing and names itself."""
+        key = canonical_member_key(member)
+        if verb == "deposit" and self.bound:
+            active = self.economy.bank_blacklist(
+                tenant, key, now=now)
+            if active is not None:
+                return {
+                    "reason": "bank_blacklisted",
+                    "case_id": active["case_id"],
+                    "until": active["until"],
+                    "reply": (
+                        "🚫 Personal Vault deposit blacklist "
+                        f"under case {active['case_id']} until "
+                        f"{active['until']}; nothing moved. "
+                        "Withdrawals and pocket money are "
+                        "untouched.")}
+        if self.bank_gate is not None:
+            refusal = self.bank_gate(tenant, key, verb, amount)
+            if refusal:
+                return dict(refusal)
+        return None
+
     def deposit(self, tenant: str, member: str,
                 amount: int | str, *,
                 to: str = "bank", op_id: str = "",
@@ -1589,7 +2046,18 @@ class EmpireWorld:
                 menu, shortfall=amount - m["wallet"],
                 pocket=m["wallet"], wallet=m["wallet"],
                 bank=m["bank"], vault=m["bank"],
-                locked=0, safe=0)
+                locked=m["bank"], safe=m["bank"])
+        refusal = self._bank_refusal(
+            tenant, member, "deposit", amount, now)
+        if refusal is not None:
+            return self._result(
+                t, op_id, False, refusal["reply"], menu,
+                reason=refusal["reason"],
+                pocket=m["wallet"], wallet=m["wallet"],
+                bank=m["bank"], vault=m["bank"],
+                locked=m["bank"], safe=m["bank"],
+                **{k: v for k, v in refusal.items()
+                   if k not in ("reply", "reason")})
         m["wallet"] -= amount
         m["bank"] += amount
         wf = self._bump(t, m, "deposits", now, tenant)
@@ -1605,7 +2073,7 @@ class EmpireWorld:
                             pocket=m["wallet"],
                             wallet=m["wallet"], bank=m["bank"],
                             vault=m["bank"],
-                            locked=0, safe=0,
+                            locked=m["bank"], safe=m["bank"],
                             world_first=wf)
 
     def vault_withdraw(self, tenant: str, member: str,
@@ -1644,7 +2112,18 @@ class EmpireWorld:
                 shortfall=resolved - m["bank"],
                 pocket=m["wallet"], wallet=m["wallet"],
                 bank=m["bank"], vault=m["bank"],
-                locked=0, safe=0)
+                locked=m["bank"], safe=m["bank"])
+        refusal = self._bank_refusal(
+            tenant, member, "withdraw", resolved, now)
+        if refusal is not None:
+            return self._result(
+                t, op_id, False, refusal["reply"],
+                self._vault_menu(), reason=refusal["reason"],
+                pocket=m["wallet"], wallet=m["wallet"],
+                bank=m["bank"], vault=m["bank"],
+                locked=m["bank"], safe=m["bank"],
+                **{k: v for k, v in refusal.items()
+                   if k not in ("reply", "reason")})
         m["bank"] -= resolved
         m["wallet"] += resolved
         wf = self._bump(t, m, "vault_withdraws", now, tenant)
@@ -1658,7 +2137,7 @@ class EmpireWorld:
             withdrawn=resolved, balance=m["wallet"],
             pocket=m["wallet"], wallet=m["wallet"],
             bank=m["bank"], vault=m["bank"],
-            locked=0, safe=0,
+            locked=m["bank"], safe=m["bank"],
             world_first=wf)
 
     def safe_withdraw(self, tenant: str, member: str,
@@ -1703,7 +2182,7 @@ class EmpireWorld:
             t, "", True, reply, self._vault_menu(),
             pocket=m["wallet"], wallet=m["wallet"],
             purse=m["wallet"], bank=m["bank"],
-            vault=m["bank"], locked=0, safe=0,
+            vault=m["bank"], locked=m["bank"], safe=m["bank"],
             safe_folded=True,
             safe_folded_amount=int(
                 m.get("safe_folded_amount") or 0),
@@ -1740,7 +2219,7 @@ class EmpireWorld:
             self._vault_menu(), retired=True, charged=0,
             cost=0, pocket=m["wallet"], wallet=m["wallet"],
             bank=m["bank"], vault=m["bank"],
-            locked=0, safe=0)
+            locked=m["bank"], safe=m["bank"])
 
     def safe_upgrade(self, tenant: str, member: str, *,
                      op_id: str = "") -> dict[str, Any]:
@@ -1769,12 +2248,24 @@ class EmpireWorld:
             m["bunker_diamonds"] -= take
             m["diamonds"] += take
             diamonds = -take
-        return self._result(t, op_id, True,
-                            f"Bunker holds {m['bunker_diamonds']} "
-                            f"diamonds; on hand {m['diamonds']}.",
-                            self._hub_menu("vault"),
-                            bunker_diamonds=m["bunker_diamonds"],
-                            diamonds=m["diamonds"])
+        return self._result(
+            t, op_id, True,
+            f"💎 {STRONGROOM_LABEL} holds "
+            f"{m['bunker_diamonds']} diamonds; on hand "
+            f"{m['diamonds']}. (The Shelter Bunker is the "
+            "airlock shelter — say bunker for that.)",
+            self._hub_menu("vault"),
+            bunker_diamonds=m["bunker_diamonds"],
+            strongroom_diamonds=m["bunker_diamonds"],
+            diamonds=m["diamonds"])
+
+    def strongroom_stash(self, tenant: str, member: str,
+                         diamonds: int, *,
+                         op_id: str = "") -> dict[str, Any]:
+        """Diamond Strongroom door (``bunker_stash`` is the
+        delivered alias id; same stash, one balance)."""
+        return self.bunker_stash(tenant, member, diamonds,
+                                 op_id=op_id)
 
     def grant_diamonds(self, tenant: str, member: str, amount: int,
                        *, op_id: str = "") -> dict[str, Any]:
@@ -2042,7 +2533,7 @@ class EmpireWorld:
             f"diamonds on hand {m['diamonds']}. Sell ore at "
             f"the Devon Ore Exchange (empire_mine sell all "
             f"all) or risk the night — loose ore/diamonds are "
-            f"rob-exposed, bunker/vault are not.",
+            f"rob-exposed, strongroom/vault are not.",
             self._hub_menu("hub"), diamonds=m["diamonds"],
             mined=MINE_DIAMONDS, ore_gained=gained,
             ore={k: int(m["ore"].get(k) or 0) for k in ORES})
@@ -2303,7 +2794,7 @@ class EmpireWorld:
         return self._result(t, op_id, True,
             f"🔫 Hit {vic['name']} ({ammo_type}): lost "
             f"{format_big(fine)} sparks, downed 30m. "
-            f"(Personal Vault/bunker untouched.)",
+            f"(Personal Vault/strongroom untouched.)",
             self._hub_menu("hub"), fine=fine, share=share,
             ammo_type=ammo_type, heat=atk["rob_heat"],
             jailed=jailed, downed_until=vic["downed_until"],
@@ -2525,7 +3016,7 @@ class EmpireWorld:
             + (spent[1] if spent else 0)
         vic_st = self._hub_status(vic, now)
         def_power = self._defence_power(vic, now)
-        # Bunker diamonds are untouchable; wallet + loose
+        # Strongroom diamonds are untouchable; wallet + loose
         # diamonds/ore are exposed, the Personal Vault (bank,
         # legacy safe folded in by _member) is not.
         # Server-side salt (persisted, never caller-chosen):
@@ -2588,7 +3079,7 @@ class EmpireWorld:
                             f"Robbed {vic['name']}: "
                             f"{format_big(loot)} sparks, {dia} "
                             f"diamonds{ore_line}. "
-                            "(Bunker/Personal Vault "
+                            "(Strongroom/Personal Vault "
                             "untouched.)",
                             self._hub_menu("hub"), loot=loot,
                             diamonds=dia, ore_loot=ore_loot,
@@ -3507,6 +3998,12 @@ class EmpireWorld:
             "bunker": lambda: self.bunker_stash(
                 tenant, member, int(args.get("diamonds", 0)),
                 op_id=op_id),
+            "strongroom": lambda: self.bunker_stash(
+                tenant, member, int(args.get("diamonds", 0)),
+                op_id=op_id),
+            "empire_bunker": lambda: self.bunker_stash(
+                tenant, member, int(args.get("diamonds", 0)),
+                op_id=op_id),
             "index": lambda: self.index_board(
                 tenant, member, now=now),
             "index_open": lambda: self.index_open(
@@ -3557,7 +4054,7 @@ _COMMANDS = [
     ("arena_empire_rentinfo", "Rent breakdown"),
     ("arena_empire_pass", "Pass tiers"),
     ("arena_empire_checkout", "Pass checkout (fake Paystack)"),
-    ("arena_empire_bunker", "Bunker diamonds"),
+    ("arena_empire_bunker", "Diamond Strongroom"),
     ("arena_empire_safe",
      "Personal Vault (bank) vs Àpò Purse pocket; "
      "safe is a plain alias, upgrade retired"),

@@ -132,7 +132,7 @@ SHOP: dict[str, dict[str, Any]] = {
     "nuke": {"name": "Tactical Nuclear Warhead", "icon": "☢️",
              "price": 1_000_000_000,
              "blurb": "Group blast: unsheltered lose 50% + ICU."},
-    "bunker": {"name": "Subterranean Fallout Bunker",
+    "bunker": {"name": "Subterranean Fallout Shelter",
                "icon": "🛡️", "price": 250_000_000,
                "blurb": "3 blasts. Enter to survive."},
     "insurance": {"name": "Vault Fallout Insurance", "icon": "📑",
@@ -813,7 +813,7 @@ _HELP_DESC.update({
     'visa': 'Visa quote: odds + shortfall before fee'})
 _HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
     'slotodds': 'Slots odds + payout table disclosed'})
-_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Math challenge, instant-close table', 'mathboard': 'Math leaderboard + streaks', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
+_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave Fallout Shelter', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Math challenge, instant-close table', 'mathboard': 'Math leaderboard + streaks', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
 _HELP_CATS["federation"] = (_HELP_CATS["federation"][0],
     _HELP_CATS["federation"][1] + WAVE12_COMMANDS)
 _HELP_DESC.update({
@@ -853,7 +853,7 @@ _HELP_USAGE.update({
               ".debate poll [pres|gov <state>] <candidate>"})
 _HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
     'slotodds': 'Slots odds + payout table disclosed'})
-_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Math challenge, instant-close table', 'mathboard': 'Math leaderboard + streaks', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
+_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave Fallout Shelter', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Math challenge, instant-close table', 'mathboard': 'Math leaderboard + streaks', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
 _HELP_DESC.update({
     "bank": "Personal Vault statement",
     "cashout": "Cash out Personal Vault to wallet",
@@ -1574,6 +1574,7 @@ class Floor:
                  feed_fn: Callable[[str, str], Any] | None
                  = None,
                  economy: Any = None,
+                 bank_gate: Any = None,
                  bridge_executor: Callable | None = None) -> None:
         self.data_dir = Path(data_dir)
         self._price_fn = price_fn or _live_prices
@@ -1586,18 +1587,153 @@ class Floor:
         self._score_fn = score_fn
         self._feed_fn = feed_fn
         self._economy = economy
+        # One-bank-rule gate (clean-money deposit / frozen
+        # withdraw), hub/binding-wired like empire's.
+        self.bank_gate = bank_gate
         self._bridge_executor = bridge_executor
 
-    def bind_economy(self, economy: Any) -> None:
-        """Unify floor wallet onto canonical GroupEconomy:
-        bound dispatch syncs wallet from the ledger and
-        journals every wallet delta back as wager legs
-        under deterministic op ids."""
+    def bind_economy(self, economy: Any,
+                     bank_gate: Any = None) -> None:
+        """Unify floor pocket AND Personal Vault bank onto
+        the canonical GroupEconomy ledger: bound dispatch
+        migrates legacy floor balances exactly once, syncs
+        every player's wallet+bank mirrors from the ledger,
+        and journals exact account deltas back through the
+        one bank door.  No second floor money supply."""
         if self._economy is not None and economy is not None \
                 and self._economy is not economy:
             raise ValueError("floor already bound to another "
                              "economy")
         self._economy = economy
+        if bank_gate is not None:
+            self.bank_gate = bank_gate
+
+    @property
+    def bound(self) -> bool:
+        return self._economy is not None
+
+    def _canonical_sync(self, tenant: str, state: dict,
+                        member: str) -> dict[str, int]:
+        """Migrate legacy floor balances once, release held
+        vault claims, sync all mirrors; return baseline."""
+        from ..community.group_economy import (
+            canonical_member_key)
+        eco = self._economy
+        th = hashlib.sha256(
+            str(tenant).encode()).hexdigest()[:16]
+        if not state.get("canonical_migrated"):
+            shortfall = {}
+            for name, pl in sorted(
+                    state["players"].items()):
+                self._fold_safe(pl)
+                key = canonical_member_key(name)
+                for label, account, amount in (
+                        (f"wallet:{key}", key,
+                         int(pl.get("wallet") or 0)),
+                        (f"bank:{key}", f"bank:{key}",
+                         int(pl.get("bank") or 0))):
+                    if amount > 0:
+                        if label.startswith("bank:") and \
+                                eco.bank_blacklist(
+                                    tenant, key) is not None:
+                            op = (f"floor:migrate:{th}:"
+                                  f"held:{key}")
+                            if not eco.receipt_exists(
+                                    tenant, op, 1):
+                                eco.convert_credit(
+                                    tenant, "", amount,
+                                    "floor legacy vault "
+                                    "migration (held)",
+                                    ref="arena:floor:migrate",
+                                    op_id=op)
+                            pl["vault_held"] = int(
+                                pl.get("vault_held") or 0) \
+                                + amount
+                        else:
+                            op = f"floor:migrate:{th}:{label}"
+                            if not eco.receipt_exists(
+                                    tenant, op, 1):
+                                eco.convert_credit(
+                                    tenant, account, amount,
+                                    "floor legacy balance "
+                                    "migration",
+                                    ref="arena:floor:migrate",
+                                    op_id=op)
+                    elif amount < 0:
+                        shortfall[label] = amount
+            if shortfall:
+                state["canonical_shortfall"] = shortfall
+            state["canonical_migrated"] = True
+        # Release held vault claims when blacklist lifts.
+        for name, pl in state["players"].items():
+            held = int(pl.get("vault_held") or 0)
+            if held > 0:
+                key = canonical_member_key(name)
+                try:
+                    moved = eco.treasury_to_bank_vault(
+                        tenant, key, held,
+                        op_id=f"floor:held-release:{th}:"
+                              f"{key}:{held}")
+                except Exception:  # noqa: BLE001 - held
+                    moved = False
+                if moved:
+                    pl["vault_held"] = 0
+        balances = {str(k): int(v) for k, v in
+                    eco.balances(tenant).items()}
+        baseline: dict[str, int] = {}
+        for name, pl in state["players"].items():
+            self._fold_safe(pl)
+            key = canonical_member_key(name)
+            pl["wallet"] = balances.get(key, 0)
+            pl["bank"] = balances.get(f"bank:{key}", 0)
+            baseline[key] = pl["wallet"]
+            baseline[f"bank:{key}"] = pl["bank"]
+        return baseline
+
+    def _canonical_journal(self, tenant: str, state: dict,
+                           baseline: dict[str, int],
+                           command: str, op_id: Any,
+                           now: float, actor: str) -> None:
+        from ..community.group_economy import (
+            canonical_member_key)
+        from .empire import journal_account_deltas
+        deltas: dict[str, int] = {}
+        for name, pl in state["players"].items():
+            key = canonical_member_key(name)
+            deltas[key] = int(pl.get("wallet") or 0) \
+                - baseline.get(key, 0)
+            deltas[f"bank:{key}"] = int(pl.get("bank") or 0) \
+                - baseline.get(f"bank:{key}", 0)
+        journal_account_deltas(
+            self._economy, tenant, deltas,
+            op_id=f"floor:{op_id or now}:{command}",
+            reason=f"floor {command}",
+            actor=canonical_member_key(actor))
+        self._canonical_sync(tenant, state, actor)
+
+    def _bank_refusal(self, tenant: str, member: str,
+                      verb: str, amount: int,
+                      now: float) -> str:
+        """One bank rule at the floor door: canonical deposit
+        blacklist + wired clean/frozen gate.  '' = allowed."""
+        from ..community.group_economy import (
+            canonical_member_key)
+        key = canonical_member_key(member)
+        if verb == "deposit" and self._economy is not None:
+            active = self._economy.bank_blacklist(
+                tenant, key, now=now)
+            if active is not None:
+                return ("🚫 Personal Vault deposit blacklist "
+                        f"under case {active['case_id']} "
+                        f"until {active['until']}; nothing "
+                        "moved.")
+        if self.bank_gate is not None:
+            refusal = self.bank_gate(tenant, key, verb, amount)
+            if refusal:
+                return str(refusal.get("reply")
+                           or refusal.get("reason")
+                           or "bank refusal")
+        return ""
 
     # ── state ────────────────────────────────────────────────
     def _path(self, tenant: str) -> Path:
@@ -1922,29 +2058,20 @@ class Floor:
                 return gate
             _eco_before = None
             if self._economy is not None:
-                player["wallet"] = int(
-                    self._economy.balance(tenant, member))
-                _eco_before = {
-                    n: int(p["wallet"])
-                    for n, p in state["players"].items()}
+                _eco_before = self._canonical_sync(
+                    tenant, state, member)
+                player = self._player(state, member)
+            self._dispatch_tenant = tenant
             out = handler(state, player, member, args, role=role,
                           now=now)
-            if self._economy is not None and out.get("ok"):
-                for _name, _p in state["players"].items():
-                    _delta = int(_p["wallet"]) - int(
-                        (_eco_before or {}).get(_name, 0))
-                    if _delta > 0:
-                        self._economy.wager_credit(
-                            tenant, _name, _delta,
-                            f"floor {command}", now=now,
-                            op_id=f"floor:{op_id or now}:"
-                                  f"{command}:{_name}:credit")
-                    elif _delta < 0:
-                        self._economy.wager_debit(
-                            tenant, _name, -_delta,
-                            f"floor {command}", now=now,
-                            op_id=f"floor:{op_id or now}:"
-                                  f"{command}:{_name}:debit")
+            if self._economy is not None:
+                # Journal even on refusal: a handler that moved
+                # money then refused must not fork mirrors from
+                # the ledger.  Zero deltas journal nothing.
+                self._canonical_journal(
+                    tenant, state, _eco_before or {}, command,
+                    op_id, now, member)
+                player = self._player(state, member)
             if out.get("ok") and command in _COOLDOWNS:
                 player["cooldowns"][command] = \
                     now + _COOLDOWNS[command]
@@ -1980,10 +2107,15 @@ class Floor:
                   "purse": player["wallet"],
                   "bank": player["bank"],
                   "vault": player["bank"],
-                  "safe": player["safe"],
+                  "safe": player["bank"],
                   "locked": player["bank"],
                   "safe_folded": int(
                       player.get("safe_folded") or 0),
+                  "personal_vault": player["bank"],
+                  "canonical": self._economy is not None,
+                  "vault_held": int(
+                      player.get("vault_held") or 0),
+                  "total": player["wallet"] + player["bank"],
                   "land_plots": sum(player["land"].values()),
                   "insurance_claims":
                       player["insurance_claims"],
@@ -2017,6 +2149,12 @@ class Floor:
                 f"{PURSE_LABEL} pocket ₦{player['wallet']:,} "
                 "(zero/unknown amounts move nothing)",
                 menu=self._vault_menu())
+        refusal = self._bank_refusal(
+            getattr(self, "_dispatch_tenant", ""), member,
+            "deposit", amount, now)
+        if refusal:
+            return self._no("deposit", refusal,
+                            menu=self._vault_menu())
         player["wallet"] -= amount
         player["bank"] += amount
         return self._ok(
@@ -2029,7 +2167,7 @@ class Floor:
              "amount": amount, "moved": amount,
              "wallet": player["wallet"],
              "pocket": player["wallet"],
-             "safe": player["safe"],
+             "safe": player["bank"],
              "locked": player["bank"]},
             menu=self._vault_menu())
 
@@ -2045,6 +2183,12 @@ class Floor:
                 f"{VAULT_LABEL} ₦{player['bank']:,} "
                 "(zero/unknown amounts move nothing)",
                 menu=self._vault_menu())
+        refusal = self._bank_refusal(
+            getattr(self, "_dispatch_tenant", ""), member,
+            "withdraw", amount, now)
+        if refusal:
+            return self._no("withdraw", refusal,
+                            menu=self._vault_menu())
         player["bank"] -= amount
         player["wallet"] += amount
         return self._ok(
@@ -2057,7 +2201,7 @@ class Floor:
              "amount": amount, "moved": amount,
              "wallet": player["wallet"],
              "pocket": player["wallet"],
-             "safe": player["safe"],
+             "safe": player["bank"],
              "locked": player["bank"]},
             menu=self._vault_menu())
 
@@ -2077,7 +2221,7 @@ class Floor:
         verb = args[0].lower() if args else "statement"
         result = {"vault": player["bank"],
                   "bank": player["bank"],
-                  "safe": player["safe"],
+                  "safe": player["bank"],
                   "locked": player["bank"],
                   "wallet": player["wallet"],
                   "pocket": player["wallet"],
@@ -2124,6 +2268,11 @@ class Floor:
                 f"· pocket ₦{player['wallet']:,} · locked "
                 f"₦{player['bank']:,}.",
                 menu=menu)
+        refusal = self._bank_refusal(
+            getattr(self, "_dispatch_tenant", ""), member,
+            verb, amount, now)
+        if refusal:
+            return self._no("safe", refusal, menu=menu)
         if verb == "deposit":
             player["wallet"] -= amount
             player["bank"] += amount
@@ -2132,7 +2281,7 @@ class Floor:
             player["wallet"] += amount
         result.update({"vault": player["bank"],
                        "bank": player["bank"],
-                       "safe": player["safe"],
+                       "safe": player["bank"],
                        "locked": player["bank"],
                        "wallet": player["wallet"],
                        "pocket": player["wallet"],
@@ -2390,7 +2539,7 @@ class Floor:
                          "pocket": player["wallet"],
                          "vault": player["bank"],
                          "bank": player["bank"],
-                         "safe": player["safe"],
+                         "safe": player["bank"],
                          "locked": player["bank"]},
                         menu=_menu("Quick Buy Gear", rows))
 
@@ -2449,7 +2598,7 @@ class Floor:
              "pocket": player["wallet"],
              "vault": player["bank"],
              "bank": player["bank"],
-             "safe": player["safe"],
+             "safe": player["bank"],
              "locked": player["bank"]})
 
     # ── land / build / rent / tax ────────────────────────────
@@ -2763,10 +2912,13 @@ class Floor:
         if verb == "enter":
             if player["bunker_hp"] <= 0:
                 return self._no("bunker",
-                                "no bunker — .buy bunker")
+                                "no Fallout Shelter — .buy bunker")
             player["in_bunker"] = True
             return self._ok("bunker",
-                            "🛡️ Bunker sealed. You are sheltered.",
+                            "🛡️ Fallout Shelter sealed. You are "
+                            "sheltered. (Shelter Bunker is the "
+                            "airlock shelter; Diamond Strongroom "
+                            "holds diamonds.)",
                             {"in_bunker": True,
                              "bunker_hp": player["bunker_hp"]})
         if verb == "exit":
@@ -2777,7 +2929,7 @@ class Floor:
                 {"in_bunker": False})
         return self._ok(
             "bunker",
-            f"🛡️ Bunker HP {player['bunker_hp']} · "
+            f"🛡️ Fallout Shelter HP {player['bunker_hp']} · "
             f"{'inside' if player['in_bunker'] else 'outside'}",
             {"in_bunker": player["in_bunker"],
              "bunker_hp": player["bunker_hp"]})
@@ -3265,7 +3417,7 @@ class Floor:
         if target["in_bunker"] and target["bunker_hp"] > 0:
             target["bunker_hp"] -= 1
             return self._ok(
-                "clash", f"🛡️ @{name} sheltered in bunker — clash "
+                "clash", f"🛡️ @{name} sheltered in Fallout Shelter — clash "
                 "blocked, bunker HP spent.",
                 {"blocked_by": "bunker", "won": False,
                  "win_probability": 0.0, "loot": 0,
@@ -3521,7 +3673,7 @@ class Floor:
     def _state_snapshot(self, player) -> dict[str, Any]:
         return {"wallet": player["wallet"], "bank": player["bank"],
                 "vault": player["bank"],
-                "safe": player["safe"],
+                "safe": player["bank"],
                 "land_plots": sum(player["land"].values()),
                 "land": dict(player["land"]),
                 "insurance_claims": player["insurance_claims"],
@@ -7100,7 +7252,7 @@ class Floor:
             {"bank": player["bank"], "vault": player["bank"],
              "wallet": player["wallet"],
              "pocket": player["wallet"],
-             "safe": player["safe"],
+             "safe": player["bank"],
              "locked": player["bank"],
              "safe_folded": int(player.get("safe_folded") or 0),
              "protection": VAULT_PROTECTION},
@@ -7696,7 +7848,7 @@ class Floor:
         player["in_bunker"] = False
         return self._ok(
             "exit",
-            "🚪 Left the bunker" if was else
+            "🚪 Left the Fallout Shelter" if was else
             "🚪 You were not sheltered",
             {"was_sheltered": was})
 
@@ -9880,7 +10032,7 @@ class Floor:
         result = {
             "wallet": player["wallet"], "bank": player["bank"],
             "vault": player["bank"],
-            "safe": player["safe"], "networth": worth,
+            "safe": player["bank"], "networth": worth,
             "tier": benefits["tier"], "vip": benefits["vip"],
             "benefits": benefits,
             "plots": len(player["plots"]),

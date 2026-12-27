@@ -1,4 +1,4 @@
-"""Arena vaults department: bunker, Personal Vault, offshore.
+"""Arena vaults department: Shelter Bunker, Personal Vault, offshore.
 
 Wave 29 (builder D).  Standalone beside the arena engine and
 the justice department (:mod:`.justice`, whose tenant store,
@@ -7,7 +7,7 @@ reuses — one law, two departments).  State is
 ``<data_dir>/<tenant-stem>/vaults.json``; money moves only
 through the canonical group-economy ledger.
 
-* **Bunker** — offline shelter with a real airlock state
+* **Shelter Bunker** — offline shelter with a real airlock state
   machine (``outside → airlock_in → inside → airlock_out →
   outside``), capacity with a waitlist and timed reservations,
   supplies that deplete per occupant-hour, lockdown by group
@@ -160,15 +160,15 @@ _CONFIG_BOUNDS: dict[str, dict[str, tuple[float, float]]] = {
 }
 
 VAULT_MENUS: dict[str, dict[str, Any]] = {
-    "home": {"title": "🏦 Vaults & bunker", "actions": [
-        _a("bunker", "🛡 Bunker / shelter"),
+    "home": {"title": "🏦 Vaults & Shelter Bunker", "actions": [
+        _a("bunker", "🛡 Shelter Bunker"),
         _a("safe", "🏦 Personal Vault"),
         _a("offshore", "🌍 Offshore"),
         _a("wire_quote", "💸 Wire quote"),
         _a("statement", "🧾 Statement"),
         _a("reserve", "📊 Reserve report"),
     ]},
-    "bunker": {"title": "🛡 Bunker", "actions": [
+    "bunker": {"title": "🛡 Shelter Bunker", "actions": [
         _a("bunker_enter", "🚪 Enter airlock"),
         _a("bunker_confirm", "✅ Cycle airlock"),
         _a("bunker_exit", "🚪 Exit"),
@@ -221,7 +221,7 @@ def _account() -> dict[str, Any]:
 
 
 class Vaults(_TenantStore):
-    """Bunker + Personal Vault (bank) + offshore, per tenant."""
+    """Shelter Bunker + Personal Vault (bank) + offshore."""
 
     _filename = "vaults.json"
     _defaults = DEFAULT_VAULT_CONFIG
@@ -238,6 +238,11 @@ class Vaults(_TenantStore):
         # default reads the justice roster beside vaults.json;
         # an integrator with its own roster injects it here.
         self._council_fn = council_fn
+        # One-bank-rule clean-money hook, hub-wired:
+        # (tenant, member) -> clean pocket balance.  Dirty
+        # money cannot enter the Personal Vault through any
+        # door; unset (standalone) = whole pocket is clean.
+        self.clean_balance_hook = None
 
     def _empty(self) -> dict[str, Any]:
         return {"version": 1, "tenant": "", "config": {},
@@ -637,6 +642,22 @@ class Vaults(_TenantStore):
                 "migration": bal.get("migration"),
                 "total": pocket + bank + offshore}
 
+    def bank_frozen(self, tenant: str, member: str, *,
+                    now: float | None = None) -> dict[str, Any]:
+        """The one frozen-vault read every bank door shares
+        (empire/floor/engine withdraw gates consult this, so
+        a council freeze binds all doors, not just vaults)."""
+        key = _member_key(member)
+
+        def fn(state, cfg, moment):
+            acct = self._acct(state, key)
+            frozen = acct["frozen"]
+            return {"member": key,
+                    "frozen": bool(frozen.get("safe")),
+                    "reason": frozen.get("reason") or "",
+                    "by": frozen.get("by") or ""}
+        return self._read(tenant, now, fn)
+
     def statement(self, tenant: str, actor: str, role: str, *,
                   member: str = "", limit: int = 50,
                   now: float | None = None) -> dict[str, Any]:
@@ -722,6 +743,18 @@ class Vaults(_TenantStore):
                 amount_i = int(amount)
                 if amount_i <= 0:
                     raise _Refuse("bad_amount", amount=amount_i)
+            if self.clean_balance_hook is not None:
+                clean = int(self.clean_balance_hook(
+                    tenant, member_key))
+                if amount_i > clean:
+                    raise _Refuse(
+                        "dirty_money", amount=amount_i,
+                        clean=clean,
+                        dirty=max(0, pocket_before - clean),
+                        detail="only clean money can enter "
+                               "the Personal Vault; launder "
+                               "first — same rule at every "
+                               "bank door")
             try:
                 moved = self.economy.bank_deposit(
                     tenant, member_key, amount_i, now=moment,
@@ -2057,7 +2090,7 @@ class Vaults(_TenantStore):
             actions = [_a("bunker_exit", "🚪 Exit via airlock"),
                        _a("bunker_status", "🛡 Shelter status")]
         actions.append(_a("home", "⬅ Back"))
-        return render_buttons("🛡 Bunker", f"Status: {status}",
+        return render_buttons("🛡 Shelter Bunker", f"Status: {status}",
                               actions, prefix="vault")
 
     def account_menu(self, rail: str = "safe") -> dict[str, Any]:

@@ -1278,6 +1278,17 @@ class Arena:
             amt = bank if amount is None else int(amount)
             if amt <= 0 or amt > bank:
                 raise _Refuse("funds", bank=bank)
+            # One bank rule: a council/admin vault freeze
+            # binds this door too (hub-wired gate factory).
+            factory = getattr(self, "bank_gate_factory", None)
+            if factory is not None:
+                refusal = factory()(tenant, key, "withdraw",
+                                    amt)
+                if refusal:
+                    raise _Refuse(
+                        refusal.get("reason")
+                        or "account_frozen", bank=bank,
+                        detail=refusal.get("reply") or "")
             if not self.economy.bank_withdraw(
                     tenant, key, amt, now=moment,
                     op_id=base_op + ":withdraw"):

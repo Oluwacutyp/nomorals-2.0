@@ -401,16 +401,37 @@ def aggregate_snapshot(tenant: str, member: str, *,
         sections.append(_section(
             "empire_pending", "Business till (pending)",
             empire.get("pending")))
-        # Empire Personal Vault = its bank balance (legacy
-        # safe folded in); counted once here, never bank+safe.
-        vault_amount = empire.get("vault")
-        if vault_amount is None:
-            vault_amount = empire.get("bank")
-        if vault_amount is None:
-            vault_amount = empire.get("safe")
-        sections.append(_section(
-            "empire_vault", "Empire Personal Vault",
-            vault_amount))
+        if empire.get("canonical"):
+            # Bound empire: pocket + Personal Vault ARE the
+            # core wallet/bank sections above — counted once,
+            # never again as an empire vault beside them.
+            facts["empire_canonical"] = True
+            facts["empire_wallet"] = _amount(
+                "empire_wallet", empire.get("wallet") or 0)
+            facts["empire_bank"] = _amount(
+                "empire_bank", empire.get("bank") or 0)
+            held = empire.get("vault_held")
+            if held:
+                sections.append(_section(
+                    "empire_vault_held",
+                    "Personal Vault claim (held)", held,
+                    detail="held by deposit blacklist; lands "
+                           "in the Personal Vault when it "
+                           "lifts, no fee"))
+                facts["empire_vault_held"] = _amount(
+                    "empire_vault_held", held)
+        else:
+            # Standalone empire reader: its vault is a
+            # separate balance, counted once here (legacy
+            # safe folded in), never bank+safe.
+            vault_amount = empire.get("vault")
+            if vault_amount is None:
+                vault_amount = empire.get("bank")
+            if vault_amount is None:
+                vault_amount = empire.get("safe")
+            sections.append(_section(
+                "empire_vault", "Empire Personal Vault",
+                vault_amount))
         garage_value = empire.get("garage_value")
         if garage_value is not None:
             sections.append(_section(

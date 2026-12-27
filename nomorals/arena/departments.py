@@ -214,7 +214,7 @@ _JUSTICE_INTENTS = (
             menu_opening=True),
     _intent("arena_bunker", ["bunker"],
             "[enter|confirm|exit|waitlist|leave|lockdown on/off]",
-            "Fallout bunker: airlock, shelter, waitlist",
+            "Shelter Bunker: airlock, shelter, waitlist",
             "arena-vaults", menu="vault_home",
             menu_opening=True),
     _intent("arena_safe", ["safe"],
@@ -433,7 +433,7 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
         "Pass checkout (fake Paystack)"),
     _empire_intent("arena_empire_bunker",
                      "[stash|retrieve <diamonds>]",
-                     "Bunker diamonds"),
+                     "Diamond Strongroom: stash/retrieve diamonds"),
     _empire_intent("arena_empire_safe",
                      "[deposit|withdraw <amount|all|half|percent>"
                      "|statement]",
@@ -1100,8 +1100,8 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("ticket", "🎫 Support ticket", "arena_ticket", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
-    "vault_home": ("🏦 Vaults & bunker", (
-        ("bunker", "🛡 Bunker", "arena_bunker", ""),
+    "vault_home": ("🏦 Vaults & Shelter Bunker", (
+        ("bunker", "🛡 Shelter Bunker", "arena_bunker", ""),
         ("safe", "🏦 Personal Vault", "arena_safe", ""),
         ("offshore", "🌍 Offshore", "arena_offshore", ""),
         ("wire", "💸 Wire", "arena_wire", ""),
@@ -1997,28 +1997,78 @@ class DepartmentHub:
     def _standalone_empire(self, ov):
         """The one EmpireWorld for this arena store: an
         explicit override (tests) or the persisted snapshot
-        beside the department books, so tenant state, global
-        land, receipts and fake checkouts survive restarts and
-        every surface shares one world.  A corrupt snapshot
+        beside the department books, bound to the canonical
+        ledger (legacy balances migrate exactly once) so
+        tenant state, global land, receipts and fake
+        checkouts survive restarts and every surface shares
+        one world and one money supply.  A corrupt snapshot
         starts a fresh world (named in docs) rather than
         sinking the hub."""
         world = ov.get("empire") or ov.get("septorch")
-        if world is not None:
-            return world
-        from .empire import EmpireWorld
-        data = self._read_json("empire.json")
-        if not data:
-            # Pre-rename snapshot: read legacy, persist migrates
-            # to empire.json on the next dispatch.
-            data = self._read_json("septorch.json")
-        state = data.get("state")
-        try:
-            return EmpireWorld(
-                state if isinstance(state, dict) and state
-                else None,
-                price_fn=getattr(self.arena, "price_fn", None))
-        except Exception:  # noqa: BLE001 - fresh world, named
-            return EmpireWorld()
+        if world is None:
+            from .empire import EmpireWorld
+            data = self._read_json("empire.json")
+            if not data:
+                # Pre-rename snapshot: read legacy, persist
+                # migrates to empire.json on next dispatch.
+                data = self._read_json("septorch.json")
+            state = data.get("state")
+            try:
+                world = EmpireWorld(
+                    state if isinstance(state, dict) and state
+                    else None,
+                    price_fn=getattr(self.arena, "price_fn",
+                                     None))
+            except Exception:  # noqa: BLE001 - fresh, named
+                world = EmpireWorld()
+        # Convergence: empire money IS canonical ledger money.
+        # Bind (migrating legacy balances exactly once) and
+        # wire the one bank rule; an unbound override is
+        # bound before use, like life/tournament/carnival.
+        if getattr(world, "economy", None) is None:
+            world.bind_economy(
+                self.arena.economy,
+                bank_gate=self._bank_gate)
+        elif getattr(world, "bank_gate", None) is None:
+            world.bank_gate = self._bank_gate
+        # Same clean-money rule at the vaults door.
+        if getattr(self.vaults, "clean_balance_hook",
+                   None) is None:
+            self.vaults.clean_balance_hook = \
+                lambda t, m: self.arena.wallet(t, m).get(
+                    "clean", 0)
+        # Engine withdraw consults the same frozen-vault law.
+        self.arena.bank_gate_factory = \
+            lambda: self._bank_gate
+        return world
+
+    def _bank_gate(self, tenant, member, verb, amount):
+        """THE one bank rule for empire/floor/engine doors:
+        clean-money deposits, frozen-vault withdrawals.
+        (Deposit blacklist binds in the ledger itself.)
+        Returns a refusal dict or None."""
+        if verb == "deposit":
+            clean = int(self.arena.wallet(
+                tenant, member).get("clean") or 0)
+            if int(amount) > clean:
+                return {
+                    "reason": "dirty_money", "clean": clean,
+                    "reply": (
+                        "🚫 Only clean money can enter the "
+                        f"Personal Vault (clean {clean:,}); "
+                        "launder first — same rule at every "
+                        "bank door. Nothing moved.")}
+        if verb == "withdraw":
+            frozen = self.vaults.bank_frozen(tenant, member)
+            if frozen.get("frozen"):
+                return {
+                    "reason": "account_frozen",
+                    "freeze_reason": frozen.get("reason"),
+                    "reply": (
+                        "🚫 Personal Vault frozen by "
+                        "council/admin; balance held intact, "
+                        "nothing moved.")}
+        return None
 
     def persist_empire(self) -> None:
         """Snapshot-persist EmpireWorld beside arena state
@@ -6260,7 +6310,7 @@ class DepartmentHub:
         else:
             result = fn(tenant, member, role, now=now,
                         op_id=op_id)
-        return self._wrap("🛡 Bunker", result, tenant=tenant,
+        return self._wrap("🛡 Shelter Bunker", result, tenant=tenant,
                           member=member, now=now,
                           menu_id="vault_home")
 
@@ -6291,7 +6341,7 @@ class DepartmentHub:
         sub = argv[0].lower() if argv else ""
         if sub == "vaults":
             result = self.vaults.balances(tenant, member, now=now)
-            body = ("🏦 Vaults & bunker\n"
+            body = ("🏦 Vaults & Shelter Bunker\n"
                     + _safe_status_body(result))
             return self._wrap("🏦 Vaults", result, tenant=tenant,
                               member=member, now=now,

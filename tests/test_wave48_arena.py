@@ -256,7 +256,7 @@ def test_safe_billions_exact(world):
                       now=DAY)
     assert d["ok"] and d["balance"] == 2_500_000_000
     assert d["bank"] == d["vault"] == 2_500_000_000
-    assert d["safe"] == 0 and d["locked"] == 0
+    assert d["safe"] == d["locked"] == d["bank"]
     assert isinstance(d["balance"], int)
     assert world.balance(T, "ada")["vault_fmt"].startswith("2.50B")
     assert world.audit_conservation()["ok"]

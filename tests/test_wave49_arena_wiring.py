@@ -397,7 +397,7 @@ class AuthorityAndFakePaymentTests(_ArenaCase):
         bal = hub2.empire.balance(TENANT, "ada")
         self.assertEqual(bal["bank"], 10_000)
         self.assertEqual(bal["vault"], 10_000)
-        self.assertEqual(bal["safe"], 0)
+        self.assertEqual(bal["safe"], bal["bank"])
         self.assertTrue(
             hub2.empire.audit_conservation()["ok"])
         board = hub2.dispatch(

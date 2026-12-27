@@ -186,7 +186,7 @@ def test_wallet_bank_vault(tmp_path):
     assert w["result"]["bank"] == 70_000
     assert w["result"]["vault"] == 70_000
     assert w["result"]["locked"] == 70_000
-    assert w["result"]["safe"] == 0
+    assert w["result"]["safe"] == w["result"]["bank"]
     assert "Personal Vault" in w["reply"]
     out = floor.dispatch("g", "ada", "withdraw", ["all"],
                          now=1004.0, op_id="w1")

@@ -43,7 +43,7 @@ def test_empire_safe_doors_alias_personal_vault_bank():
     assert d["ok"] and d["amount"] == 100_000
     assert d["pocket"] == 100_000
     assert d["bank"] == d["vault"] == 100_000
-    assert d["safe"] == 0 and d["locked"] == 0
+    assert d["safe"] == d["locked"] == d["bank"]  # alias, counted once
     assert "Personal Vault" in d["reply"]
     assert "Àpò Purse" in d["reply"]
     assert "cannot touch your Personal Vault" in d["reply"]
@@ -64,13 +64,14 @@ def test_empire_safe_doors_alias_personal_vault_bank():
     bal = w.balance(T, "ada")
     assert bal["pocket"] == 125_000
     assert bal["bank"] == bal["vault"] == 75_000
-    assert bal["safe"] == 0 and bal["locked"] == 0
+    assert bal["safe"] == bal["locked"] == bal["bank"]
+    assert bal["total"] == bal["pocket"] + bal["bank"]
     assert w.audit_conservation()["ok"]
 
     stmt = w.safe_statement(T, "ada")
     assert stmt["ok"] and stmt["pocket"] == 125_000
     assert stmt["bank"] == stmt["vault"] == 75_000
-    assert stmt["safe"] == 0 and "cap" not in stmt
+    assert stmt["safe"] == stmt["bank"] and "cap" not in stmt
     assert "Personal Vault statement" in stmt["reply"]
     assert "tier" not in stmt["reply"].split("statement")[1] \
         .split("Move money")[0].replace(
@@ -127,7 +128,7 @@ def test_empire_lazy_fold_safe_to_bank_exactly_once():
     assert audit["ok"] and audit["held"] == 110_000
     bal = w.balance(T, "ada")
     assert bal["bank"] == bal["vault"] == 70_000
-    assert bal["safe"] == 0 and bal["locked"] == 0
+    assert bal["safe"] == bal["locked"] == bal["bank"]
     assert bal["safe_folded"] is True
     assert bal["safe_folded_amount"] == 60_000
     # Second and third touches fold nothing more.
@@ -211,7 +212,7 @@ def test_empire_rob_loots_pocket_vault_untouched():
     # Legacy safe folded into bank and rob never touched it.
     assert bal["pocket"] == 30_000
     assert bal["bank"] == bal["vault"] == 70_000
-    assert bal["safe"] == 0
+    assert bal["safe"] == bal["bank"]
     assert w.audit_conservation()["ok"]
 
 
@@ -300,7 +301,7 @@ def test_floor_vault_statement_deposit_withdraw_specs(tmp_path):
     assert dep["result"]["vault"] == pocket // 2
     assert dep["result"]["bank"] == pocket // 2
     assert dep["result"]["locked"] == pocket // 2
-    assert dep["result"]["safe"] == 0
+    assert dep["result"]["safe"] == dep["result"]["bank"]
     assert dep["result"]["pocket"] == pocket - pocket // 2
     assert "Àpò Purse pocket" in dep["reply"]
     assert "Locked in Personal Vault" in dep["reply"]
@@ -349,7 +350,7 @@ def test_floor_vault_statement_deposit_withdraw_specs(tmp_path):
         stmt["reply"]
     assert stmt["result"]["vault"] == \
         legacy["result"]["vault"] == 1_000_000
-    assert stmt["result"]["safe"] == 0
+    assert stmt["result"]["safe"] == stmt["result"]["bank"]
 
 
 def test_floor_vault_unknown_zero_negative_overdraw(tmp_path):
@@ -401,7 +402,7 @@ def test_floor_legacy_safe_lazy_folds_exactly_once(tmp_path):
     first = floor.dispatch("g", "ada", "wallet", [], now=1001.0)
     assert first["result"]["vault"] == 350_000
     assert first["result"]["bank"] == 350_000
-    assert first["result"]["safe"] == 0
+    assert first["result"]["safe"] == first["result"]["bank"]
     assert first["result"]["safe_folded"] == 300_000
     assert "folded into your Personal Vault" in first["reply"]
     # Second touch (fresh Floor over the same state) folds
@@ -509,7 +510,8 @@ def test_floor_safecracker_cracks_vault_disclosed(tmp_path):
     assert "Personal Vault" in rob["reply"]
     # Legacy safe folded before the crack: 4m vault - taken.
     assert wallet(floor, "ada")["locked"] == 4_000_000 - taken
-    assert wallet(floor, "ada")["safe"] == 0
+    assert wallet(floor, "ada")["safe"] == \
+        wallet(floor, "ada")["bank"]
 
 
 def test_floor_clash_and_hack_cannot_downgrade_vault(tmp_path):

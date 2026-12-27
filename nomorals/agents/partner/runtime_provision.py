@@ -2990,7 +2990,7 @@ class RuntimeProvisionMixin:
             from ...arena.floor_bridge import bind_runtime_bridge
             from ...arena.septorch_floor import Floor
             engine = resolve_arena(self.context)
-            floor = Floor(engine.data_dir)
+            floor = Floor(engine.data_dir, economy=engine.economy)
             gate = (getattr(self.context, "extras", None)
                     or {}).get("brain_gate")
             router = bind_runtime_bridge(

@@ -1396,7 +1396,39 @@ def handle_arena_command(
     if command in FLOOR_KINDS:
         from .floor_feeds import default_feed
         from .septorch_floor import Floor
-        floor = Floor(engine.data_dir, feed_fn=default_feed())
+
+        def _floor_bank_gate(tenant, member, verb, amount):
+            # One bank rule at the floor door: clean-money
+            # deposit, frozen-vault withdraw (same law as
+            # engine/vaults/empire).
+            if verb == "deposit":
+                clean = int(engine.wallet(
+                    tenant, member).get("clean") or 0)
+                if int(amount) > clean:
+                    return {"reason": "dirty_money",
+                            "clean": clean,
+                            "reply": (
+                                "🚫 Only clean money can "
+                                "enter the Personal Vault "
+                                f"(clean {clean:,}); launder "
+                                "first. Nothing moved.")}
+            if verb == "withdraw":
+                from .vaults import Vaults
+                frozen = Vaults(
+                    engine.economy,
+                    data_dir=engine.data_dir).bank_frozen(
+                        tenant, member)
+                if frozen.get("frozen"):
+                    return {"reason": "account_frozen",
+                            "reply": (
+                                "🚫 Personal Vault frozen "
+                                "by council/admin; balance "
+                                "held intact.")}
+            return None
+
+        floor = Floor(engine.data_dir, feed_fn=default_feed(),
+                      economy=engine.economy,
+                      bank_gate=_floor_bank_gate)
         # Wave9 runtime bind: the live WhatsApp adapter (extras
         # whatsapp_adapter, or the gateway's whatsapp adapter)
         # becomes the floor bridge executor, gated by sticky
