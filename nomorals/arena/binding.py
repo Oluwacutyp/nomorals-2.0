@@ -1636,6 +1636,17 @@ def handle_arena_menu_text(
                     result={"ok": True, "duplicate": True})
         except Exception:  # noqa: BLE001 - engine receipts guard
             pass
+    # host-wire: devon economy plain words + devon-<token>
+    # button taps (shops/browse/war/quick buy/next actions/
+    # vault/paycheck) route WA+TG through arena.host_wire;
+    # exact phrases only, ordinary chat returns None there.
+    try:
+        from .host_wire import handle_host_text
+        host_out = handle_host_text(raw, ctx, context=context)
+    except Exception:  # noqa: BLE001 - host route never eats chat
+        host_out = None
+    if host_out is not None:
+        return host_out
     # wave 33 design payloads: design:<action> and bound taps
     # arena:design[_<verb>] route to design_wiring, never the hub
     if bare.startswith("design:") or bare == "arena:design" \

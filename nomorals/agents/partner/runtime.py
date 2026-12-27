@@ -19834,6 +19834,27 @@ class PartnerRuntime(
                     return None
         bare = text.lstrip("/")
         is_tap = bare.startswith("ix:")
+        # host-wire plain words (shops/browse war/quick buy
+        # medkit/next actions/vault/paycheck) + unbound
+        # devon-<token> taps: exact phrases only, both surfaces.
+        try:
+            from ...arena.host_wire import (handle_host_text,
+                                            is_host_tap,
+                                            parse_host_plain)
+            if is_host_tap(bare) or parse_host_plain(text):
+                _hctx = self._arena_ctx(
+                    message, message.chat.key,
+                    is_owner=self._is_operator(message))
+                _hres = handle_host_text(
+                    text, _hctx, context=self.context)
+                if _hres is not None:
+                    return self._arena_reply(
+                        _hres, message.chat.key,
+                        message_id=str(getattr(
+                            message, "message_id", "") or ""))
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                "runtime.PartnerRuntime.host_wire", exc)
         if bare.isdigit():
             # The owner's live numbered-button card (register #27)
             # owns bare numbers in that chat — its pick hook runs
