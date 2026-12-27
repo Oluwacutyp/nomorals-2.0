@@ -168,6 +168,51 @@ class TestDevonCanary(unittest.TestCase):
         out = self.run_("sabotage", name="v", mode="tamper_vault")
         self.assertFalse(out["ok"])
 
+    def test_quarantine_retrieval_after_replay(self):
+        self.run_("judge", name="q", mode="replay_receipt",
+                  content="x y\n")
+        out = self.run_("quarantine", name="q")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["total_quarantined"], 1)
+        e = out["entries"][0]
+        self.assertTrue(e["hash_verified"])
+        self.assertEqual(e["receipts"][0]["stage"], "seal")
+        self.assertFalse(devon_canary_is_write("quarantine"))
+
+    def test_quarantine_append_only_and_empty_named(self):
+        empty = self.run_("quarantine", name="none")
+        self.assertTrue(empty["ok"])
+        self.assertEqual(empty["entries"], [])
+        for _ in range(2):
+            self.run_("judge", name="q2", mode="replay_receipt",
+                      content="a b\n")
+        out = self.run_("quarantine", name="q2")
+        self.assertEqual(len(out["entries"]), 2)
+        self.assertTrue(all(e["hash_verified"]
+                            for e in out["entries"]))
+
+    def test_quarantine_secret_redacted_corrupt_named(self):
+        self.run_("seal", name="s", content="clean\n")
+        led = Path(self.store) / "s.ledger.json"
+        import json as _json
+        rows = _json.loads(led.read_text())
+        forged = dict(rows[0])
+        forged["stage"] = "forged"
+        forged["detail"] = {"note": "ghp_" + "A" * 24}
+        rows.append(forged)
+        led.write_text(_json.dumps(rows))
+        self.assertTrue(self.run_("repair", name="s")["ok"])
+        out = self.run_("quarantine", name="s")
+        self.assertNotIn("ghp_" + "A" * 24, str(out))
+        self.assertIn("[redacted]", str(out))
+        (Path(self.store) / "s.quarantine.json").write_text("{bad")
+        bad = self.run_("quarantine", name="s")
+        self.assertFalse(bad["ok"])
+        self.assertIn("unreadable", bad["error"])
+        self.assertEqual(
+            (Path(self.store) / "s.quarantine.json").read_text(),
+            "{bad")
+
 
 if __name__ == "__main__":
     unittest.main()

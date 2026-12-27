@@ -26,8 +26,11 @@ Honesty rules, load-bearing:
   content is the external artifact. Latency is measured on this
   host for this run, never a promised SLA.
 * Reseal over a tampered artifact refuses (evidence preserved);
-* replayed/forged receipts are quarantined by hash on repair,
-  valid prefix kept, chain re-verifies clean after repair.
+* replayed/forged receipts are quarantined on repair: valid
+  prefix kept, chain re-verifies clean, and the quarantined tail
+  is persisted append-only (never discarded) so the ``quarantine``
+  action can retrieve it hash-verified, secret-shaped values
+  redacted, corrupt quarantine store named not emptied.
 * Caps refuse by name, never clamp: oversize artifact, traversal
   names, secret-shaped content (refused, never echoed), unknown
   sabotage mode. op_id dedupes repair/judge retries exactly-once.
@@ -54,7 +57,7 @@ MAX_ARTIFACT_BYTES = 1_000_000
 DEFAULT_BUDGET_MS = 1000.0
 DEVON_CANARY_ACTIONS = (
     "status", "seal", "verify", "sabotage", "repair", "reexecute",
-    "judge", "receipts", "verify_chain", "latency",
+    "judge", "receipts", "verify_chain", "latency", "quarantine",
 )
 _WRITE_ACTIONS = frozenset({"seal", "sabotage", "repair", "judge"})
 SABOTAGE_MODES = ("flip_byte", "truncate", "swap", "delete",
@@ -94,7 +97,8 @@ def _paths(store: Path, name: str) -> dict[str, Path]:
     return {"artifact": store / f"{name}.artifact",
             "vault": store / f"{name}.vault",
             "manifest": store / f"{name}.manifest.json",
-            "ledger": store / f"{name}.ledger.json"}
+            "ledger": store / f"{name}.ledger.json",
+            "quarantine": store / f"{name}.quarantine.json"}
 
 
 def _load_ledger(p: Path) -> list[dict[str, Any]]:
@@ -111,6 +115,45 @@ def _save_ledger(p: Path, ledger: list[dict[str, Any]]) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(ledger, indent=1, sort_keys=True))
     os.replace(tmp, p)
+
+
+def _redact(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _SECRET_RE.sub("[redacted]", obj)
+    if isinstance(obj, dict):
+        return {k: _redact(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_redact(v) for v in obj]
+    return obj
+
+
+def _load_quarantine(p: Path) -> tuple[list[dict[str, Any]], str]:
+    """(entries, error) — missing is empty; corrupt is named."""
+    try:
+        data = json.loads(p.read_text())
+    except FileNotFoundError:
+        return [], ""
+    except (OSError, ValueError) as exc:
+        return [], f"quarantine store unreadable: {type(exc).__name__}"
+    if not isinstance(data, list) or not all(
+            isinstance(e, dict) for e in data):
+        return [], "quarantine store unreadable: not a list of entries"
+    return data, ""
+
+
+def _append_quarantine(p: Path, tail: list[dict[str, Any]],
+                       broken_at: int, op_id: str) -> dict[str, Any]:
+    entries, err = _load_quarantine(p)
+    if err:
+        raise ValueError(err + "; refusing to overwrite evidence")
+    entry = {"broken_at": broken_at, "receipts": tail,
+             "quarantined_hash": _sha(_canon(tail)),
+             "op_id": op_id, "at": round(time.time(), 3)}
+    entries.append(entry)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, indent=1, sort_keys=True))
+    os.replace(tmp, p)
+    return entry
 
 
 def _receipt(ledger: list[dict[str, Any]], stage: str,
@@ -332,9 +375,18 @@ def _repair(store: Path, name: str, op_id: str) -> dict[str, Any]:
             return _err("refused", "receipt chain broken before "
                         "any valid seal; repair refuses, findings: "
                         + ",".join(chk["findings"]))
+        tail = ledger[keep:]
+        try:
+            entry = _append_quarantine(p["quarantine"], tail, keep,
+                                       op_id)
+        except (OSError, ValueError) as exc:
+            return _err("refused", f"quarantine persist failed "
+                        f"({exc}); repair refuses to discard "
+                        "quarantined evidence")
         quarantined = {"broken_at": keep,
-                       "quarantined_receipts": len(ledger) - keep,
-                       "quarantined_hash": _sha(_canon(ledger[keep:]))}
+                       "quarantined_receipts": len(tail),
+                       "quarantined_hash": entry["quarantined_hash"],
+                       "retrievable": True}
         ledger = ledger[:keep]
     t1 = time.perf_counter()
     data = p["vault"].read_bytes()
@@ -497,6 +549,33 @@ def devon_canary(action: str = "status", name: str = "judge-artifact",
             ledger = _load_ledger(_paths(store, name)["ledger"])
             return {"ok": True, "action": "verify_chain",
                     "name": name, "chain": _chain_ok(ledger)}
+        if action == "quarantine":
+            entries, err = _load_quarantine(
+                _paths(store, name)["quarantine"])
+            if err:
+                return _err("refused", err + "; evidence preserved, "
+                            "not emptied")
+            out_entries = []
+            for e in entries:
+                tail = e.get("receipts")
+                verified = isinstance(tail, list) and \
+                    e.get("quarantined_hash") == _sha(_canon(tail))
+                out_entries.append({
+                    "broken_at": e.get("broken_at"),
+                    "quarantined_receipts": len(tail)
+                    if isinstance(tail, list) else 0,
+                    "quarantined_hash": e.get("quarantined_hash"),
+                    "hash_verified": verified,
+                    "op_id": e.get("op_id"), "at": e.get("at"),
+                    "receipts": _redact(tail) if verified else []})
+            return {"ok": True, "action": "quarantine",
+                    "name": name, "entries": out_entries,
+                    "total_quarantined": sum(
+                        e["quarantined_receipts"]
+                        for e in out_entries),
+                    "note": "quarantined receipts are evidence, "
+                    "never re-admitted to the chain; unverified "
+                    "entries withheld, secret-shaped redacted"}
         if action == "latency":
             ledger = _load_ledger(_paths(store, name)["ledger"])
             stages = {r["stage"]: r["latency_ms"] for r in ledger
@@ -559,6 +638,7 @@ def register(registry: Any) -> None:
             "receipts": Capability.FS_READ,
             "verify_chain": Capability.VERIFY_RUN,
             "latency": Capability.VERIFY_RUN,
+            "quarantine": Capability.FS_READ,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
@@ -580,7 +660,8 @@ def register(registry: Any) -> None:
             "budget_ms": "number — latency budget, verdict honest",
         },
         examples=["canary judge", "seal this artifact",
-                  "repair and reexecute", "canary latency"],
+                  "repair and reexecute", "canary latency",
+                  "show quarantined receipts"],
     )
     def devon_canary_tool(action: str = "status",
                           name: str = "judge-artifact",
