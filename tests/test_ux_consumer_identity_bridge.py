@@ -128,18 +128,20 @@ class T(unittest.TestCase):
                       scope="dm", store_path=self.store)
         self.assertEqual(un["error_kind"], "conflict")
     def test_wa_truncated_label_collision_falls_back(self):
+        import hashlib as _h
+        def _btn(label, nonce):
+            body = {"action": "balance", "params": {},
+                    "actor": "ada", "scope": "dm",
+                    "issued_at": 1, "nonce": nonce}
+            bid = "uxb_" + _h.sha256(json.dumps(
+                body, sort_keys=True).encode()).hexdigest()[:16]
+            return {"id": bid, "label": label,
+                    "payload": {**body, "id": bid,
+                                "expires_at": None}}
         env = {"lines": ["pick"], "feedback": {},
                "buttons": [
-                   {"id": "uxb_a", "label": "Confirm trainall x100 total one",
-                    "payload": {"id": "uxb_a", "action": "balance",
-                                "params": {}, "actor": "ada",
-                                "scope": "dm", "issued_at": 1,
-                                "expires_at": None}},
-                   {"id": "uxb_b", "label": "Confirm trainall x100 total two",
-                    "payload": {"id": "uxb_b", "action": "balance",
-                                "params": {}, "actor": "ada",
-                                "scope": "dm", "issued_at": 1,
-                                "expires_at": None}}]}
+                   _btn("Confirm trainall x100 total one", "a"),
+                   _btn("Confirm trainall x100 total two", "b")]}
         plan = septorch("ux_plan", player="ada", actor="ada",
                         query=json.dumps(env), surface="whatsapp",
                         scope="dm", store_path=self.store)

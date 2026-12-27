@@ -1712,6 +1712,35 @@ class ChatGateway:
                     platform=str(message.chat.platform))
         except Exception as exc:  # noqa: BLE001
             record_failure("gateway.pending_sparks_start", exc)
+        # Septorch UX tap host wiring: a card-button tap re-enters
+        # as "/septorch_tap uxb_..." (Telegram signed callback,
+        # WhatsApp button/list id). Claim exactly that shape here —
+        # after intake filters (owner/identity/rate), before the
+        # brain — and execute through ux_tap_host with the actor
+        # derived from platform+sender only. Anything else flows
+        # to the brain untouched. A tap failure never falls
+        # through to a brain turn on the synthetic command.
+        try:
+            from .ux_host import handle_tap_message
+
+            _tap = handle_tap_message(self, message)
+        except Exception as exc:  # noqa: BLE001 - named, handled
+            record_failure("gateway.ux_tap_host", exc)
+            _tap = {"handled": True, "ok": False,
+                    "error_kind": "tap_host_failed"} \
+                if str(message.text or "").strip().startswith(
+                    "/septorch_tap ") else None
+        if _tap is not None:
+            self._bump("ux_taps_handled")
+            mirror = self.console_mirror
+            if mirror is not None \
+                    and message.chat.platform != "local":
+                try:
+                    mirror(message)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        'gateway.ChatGateway._on_inbound', exc)
+            return
         handler = self._inbound
         if handler is not None:
             _log.info("gateway: dispatching inbound %s to the brain", message.chat.key)
@@ -3797,6 +3826,33 @@ class ChatGateway:
                     "message_id": "",
                     "error": f"{type(exc).__name__}: {exc}"}]
         return results
+
+    def send_ux_card(
+        self,
+        platform: str,
+        chat: ChatRef | str,
+        result: dict[str, Any],
+        *,
+        actor: str,
+        scope: str | None = None,
+        store_path: str = "",
+    ) -> dict[str, Any]:
+        """Send a septorch result card with tappable buttons.
+
+        The producer door for the UX envelope: registers buttons
+        server-side by id (``ux_plan``), sends the ack first, then
+        the card with ``septorch_tap uxb_...`` callbacks the
+        inbound tap host executes exactly once. ``actor`` is the
+        host actor the card is for. Receipt ``live`` is False —
+        gateway verdicts only, live tap walk still owed.
+        """
+        from .ux_host import send_ux_card as _send_ux_card
+
+        chat_ref = chat if isinstance(chat, ChatRef) \
+            else ChatRef.parse(str(chat))
+        return _send_ux_card(self, platform, chat_ref, result,
+                             actor=actor, scope=scope,
+                             store_path=store_path)
 
     def send(
         self,

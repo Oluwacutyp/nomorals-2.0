@@ -1671,6 +1671,15 @@ _UX_PRIVATE_ACTIONS = frozenset({
     "link_begin", "link_redeem", "link_status",
     "link_unlink", "link_restamp", "ux_plan",
     "ux_tap_host"})
+_UX_PUBLIC_GROUP_ACTIONS = frozenset({
+    "status", "help", "catalog", "shop", "shops", "browse",
+    "market", "quote", "quotes", "inflation", "cbn",
+    "leaderboard", "season_board", "clan_board", "war_board",
+    "alliance_board", "tournaments", "ranked_board", "parity",
+    "benchmark", "assassins", "land", "verify"})
+_UX_FORBIDDEN_BUTTON_ACTIONS = frozenset({
+    "tap", "ux_plan", "ux_tap_host", "link_begin",
+    "link_redeem", "link_status", "link_unlink", "link_restamp"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
                 ("History", "history", {})],
@@ -1824,7 +1833,9 @@ def _ux_button(label, action, params, *, actor, scope, now):
     write = action in _WRITE_ACTIONS
     body = {"action": action, "params": clean,
             "actor": actor or "", "scope": scope,
-            "issued_at": int(now)}
+            "issued_at": int(now),
+            "nonce": hashlib.sha256(
+                os.urandom(16)).hexdigest()[:12]}
     bid = "uxb_" + hashlib.sha256(json.dumps(
         body, sort_keys=True).encode()).hexdigest()[:16]
     return {"id": bid, "label": label, "action": action,
@@ -1896,7 +1907,8 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                  f"({verb or ('confirmed' if action == 'quick_buy' else 'quoted')})"]
         state = "confirmed"
         specs = []
-    elif scope == "group" and action in _UX_PRIVATE_ACTIONS:
+    elif scope == "group" and action not in \
+            _UX_PUBLIC_GROUP_ACTIONS:
         lines = ["\U0001f512 Private \u2014 sent to your DM, "
                  "not shown in the group."]
         state = "confirmed" if ok else "failed"
@@ -2367,12 +2379,13 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
                     "tap a fresh card")
     if not isinstance(payload, dict) or set(payload) - {
             "id", "action", "params", "actor", "scope",
-            "issued_at", "expires_at"}:
+            "issued_at", "expires_at", "nonce"}:
         return _err("bad_input", "button payload refused \u2014 "
                     "unknown fields, tap a fresh card")
     action = str(payload.get("action") or "").strip().lower()
     params = payload.get("params")
-    if action not in SEPTORCH_ACTIONS or action == "tap" \
+    if action not in SEPTORCH_ACTIONS \
+            or action in _UX_FORBIDDEN_BUTTON_ACTIONS \
             or not isinstance(params, dict) \
             or set(params) - _UX_PARAM_KEYS \
             or any(not isinstance(v, (str, int, float))
@@ -2385,12 +2398,25 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
                     "secret-shaped button refused, not echoed")
     bound = str(payload.get("actor") or "")
     tapper = actor or player
-    if bound and tapper and _canon(bound) != _canon(tapper):
+    if not bound or not tapper or \
+            _alias_resolved(store_path, bound) \
+            != _alias_resolved(store_path, tapper):
         return _err("refused", "this button is for the person "
                     "who started it")
+    _pp = str(params.get("player") or "")
+    if _pp and _alias_resolved(store_path, _pp) \
+            != _alias_resolved(store_path, bound):
+        return _err("refused", "button player does not match "
+                    "the person it was issued to")
+    # Privacy scope is the CURRENT host scope only: a group-issued
+    # private button tapped in DM executes; a DM button tapped in
+    # a group is dm_only.
     scope = "group" if "group" in str(kind or "").lower() \
-        or payload.get("scope") == "group" else "dm"
-    if scope == "group" and action in _UX_PRIVATE_ACTIONS:
+        else "dm"
+    if scope == "group" and action not in \
+            _UX_PUBLIC_GROUP_ACTIONS and action not in (
+                "quick_buy", "shop_quote", "train", "hire",
+                "trainall", "hireall", "unit_quote"):
         return {"ok": True, "action": "tap", "state": "dm_only",
                 "executed": False,
                 "note": "private result goes to DM, "
@@ -2439,6 +2465,8 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
             "actor": str(payload.get("actor") or ""),
             "scope": payload.get("scope"),
             "issued_at": payload.get("issued_at")}
+    if payload.get("nonce"):
+        body["nonce"] = payload["nonce"]
     expect = "uxb_" + hashlib.sha256(json.dumps(
         body, sort_keys=True).encode()).hexdigest()[:16]
     if payload.get("id") != expect:
@@ -2457,11 +2485,12 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
             return _err("refused", "button expiry tampered — "
                         "tap a fresh card, nothing charged")
     call = dict(params)
-    call.setdefault("player", player or bound)
+    call["player"] = bound
+    call["actor"] = tapper
     if action in _WRITE_ACTIONS:
-        # Exactly-once: same button, same op_id, same receipt.
-        call["op_id"] = op_id or str(payload.get("id") or "")
-        call["actor"] = tapper or call.get("player", "")
+        # Exactly-once: op_id IS the button id; a caller-supplied
+        # op_id can never mint a second execution.
+        call["op_id"] = str(payload.get("id") or "")
     out = septorch(action, store_path=store_path,
                    fetcher=fetcher, **call)
     return {"ok": bool(out.get("ok")), "action": "tap",
@@ -2507,6 +2536,25 @@ def _resolve_alias(state, name):
         seen.add(key)
         key = str(links[key].get("canonical", key))
     return key
+
+
+def _alias_resolved(store_path, name):
+    """Canonical record for a (possibly linked host) name.
+
+    UX doors return before the main alias-resolution block, so
+    they resolve here: a linked ``platform:sender`` actor taps a
+    card issued to the legacy record (and vice versa) instead of
+    refusing as cross-actor. Unlinked names pass through canon.
+    """
+    if not name:
+        return ""
+    try:
+        state = _load(_store_path(store_path))
+    except Exception:
+        return _canon(str(name))
+    if state.get("_corrupt"):
+        return _canon(str(name))
+    return _resolve_alias(state, name)
 
 
 def _pristine(p):
@@ -2887,7 +2935,8 @@ def _link_unlink(player, actor, target, scope, op_id, store_path):
                     "nothing moved", "real_money": False}
 
 
-def _ux_plan(player, actor, query, surface, scope, store_path):
+def _ux_plan(player, actor, query, surface, scope,
+             store_path, chat_key=""):
     try:
         env = json.loads(str(query or ""))
     except (TypeError, ValueError):
@@ -2907,14 +2956,44 @@ def _ux_plan(player, actor, query, surface, scope, store_path):
     buttons = env.get("buttons") or []
     if not isinstance(buttons, list) or len(buttons) > 8:
         return _err("bad_input", "buttons must be a list of <=8")
+    _seen_ids = set()
     for b in buttons:
         if not isinstance(b, dict) or not isinstance(
                 b.get("payload"), dict) or not b.get("id"):
             return _err("bad_input", "each button needs id+payload")
-        bound = str(b["payload"].get("actor") or "")
-        if bound and who and _canon(bound) != _canon(who):
+        _pl = b["payload"]
+        bound = str(_pl.get("actor") or "")
+        _act = str(_pl.get("action") or "").strip().lower()
+        _params = _pl.get("params")
+        if not bound or not who or _alias_resolved(
+                store_path, bound) != _alias_resolved(
+                    store_path, who):
             return _err("refused", "button actor does not match "
                         "the person this plan is for")
+        if _act not in SEPTORCH_ACTIONS or _act in \
+                _UX_FORBIDDEN_BUTTON_ACTIONS or not isinstance(
+                    _params, dict) or set(_params) - _UX_PARAM_KEYS:
+            return _err("bad_input", "button action/params "
+                        "refused — tap a fresh card")
+        _pp = str(_params.get("player") or "")
+        if _pp and _alias_resolved(store_path, _pp) \
+                != _alias_resolved(store_path, bound):
+            return _err("refused", "button player does not match "
+                        "the person it was issued to")
+        _body = {"action": _act, "params": _params,
+                 "actor": bound, "scope": _pl.get("scope"),
+                 "issued_at": _pl.get("issued_at")}
+        if _pl.get("nonce"):
+            _body["nonce"] = _pl["nonce"]
+        _expect = "uxb_" + hashlib.sha256(json.dumps(
+            _body, sort_keys=True).encode()).hexdigest()[:16]
+        if str(b["id"]) != _expect or _pl.get("id") != _expect:
+            return _err("refused", "button id does not match its "
+                        "payload — tap a fresh card")
+        if _expect in _seen_ids:
+            return _err("bad_input", "duplicate button id in "
+                        "envelope refused")
+        _seen_ids.add(_expect)
     path = _store_path(store_path)
     with _LOCK, _store_lock(path):
         state = _load(path)
@@ -2928,9 +3007,15 @@ def _ux_plan(player, actor, query, surface, scope, store_path):
                     and float(v["expires_at"]) < now - 3600]:
             del reg[bid]
         for b in buttons:
+            _existing = reg.get(str(b["id"]))
+            if isinstance(_existing, dict) and _existing.get(
+                    "payload") != b["payload"]:
+                return _err("refused", "button id already "
+                            "registered to a different payload")
             reg[str(b["id"])] = {
                 "payload": b["payload"], "label": b.get("label", ""),
                 "surface": surface, "scope": scope,
+                "host_chat": str(chat_key or ""),
                 "expires_at": b.get("expires_at"),
                 "registered_at": int(now)}
         while len(reg) > 1000:
@@ -2957,7 +3042,9 @@ def _ux_plan(player, actor, query, surface, scope, store_path):
         text += "\n" + "\n".join(
             f"{i + 1}. {b.get('label', '')}"
             for i, b in enumerate(overflow))
-    _wa_titles = [str(b.get("label") or "Open")[:20]
+    _wa_titles = [(str(b.get("label") or "Open")[:19] + "…"
+                   if len(str(b.get("label") or "Open")) > 20
+                   else str(b.get("label") or "Open"))
                   for b in shown]
     if surface == "whatsapp" and shown and len(
             set(_wa_titles)) != len(_wa_titles):
@@ -3012,7 +3099,7 @@ def _ux_plan(player, actor, query, surface, scope, store_path):
 
 
 def _ux_tap_host(player, actor, query, kind, scope, op_id,
-                 store_path, fetcher):
+                 store_path, fetcher, chat_key=""):
     bid = str(query or "").strip()
     if not bid or len(bid) > 128 or _SECRET.search(bid):
         return _err("bad_input", "button id required")
@@ -3024,6 +3111,10 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
             entry.get("payload"), dict):
         return _err("not_found", "unknown button — tap a fresh "
                     "card, nothing charged")
+    if chat_key and str(entry.get("host_chat") or "") \
+            != str(chat_key):
+        return _err("refused", "this button belongs to another "
+                    "chat — tap the card where it was sent")
     out = _ux_tap(player, actor, json.dumps(entry["payload"]),
                   scope or entry.get("scope") or kind,
                   op_id, store_path, fetcher)
@@ -4845,6 +4936,17 @@ def septorch(action: str = "status", *, player: str = "",
                     "rows": rows[:8],
                     "next": rows[0]["action"] if rows else "help",
                     "real_money": False}
+    if not action.startswith("link_") and action not in (
+            "ux_plan", "ux_tap_host", "tap"):
+        # Linked host actor acts as the canonical record on EVERY
+        # door (shop_quote/units/unit_quote return before the
+        # main alias block below).
+        if ":" in str(player or ""):
+            player = _alias_resolved(store_path, player)
+        if ":" in str(actor or ""):
+            actor = _alias_resolved(store_path, actor)
+        if ":" in str(target or ""):
+            target = _alias_resolved(store_path, target)
     if action in ("shops", "browse"):
         with _LOCK:
             state = _load(_store_path(store_path))
@@ -5294,10 +5396,13 @@ def septorch(action: str = "status", *, player: str = "",
     _surface = str(_kw.get("surface") or kind or "whatsapp").lower()
     if action == "ux_plan":
         return _ux_plan(player, actor, query, _surface, _scope,
-                        store_path)
+                        store_path,
+                        chat_key=str(_kw.get("chat_key") or ""))
     if action == "ux_tap_host":
         return _ux_tap_host(player, actor, query, kind, _scope,
-                            op_id, store_path, fetcher)
+                            op_id, store_path, fetcher,
+                            chat_key=str(_kw.get("chat_key")
+                                         or ""))
     if action == "link_begin":
         return _link_begin(player, actor, target, _scope, op_id,
                            store_path)

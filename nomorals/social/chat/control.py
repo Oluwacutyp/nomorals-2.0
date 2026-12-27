@@ -944,6 +944,11 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
         return False
     kind = callback_command_kind(text)
     tail = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+    if text.startswith("septorch_tap "):
+        # Bound septorch card tap: ux_tap_host enforces actor/
+        # chat/scope/expiry/exactly-once before any write runs;
+        # the adapter gate must not kill public members' taps.
+        return True
     if text.startswith("ix:"):
         # Bound button tap: a continuation of a menu already in
         # this room.  dispatch_tap enforces tenant/room/member/
