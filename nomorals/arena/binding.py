@@ -186,7 +186,7 @@ LIFE_KINDS: tuple[str, ...] = (
     'arena_life_politics',
 )
 LIFE_MENU_KINDS: frozenset[str] = frozenset({"arena_life"})
-#: Wave-49 Empire primaries (19), pinned against
+#: Wave-49 Empire primaries (24), pinned against
 #: departments.EMPIRE_KINDS / wave48 integrator bundle by
 #: tests.  Literal here so binding stays import-light.  Every
 #: primary opens the empire menu (buttons + numbered).
@@ -197,7 +197,9 @@ EMPIRE_KINDS: tuple[str, ...] = (
     'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
     'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
     'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
-    'arena_empire_bail',
+    'arena_empire_hub', 'arena_empire_mercenary',
+    'arena_empire_vest', 'arena_empire_mine',
+    'arena_empire_index', 'arena_empire_bail',
 )
 EMPIRE_MENU_KINDS: frozenset[str] = frozenset(EMPIRE_KINDS)
 #: Wave-51 Championship primaries (8), pinned against
@@ -484,6 +486,11 @@ _EMPIRE_VERBS: dict[str, str] = {
     'empire_vault': 'arena_empire_safe',
     'empire_council': 'arena_empire_council',
     'empire_decree': 'arena_empire_decree',
+    'empire_hub': 'arena_empire_hub',
+    'empire_mercenary': 'arena_empire_mercenary',
+    'empire_vest': 'arena_empire_vest',
+    'empire_mine': 'arena_empire_mine',
+    'empire_index': 'arena_empire_index',
     'empire_bail': 'arena_empire_bail',
 }
 #: /arena <verb> -> Championship primary (wave 51; bare cup

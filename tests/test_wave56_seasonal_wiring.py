@@ -143,16 +143,16 @@ class CatalogPinningTests(_ArenaCase):
         self.assertIsNone(
             binding.classify_arena_verb("seasonal_nope"))
         self.assertIsNone(binding.classify_arena_verb("status"))
-        # arena totals: 187 saga w55 -> 196 (+9 seasonal w56) -> 203 (+7 deep w57)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 203)  # +7 deep seasonal w57
+        # arena totals: 187 saga w55 -> 196 (+9 seasonal w56) -> 203 (+7 deep w57) -> 211 (+2 armoury/hire, +1 canary, +5 empire hub/index) -> 511 (+300 floor)
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 511)  # +2 armoury/hire, +1 canary, +5 empire hub/index, +300 floor
         self.assertEqual(
-            len(set(binding.ALL_ARENA_KINDS)), 203)  # +7 deep seasonal w57
+            len(set(binding.ALL_ARENA_KINDS)), 511)  # +2 armoury/hire, +1 canary, +5 empire hub/index, +300 floor
         self.assertEqual(
-            len(departments.all_catalog_entries()), 203)  # +7 deep seasonal w57
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 203)  # +7 deep seasonal w57
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 203)  # +7 deep seasonal w57
+            len(departments.all_catalog_entries()), 211)  # +2 armoury/hire, +1 canary, +5 empire hub/index (floor excluded)
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 511)  # +2 armoury/hire, +1 canary, +5 empire hub/index, +300 floor
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 511)  # +2 armoury/hire, +1 canary, +5 empire hub/index, +300 floor
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 203)  # +7 deep seasonal w57
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 511)  # +2 armoury/hire, +1 canary, +5 empire hub/index, +300 floor
 
     def test_config_policy_key(self):
         from nomorals.arena.config import resolve_config, validate_patch

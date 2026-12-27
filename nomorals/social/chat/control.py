@@ -284,7 +284,7 @@ ARENA_LIFE_COMMANDS: tuple[str, ...] = (
     'arena_life_bank', 'arena_life_missions', 'arena_life_gems',
     'arena_life_politics',
 )
-#: Wave-49 Empire primaries (19) — same public-first
+#: Wave-49 Empire primaries (24) — same public-first
 #: multi-tenant law; the department enforces council/admin/
 #: checkout-owner law in-room and the Paystack leg is
 #: fake/sandbox, labelled.  Bare verbs are NOT registered
@@ -300,7 +300,9 @@ ARENA_EMPIRE_COMMANDS: tuple[str, ...] = (
     'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
     'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
     'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
-    'arena_empire_bail',
+    'arena_empire_hub', 'arena_empire_mercenary',
+    'arena_empire_vest', 'arena_empire_mine',
+    'arena_empire_index', 'arena_empire_bail',
 )
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions) — public-first, per-tenant identity;
@@ -1407,7 +1409,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_life_missions': (0, None),  # /arena_life_missions [claim] · /arena life_missions [claim]
     'arena_life_gems': (0, None),  # /arena_life_gems [dig <district>|sell <rarity>|set] · /arena life_gems [dig <district>|sell <rarity>|set]
     'arena_life_politics': (0, None),  # /arena_life_politics [nominate|vote|wage <n>|rate <pct>|law ...] · /arena life_politics [nominate|vote|wage <n>|rate <pct>|law ...]
-    # wave 49: Empire primaries (19; DepartmentHub dispatch;
+    # wave 49: Empire primaries (24; DepartmentHub dispatch;
     # arity 0..n — dispatch owns usage/authority, fake Paystack)
     'arena_empire': (0, None),  # /arena_empire · /arena empire
     'arena_empire_work': (0, None),  # /arena_empire_work · /arena empire_work
@@ -1427,6 +1429,11 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_empire_safe': (0, None),  # /arena_empire_safe [deposit|withdraw <amount|all|half|percent>|statement] · /arena empire_vault [deposit|withdraw <amount|all|half|percent>|statement] (safe = plain alias)
     'arena_empire_council': (0, None),  # /arena_empire_council [appoint [member]] · /arena empire_council [appoint [member]]
     'arena_empire_decree': (0, None),  # /arena_empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>] · /arena empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]
+    'arena_empire_hub': (0, None),  # /arena_empire_hub [gun <pistol|shotgun|rifle>|ammo <1|2|3> [packs]|rob <member>|shoot <member>|defence [stance]] · /arena empire_hub [gun <pistol|shotgun|rifle>|ammo <1|2|3> [packs]|rob <member>|shoot <member>|defence [stance]]
+    'arena_empire_mercenary': (0, None),  # /arena_empire_mercenary [tier] [days] · /arena empire_mercenary [tier] [days]
+    'arena_empire_vest': (0, None),  # /arena_empire_vest [tier] · /arena empire_vest [tier]
+    'arena_empire_mine': (0, None),  # /arena_empire_mine [sell <ember|river|star|all> <qty|all>|board] · /arena empire_mine [sell <ember|river|star|all> <qty|all>|board]
+    'arena_empire_index': (0, None),  # /arena_empire_index [long|short <margin> <leverage>|close <id>|check] · /arena empire_index [long|short <margin> <leverage>|close <id>|check]
     'arena_empire_bail': (0, None),  # /arena_empire_bail [<member>|pardon <member>|jail <member> [hours]] · /arena empire_bail [<member>|pardon <member>|jail <member> [hours]]
     # wave 51: Championship primaries (8; DepartmentHub
     # dispatch; arity 0..n — dispatch owns usage/authority)
@@ -5988,6 +5995,26 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]· /arena empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]',
                 "example": '/arena empire_decree',
                 "related": "/arena_empire · /arena"},
+    'arena_empire_hub': {"what": "Contracts, mine & arms board. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_hub [gun <pistol|shotgun|rifle>|ammo <1|2|3> [packs]|rob <member>|shoot <member>|defence [stance]]· /arena empire_hub [gun <pistol|shotgun|rifle>|ammo <1|2|3> [packs]|rob <member>|shoot <member>|defence [stance]]',
+                "example": '/arena empire_hub',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_mercenary': {"what": "Hire mercenary from Empire wallet. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_mercenary [tier] [days]· /arena empire_mercenary [tier] [days]',
+                "example": '/arena empire_mercenary',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_vest': {"what": "Buy vest from Empire wallet. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_vest [tier]· /arena empire_vest [tier]',
+                "example": '/arena empire_vest',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_mine': {"what": "Mine ore + diamonds; sell ore. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_mine [sell <ember|river|star|all> <qty|all>|board]· /arena empire_mine [sell <ember|river|star|all> <qty|all>|board]',
+                "example": '/arena empire_mine',
+                "related": "/arena_empire · /arena"},
+    'arena_empire_index': {"what": "Devon Index paper leverage (live oracle, stale refusal). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_index [long|short <margin> <leverage>|close <id>|check]· /arena empire_index [long|short <margin> <leverage>|close <id>|check]',
+                "example": '/arena empire_index',
+                "related": "/arena_empire · /arena"},
     'arena_empire_bail': {"what": "Bail / pardon. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
                 "usage": '/arena_empire_bail [<member>|pardon <member>|jail <member> [hours]]· /arena empire_bail [<member>|pardon <member>|jail <member> [hours]]',
                 "example": '/arena empire_bail',
@@ -9042,7 +9069,9 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
       'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
       'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
-      'arena_empire_bail',
+      'arena_empire_hub', 'arena_empire_mercenary',
+      'arena_empire_vest', 'arena_empire_mine',
+      'arena_empire_index', 'arena_empire_bail',
       'arena_tournament', 'arena_tournament_enter',
       'arena_tournament_withdraw', 'arena_tournament_bet',
       'arena_tournament_tactic', 'arena_tournament_bracket',
@@ -9389,6 +9418,11 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_empire_safe': "Personal Vault (bank)/pocket — /arena_empire_safe",
     'arena_empire_council': "Council of Six — /arena_empire_council",
     'arena_empire_decree': "Decrees — /arena_empire_decree",
+    'arena_empire_hub': "Contracts, mine & arms board — /arena_empire_hub",
+    'arena_empire_mercenary': "Hire mercenary — /arena_empire_mercenary",
+    'arena_empire_vest': "Buy vest — /arena_empire_vest",
+    'arena_empire_mine': "Mine ore + diamonds — /arena_empire_mine",
+    'arena_empire_index': "Devon Index paper leverage — /arena_empire_index",
     'arena_empire_bail': "Bail / pardon — /arena_empire_bail",
     'arena_tournament': "Championship season: field, bracket, pool — /arena_tournament",
     'arena_tournament_enter': "Enter the championship — /arena_tournament_enter",

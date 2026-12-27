@@ -1529,7 +1529,9 @@ ARENA_WA_EMPIRE_COMMANDS: tuple[str, ...] = (
     'arena_empire_land', 'arena_empire_auction', 'arena_empire_rentinfo',
     'arena_empire_pass', 'arena_empire_checkout', 'arena_empire_bunker',
     'arena_empire_safe', 'arena_empire_council', 'arena_empire_decree',
-    'arena_empire_bail',
+    'arena_empire_hub', 'arena_empire_mercenary',
+    'arena_empire_vest', 'arena_empire_mine',
+    'arena_empire_index', 'arena_empire_bail',
 )
 #: Wave-51 Championship primaries on WhatsApp (pinned
 #: against arena.departments TOURNAMENT_KINDS + control
