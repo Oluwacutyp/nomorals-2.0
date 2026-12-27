@@ -119,6 +119,97 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
+# -- external purge witness ------------------------------------
+# Full-directory rollback (DB + salt file + sidecar restored
+# together) erases every local tombstone copy.  The witness
+# is a small closed record the operator keeps OUTSIDE the
+# registry directory (another host / secret manager / paper):
+# purged salt fingerprints + primary fingerprint + hash.
+# Presented at boot via NM_MEMBER_REGISTRY_PURGE_WITNESS_PATH
+# it re-arms the tombstone alarm even when local copies are
+# gone.  It carries fingerprints only — never salts/digits.
+# The hash binds fields against accidental/tamper-evident
+# edits; it is NOT authentication (unkeyed): anyone who can
+# write the witness path can forge a hash-valid record, so
+# the path itself is operator trust config, like the salt
+# env.  Fingerprints are 64-bit truncations.
+_WITNESS_SCHEMA = "nomorals-purge-witness/1"
+_WITNESS_ENV = "NM_MEMBER_REGISTRY_PURGE_WITNESS_PATH"
+
+
+def _fp_ok(v) -> bool:
+    return isinstance(v, str) and len(v) == 16 and all(
+        c in "0123456789abcdef" for c in v)
+
+
+def _witness_hash(purged_fps, primary_fp, at) -> str:
+    body = json.dumps(
+        {"schema": _WITNESS_SCHEMA,
+         "purged_fps": sorted(purged_fps),
+         "primary_fp": primary_fp or "", "at": at},
+        sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _parse_witness(raw):
+    """Strict witness parse; None when malformed.  Closed
+    keys, fp shapes/cap, primary never purged, hash binds
+    every field (a tampered fps list refuses)."""
+    try:
+        rec = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(rec, dict) or set(rec) != {
+            "schema", "purged_fps", "primary_fp", "at",
+            "witness_hash"}:
+        return None
+    fps = rec.get("purged_fps")
+    if rec.get("schema") != _WITNESS_SCHEMA \
+            or not isinstance(fps, list) or not fps \
+            or len(fps) > 64 \
+            or not all(_fp_ok(v) for v in fps) \
+            or len(set(fps)) != len(fps):
+        return None
+    primary = rec.get("primary_fp") or ""
+    if primary and (not _fp_ok(primary)
+                    or primary in fps):
+        return None
+    at = rec.get("at")
+    if isinstance(at, bool) or not isinstance(
+            at, (int, float)) or at != at \
+            or not 0 <= at <= 253402300799:
+        return None
+    if rec.get("witness_hash") != _witness_hash(
+            fps, primary, at):
+        return None
+    return {"schema": _WITNESS_SCHEMA,
+            "purged_fps": sorted(fps),
+            "primary_fp": primary, "at": at,
+            "witness_hash": rec["witness_hash"]}
+
+
+def _read_witness_file(path):
+    """(record_or_None, present_bool).  Bounded, nofollow."""
+    try:
+        fd = os.open(path, os.O_RDONLY
+                     | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None, False
+    try:
+        import stat as _stat
+        if not _stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, True
+        data = os.read(fd, 65537)
+    except OSError:
+        return None, True
+    finally:
+        os.close(fd)
+    if len(data) > 65536:
+        return None, True
+    return _parse_witness(
+        data.decode("utf-8", "ignore")), True
+
+
 __all__ = [
     "ACTIVITY_KINDS",
     "BotApiLimitedRosterAdapter",
@@ -186,6 +277,8 @@ CREATE INDEX IF NOT EXISTS idx_identities_phone
     ON identities(phone_hmac);
 CREATE INDEX IF NOT EXISTS idx_surfaces_phone
     ON identity_surfaces(phone_hmac);
+CREATE INDEX IF NOT EXISTS idx_identities_merged_into
+    ON identities(merged_into);
 CREATE TABLE IF NOT EXISTS memberships (
     group_key TEXT NOT NULL,
     canonical_id TEXT NOT NULL,
@@ -210,6 +303,8 @@ CREATE TABLE IF NOT EXISTS memberships (
     PRIMARY KEY (group_key, canonical_id));
 CREATE INDEX IF NOT EXISTS idx_memberships_group
     ON memberships(group_key, status);
+CREATE INDEX IF NOT EXISTS idx_memberships_canonical
+    ON memberships(canonical_id, status);
 CREATE TABLE IF NOT EXISTS groups (
     group_key TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '',
@@ -272,6 +367,10 @@ CREATE TABLE IF NOT EXISTS identity_dispositions (
     attestor TEXT NOT NULL DEFAULT '',
     detail_json TEXT NOT NULL DEFAULT '{}',
     at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_dispositions_at
+    ON identity_dispositions(at, canonical_id);
+CREATE INDEX IF NOT EXISTS idx_dispositions_filter_at
+    ON identity_dispositions(disposition, at, canonical_id);
 CREATE TABLE IF NOT EXISTS phone_retirements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     canonical_id TEXT NOT NULL,
@@ -285,6 +384,17 @@ CREATE TABLE IF NOT EXISTS identity_optouts (
     scope TEXT NOT NULL DEFAULT 'all',
     at REAL NOT NULL,
     PRIMARY KEY (group_key, canonical_id, scope));
+CREATE INDEX IF NOT EXISTS idx_optouts_canonical
+    ON identity_optouts(canonical_id);
+CREATE INDEX IF NOT EXISTS idx_history_canonical
+    ON identity_history(canonical_id);
+CREATE INDEX IF NOT EXISTS idx_removal_audit_canonical
+    ON removal_audit(canonical_id);
+CREATE INDEX IF NOT EXISTS idx_conflicts_canonical
+    ON surface_migration_conflicts(canonical_id, resolved);
+CREATE INDEX IF NOT EXISTS idx_conflicts_conflict
+    ON surface_migration_conflicts(
+        conflict_canonical_id, resolved);
 """
 
 
@@ -1123,6 +1233,74 @@ class MemberRegistry:
             elif _sidecar_raw or _tomb_row:
                 self._purge_tombstone = {
                     "purged_fps": [], "_malformed": True}
+            # External witness probe (pre-resolve, like the
+            # tombstone): a witness kept outside this
+            # directory survives full-directory rollback.
+            # Its purged_fps merge into the alarm set; a
+            # witness with NO local tombstone is rollback
+            # evidence and alarms by name until the
+            # operator imports it (restoring the local
+            # tombstone) or removes the witness env.
+            self._purge_witness = None
+            self._purge_witness_alarm = ""
+            _witness_path = (os.environ.get(_WITNESS_ENV)
+                             or "").strip()
+            self._purge_witness_path = _witness_path
+            if _witness_path:
+                try:
+                    _wparent = Path(_witness_path) \
+                        .expanduser().parent.resolve()
+                    _dbdir = Path(self._path).expanduser() \
+                        .parent.resolve()
+                    _w_external = not (
+                        _wparent == _dbdir
+                        or str(_wparent).startswith(
+                            str(_dbdir) + os.sep))
+                except (OSError, RuntimeError):
+                    _w_external = False
+                _wrec, _wpresent = _read_witness_file(
+                    _witness_path)
+                if _wpresent and not _w_external:
+                    self._purge_witness_alarm = \
+                        "purge_witness_not_external"
+                if not _wpresent:
+                    self._purge_witness_alarm = \
+                        self._purge_witness_alarm or \
+                        "purge_witness_missing"
+                elif _wrec is None:
+                    self._purge_witness_alarm = \
+                        self._purge_witness_alarm or \
+                        "purge_witness_malformed"
+                else:
+                    self._purge_witness = _wrec
+                    _local_fps = set(
+                        self._purge_tombstone.get(
+                            "purged_fps", []) or [])
+                    if not _local_fps:
+                        self._purge_witness_alarm = \
+                            "purge_witness_tombstone_" \
+                            "missing"
+                    elif not set(_wrec["purged_fps"]) \
+                            <= _local_fps:
+                        self._purge_witness_alarm = \
+                            "purge_witness_tombstone_" \
+                            "missing"
+                    _merged_fps = sorted(
+                        _local_fps
+                        | set(_wrec["purged_fps"]))
+                    if _merged_fps:
+                        _tomb = dict(
+                            self._purge_tombstone)
+                        _tomb["purged_fps"] = _merged_fps
+                        if not _tomb.get("primary_fp") \
+                                and _wrec["primary_fp"]:
+                            _tomb["primary_fp"] = \
+                                _wrec["primary_fp"]
+                        self._purge_tombstone = _tomb
+                if self._purge_witness_alarm and not \
+                        self._purge_tombstone_alarm:
+                    self._purge_tombstone_alarm = \
+                        self._purge_witness_alarm
             _purged_fps = set(self._purge_tombstone.get(
                 "purged_fps", []))
             _env_salt = (os.environ.get(
@@ -1138,8 +1316,7 @@ class MemberRegistry:
                 [_env_salt, _prev_probe, _filed_salt,
                  _legacy] + _legacy_file_salts)
                 if _valid_salt(v)]
-            if _purged_fps and not \
-                    self._purge_tombstone_alarm:
+            if _purged_fps:
                 _reintroduced = sorted({
                     _salt_fp(v) for v in _probed}
                     & _purged_fps)
@@ -1153,12 +1330,19 @@ class MemberRegistry:
                 if _expected_fp:
                     _row_fps.add(_expected_fp)
                 if _reintroduced:
-                    self._purge_tombstone_alarm = \
-                        "purged_salt_reintroduced"
                     self._purge_tombstone[
                         "_reintroduced_fps"] = \
                         _reintroduced
-                elif _row_fps & _purged_fps:
+                    if self._purge_tombstone_alarm in (
+                            "", "purge_witness_tombstone_"
+                            "missing"):
+                        self._purge_tombstone_alarm = \
+                            "purged_salt_reintroduced"
+                    self._purge_witness_alarm = \
+                        self._purge_witness_alarm or \
+                        "purged_salt_reintroduced"
+                elif _row_fps & _purged_fps and not \
+                        self._purge_tombstone_alarm:
                     # Old-code residue: purged-era rows
                     # written while tombstone ignored.
                     self._purge_tombstone_alarm = \
@@ -1980,6 +2164,88 @@ class MemberRegistry:
         return {"canonical_id": loser,
                 "disposition": disposition, **counts}
 
+    def _disposition_live_counts_many(
+            self, canonical_ids) -> dict:
+        """Batched live counts for a page of dispositions:
+        grouped IN queries + removal plans parsed once,
+        instead of ~9 queries (incl. a plan scan) per row.
+        Caller holds the lock."""
+        ids = list(dict.fromkeys(canonical_ids))
+        out = {cid: {
+            "surfaces": 0, "memberships": 0, "optouts": 0,
+            "history": 0, "removal_audit": 0,
+            "merged_into_inbound": 0, "open_conflicts": 0,
+            "removal_plans": 0, "identity_present": False,
+            "merged_into": False, "phone_present": False,
+            "named": False} for cid in ids}
+        if not ids:
+            return out
+        ph = ",".join("?" * len(ids))
+        for name, table in (
+                ("surfaces", "identity_surfaces"),
+                ("memberships", "memberships"),
+                ("optouts", "identity_optouts"),
+                ("history", "identity_history"),
+                ("removal_audit", "removal_audit")):
+            for r in self._db.execute(
+                    f"SELECT canonical_id, COUNT(*) FROM"
+                    f" {table} WHERE canonical_id IN ({ph})"
+                    " GROUP BY canonical_id", ids):
+                out[str(r[0])][name] = int(r[1])
+        for r in self._db.execute(
+                "SELECT merged_into, COUNT(*) FROM"
+                f" identities WHERE merged_into IN ({ph})"
+                " GROUP BY merged_into", ids):
+            out[str(r[0])]["merged_into_inbound"] = int(r[1])
+        for r in self._db.execute(
+                "SELECT canonical_id, conflict_canonical_id"
+                " FROM surface_migration_conflicts"
+                " WHERE resolved='' AND (canonical_id IN"
+                f" ({ph}) OR conflict_canonical_id IN"
+                f" ({ph}))", ids + ids):
+            for cid in {str(r[0]), str(r[1])}:
+                if cid in out:
+                    out[cid]["open_conflicts"] += 1
+        idset = set(ids)
+        for r in self._db.execute(
+                "SELECT candidates_json FROM removal_plans"
+                " WHERE status IN ('pending','executing')"):
+            try:
+                cands = json.loads(r[0] or "[]")
+            except (TypeError, ValueError):
+                cands = None
+            if isinstance(cands, list):
+                hits = idset & {str(c) for c in cands}
+            else:
+                hits = {cid for cid in ids
+                        if cid in str(r[0] or "")}
+            for cid in hits:
+                out[cid]["removal_plans"] += 1
+        for r in self._db.execute(
+                "SELECT canonical_id, phone_hmac,"
+                " display_name, username, aliases_json,"
+                " merged_into FROM identities WHERE"
+                f" canonical_id IN ({ph})", ids):
+            ent = out[str(r["canonical_id"])]
+            ent["identity_present"] = True
+            ent["merged_into"] = bool(r["merged_into"])
+            ent["phone_present"] = bool(r["phone_hmac"])
+            try:
+                aliases = json.loads(
+                    r["aliases_json"] or "[]")
+            except (TypeError, ValueError):
+                aliases = []
+            ent["named"] = bool(
+                r["display_name"] or r["username"]
+                or aliases)
+        for r in self._db.execute(
+                "SELECT DISTINCT canonical_id FROM"
+                " identity_surfaces WHERE"
+                f" canonical_id IN ({ph})"
+                " AND phone_hmac<>''", ids):
+            out[str(r[0])]["phone_present"] = True
+        return out
+
     def _disposition_live_counts(
             self, canonical_id: str) -> dict:
         """Live recompute of a disposition's counts (the
@@ -1987,64 +2253,8 @@ class MemberRegistry:
         revival/merge/opt-out since then makes it stale).
         Counts only — no digits/HMACs/surface ids.  Caller
         holds the lock."""
-        row = self._db.execute(
-            "SELECT phone_hmac, display_name, username,"
-            " aliases_json, merged_into FROM identities"
-            " WHERE canonical_id=?",
-            (canonical_id,)).fetchone()
-        counts = {}
-        for name, sql in (
-                ("surfaces",
-                 "SELECT COUNT(*) FROM identity_surfaces"
-                 " WHERE canonical_id=?"),
-                ("memberships",
-                 "SELECT COUNT(*) FROM memberships"
-                 " WHERE canonical_id=?"),
-                ("optouts",
-                 "SELECT COUNT(*) FROM identity_optouts"
-                 " WHERE canonical_id=?"),
-                ("history",
-                 "SELECT COUNT(*) FROM identity_history"
-                 " WHERE canonical_id=?"),
-                ("removal_audit",
-                 "SELECT COUNT(*) FROM removal_audit"
-                 " WHERE canonical_id=?"),
-                ("merged_into_inbound",
-                 "SELECT COUNT(*) FROM identities WHERE"
-                 " merged_into=?")):
-            counts[name] = int(self._db.execute(
-                sql, (canonical_id,)).fetchone()[0])
-        counts["open_conflicts"] = int(self._db.execute(
-            "SELECT COUNT(*) FROM"
-            " surface_migration_conflicts WHERE resolved=''"
-            " AND (canonical_id=? OR"
-            " conflict_canonical_id=?)",
-            (canonical_id, canonical_id)).fetchone()[0])
-        def _plan_names(raw):
-            try:
-                cands = json.loads(raw or "[]")
-            except (TypeError, ValueError):
-                return canonical_id in str(raw or "")
-            return isinstance(cands, list) and \
-                canonical_id in [str(c) for c in cands]
-        counts["removal_plans"] = sum(
-            1 for r in self._db.execute(
-                "SELECT candidates_json FROM removal_plans"
-                " WHERE status IN ('pending','executing')")
-            if _plan_names(r[0]))
-        counts["identity_present"] = row is not None
-        counts["merged_into"] = bool(
-            row is not None and row["merged_into"])
-        counts["phone_present"] = bool(
-            row is not None and row["phone_hmac"]) or bool(
-            self._db.execute(
-                "SELECT 1 FROM identity_surfaces WHERE"
-                " canonical_id=? AND phone_hmac<>''"
-                " LIMIT 1", (canonical_id,)).fetchone())
-        counts["named"] = bool(row is not None and (
-            row["display_name"] or row["username"]
-            or json.loads(row["aliases_json"] or "[]")))
-        return counts
+        return self._disposition_live_counts_many(
+            [canonical_id])[canonical_id]
 
     @staticmethod
     def _page_args(limit, offset):
@@ -2171,73 +2381,95 @@ class MemberRegistry:
     def _dispositions_query(self, limit, offset,
                             disposition, cur):
         # Caller holds the lock; limit may be cap+1 from
-        # the page door's has-more probe.
-        if True:
-            if cur is not None:
-                rows = self._db.execute(
-                    "SELECT * FROM identity_dispositions"
-                    " WHERE (?='' OR disposition=?)"
-                    " AND (at > ? OR (at = ? AND"
-                    " canonical_id > ?))"
-                    " ORDER BY at, canonical_id LIMIT ?",
-                    (str(disposition or ""),
-                     str(disposition or ""), cur["at"],
-                     cur["at"], cur["canonical_id"],
-                     limit)).fetchall()
-            else:
-                rows = self._db.execute(
-                    "SELECT * FROM identity_dispositions"
-                    " WHERE (?='' OR disposition=?)"
-                    " ORDER BY at, canonical_id"
-                    " LIMIT ? OFFSET ?",
-                    (str(disposition or ""),
-                     str(disposition or ""), limit,
-                     offset)).fetchall()
-            out = []
-            for r in rows:
-                try:
-                    detail = json.loads(
-                        r["detail_json"] or "{}")
-                    if not isinstance(detail, dict):
-                        raise ValueError("not a dict")
-                    malformed = False
-                except (TypeError, ValueError):
-                    detail, malformed = {}, True
-                live = self._disposition_live_counts(
-                    r["canonical_id"])
-                keep_row = self._db.execute(
-                    "SELECT merged_into FROM identities"
-                    " WHERE canonical_id=?",
-                    (r["keep_canonical_id"],)).fetchone() \
-                    if r["keep_canonical_id"] else None
-                keep_live = bool(keep_row is not None
-                                 and not keep_row[0])
-                stale = malformed or any(
-                    detail.get(k) != live.get(k)
-                    for k in live
-                    if k in detail) or (
-                    r["disposition"] == "orphaned_retained"
-                    and (live["surfaces"] > 0
-                         or live["merged_into"])) or (
-                    r["disposition"] == "purged_empty"
-                    and live["identity_present"]) or (
-                    bool(r["keep_canonical_id"])
-                    and not keep_live)
-                out.append({
-                    "canonical_id": r["canonical_id"],
-                    "disposition": r["disposition"],
-                    "reason": r["reason"],
-                    "keep_canonical_id":
-                        r["keep_canonical_id"],
-                    "attestor": r["attestor"],
-                    "detail": None if malformed else detail,
-                    "detail_malformed": malformed,
-                    "keep_live": keep_live,
-                    "detail_live": live,
-                    "stale": bool(stale),
-                    "at": r["at"],
-                })
-            return out
+        # the page door's has-more probe.  Branched SQL:
+        # parameter-OR predicates defeat index seeks, so
+        # filter/cursor combinations each get a seekable
+        # statement (tuple comparison on (at, canonical)).
+        disp = str(disposition or "")
+        if cur is not None and disp:
+            rows = self._db.execute(
+                "SELECT * FROM identity_dispositions"
+                " WHERE disposition=?"
+                " AND (at, canonical_id) > (?, ?)"
+                " ORDER BY at, canonical_id LIMIT ?",
+                (disp, cur["at"], cur["canonical_id"],
+                 limit)).fetchall()
+        elif cur is not None:
+            rows = self._db.execute(
+                "SELECT * FROM identity_dispositions"
+                " WHERE (at, canonical_id) > (?, ?)"
+                " ORDER BY at, canonical_id LIMIT ?",
+                (cur["at"], cur["canonical_id"],
+                 limit)).fetchall()
+        elif disp:
+            rows = self._db.execute(
+                "SELECT * FROM identity_dispositions"
+                " WHERE disposition=?"
+                " ORDER BY at, canonical_id"
+                " LIMIT ? OFFSET ?",
+                (disp, limit, offset)).fetchall()
+        else:
+            rows = self._db.execute(
+                "SELECT * FROM identity_dispositions"
+                " ORDER BY at, canonical_id"
+                " LIMIT ? OFFSET ?",
+                (limit, offset)).fetchall()
+        # Batched live counts + keep-liveness for the
+        # page: O(1) grouped queries, plans parsed once.
+        _ids = [r["canonical_id"] for r in rows]
+        _live = self._disposition_live_counts_many(_ids)
+        _keeps = sorted({r["keep_canonical_id"]
+                         for r in rows
+                         if r["keep_canonical_id"]})
+        _keep_live = {}
+        if _keeps:
+            _kph = ",".join("?" * len(_keeps))
+            _keep_live = {
+                str(r[0]): not r[1] for r in
+                self._db.execute(
+                    "SELECT canonical_id, merged_into"
+                    " FROM identities WHERE"
+                    f" canonical_id IN ({_kph})", _keeps)}
+        out = []
+        for r in rows:
+            try:
+                detail = json.loads(
+                    r["detail_json"] or "{}")
+                if not isinstance(detail, dict):
+                    raise ValueError("not a dict")
+                malformed = False
+            except (TypeError, ValueError):
+                detail, malformed = {}, True
+            live = _live[r["canonical_id"]]
+            keep_live = bool(_keep_live.get(
+                r["keep_canonical_id"], False)) \
+                if r["keep_canonical_id"] else False
+            stale = malformed or any(
+                detail.get(k) != live.get(k)
+                for k in live
+                if k in detail) or (
+                r["disposition"] == "orphaned_retained"
+                and (live["surfaces"] > 0
+                     or live["merged_into"])) or (
+                r["disposition"] == "purged_empty"
+                and live["identity_present"]) or (
+                bool(r["keep_canonical_id"])
+                and not keep_live)
+            out.append({
+                "canonical_id": r["canonical_id"],
+                "disposition": r["disposition"],
+                "reason": r["reason"],
+                "keep_canonical_id":
+                    r["keep_canonical_id"],
+                "attestor": r["attestor"],
+                "detail": None if malformed else detail,
+                "detail_malformed": malformed,
+                "keep_live": keep_live,
+                "detail_live": live,
+                "stale": bool(stale),
+                "at": r["at"],
+            })
+        return out
 
     def identity_dispositions_page(
             self, *, limit: int | None = None,
@@ -2272,11 +2504,17 @@ class MemberRegistry:
                 return {"ok": False,
                         "error": "invalid_cursor"}
         with self._lock:
-            total = int(self._db.execute(
-                "SELECT COUNT(*) FROM identity_dispositions"
-                " WHERE (?='' OR disposition=?)",
-                (str(disposition or ""),
-                 str(disposition or ""))).fetchone()[0])
+            if disposition:
+                total = int(self._db.execute(
+                    "SELECT COUNT(*) FROM"
+                    " identity_dispositions"
+                    " WHERE disposition=?",
+                    (str(disposition),)).fetchone()[0])
+            else:
+                total = int(self._db.execute(
+                    "SELECT COUNT(*) FROM"
+                    " identity_dispositions"
+                ).fetchone()[0])
             fetched = self._dispositions_query(
                 limit + 1, offset, disposition, cur)
         items = fetched[:limit]
@@ -2821,6 +3059,23 @@ class MemberRegistry:
                                 "_purge_tombstone", {})
                         or {}).get(
                             "_reintroduced_fps", [])),
+                    "witness": {
+                        "configured": bool(getattr(
+                            self, "_purge_witness_path",
+                            "")),
+                        "present": bool(getattr(
+                            self, "_purge_witness",
+                            None)),
+                        "alarm": getattr(
+                            self, "_purge_witness_alarm",
+                            ""),
+                        "witness_hash": (
+                            getattr(self,
+                                    "_purge_witness",
+                                    None) or {}).get(
+                                        "witness_hash",
+                                        ""),
+                    },
                 },
                 "started_at": rot.get("started_at"),
                 "blocked_untagged_rows": rot.get(
@@ -2859,6 +3114,11 @@ class MemberRegistry:
         retire/re-attest between pages, unlike offset);
         cursor+offset refuse.  ``total`` counts all
         current candidates regardless of cursor.
+        Enrichment is page-only (batched); exact total +
+        candidate enumeration remain O(candidates) —
+        named, not hidden.  ``shared_rep`` counts owners
+        at ANY salt era (matching retire_dormant_phone):
+        a rotated co-owner still shares the rep value.
         """
         page = self._page_args(limit, offset)
         if page is None:
@@ -2897,77 +3157,142 @@ class MemberRegistry:
                 # refuse instead of silently skipping.
                 return {"ok": False,
                         "error": "invalid_cursor"}
-            rows = self._db.execute(
-                "SELECT canonical_id, phone_source,"
-                " phone_hmac FROM identities WHERE"
+            # Enrich-page-only: page canonical ids in SQL
+            # first (keyset/offset), total via COUNT, then
+            # rows/sources/shared/enrichment queries touch
+            # ONLY the page — never every candidate.  The
+            # old shape enriched all candidates (4 queries
+            # each) before slicing one page.
+            _cand = (
+                "SELECT canonical_id FROM identities WHERE"
                 " phone_hmac<>'' AND phone_salt_fp<>?"
-                " UNION ALL SELECT canonical_id,"
-                " phone_source, phone_hmac FROM"
+                " UNION SELECT canonical_id FROM"
                 " identity_surfaces WHERE phone_hmac<>''"
-                " AND phone_salt_fp<>?",
-                (target_fp, target_fp)).fetchall()
-            by_canon: dict = {}
-            rep_owners: dict = {}
-            for r in rows:
-                rep_owners.setdefault(
-                    r["phone_hmac"], set()).add(
-                    r["canonical_id"])
-            for r in rows:
-                ent = by_canon.setdefault(
-                    r["canonical_id"],
-                    {"canonical_id": r["canonical_id"],
-                     "rows": 0, "sources": {},
-                     "shared_rep": False})
-                ent["rows"] += 1
-                src = r["phone_source"] or \
-                    "legacy_unlabelled"
-                ent["sources"][src] = \
-                    ent["sources"].get(src, 0) + 1
-                if len(rep_owners[r["phone_hmac"]]) > 1:
-                    ent["shared_rep"] = True
-            items = []
-            for cid in sorted(by_canon):
-                ent = by_canon[cid]
-                seen = self._db.execute(
-                    "SELECT MAX(last_seen_at) FROM"
-                    " identity_surfaces WHERE canonical_id=?",
-                    (cid,)).fetchone()[0]
-                ent["last_surface_seen_at"] = seen
-                _irow = self._db.execute(
-                    "SELECT merged_into FROM identities"
-                    " WHERE canonical_id=?",
-                    (cid,)).fetchone()
-                ent["merged_into"] = str(
-                    _irow[0] or "") if _irow else ""
-                ent["present_memberships"] = int(
-                    self._db.execute(
-                        "SELECT COUNT(*) FROM memberships"
-                        " WHERE canonical_id=? AND"
-                        " status='present'",
-                        (cid,)).fetchone()[0])
-                ent["opted_out"] = bool(self._db.execute(
-                    "SELECT 1 FROM identity_optouts WHERE"
-                    " canonical_id=? LIMIT 1",
-                    (cid,)).fetchone())
-                items.append(ent)
-            total = len(items)
+                " AND phone_salt_fp<>?")
+            total = int(self._db.execute(
+                f"SELECT COUNT(*) FROM ({_cand})",
+                (target_fp, target_fp)).fetchone()[0])
             if cur is not None:
-                items = [e for e in items
-                         if e["canonical_id"] >
-                         cur["canonical_id"]]
-                page_items = items[:limit]
-                has_more = len(items) > limit
+                page_ids = [str(r[0]) for r in
+                    self._db.execute(
+                        f"SELECT canonical_id FROM ({_cand})"
+                        " WHERE canonical_id > ?"
+                        " ORDER BY canonical_id LIMIT ?",
+                        (target_fp, target_fp,
+                         cur["canonical_id"],
+                         limit + 1))]
+                has_more = len(page_ids) > limit
+                page_ids = page_ids[:limit]
                 nxt = None
             else:
-                page_items = items[offset:offset + limit]
-                has_more = offset + len(page_items) < total
-                nxt = offset + len(page_items)
+                page_ids = [str(r[0]) for r in
+                    self._db.execute(
+                        f"SELECT canonical_id FROM ({_cand})"
+                        " ORDER BY canonical_id"
+                        " LIMIT ? OFFSET ?",
+                        (target_fp, target_fp, limit,
+                         offset))]
+                has_more = offset + len(page_ids) < total
+                nxt = offset + len(page_ids)
+            page_items = []
+            if page_ids:
+                _ph = ",".join("?" * len(page_ids))
+                rows = self._db.execute(
+                    "SELECT canonical_id, phone_source,"
+                    " phone_hmac FROM identities WHERE"
+                    " phone_hmac<>'' AND phone_salt_fp<>?"
+                    f" AND canonical_id IN ({_ph})"
+                    " UNION ALL SELECT canonical_id,"
+                    " phone_source, phone_hmac FROM"
+                    " identity_surfaces WHERE"
+                    " phone_hmac<>'' AND phone_salt_fp<>?"
+                    f" AND canonical_id IN ({_ph})",
+                    (target_fp, *page_ids, target_fp,
+                     *page_ids)).fetchall()
+                # shared_rep is global: a page rep owned by
+                # a non-page canonical still counts.  Query
+                # owners of page reps only (phone index).
+                _reps = sorted({r["phone_hmac"]
+                                for r in rows})
+                rep_owners: dict = {}
+                if _reps:
+                    _rph = ",".join("?" * len(_reps))
+                    for r in self._db.execute(
+                            "SELECT canonical_id, phone_hmac"
+                            " FROM identities WHERE"
+                            f" phone_hmac IN ({_rph})"
+                            " UNION ALL SELECT canonical_id,"
+                            " phone_hmac FROM"
+                            " identity_surfaces WHERE"
+                            f" phone_hmac IN ({_rph})",
+                            (*_reps, *_reps)):
+                        rep_owners.setdefault(
+                            r["phone_hmac"], set()).add(
+                            r["canonical_id"])
+                by_canon: dict = {}
+                for r in rows:
+                    ent = by_canon.setdefault(
+                        r["canonical_id"],
+                        {"canonical_id":
+                             r["canonical_id"],
+                         "rows": 0, "sources": {},
+                         "shared_rep": False})
+                    ent["rows"] += 1
+                    src = r["phone_source"] or \
+                        "legacy_unlabelled"
+                    ent["sources"][src] = \
+                        ent["sources"].get(src, 0) + 1
+                    if len(rep_owners.get(
+                            r["phone_hmac"], ())) > 1:
+                        ent["shared_rep"] = True
+                # Batch enrichment for the page only:
+                # last-seen / merged / memberships /
+                # opt-out in 4 grouped queries total.
+                _seen = {str(r[0]): r[1] for r in
+                    self._db.execute(
+                        "SELECT canonical_id,"
+                        " MAX(last_seen_at) FROM"
+                        " identity_surfaces WHERE"
+                        f" canonical_id IN ({_ph})"
+                        " GROUP BY canonical_id",
+                        page_ids)}
+                _merged = {str(r[0]): str(r[1] or "")
+                    for r in self._db.execute(
+                        "SELECT canonical_id, merged_into"
+                        " FROM identities WHERE"
+                        f" canonical_id IN ({_ph})",
+                        page_ids)}
+                _present = {str(r[0]): int(r[1]) for r in
+                    self._db.execute(
+                        "SELECT canonical_id, COUNT(*)"
+                        " FROM memberships WHERE"
+                        f" canonical_id IN ({_ph})"
+                        " AND status='present'"
+                        " GROUP BY canonical_id",
+                        page_ids)}
+                _opted = {str(r[0]) for r in
+                    self._db.execute(
+                        "SELECT DISTINCT canonical_id FROM"
+                        " identity_optouts WHERE"
+                        f" canonical_id IN ({_ph})",
+                        page_ids)}
+                for cid in page_ids:
+                    ent = by_canon.get(cid)
+                    if ent is None:
+                        continue
+                    ent["last_surface_seen_at"] = \
+                        _seen.get(cid)
+                    ent["merged_into"] = \
+                        _merged.get(cid, "")
+                    ent["present_memberships"] = \
+                        _present.get(cid, 0)
+                    ent["opted_out"] = cid in _opted
+                    page_items.append(ent)
             next_cursor = self._encode_cursor({
                 "v": 1, "kind": "dormant",
                 "to_fp": target_fp,
-                "canonical_id":
-                    page_items[-1]["canonical_id"]}) \
-                if has_more and page_items else None
+                "canonical_id": page_ids[-1]}) \
+                if has_more and page_ids else None
             return {"ok": True, "items": page_items,
                     "total": total, "limit": limit,
                     "offset": offset,
@@ -3211,7 +3536,11 @@ class MemberRegistry:
                     and self._rotation_blocked not in (
                         "purged_salt_reintroduced",
                         "purge_tombstone_mismatch",
-                        "purged_salt_rows_present"):
+                        "purged_salt_rows_present",
+                        "purge_witness_tombstone_missing",
+                        "purge_witness_missing",
+                        "purge_witness_malformed",
+                        "purge_witness_not_external"):
                 # Tombstone-alarm blocks are purgeable:
                 # re-purging is the remedy.  Malformed
                 # tombstone still refuses (ack first).
@@ -3269,6 +3598,19 @@ class MemberRegistry:
                        "primary_fp": primary_fp}
             if not confirm:
                 return preview
+            # Witness preflight BEFORE destroying salts:
+            # a configured witness path that cannot be
+            # written/superseded refuses the purge named,
+            # instead of purging then owing forever.
+            _wpath_pre = (os.environ.get(_WITNESS_ENV)
+                          or "").strip()
+            if _wpath_pre:
+                _pre = self._witness_preflight(_wpath_pre)
+                if not _pre.get("ok"):
+                    return {"ok": False,
+                            "error":
+                                "witness_preflight_failed",
+                            "witness": _pre}
             _filed_before = ""
             try:
                 with open(getattr(
@@ -3347,15 +3689,413 @@ class MemberRegistry:
                     in ("purged_salt_reintroduced",
                         "purge_tombstone_malformed",
                         "purge_tombstone_mismatch",
-                        "purged_salt_rows_present"):
+                        "purged_salt_rows_present",
+                        "purge_witness_tombstone_missing",
+                        "purge_witness_missing",
+                        "purge_witness_malformed",
+                        "purge_witness_not_external"):
                 self._rotation_blocked = ""
             self._write_tombstone_sidecar()
+            # Auto-write the external witness when the
+            # operator configured a path: purge is exactly
+            # when the record must leave this directory.
+            # Failure is named owed, never silent.
+            _wpath = (os.environ.get(_WITNESS_ENV)
+                      or "").strip()
+            if _wpath:
+                _wout = self._write_witness_locked(_wpath)
+                preview["witness"] = _wout
+                if _wout.get("ok"):
+                    self._purge_witness_alarm = ""
+                else:
+                    preview["witness_owed"] = \
+                        "external_witness_write_failed"
             preview.update({
                 "dry_run": False,
                 "legacy_salts_purged": out.get(
                     "legacy_salts_purged", 0),
                 "salt_file_rewritten": bool(
                     out.get("salt_file_rewritten"))})
+            return preview
+
+    # -- external purge witness doors ----------------------
+
+    def purge_witness_record(self) -> dict:
+        """Closed witness record for the current tombstone,
+        to keep OUTSIDE the registry directory.  Fingerprints
+        only.  Refuses when no tombstone/purged fps exist —
+        a witness of nothing would alarm every fresh store
+        it is presented to."""
+        with self._lock:
+            tomb = self._live_tombstone() or dict(
+                getattr(self, "_purge_tombstone", {})
+                or {})
+            _raw_fps = tomb.get("purged_fps", []) or []
+            if not isinstance(_raw_fps, list) or not all(
+                    _fp_ok(v) for v in _raw_fps):
+                return {"ok": False,
+                        "error": "tombstone_malformed"}
+            fps = sorted(set(_raw_fps))
+            if not fps:
+                return {"ok": False,
+                        "error": "no_purge_tombstone"}
+            if len(fps) > 64:
+                return {"ok": False,
+                        "error": "tombstone_fps_over_cap"}
+            primary = str(tomb.get("primary_fp")
+                          or _salt_fp(self._salt))
+            if primary in fps or not _fp_ok(primary):
+                return {"ok": False,
+                        "error":
+                            "tombstone_primary_invalid"}
+            at = tomb.get("at")
+            if isinstance(at, bool) or not isinstance(
+                    at, (int, float)) or at != at \
+                    or not 0 <= at <= 253402300799:
+                at = self._now()
+            rec = {"schema": _WITNESS_SCHEMA,
+                   "purged_fps": fps,
+                   "primary_fp": primary, "at": at}
+            rec["witness_hash"] = _witness_hash(
+                fps, primary, at)
+            return {"ok": True, "witness": rec,
+                    "keep_outside_registry_dir": True}
+
+    def _witness_preflight(self, path: str) -> dict:
+        """Can a witness be written/superseded at path?
+        External, regular-or-absent, and any existing
+        record is either the one this process loaded
+        (auto-supersede on next purge) or refuses."""
+        try:
+            target = Path(path).expanduser()
+            parent = target.parent.resolve()
+            db_dir = Path(self._path).expanduser() \
+                .parent.resolve()
+        except (OSError, RuntimeError):
+            return {"ok": False,
+                    "error": "witness_path_invalid"}
+        if parent == db_dir or str(parent).startswith(
+                str(db_dir) + os.sep):
+            return {"ok": False,
+                    "error": "witness_must_be_external"}
+        if target.is_symlink():
+            return {"ok": False,
+                    "error": "witness_path_symlink"}
+        rec, present = _read_witness_file(str(target))
+        if present and rec is None:
+            return {"ok": False,
+                    "error": "purge_witness_malformed"}
+        if present:
+            loaded = (getattr(self, "_purge_witness",
+                              None) or {}).get(
+                                  "witness_hash", "")
+            if rec["witness_hash"] != loaded:
+                return {"ok": False,
+                        "error":
+                            "witness_exists_different",
+                        "existing_witness_hash":
+                            rec["witness_hash"]}
+        return {"ok": True}
+
+    def _write_witness_locked(
+            self, path: str,
+            expected_existing_witness_hash: str = ""
+            ) -> dict:
+        """Caller holds lock.  Witness must live outside the
+        registry directory (same-dir dies in the rollback
+        it exists to detect); never overwrites a differing
+        record (an older witness is evidence, not trash);
+        identical rewrite is idempotent.  0600, fsync."""
+        rec_out = self.purge_witness_record()
+        if not rec_out.get("ok"):
+            return rec_out
+        rec = rec_out["witness"]
+        try:
+            target = Path(path).expanduser()
+            parent = target.parent.resolve()
+            db_dir = Path(self._path).expanduser() \
+                .parent.resolve()
+        except (OSError, RuntimeError):
+            return {"ok": False,
+                    "error": "witness_path_invalid"}
+        if parent == db_dir or str(parent).startswith(
+                str(db_dir) + os.sep):
+            # Inside the registry dir tree: a directory
+            # rollback would take the witness too.
+            return {"ok": False,
+                    "error": "witness_must_be_external"}
+        if target.is_symlink():
+            return {"ok": False,
+                    "error": "witness_path_symlink"}
+        data = (json.dumps(rec, sort_keys=True)
+                + "\n").encode()
+        _supersede = False
+        if target.exists():
+            existing_rec, _present = _read_witness_file(
+                str(target))
+            if existing_rec is not None and \
+                    existing_rec["witness_hash"] == \
+                    rec["witness_hash"]:
+                try:
+                    os.chmod(target, 0o600)
+                except OSError:
+                    pass
+                self._purge_witness = rec
+                self._purge_witness_path = str(target)
+                if getattr(self,
+                           "_purge_witness_alarm", "") \
+                        == "purge_witness_missing":
+                    self._purge_witness_alarm = ""
+                    if getattr(
+                            self,
+                            "_purge_tombstone_alarm",
+                            "") == "purge_witness_missing":
+                        self._purge_tombstone_alarm = ""
+                    if getattr(self,
+                               "_rotation_blocked", "") \
+                            == "purge_witness_missing":
+                        self._rotation_blocked = ""
+                return {"ok": True, "written": False,
+                        "already_present": True,
+                        "witness_hash":
+                            rec["witness_hash"]}
+            _loaded_hash = (getattr(
+                self, "_purge_witness", None) or {}).get(
+                    "witness_hash", "")
+            _existing_hash = (existing_rec or {}).get(
+                "witness_hash", "")
+            if existing_rec is not None and (
+                    expected_existing_witness_hash
+                    == _existing_hash
+                    and expected_existing_witness_hash
+                    or _loaded_hash == _existing_hash
+                    and _loaded_hash):
+                # Bound supersede: operator named the exact
+                # existing record, or it is the record this
+                # process loaded at boot (next purge cycle).
+                _supersede = True
+            else:
+                return {"ok": False,
+                        "error":
+                            "witness_exists_different",
+                        "existing_witness_hash":
+                            _existing_hash}
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(target),
+                         os.O_WRONLY | os.O_CREAT
+                         | (os.O_TRUNC if _supersede
+                            else os.O_EXCL)
+                         | getattr(os, "O_NOFOLLOW", 0),
+                         0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                view = data
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            try:
+                _dfd = os.open(str(parent), os.O_RDONLY)
+                try:
+                    os.fsync(_dfd)
+                finally:
+                    os.close(_dfd)
+            except OSError:
+                pass
+        except FileExistsError:
+            return {"ok": False,
+                    "error": "witness_exists_different"}
+        except OSError:
+            return {"ok": False,
+                    "error": "witness_write_failed"}
+        self._purge_witness = rec
+        self._purge_witness_path = str(target)
+        if getattr(self, "_purge_witness_alarm", "") \
+                == "purge_witness_missing":
+            self._purge_witness_alarm = ""
+            if getattr(self,
+                       "_purge_tombstone_alarm", "") \
+                    == "purge_witness_missing":
+                self._purge_tombstone_alarm = ""
+            if getattr(self, "_rotation_blocked", "") \
+                    == "purge_witness_missing":
+                self._rotation_blocked = ""
+        return {"ok": True, "written": True,
+                "superseded": _supersede,
+                "witness_hash": rec["witness_hash"]}
+
+    def write_purge_witness(
+            self, path: str, *, attestor: str,
+            expected_existing_witness_hash: str = ""
+            ) -> dict:
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        if not str(path or "").strip():
+            return {"ok": False,
+                    "error": "witness_path_required"}
+        with self._lock:
+            return self._write_witness_locked(
+                str(path),
+                expected_existing_witness_hash=
+                expected_existing_witness_hash)
+
+    def import_purge_witness(
+            self, record=None, *, path: str = "",
+            attestor: str,
+            confirm: bool = False) -> dict:
+        """Restore the local tombstone from an external
+        witness (the full-rollback recovery door): unions
+        witness purged_fps into meta + sidecar tombstone.
+        Dry-run unless confirm.  If a purged salt is
+        currently presented the alarm stays/raises —
+        importing evidence never launders the salt."""
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        rec = None
+        if path:
+            rec, present = _read_witness_file(str(path))
+            if not present:
+                return {"ok": False,
+                        "error": "purge_witness_missing"}
+        elif isinstance(record, dict):
+            rec = _parse_witness(json.dumps(record))
+        if rec is None:
+            return {"ok": False,
+                    "error": "purge_witness_malformed"}
+        with self._lock:
+            tomb = self._live_tombstone() or {}
+            local = {v for v in tomb.get("purged_fps", [])
+                     or [] if _fp_ok(v)}
+            merged = sorted(local
+                            | set(rec["purged_fps"]))
+            if len(merged) > 64:
+                return {"ok": False,
+                        "error": "tombstone_fps_over_cap"}
+            primary = str(tomb.get("primary_fp")
+                          or rec["primary_fp"]
+                          or _salt_fp(self._salt))
+            if primary in merged:
+                return {"ok": False,
+                        "error":
+                            "tombstone_primary_invalid"}
+            # Live room recheck (mirror boot probe): env,
+            # PREV, meta legacy, salt file, .legacy — not
+            # only in-memory salts.
+            _room = [self._salt,
+                     getattr(self, "_pending_salt", "")]
+            _room += list(getattr(
+                self, "_legacy_salts", []))
+            _room.append((os.environ.get(
+                "NM_MEMBER_REGISTRY_PHONE_SALT")
+                or "").strip())
+            _room.append((os.environ.get(
+                "NM_MEMBER_REGISTRY_PHONE_SALT_PREV")
+                or "").strip())
+            _meta_row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='phone_salt'").fetchone()
+            if _meta_row:
+                _room.append(str(_meta_row[0]))
+            _salt_file = getattr(
+                self, "_salt_file_path",
+                str(self._path) + ".phone-salt")
+            for _fp_path in (_salt_file,
+                             _salt_file + ".legacy"):
+                try:
+                    with open(_fp_path,
+                              encoding="ascii") as _fh:
+                        _room += [
+                            v.strip() for v in
+                            _fh.read(65536).splitlines()]
+                except OSError:
+                    pass
+            present_fps = {
+                _salt_fp(v) for v in _room
+                if isinstance(v, str)
+                and 32 <= len(v) <= 128 and all(
+                    c in "0123456789abcdef" for c in v)}
+            reintroduced = sorted(
+                present_fps & set(merged))
+            _row_fps = {str(r[0]) for r in
+                        self._db.execute(
+                "SELECT DISTINCT phone_salt_fp FROM"
+                " identities WHERE phone_hmac<>''"
+                " UNION SELECT DISTINCT phone_salt_fp"
+                " FROM identity_surfaces WHERE"
+                " phone_hmac<>''")}
+            rows_present = sorted(
+                _row_fps & set(merged))
+            preview = {
+                "ok": True, "dry_run": not confirm,
+                "witness_hash": rec["witness_hash"],
+                "purged_salt_count": len(merged),
+                "added_fps": sorted(
+                    set(merged) - local),
+                "reintroduced_fps": reintroduced,
+                "rows_present_fps": rows_present}
+            if not confirm:
+                return preview
+            new_tomb = {k: v for k, v in tomb.items()
+                        if not k.startswith("_")}
+            new_tomb.update({
+                "purged_fps": merged,
+                "primary_fp": primary,
+                "witness_imported_at": self._now(),
+                "witness_hash": rec["witness_hash"],
+                "witness_imported_by": attestor})
+            if not new_tomb.get("at"):
+                new_tomb["at"] = rec["at"]
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('legacy_salt_purge', ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps(new_tomb),))
+            self._db.commit()
+            self._purge_tombstone = new_tomb
+            self._purge_witness = rec
+            self._write_tombstone_sidecar()
+            if reintroduced or rows_present:
+                self._purge_tombstone[\
+                    "_reintroduced_fps"] = \
+                    reintroduced or rows_present
+                _alarm = ("purged_salt_reintroduced"
+                          if reintroduced else
+                          "purged_salt_rows_present")
+                self._purge_tombstone_alarm = _alarm
+                self._purge_witness_alarm = _alarm
+                self._rotation_blocked = _alarm
+            else:
+                if getattr(self,
+                           "_purge_witness_alarm", "") \
+                        in ("purge_witness_tombstone_"
+                            "missing",
+                            "purge_witness_missing",
+                            "purge_witness_malformed"):
+                    self._purge_witness_alarm = ""
+                if getattr(self,
+                           "_purge_tombstone_alarm", "") \
+                        in ("purge_witness_tombstone_"
+                            "missing",
+                            "purge_witness_missing",
+                            "purge_witness_malformed"):
+                    self._purge_tombstone_alarm = ""
+                if getattr(self, "_rotation_blocked", "") \
+                        in ("purge_witness_tombstone_"
+                            "missing",
+                            "purge_witness_missing",
+                            "purge_witness_malformed"):
+                    self._rotation_blocked = ""
+            preview.update({"dry_run": False,
+                            "imported": True,
+                            "alarm": getattr(
+                                self,
+                                "_purge_tombstone_alarm",
+                                "")})
             return preview
 
     def acknowledge_purge_tombstone(
@@ -3392,6 +4132,12 @@ class MemberRegistry:
                 tomb, malformed = {}, True
             purged = {str(v) for v in
                       tomb.get("purged_fps", [])}
+            # Witness-only fps stay purged through ack:
+            # forgetting them in-process would re-admit a
+            # witness-purged salt until reboot.
+            _wit = getattr(self, "_purge_witness", None)
+            if _wit:
+                purged |= set(_wit.get("purged_fps", []))
             tomb_primary = str(
                 tomb.get("primary_fp") or "")
             prev_env = (os.environ.get(
@@ -3493,6 +4239,8 @@ class MemberRegistry:
                         "replaced_malformed": True}
             tomb = {k: v for k, v in tomb.items()
                     if not k.startswith("_")}
+            if purged:
+                tomb["purged_fps"] = sorted(purged)
             tomb["acknowledged_at"] = self._now()
             tomb["acknowledged_by"] = attestor
             if not tomb.get("primary_fp"):
@@ -3554,6 +4302,16 @@ class MemberRegistry:
                 return {"ok": False,
                         "error":
                             "reintroduced_set_mismatch",
+                        **preview, "ok": False}
+            _wit = getattr(self, "_purge_witness", None)
+            if _wit and set(reintroduced) & set(
+                    _wit.get("purged_fps", [])):
+                # Rotate-back cannot converge while the
+                # external witness still names these fps:
+                # supersede/remove the witness first.
+                return {"ok": False,
+                        "error":
+                            "witness_supersede_owed",
                         **preview, "ok": False}
             tomb = {k: v for k, v in tomb.items()
                     if not k.startswith("_")}
