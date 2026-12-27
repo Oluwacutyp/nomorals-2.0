@@ -84,7 +84,7 @@ __all__ = [
     "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION",
     "resolve_safe_amount",
     "catalog_entries", "control_entries", "parity_cells",
-    "WORK_DAILY_CAP",
+    "WORK_DAILY_CAP", "HUB_CONTRACTS",
     "empire_integrator_bundle", "audit_empire",
 ]
 
@@ -111,6 +111,20 @@ GUNS: dict[str, dict[str, Any]] = {
     "shotgun": {"price": 45_000, "power": 4, "label": "Shotgun"},
     "rifle": {"price": 120_000, "power": 7, "label": "Rifle"},
 }
+#: Hub contracts: base-price parity with combat
+#: CONTRACT_CATALOG (mercenary per contract-day, vest per unit);
+#: combat's seeded market drift stays combat-side, named here.
+HUB_CONTRACTS: dict[str, dict[int, dict[str, Any]]] = {
+    "mercenary": {1: {"price": 70, "skill": 14},
+                  2: {"price": 160, "skill": 30},
+                  3: {"price": 360, "skill": 55}},
+    "vest": {1: {"price": 90, "charges": 3, "absorb_pct": 40},
+             2: {"price": 220, "charges": 6, "absorb_pct": 60},
+             3: {"price": 520, "charges": 10, "absorb_pct": 80}},
+}
+VEST_CHARGE_CAP = 30
+MINE_COOLDOWN_S = 3600.0
+MINE_DIAMONDS = 1
 #: Global districts: finite plots is what makes sold-out real.
 DISTRICTS: dict[str, dict[str, Any]] = {
     "ikeja": {"label": "Ikeja", "plots": 12, "base_price": 50_000,
@@ -314,7 +328,11 @@ class EmpireWorld:
             "vehicle": "", "vehicle_level": 0, "gun": "",
             "pass": "free", "plots": [], "quest": None,
             "work_day": -1, "shifts_today": 0,
-            "counters": {}, "materials": {}})
+            "counters": {}, "materials": {},
+            "mercenaries": [], "vest": None, "mine_at": 0.0})
+        m.setdefault("mercenaries", [])
+        m.setdefault("vest", None)
+        m.setdefault("mine_at", 0.0)
         if name:
             m["name"] = safe_name(name, m["name"])
         return m
@@ -406,6 +424,13 @@ class EmpireWorld:
                 ("empire_council", "Council", "arena_empire_council"),
                 ("empire_decree", "Decrees", "arena_empire_decree"),
                 ("empire_bail", "Bail / pardon", "arena_empire_bail")]),
+            "hub": ("🛡 Contracts & Mine", [
+                ("empire_mercenary", "Hire mercenary",
+                 "arena_empire_mercenary", ("1", "1")),
+                ("empire_vest", "Buy vest",
+                 "arena_empire_vest", ("1",)),
+                ("empire_mine", "Mine diamonds",
+                 "arena_empire_mine")]),
             "pass": ("🎟 Pass", [
                 ("empire_pass", "Pass tiers", "arena_empire_pass"),
                 ("empire_checkout", "Checkout (fake)", "arena_empire_checkout"),
@@ -1172,6 +1197,140 @@ class EmpireWorld:
                             f"(power {GUNS[gun]['power']}).",
                             self._hub_menu("vault"), gun=gun)
 
+    def _hub_status(self, m: dict, now: float) -> dict[str, Any]:
+        live = [x for x in m["mercenaries"]
+                if float(x.get("expires_at") or 0) > now]
+        m["mercenaries"] = live
+        vest = m.get("vest") or {}
+        return {"mercenaries": len(live),
+                "merc_skill": sum(int(x["skill"]) for x in live),
+                "vest_charges": int(vest.get("charges") or 0),
+                "vest_absorb_pct": int(vest.get("absorb_pct") or 0),
+                "mine_ready_in_s": max(0.0, MINE_COOLDOWN_S
+                                       - (now - float(m["mine_at"] or 0)))
+                if m["mine_at"] else 0.0}
+
+    def hub_board(self, tenant: str, member: str, *,
+                  now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant); m = self._member(t, member)
+        st = self._hub_status(m, now)
+        return self._result(t, "", True,
+            "🛡 Contracts & Mine — one Empire wallet.\n"
+            f"Mercenaries {st['mercenaries']} (skill "
+            f"{st['merc_skill']}) · vest {st['vest_charges']} "
+            f"charges ({st['vest_absorb_pct']}% absorb) · "
+            f"diamonds {m['diamonds']} · mine "
+            + ("ready" if not st["mine_ready_in_s"] else
+               f"ready in {int(st['mine_ready_in_s'])}s")
+            + f"\n👛 {format_big(m['wallet'])} sparks",
+            self._hub_menu("hub"), **st)
+
+    def hire_mercenary(self, tenant: str, member: str,
+                       tier: Any = 1, days: Any = 1, *,
+                       op_id: str = "",
+                       now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        try:
+            tier_i, days_i = int(tier), int(days)
+        except (TypeError, ValueError):
+            tier_i = days_i = 0
+        spec = HUB_CONTRACTS["mercenary"].get(tier_i)
+        if spec is None or not 1 <= days_i <= 30:
+            return self._result(t, op_id, False,
+                "Mercenary tier 1-3, days 1-30.",
+                self._hub_menu("hub"), reason="bad_contract")
+        m = self._member(t, member)
+        price = spec["price"] * days_i
+        if m["wallet"] < price:
+            return self._result(t, op_id, False,
+                f"Mercenary tier {tier_i} x{days_i}d costs "
+                f"{price}; shortfall {price - m['wallet']}.",
+                self._hub_menu("hub"),
+                shortfall=price - m["wallet"])
+        m["wallet"] -= price; t["treasury"] += price
+        m["mercenaries"].append({"tier": tier_i,
+            "skill": spec["skill"],
+            "expires_at": now + days_i * 86400.0})
+        st = self._hub_status(m, now)
+        return self._result(t, op_id, True,
+            f"Mercenary tier {tier_i} hired {days_i}d "
+            f"(skill {spec['skill']}, expires named in "
+            f"status). Active {st['mercenaries']}.",
+            self._hub_menu("hub"), price=price, **st)
+
+    def buy_vest(self, tenant: str, member: str, tier: Any = 1,
+                 *, op_id: str = "",
+                 now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        try:
+            tier_i = int(tier)
+        except (TypeError, ValueError):
+            tier_i = 0
+        spec = HUB_CONTRACTS["vest"].get(tier_i)
+        if spec is None:
+            return self._result(t, op_id, False,
+                "Vest tier 1-3.", self._hub_menu("hub"),
+                reason="bad_contract")
+        m = self._member(t, member)
+        cur = int((m.get("vest") or {}).get("charges") or 0)
+        if cur + spec["charges"] > VEST_CHARGE_CAP:
+            return self._result(t, op_id, False,
+                f"Vest charge cap {VEST_CHARGE_CAP}; "
+                f"have {cur}.", self._hub_menu("hub"),
+                reason="vest_cap")
+        if m["wallet"] < spec["price"]:
+            return self._result(t, op_id, False,
+                f"Vest tier {tier_i} costs {spec['price']}; "
+                f"shortfall {spec['price'] - m['wallet']}.",
+                self._hub_menu("hub"),
+                shortfall=spec["price"] - m["wallet"])
+        m["wallet"] -= spec["price"]; t["treasury"] += spec["price"]
+        # Top absorb tier wins while its charges last (combat law
+        # simplified to one pool, named): keep max absorb.
+        absorb = max(spec["absorb_pct"],
+                     int((m.get("vest") or {}).get("absorb_pct") or 0))
+        m["vest"] = {"tier": tier_i, "charges": cur + spec["charges"],
+                     "absorb_pct": absorb}
+        st = self._hub_status(m, now)
+        return self._result(t, op_id, True,
+            f"Vest tier {tier_i}: {st['vest_charges']} charges, "
+            f"{absorb}% absorb.", self._hub_menu("hub"),
+            price=spec["price"], **st)
+
+    def mine(self, tenant: str, member: str, *,
+             op_id: str = "",
+             now: float | None = None) -> dict[str, Any]:
+        """Empire mine door: diamonds (empire state), cooldown,
+        exactly-once. Group-economy mining points stay separate
+        and are never converted silently."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        left = MINE_COOLDOWN_S - (now - float(m["mine_at"] or 0)) \
+            if m["mine_at"] else 0.0
+        if left > 0:
+            return self._result(t, op_id, False,
+                f"Mine cooling down: {int(left)}s left.",
+                self._hub_menu("hub"), reason="mine_cooldown",
+                cooldown_left_s=left)
+        m["mine_at"] = now
+        m["diamonds"] += MINE_DIAMONDS
+        return self._result(t, op_id, True,
+            f"Mined {MINE_DIAMONDS} diamond(s); on hand "
+            f"{m['diamonds']}. Bunker them or risk the night.",
+            self._hub_menu("hub"), diamonds=m["diamonds"],
+            mined=MINE_DIAMONDS)
+
+
     def rob(self, tenant: str, member: str, target: str, *,
             op_id: str = "", now: float | None = None,
             ) -> dict[str, Any]:
@@ -1190,12 +1349,19 @@ class EmpireWorld:
                                 "Robbery is a night game.",
                                 self._hub_menu("vault"), phase="day")
         atk_power = GUNS.get(atk["gun"], {}).get("power", 0)
-        def_power = GUNS.get(vic["gun"], {}).get("power", 0)
+        vic_st = self._hub_status(vic, now)
+        def_power = GUNS.get(vic["gun"], {}).get("power", 0) \
+            + vic_st["merc_skill"] // 10 \
+            + (2 if vic_st["vest_charges"] else 0)
         # Bunker diamonds are untouchable; wallet + loose diamonds
         # are exposed, safe/bank are not.
         seed = _seeded(tenant, op_id or now, atk["name"], vic["name"])
         success = (seed % 10) + atk_power > 4 + def_power
         if not success:
+            if vic_st["vest_charges"]:
+                vic["vest"]["charges"] -= 1
+                if vic["vest"]["charges"] <= 0:
+                    vic["vest"] = None
             fine = min(atk["wallet"], 1_000)
             atk["wallet"] -= fine
             t["treasury"] += fine
@@ -1897,6 +2063,16 @@ class EmpireWorld:
                     f"{k} ₦{v['price_kobo'] / 100:,.0f} (fake)"
                     for k, v in PASS_TIERS.items() if k != "free"),
                 self._hub_menu("pass")),
+            "hub": lambda: self.hub_board(
+                tenant, member, now=now),
+            "mercenary": lambda: self.hire_mercenary(
+                tenant, member, args.get("tier", 1),
+                args.get("days", 1), op_id=op_id, now=now),
+            "vest": lambda: self.buy_vest(
+                tenant, member, args.get("tier", 1),
+                op_id=op_id, now=now),
+            "mine": lambda: self.mine(
+                tenant, member, op_id=op_id, now=now),
             "home": lambda: self._result(
                 self._tenant(tenant), "", True,
                 "🌍 Empire — work, land, council, pass.",
@@ -1937,6 +2113,10 @@ _COMMANDS = [
     ("arena_empire_council", "Council of Six"),
     ("arena_empire_decree", "Decrees"),
     ("arena_empire_bail", "Bail / pardon"),
+    ("arena_empire_hub", "Contracts & mine board"),
+    ("arena_empire_mercenary", "Hire mercenary [tier] [days]"),
+    ("arena_empire_vest", "Buy vest [tier]"),
+    ("arena_empire_mine", "Mine diamonds (cooldown)"),
 ]
 
 
@@ -2014,7 +2194,7 @@ def audit_empire(world: EmpireWorld | None = None,
                          "bulk", "collect", "paytax", "deposit",
                          "hidden", "pass", "bunker", "rob", "gun",
                          "diamonds", "council", "jail", "decree",
-                         "bail", "pardon", "safe", "safe_withdraw", "rentinfo",
+                         "bail", "pardon", "hub", "mercenary", "vest", "mine", "safe", "safe_withdraw", "rentinfo",
                          "district_hold", "daytime"]}
 
 

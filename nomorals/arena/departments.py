@@ -434,6 +434,15 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
         "[propose <tax_rate|rent_cap|amnesty|restock> "
         "[value]|vote <id>]",
         "Decrees"),
+    _empire_intent("arena_empire_hub", "",
+                     "Contracts & mine board (one wallet)",
+                     mutating=False),
+    _empire_intent("arena_empire_mercenary", "[tier] [days]",
+                     "Hire mercenary from Empire wallet"),
+    _empire_intent("arena_empire_vest", "[tier]",
+                     "Buy vest from Empire wallet"),
+    _empire_intent("arena_empire_mine", "",
+                     "Mine diamonds (cooldown)"),
     _empire_intent(
         "arena_empire_bail",
         "[<member>|pardon <member>|jail <member> [hours]]",
@@ -445,8 +454,8 @@ EMPIRE_VERBS: tuple[str, ...] = tuple(
     e["verb"] for e in EMPIRE_INTENTS)
 EMPIRE_MENU_KINDS: frozenset[str] = frozenset(
     e["name"] for e in EMPIRE_INTENTS if e["menu_opening"])
-assert len(EMPIRE_KINDS) == 19
-assert len(set(EMPIRE_KINDS)) == 19
+assert len(EMPIRE_KINDS) == 23
+assert len(set(EMPIRE_KINDS)) == 23
 assert not (set(EMPIRE_KINDS) & set(DEPARTMENT_KINDS)), \
     "empire primary collides with a department primary"
 assert not (set(EMPIRE_KINDS) & set(LIFE_KINDS)), \
@@ -1095,8 +1104,8 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("empire_auction", "🔨 Auctions",
          "arena_empire_auction", ""),
         ("empire_pass", "🎟 Pass (fake)", "arena_empire_pass", ""),
-        ("empire_council", "🏛 Council",
-         "arena_empire_council", ""),
+        ("empire_hub", "🛡 Contracts & Mine",
+         "arena_empire_hub", ""),
         ("empire_home", "🌍 Empire home", "arena_empire", ""),
     )),
     # Dice table home — static fallback ids; live replies
@@ -4981,6 +4990,21 @@ class DepartmentHub:
                               "reply": "\n".join(lines)}
                 else:
                     result = usage()
+            elif verb == "hub":
+                result = dict(world.hub_board(
+                    tenant, member, now=now))
+            elif verb == "mercenary":
+                result = dict(world.hire_mercenary(
+                    tenant, member, args[0] if args else 1,
+                    args[1] if len(args) > 1 else 1,
+                    op_id=op, now=now))
+            elif verb == "vest":
+                result = dict(world.buy_vest(
+                    tenant, member, args[0] if args else 1,
+                    op_id=op, now=now))
+            elif verb == "mine":
+                result = dict(world.mine(
+                    tenant, member, op_id=op, now=now))
             elif verb == "rentinfo":
                 result = dict(world.rentinfo(
                     tenant, member, now=now))
