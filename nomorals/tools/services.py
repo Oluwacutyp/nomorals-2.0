@@ -59,7 +59,7 @@ _READ_VERBS = frozenset({
     "get", "list", "search", "fetch", "read", "view", "show",
     "find", "lookup", "query", "describe", "check", "count",
     "summarize", "verify", "parse", "format", "normalize",
-    "resolve", "recognize", "estimate", "calculate", "preview",
+    "resolve", "estimate", "calculate", "preview",
     "inspect", "browse", "ping", "can", "is", "has",
 })
 
@@ -84,21 +84,48 @@ _READ_ACTIONS = frozenset({
 # verb in first position needs no veto: it is not a read verb,
 # so default-deny already gates it.
 _MUTATING_TOKENS = frozenset({
-    "add", "answer", "cancel", "confirm", "contact", "create",
-    "delete", "deposit", "destroy", "download", "edit", "export",
-    "finalize", "fund", "generate", "initialize", "initiate",
-    "leave", "login", "mark", "merge", "move", "place",
-    "publish", "purge", "push", "remove", "reveal", "revoke",
-    "send", "set", "submit", "sync", "terminate", "trash",
-    "unlink", "update", "upload", "withdraw",
+    "accept", "activate", "add", "answer", "approve", "archive",
+    "authenticate", "authorize", "authorise", "backup", "ban",
+    "block", "borrow", "burn", "buy", "cancel", "capture",
+    "charge", "close", "comment", "compose", "confirm",
+    "contact", "copy", "create", "deactivate", "decline",
+    "delete", "deploy", "deposit", "destroy", "disable",
+    "download", "duplicate", "edit", "enable", "export",
+    "finalize", "follow", "force", "fund", "generate", "grant",
+    "import", "include", "ingest", "initialize", "initiate",
+    "invite", "kick", "leave", "lend", "like", "link", "lock",
+    "login", "make", "mark", "merge", "migrate", "mint",
+    "modify", "move", "mute", "pause", "pay", "place", "play",
+    "print", "publish", "purge", "push", "refund", "register",
+    "reject", "remove", "rename", "repay", "restart",
+    "restore", "retry", "reveal", "reverse", "revoke", "rotate",
+    "select", "sell", "send", "set", "share", "shutdown",
+    "spend", "stake", "start", "stop", "submit", "subscribe",
+    "swap", "sync", "terminate", "trade", "trash", "unblock",
+    "unfollow", "unlink", "unlock", "unmute", "unsubscribe",
+    "update", "upload", "void", "withdraw",
 })
 
 # Per-connector sensitive registry: read-shaped names that are
 # owner-only on a specific connector because the "read" returns
-# secret material. ``proxypool.get_proxy`` returns a proxy URL
-# with auth, same shape as ``healthy_proxies``.
+# secret material, spends, or writes state. ``proxypool.get_proxy``
+# returns a proxy URL with auth, same shape as
+# ``healthy_proxies``; ``proxypool.health_check`` probes through
+# proxies and records health on the pool; ``audd.recognize``
+# uploads the audio file and spends recognition API;
+# ``telegram.get_updates`` polls with an offset that acks/steals
+# bot updates; ``twilio.lookup_number`` is billed per lookup;
+# ``mono.get_identity`` returns the raw payload (may contain a
+# BVN, masked view is ``summarize_identity``);
+# ``mono.get_statement`` with ``output="pdf"`` starts a
+# generation job. Generic names stay reads on other connectors.
 _SENSITIVE_BY_CONNECTOR: dict[str, frozenset[str]] = {
-    "proxypool": frozenset({"get_proxy", "healthy_proxies"}),
+    "audd": frozenset({"recognize"}),
+    "mono": frozenset({"get_identity", "get_statement"}),
+    "proxypool": frozenset(
+        {"get_proxy", "healthy_proxies", "health_check"}),
+    "telegram": frozenset({"get_updates"}),
+    "twilio": frozenset({"lookup_number"}),
 }
 
 
@@ -127,7 +154,20 @@ def _is_read(action: str, connector: str = "") -> bool:
         return True
     if tokens[0] not in _READ_VERBS:
         return False
-    return not any(t in _MUTATING_TOKENS for t in tokens[1:])
+    if any(t in _MUTATING_TOKENS for t in tokens[1:]):
+        return False
+    # A conjunction starts a second clause: its verb must also be
+    # a read verb, so noun/verb ambiguities the veto set cannot
+    # carry (``post`` in ``get_post``, ``open`` in
+    # ``list_open_orders``) still gate as ``get_and_post_tweet``
+    # / ``list_and_open_position`` instead of laundering a write
+    # behind a read prefix. ``get_and_list_orders`` stays a read.
+    for i, token in enumerate(tokens[1:], start=1):
+        if token in ("and", "or"):
+            if i + 1 >= len(tokens) \
+                    or tokens[i + 1] not in _READ_VERBS:
+                return False
+    return True
 
 
 def _is_sensitive(action: str, connector: str = "") -> bool:

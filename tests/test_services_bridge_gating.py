@@ -382,3 +382,71 @@ def test_open_position_refused_without_caps():
     out = call(connector="exness", action="open_position", params={})
     assert out["ok"] is False
     assert out["error_code"] == "finance_capability_required"
+
+
+def test_spend_mutation_secret_reads_are_sensitive():
+    # Re-audit of every connector action at ad51a0c1: these
+    # read-shaped names spend, write state, or return secret
+    # material on their own connector, so they are owner-only
+    # there even though the generic name is a read elsewhere.
+    for connector, action in (
+        ("audd", "recognize"),
+        ("proxypool", "health_check"),
+        ("telegram", "get_updates"),
+        ("twilio", "lookup_number"),
+        ("mono", "get_identity"),
+        ("mono", "get_statement"),
+    ):
+        assert services._is_sensitive(action, connector), (
+            connector, action)
+    # ``recognize`` is not a read verb at all: it uploads the
+    # audio file and spends recognition API on any connector.
+    assert services._is_sensitive("recognize")
+    assert services._is_sensitive("recognize_song")
+    # Masked / generic counterparts stay reads.
+    for connector, action in (
+        ("mono", "summarize_identity"),
+        ("mono", "summarize_transactions"),
+        ("proxypool", "list_proxies"),
+        ("telegram", "get_webhook_info"),
+        ("telegram", "get_chat"),
+        ("twilio", "list_numbers"),
+    ):
+        assert not services._is_sensitive(action, connector), (
+            connector, action)
+
+
+def test_spend_mutation_secret_reads_refused_without_caps():
+    call = _service_call(_Ctx(None))
+    for connector, action in (
+        ("audd", "recognize"),
+        ("telegram", "get_updates"),
+        ("mono", "get_identity"),
+    ):
+        out = call(connector=connector, action=action, params={})
+        assert out["ok"] is False, (connector, action, out)
+        assert out["error_code"] == "finance_capability_required", (
+            connector, action, out)
+
+
+def test_read_prefix_conjunction_cannot_launder_a_write():
+    # The veto set cannot carry noun/verb ambiguities (``post``
+    # in ``get_post``, ``open`` in ``list_open_orders``), so a
+    # conjunction clause must start with a read verb too.
+    for action in (
+        "get_and_post_tweet", "list_and_close_positions",
+        "check_and_start_engine", "get_and_block_card",
+        "search_and_link_account", "list_and_play_track",
+        "get_and_make_call", "check_and_backup_repo",
+        "get_and_comment_issue", "list_and_request_human",
+        "get_and_open_position", "search_or_transfer_funds",
+        "get_and", "list_or",
+    ):
+        assert services._is_sensitive(action), action
+    # Noun reads and read-and-read names stay ungated.
+    for action in (
+        "get_post", "get_pull_request", "list_open_orders",
+        "list_transfer_events",
+        "get_and_list_orders", "search_and_summarize_results",
+    ):
+        assert not services._is_sensitive(action), action
