@@ -1414,3 +1414,148 @@ class Wave15AssassinDepotTests(unittest.TestCase):
         text = format_septorch_query(out)
         self.assertIn("Silent Contract", text)
         self.assertIn("below cost", text)
+    # ---- many shops / categories / browse cover everything
+    def test_shops_many_categories_cover_everything(self):
+        out = self.run_("shops", limit=50)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["total"], 17)
+        self.assertEqual(out["coverage"]["covered"], 657)
+        self.assertEqual(out["coverage"]["catalog_total"],
+                         CATALOG_COUNTS["total"])
+        self.assertTrue(out["coverage"]["complete"])
+        self.assertEqual(out["silent_drops"], 0)
+        depts = {d["department"]: d for d in out["departments"]}
+        self.assertEqual(depts["living"]["shops"], 12)
+        self.assertEqual(depts["living"]["items"], 120)
+        self.assertEqual(depts["exchange"]["shops"], 4)
+        self.assertEqual(depts["exchange"]["items"], 462)
+        self.assertEqual(depts["land"]["items"], 75)
+        self.assertEqual(sum(d["items"]
+                             for d in out["departments"]), 657)
+        names = [r["name"] for r in out["rows"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(all(n.startswith("Devon ")
+                            for n in names))
+        self.assertFalse(septorch_is_write("shops"))
+        self.assertFalse(septorch_is_write("browse"))
+        text = format_septorch_query(out)
+        self.assertIn("Devon shops 17", text)
+        self.assertIn("live rung", text)
+
+    def test_browse_pagination_union_exactly_once(self):
+        seen, page = [], 1
+        while True:
+            out = self.run_("browse", page=page, limit=50)
+            self.assertTrue(out["ok"], out)
+            seen += [r["id"] for r in out["rows"]]
+            if not out["has_more"]:
+                break
+            page += 1
+        self.assertEqual(len(seen), 657)
+        self.assertEqual(len(seen), len(set(seen)))
+        war = self.run_("browse", kind="war", limit=50)
+        self.assertEqual(war["total"], 10)
+        self.assertTrue(all(r["shop"] == "war"
+                            for r in war["rows"]))
+        living = self.run_("browse", kind="living", limit=50)
+        self.assertEqual(living["total"], 120)
+        alias = self.run_("browse", kind="stocks", limit=5)
+        self.assertEqual(alias["shop"], "stock")
+        self.assertGreater(alias["total"], 150)
+
+    def test_browse_strict_pagination_refused_not_clamped(self):
+        for kw in ({"page": 0}, {"page": -1}, {"page": True},
+                   {"page": "2"}, {"page": 1.5},
+                   {"page": float("nan")}, {"limit": 0},
+                   {"limit": 51}, {"limit": 10 ** 9},
+                   {"limit": "20"}, {"limit": False},
+                   {"sort": "random"}, {"query": "x" * 65}):
+            out = self.run_("browse", **kw)
+            self.assertFalse(out["ok"], kw)
+        beyond = self.run_("browse", page=999)
+        self.assertFalse(beyond["ok"])
+        self.assertEqual(beyond["total"], 657)
+        self.assertIn("beyond end", beyond["error"])
+        ok = self.run_("browse", page=2.0, limit=10.0)
+        self.assertTrue(ok["ok"], ok)
+
+    def test_browse_unknown_shop_vs_empty_search(self):
+        bad = self.run_("browse", kind="no-such-shop")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error_kind"], "not_found")
+        empty = self.run_("browse", kind="war",
+                          query="zzzznope")
+        self.assertTrue(empty["ok"], empty)
+        self.assertEqual(empty["total"], 0)
+        self.assertEqual(empty["rows"], [])
+
+    def test_browse_search_literal_diacritic_secret(self):
+        drone = self.run_("browse", query="drone", limit=50)
+        slugs = {r["slug"] for r in drone["rows"]}
+        self.assertIn("drone", slugs)
+        self.assertIn("drone-strike", slugs)
+        apo = self.run_("browse", query="apo", limit=50)
+        self.assertTrue(apo["ok"])
+        inj = self.run_("browse", query="price_ngn", limit=50)
+        self.assertEqual(inj["total"], 0)
+        for q in ("api_key=<redacted>",
+                  "tok\u200ben=canarybrowse"):
+            out = self.run_("browse", query=q)
+            self.assertFalse(out["ok"], q)
+            self.assertNotIn("canarybrowse", json.dumps(out))
+
+    def test_browse_sort_deterministic_market_price_honest(self):
+        asc = self.run_("browse", kind="living",
+                        sort="price_asc", limit=50)
+        prices = [(r["price_ngn"], r["slug"])
+                  for r in asc["rows"]]
+        self.assertEqual(prices, sorted(prices))
+        again = self.run_("browse", kind="living",
+                          sort="price_asc", limit=50)
+        self.assertEqual([r["id"] for r in asc["rows"]],
+                         [r["id"] for r in again["rows"]])
+        crypto = self.run_("browse", kind="crypto", limit=5)
+        for r in crypto["rows"]:
+            self.assertIsNone(r["price_ngn"])
+            self.assertEqual(r["price_state"],
+                             "live_rung_quote_first")
+
+    def test_browse_no_cross_user_group_leak(self):
+        self.run_("join", player="Anu")
+        anon = self.run_("browse", kind="war", limit=50)
+        as_other = self.run_("browse", kind="war", limit=50,
+                             player="Anu", actor="Bee")
+        self.assertEqual(anon["rows"], as_other["rows"])
+        blob = json.dumps(anon)
+        for leak in ("wallet", "held", "affordable", "balance"):
+            self.assertNotIn(leak, blob)
+        card = ux_card(anon, actor="Anu", scope="group")
+        self.assertNotIn("wallet", json.dumps(card).lower())
+
+    def test_browse_buttons_next_quote_never_bulk_buy(self):
+        out = septorch_query("browse", kind="living", limit=10,
+                             player="Anu", store_path=self.store,
+                             fetcher=fake_fetch)
+        buttons = out["ux"]["buttons"]
+        self.assertLessEqual(len(buttons), 3)
+        acts = [b["action"] for b in buttons]
+        self.assertIn("browse", acts)
+        self.assertNotIn("quick_buy", acts)
+        nxt = [b for b in buttons
+               if b["label"] == "Next page"][0]
+        self.assertEqual(nxt["params"]["kind"], "living")
+        self.assertEqual(nxt["params"]["page"], 2)
+        tapped = self.run_("tap", player="Anu", actor="Anu",
+                           query=json.dumps(nxt["payload"]))
+        self.assertTrue(tapped["ok"], tapped)
+        self.assertEqual(tapped["result"]["page"], 2)
+        self.assertEqual(tapped["result"]["shop"], "living")
+        shops = septorch_query("shops", player="Anu",
+                               surface="telegram",
+                               store_path=self.store,
+                               fetcher=fake_fetch)
+        self.assertTrue(all(b["action"] == "browse"
+                            for b in shops["ux"]["buttons"]))
+        text = format_septorch_query(out)
+        self.assertIn("Browse living", text)
+        self.assertIn("nothing silently dropped", text)

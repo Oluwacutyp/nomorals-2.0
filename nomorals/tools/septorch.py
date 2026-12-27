@@ -251,6 +251,302 @@ CATALOG_COUNTS = {"markets":len(MARKETS),"crypto":len(_CRYPTO),
  "shop":len(SHOP),"land":len(COUNTRIES),"ngx":len(_NGX),
  "total":len(MARKETS)+len(SHOP)+len(COUNTRIES)}
 
+#: Many shops, categories, browse — cover everything. Septorch
+#: floor has one shop list; Devon has a market of shops: 12
+#: living-market category shops (120 items) + 4 exchange shops
+#: (crypto/forex/stocks/NGX, 462 symbols) + land shop (75
+#: countries) = every catalog entry reachable by browsing, with
+#: distinct canonical ids (shop:/market:/land:) so aliases and
+#: creative shop names contribute 0 to coverage. Market rows
+#: carry no invented price: price_state names the live rung and
+#: quote comes first. Browse is a public catalog read — player
+#: balances/held counts never ride a browse row, group or DM.
+_SHOP_DEPARTMENTS = (
+    ("living", "Devon Living Market"),
+    ("exchange", "Devon Exchange Row"),
+    ("land", "Devon World Plots"),
+)
+_CATEGORY_SHOPS = (
+    ("defense", "Devon Aegis Yard"),
+    ("health", "Devon Clinic Row"),
+    ("food", "Devon Chop Market"),
+    ("energy", "Devon Power Yard"),
+    ("transport", "Devon Motor Park"),
+    ("business", "Devon Enterprise Row"),
+    ("tech", "Devon Circuit Stall"),
+    ("luxury", "Devon Shine Gallery"),
+    ("tools", "Devon Workshop Row"),
+    ("war", "Devon Arsenal Row"),
+    ("services", "Devon Service Desk"),
+    ("collectibles", "Devon Treasure Shelf"),
+)
+_EXCHANGE_SHOPS = (
+    ("crypto", "Devon Coin Bazaar"),
+    ("forex", "Devon Naira Bridge"),
+    ("stock", "Devon Equity Yard"),
+    ("ngx", "Devon Lagos Board"),
+)
+#: shop_id -> {name, department, category}
+SHOPS: dict[str, dict[str, str]] = {}
+for _cat, _name in _CATEGORY_SHOPS:
+    SHOPS[_cat] = {"name": _name, "department": "living",
+                   "category": _cat}
+for _kind, _name in _EXCHANGE_SHOPS:
+    SHOPS[_kind] = {"name": _name, "department": "exchange",
+                    "category": _kind}
+SHOPS["land"] = {"name": "Devon World Plots",
+                 "department": "land", "category": "land"}
+#: Browse aliases resolve to a shop/department, never count as
+#: extra shops or extra coverage.
+_BROWSE_ALIASES = {
+    "stocks": "stock", "equities": "stock", "fx": "forex",
+    "coins": "crypto", "countries": "land", "plots": "land",
+    "items": "living", "market": "exchange", "markets": "exchange",
+    "all": "", "everything": "", "catalog": "",
+}
+_BROWSE_SORTS = ("name", "price_asc", "price_desc", "category")
+MAX_BROWSE_LIMIT = 50
+MAX_BROWSE_PAGE = 10_000
+MAX_BROWSE_QUERY = 64
+
+
+def _fold(text: Any) -> str:
+    """Diacritic/case-insensitive search fold (Àpò == apo)."""
+    s = unicodedata.normalize("NFKD", str(text or ""))
+    s = "".join(c for c in s
+                if not unicodedata.combining(c)
+                and unicodedata.category(c) != "Cf")
+    return " ".join(s.replace("-", " ").replace("_", " ")
+                    .split()).casefold()
+
+
+def _browse_rows(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every catalog entry exactly once, canonical-id keyed."""
+    rows = []
+    for slug, v in sorted(SHOP.items()):
+        cat = v["kind"]
+        rows.append({
+            "id": f"shop:{slug}", "slug": slug, "name": v["name"],
+            "shop": cat, "shop_name": SHOPS[cat]["name"],
+            "department": "living", "category": cat,
+            "price_ngn": _shop_price(state, slug),
+            "price_state": "shop_inflation_index",
+            "repeatable": slug not in _NON_REPEATABLE,
+            "max_qty": MAX_BULK_QTY,
+            "next": f"shop_quote item={slug} qty=1"})
+    for sym, (mk, pair) in sorted(MARKETS.items()):
+        rows.append({
+            "id": f"market:{sym}", "slug": sym, "name": sym,
+            "shop": mk, "shop_name": SHOPS[mk]["name"],
+            "department": "exchange", "category": mk,
+            "pair": pair, "price_ngn": None,
+            "price_state": "live_rung_quote_first",
+            "next": f"quote symbol={sym}"})
+    for ctry, (plots, price, rent) in sorted(COUNTRIES.items()):
+        rows.append({
+            "id": f"land:{ctry}", "slug": ctry,
+            "name": ctry.replace("-", " ").title(),
+            "shop": "land", "shop_name": SHOPS["land"]["name"],
+            "department": "land", "category": "land",
+            "plots": plots,
+            "price_ngn": int(round(
+                price * state["inflation_index"])),
+            "rent_ngn_day": rent,
+            "price_state": "land_inflation_index",
+            "next": f"land_buy country={ctry}"})
+    return rows
+
+
+def _browse_page_params(page: Any, limit: Any):
+    """Strict pagination: refused by name, never clamped.
+    Integral floats accepted (endpoint coerces numbers)."""
+    out = []
+    for label, raw, cap in (("page", page, MAX_BROWSE_PAGE),
+                            ("limit", limit, MAX_BROWSE_LIMIT)):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
+                or (isinstance(raw, float)
+                    and (not math.isfinite(raw)
+                         or raw != int(raw))):
+            return _err("bad_input",
+                        f"{label} must be a whole number")
+        raw = int(raw)
+        if raw < 1 or raw > cap:
+            return _err("refused",
+                        f"{label} must be 1..{cap} — "
+                        "refused, not clamped")
+        out.append(raw)
+    return out
+
+
+def _browse(state: dict[str, Any], *, kind: str = "",
+            query: str = "", page: Any = 1, limit: Any = 20,
+            sort: str = "name") -> dict[str, Any]:
+    params = _browse_page_params(page, limit)
+    if isinstance(params, dict):
+        return params
+    page, limit = params
+    sort_key = _fold(sort or "name").replace(" ", "_")
+    if sort_key not in _BROWSE_SORTS:
+        return _err("bad_input",
+                    f"unknown sort {sort!r} — one of "
+                    + "|".join(_BROWSE_SORTS))
+    q_raw = str(query or "")
+    if len(q_raw) > MAX_BROWSE_QUERY or any(
+            ord(c) < 32 for c in q_raw):
+        return _err("bad_input",
+                    f"search query must be <={MAX_BROWSE_QUERY} "
+                    "printable chars")
+    _norm = "".join(c for c in unicodedata.normalize(
+        "NFKC", q_raw) if unicodedata.category(c) != "Cf")
+    if _SECRET.search(_norm):
+        return _err("refused",
+                    "secret-shaped search refused, not echoed")
+    want = _fold(kind).replace(" ", "-")
+    want = _BROWSE_ALIASES.get(want, want)
+    dept_ids = {d for d, _ in _SHOP_DEPARTMENTS}
+    if want and want not in SHOPS and want not in dept_ids:
+        return _err("not_found",
+                    f"unknown shop/category {kind!r} — shops: "
+                    + ", ".join(sorted(SHOPS))
+                    + "; departments: living, exchange, land")
+    rows = _browse_rows(state)
+    covered = len({r["id"] for r in rows})
+    if want in SHOPS:
+        rows = [r for r in rows if r["shop"] == want]
+    elif want in dept_ids:
+        rows = [r for r in rows if r["department"] == want]
+    q = _fold(q_raw)
+    if q:
+        rows = [r for r in rows if q in _fold(
+            f"{r['slug']} {r['name']} {r['category']} "
+            f"{r['shop']} {r['shop_name']} {r['department']}")]
+    if sort_key == "price_asc":
+        rows.sort(key=lambda r: (r["price_ngn"] is None,
+                                 r["price_ngn"] or 0, r["id"]))
+    elif sort_key == "price_desc":
+        rows.sort(key=lambda r: (r["price_ngn"] is None,
+                                 -(r["price_ngn"] or 0), r["id"]))
+    elif sort_key == "category":
+        rows.sort(key=lambda r: (r["department"], r["category"],
+                                 r["slug"], r["id"]))
+    else:
+        rows.sort(key=lambda r: (_fold(r["name"]), r["id"]))
+    total = len(rows)
+    pages = (total + limit - 1) // limit if total else 0
+    if total and page > pages:
+        return {**_err("not_found",
+                       f"page {page} beyond end — {total} "
+                       f"entries, {pages} pages; refused, "
+                       "not clamped to last page"),
+                "action": "browse", "total": total,
+                "pages": pages, "page": page, "limit": limit,
+                "silent_drops": 0}
+    start = (page - 1) * limit
+    page_rows = rows[start:start + limit]
+    return {
+        "ok": True, "action": "browse", "rows": page_rows,
+        "shop": want or "all", "query": q_raw.strip(),
+        "sort": sort_key, "total": total, "page": page,
+        "limit": limit, "pages": pages,
+        "has_more": start + limit < total,
+        "page_beyond_end": bool(total and page > pages),
+        "shown": len(page_rows),
+        "not_shown": total - len(page_rows),
+        "silent_drops": 0,
+        "coverage": {"covered": covered,
+                     "catalog_total": CATALOG_COUNTS["total"],
+                     "problems": ([] if covered
+                                  == CATALOG_COUNTS["total"]
+                                  else ["duplicate canonical id "
+                                        "or registry drift"]),
+                     "complete": covered
+                     == CATALOG_COUNTS["total"],
+                     "shops": len(SHOPS),
+                     "departments": len(_SHOP_DEPARTMENTS)},
+        "inflation_index": state["inflation_index"],
+        "note": ("public catalog only — private account "
+                 "detail never rides browse; market prices "
+                 "are live-rung, "
+                 "quote first, never invented (play ₦)"),
+        "real_money": False}
+
+
+def _shops(state: dict[str, Any], *, query: str = "",
+           page: Any = 1, limit: Any = 20) -> dict[str, Any]:
+    params = _browse_page_params(page, limit)
+    if isinstance(params, dict):
+        return params
+    page, limit = params
+    q_raw = str(query or "")
+    if len(q_raw) > MAX_BROWSE_QUERY or any(
+            ord(c) < 32 for c in q_raw):
+        return _err("bad_input",
+                    f"search query must be <={MAX_BROWSE_QUERY} "
+                    "printable chars")
+    _norm = "".join(c for c in unicodedata.normalize(
+        "NFKC", q_raw) if unicodedata.category(c) != "Cf")
+    if _SECRET.search(_norm):
+        return _err("refused",
+                    "secret-shaped search refused, not echoed")
+    rows = _browse_rows(state)
+    out = []
+    for shop_id in sorted(SHOPS):
+        mine = [r for r in rows if r["shop"] == shop_id]
+        priced = [r["price_ngn"] for r in mine
+                  if r["price_ngn"] is not None]
+        out.append({
+            "shop": shop_id, "name": SHOPS[shop_id]["name"],
+            "department": SHOPS[shop_id]["department"],
+            "category": SHOPS[shop_id]["category"],
+            "items": len(mine),
+            "cheapest_ngn": min(priced) if priced else None,
+            "price_state": ("live_rung_quote_first"
+                            if not priced
+                            else "shop_inflation_index"),
+            "next": f"browse kind={shop_id}"})
+    q = _fold(q_raw)
+    if q:
+        out = [r for r in out if q in _fold(
+            f"{r['shop']} {r['name']} {r['department']} "
+            f"{r['category']}")]
+    out.sort(key=lambda r: (r["department"], r["shop"]))
+    total = len(out)
+    pages = (total + limit - 1) // limit if total else 0
+    if total and page > pages:
+        return {**_err("not_found",
+                       f"page {page} beyond end — {total} "
+                       f"shops, {pages} pages; refused, "
+                       "not clamped to last page"),
+                "action": "shops", "total": total,
+                "pages": pages, "page": page, "limit": limit,
+                "silent_drops": 0}
+    start = (page - 1) * limit
+    page_rows = out[start:start + limit]
+    return {
+        "ok": True, "action": "shops", "rows": page_rows,
+        "departments": [{"department": d, "name": n,
+                         "shops": sum(
+                             1 for v in SHOPS.values()
+                             if v["department"] == d),
+                         "items": sum(
+                             1 for r in rows
+                             if r["department"] == d)}
+                        for d, n in _SHOP_DEPARTMENTS],
+        "query": q_raw.strip(), "total": total, "page": page,
+        "limit": limit, "pages": pages,
+        "has_more": start + limit < total,
+        "page_beyond_end": bool(total and page > pages),
+        "shown": len(page_rows),
+        "not_shown": total - len(page_rows),
+        "silent_drops": 0,
+        "coverage": {"covered": len({r["id"] for r in rows}),
+                     "catalog_total": CATALOG_COUNTS["total"],
+                     "complete": len({r["id"] for r in rows})
+                     == CATALOG_COUNTS["total"],
+                     "shops": len(SHOPS)},
+        "real_money": False}
+
+
 SEPTORCH_ACTIONS = (
     "status", "join", "state", "balance", "deposit", "withdraw",
     "safe_deposit", "safe_withdraw", "transfer", "market", "quote",
@@ -277,7 +573,7 @@ SEPTORCH_ACTIONS = (
     "ranked_queue", "ranked_queue_leave", "parity", "benchmark",
     "tap", "shop_quote", "assassins", "assassinate", "depot",
     "depot_deposit", "depot_withdraw", "depot_store",
-    "depot_take", "settings", "settings_set",
+    "depot_take", "settings", "settings_set", "shops", "browse",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -391,6 +687,8 @@ PARITY_ROWS = (
    "depot_store", "depot_take"), "parity"),
  ("unified settings", "Devon Have-All Settings", "settings",
   ("settings", "settings_set"), "surpass"),
+ ("many shops categories browse", "Devon Market Aisles",
+  "shop_browse", ("shops", "browse"), "surpass"),
 )
 #: Reference catalog floor (Septorch V4 rendered entries).
 REFERENCE_CATALOG_FLOOR = 289
@@ -624,6 +922,23 @@ def living_benchmark() -> dict[str, Any]:
               dep.get("ok") and wd.get("ok")
               and wd.get("fee_ngn") == 2_000
               and not over.get("ok"), (dep, wd, over))
+    browse_all = run("browse", limit=50, page=1)
+    cov = browse_all.get("coverage") or {}
+    check("browse_covers_everything_distinct_ids",
+          browse_all.get("ok") and cov.get("complete")
+          and cov.get("covered") == cov.get("catalog_total")
+          and browse_all.get("silent_drops") == 0
+          and browse_all.get("total") == cov.get("catalog_total"),
+          cov)
+    shops_out = run("shops", limit=50)
+    check("many_shops_categories_no_alias_inflation",
+          shops_out.get("ok")
+          and shops_out.get("total") == len(SHOPS) == 17
+          and sum(d["items"] for d in shops_out["departments"])
+          == cov.get("catalog_total")
+          and not run("browse", kind="no-such-shop").get("ok")
+          and not run("browse", limit=51).get("ok"),
+          shops_out.get("total"))
     pm = parity_matrix()
     check("parity_distinct_canonical_no_alias_inflation",
           not pm["problems"]
@@ -672,7 +987,7 @@ UX_CARD_MAX_LINES = 12
 _UX_PARAM_KEYS = frozenset({
     "player", "target", "symbol", "amount", "qty", "leverage",
     "item", "country", "query", "page", "limit", "kind",
-    "symbols", "clan", "hours"})
+    "symbols", "clan", "hours", "sort"})
 _UX_PRIVATE_ACTIONS = frozenset({
     "balance", "state", "history", "portfolio", "positions",
     "tickets", "ranked", "depot", "assassinate", "settings",
@@ -704,6 +1019,10 @@ _UX_NEXT = {
                    ("Balance", "balance", {})],
     "quick_buy": [("Shop", "shop", {}),
                   ("Balance", "balance", {})],
+    "shops": [("Browse all", "browse", {}),
+              ("Balance", "balance", {})],
+    "browse": [("Shops", "shops", {}),
+               ("Balance", "balance", {})],
 }
 _UX_RECOVERY = {
     "not_joined": [("Join", "join", {}), ("Help", "help", {})],
@@ -859,6 +1178,36 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                      {"item": out["item"], "qty": n})
                     for n in BULK_QTY_BUTTONS
                     if n != out.get("qty")] + specs
+            if action == "shops":
+                specs = [(f"{r['name']} ({r['items']})",
+                          "browse", {"kind": r["shop"]})
+                         for r in out.get("rows", [])[:8]]
+                if out.get("has_more"):
+                    specs = [("More shops", "shops",
+                              {"page": int(out.get("page", 1)) + 1,
+                               "query": out.get("query", "")})] \
+                        + specs
+            if action == "browse":
+                specs = []
+                if out.get("has_more"):
+                    specs.append(("Next page", "browse", {
+                        "kind": "" if out.get("shop") == "all"
+                        else out.get("shop", ""),
+                        "query": out.get("query", ""),
+                        "sort": out.get("sort", "name"),
+                        "page": int(out.get("page", 1)) + 1,
+                        "limit": int(out.get("limit", 20))}))
+                priced = [r for r in out.get("rows", [])
+                          if r["id"].startswith("shop:")]
+                if priced:
+                    cheap = min(priced, key=lambda r: (
+                        r["price_ngn"], r["slug"]))
+                    specs.append((
+                        f"Quote {cheap['slug']} "
+                        f"₦{cheap['price_ngn']:,}", "shop_quote",
+                        {"item": cheap["slug"], "qty": 1}))
+                specs += [("Shops", "shops", {}),
+                          ("Balance", "balance", {})]
             if action in ("catalog", "market", "history") \
                     and out.get("has_more"):
                 specs = [("Next page", action,
@@ -972,6 +1321,11 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
                     "tap a fresh card, nothing charged")
     if action in _WRITE_ACTIONS:
         issued = payload.get("issued_at")
+        if isinstance(issued, (int, float)) \
+                and float(issued) > _now() + 60:
+            return _err("refused", "button issued in the "
+                        "future — tap a fresh card, "
+                        "nothing charged")
         if not isinstance(issued, (int, float)) \
                 or payload.get("expires_at") != \
                 int(issued) + UX_BUTTON_TTL_S:
@@ -2033,7 +2387,7 @@ def septorch(action: str = "status", *, player: str = "",
              query: str = "", page: Any = 1, limit: Any = 20,
              kind: str = "", symbols: Any = "", clan: str = "",
              hours: Any = 24, setting: str = "",
-             value: Any = None,
+             value: Any = None, sort: str = "name",
              store_path: str = "", fetcher: Any = None,
              **_kw: Any) -> dict[str, Any]:
     action = str(action or "status").strip().lower()
@@ -2042,7 +2396,7 @@ def septorch(action: str = "status", *, player: str = "",
     if action not in SEPTORCH_ACTIONS:
         return _err("bad_input", "unknown action — use action=help")
     for raw in (player, target, item, country, symbol, actor,
-                query, clan, symbols if isinstance(symbols, str)
+                query, clan, sort, symbols if isinstance(symbols, str)
                 else ""):
         if raw and _SECRET.search(str(raw)):
             return _err("refused",
@@ -2057,7 +2411,8 @@ def septorch(action: str = "status", *, player: str = "",
                 "settings_defaults": dict(SETTINGS_DEFAULTS),
                 "plain_words": ["my septorch balance", "shop",
                                 "quick buy bunker", "long btc 50000 5x",
-                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity", "tap a card button",
+                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity", "shops",
+                                "browse war", "browse shops", "tap a card button",
                                 "settings", "turn off gang",
                                 "reset settings"]}
     if action == "help":
@@ -2071,6 +2426,8 @@ def septorch(action: str = "status", *, player: str = "",
                          "max_order_ngn": MAX_ORDER_NGN},
                 "examples": ["help", "catalog query=btc",
                     "market kind=crypto page=2", "shop query=war",
+                    "shops", "browse kind=war page=1",
+                    "browse query=drone sort=price_asc",
                     "shop_quote item=medkit qty=10",
                     "quick_buy item=medkit qty=10",
                     "long btc 50000 5x", "buy land in ghana"],
@@ -2107,6 +2464,18 @@ def septorch(action: str = "status", *, player: str = "",
                 "real_money": False}
     if action == "benchmark":
         return living_benchmark()
+    if action in ("shops", "browse"):
+        with _LOCK:
+            state = _load(_store_path(store_path))
+            if state.get("_corrupt"):
+                return _err("store_corrupt",
+                            "septorch store corrupt — "
+                            "named, not reset")
+            if action == "shops":
+                return _shops(state, query=query, page=page,
+                              limit=limit)
+            return _browse(state, kind=kind or item, query=query,
+                           page=page, limit=limit, sort=sort)
     if action == "catalog":
         rows = ([{"kind": v[0], "symbol": k}
                  for k, v in sorted(MARKETS.items())]
@@ -4407,6 +4776,41 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"now hold {out['held_after']}\n"
                 f"Wallet ₦{out['wallet_ngn']:,.2f} · "
                 f"receipt {out['receipt_hash'][:12]}")
+    if action == "shops":
+        lines = [f"🏬 Devon shops {out['total']} "
+                 f"(page {out['page']}/{out['pages']}, "
+                 f"{out['coverage']['covered']} entries, "
+                 "play ₦)"]
+        for r in out["rows"]:
+            price = (f"from ₦{r['cheapest_ngn']:,}"
+                     if r["cheapest_ngn"] is not None
+                     else "live rung — quote first")
+            lines.append(f"• {r['name']} [{r['shop']}] "
+                         f"{r['items']} items, {price}")
+        if out.get("has_more"):
+            lines.append("↪ More: 'shops page "
+                         f"{int(out['page']) + 1}' or "
+                         "'browse kind=<shop>'")
+        return "\n".join(lines)
+    if action == "browse":
+        lines = [f"🧺 Browse {out['shop']} — {out['total']} "
+                 f"entries (page {out['page']}/"
+                 f"{out['pages']}, sort {out['sort']})"]
+        for r in out["rows"]:
+            price = (f"₦{r['price_ngn']:,}"
+                     if r["price_ngn"] is not None
+                     else "live rung — quote first")
+            lines.append(f"• {r['slug']}: {price} — "
+                         f"{r['name']} [{r['shop_name']}]")
+        if not out["rows"]:
+            lines.append("• No matches — try 'shops' for "
+                         "every category.")
+        if out.get("has_more"):
+            lines.append("↪ Next: 'browse page "
+                         f"{int(out['page']) + 1}' — "
+                         f"{out['not_shown']} not shown, "
+                         "nothing silently dropped")
+        return "\n".join(lines)
     if action == "shop":
         lines = [f"🛒 Shop (inflation x{out['inflation_index']})"]
         lines += [f"• {i['slug']}: ₦{i['price_ngn']:,} — {i['name']}"
@@ -4691,6 +5095,13 @@ def register(registry: Any) -> None:
             "counterplay, cooldown+target immunity+new-player "
             "grace, silent DM) + depot (capped raidable stash, "
             "withdraw fee sink, stored items unusable); "
+            "many shops/categories browse (17 shops: 12 living-"
+            "market category shops + crypto/forex/stocks/NGX "
+            "exchanges + land, covering all 657 catalog "
+            "entries distinct canonical ids, strict "
+            "pagination/search/sort refused-not-clamped, "
+            "market price live-rung quote-first never "
+            "invented, public rows no balance/held leak); "
             "op_id payload fingerprint, conflict "
             "refused, interprocess flock. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
@@ -4726,6 +5137,8 @@ def register(registry: Any) -> None:
             "parity": Capability.DB_READ,
             "benchmark": Capability.VERIFY_RUN,
             "assassins": Capability.DB_READ,
+            "shops": Capability.DB_READ,
+            "browse": Capability.DB_READ,
             "depot": Capability.DB_READ,
         },
         needs_brain=False,
@@ -4752,7 +5165,8 @@ def register(registry: Any) -> None:
             "actor": "str — platform:sender, must match player on writes",
             "query": "str — catalog/market/shop search",
             "page": "int — page", "limit": "int — 1..50",
-            "kind": "str — crypto|forex|stock|ngx|shop|land",
+            "kind": "str — shop/category/department: defense|health|food|energy|transport|business|tech|luxury|tools|war|services|collectibles|crypto|forex|stock|ngx|land|living|exchange",
+            "sort": "str — browse sort name|price_asc|price_desc|category",
             "symbols": "str — bulk quotes BTC,ETH,USDNGN,DANGCEM "
                        "(cap 50, refused not truncated)",
             "clan": "str — clan/alliance name for clan_*/war_*/"
@@ -4760,7 +5174,8 @@ def register(registry: Any) -> None:
             "hours": "number — war/duel duration or tourney reg "
                      "1..72, refused outside",
         },
-        examples=["my septorch balance", "quick buy bunker",
+        examples=["my septorch balance", "shops", "browse war",
+                  "quick buy bunker",
                   "long btc 50000 5x", "buy land in ghana",
                   "septorch benchmark", "septorch parity"],
     )
@@ -4772,10 +5187,11 @@ def register(registry: Any) -> None:
                       query: str = "", page: int = 1,
                       limit: int = 20, kind: str = "",
                       symbols: str = "", clan: str = "",
-                      hours: float = 24,
+                      hours: float = 24, sort: str = "name",
                       ) -> dict[str, Any]:
         return septorch(action=action, player=player, target=target,
                         symbol=symbol, amount=amount, qty=qty,
                         leverage=leverage, item=item, country=country, op_id=op_id, actor=actor,
                         query=query, page=page, limit=limit,
-                        kind=kind, symbols=symbols, clan=clan, hours=hours)
+                        kind=kind, symbols=symbols, clan=clan, hours=hours,
+                        sort=sort)

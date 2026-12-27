@@ -848,8 +848,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs; action=canary_runbook|canary_preflight host runbook/preflight reads, receipt intake and canary-bearing seed plan are POST-only)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface; {action:canary_runbook|canary_preflight|canary_seed_plan|canary_receipt_intake, step, receipt, expiry_hours} host canary runbook organ, intake re-derives live criteria, raw canary/token never echoed, bearer_present server-derived)",
-    "GET /v1/devon/septorch": "Septorch reads; ?action=help lists all dynamically, ?action=catalog&query=btc searches hundreds catalog, ?action=parity living-economy creative-names matrix, ?action=benchmark exactly-once fixture bench, ?action=settings&player=<user> unified have-all settings (play NGN, live named rungs, down named)",
-    "POST /v1/devon/septorch": "Septorch writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours, setting, value, surface, scope, quote}; NGX/bulk/seasons/gangs(clans)/gang-wars/federations(alliances)/tournaments/ranked/assassins/depot/settings; unified settings have-all ON by default per player off/on/reset, commands stay; gang treasury + federation vault shares in state/portfolio/leaderboard equity, same-gang/federation nuke+assassin refused uncharged; leverage cap 5x refused, op_id scoped dedupe + payload fingerprint conflict 409, real_money=false)",
+    "GET /v1/devon/septorch": "Septorch reads; ?action=help lists all dynamically, ?action=catalog&query=btc searches hundreds catalog, ?action=parity living-economy creative-names matrix, ?action=benchmark exactly-once fixture bench, ?action=settings&player=<user> unified have-all settings, ?action=shops 17 shops/categories, ?action=browse&kind=war&query=drone&sort=price_asc&page=1&limit=20 cover-all 657 entries strict pagination refused-not-clamped (play NGN, live named rungs, down named)",
+    "POST /v1/devon/septorch": "Septorch writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours, setting, value, sort, surface, scope, quote}; NGX/bulk/seasons/gangs(clans)/gang-wars/federations(alliances)/tournaments/ranked/assassins/depot/settings/shops/browse; unified settings have-all ON by default per player off/on/reset, commands stay; gang treasury + federation vault shares in state/portfolio/leaderboard equity, same-gang/federation nuke+assassin refused uncharged; leverage cap 5x refused, op_id scoped dedupe + payload fingerprint conflict 409, real_money=false)",
     "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
     "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, unsafe refused by name)",
     "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted)",
@@ -7659,8 +7659,9 @@ class DevonEndpoints:
             op_id=str(params.get("op_id") or ""),
             actor=str(params.get("actor") or ""),
             query=str(params.get("query") or ""),
-            page=params.get("page") or 1,
-            limit=params.get("limit") or 20,
+            page=_num_param(params.get("page"), 1),
+            limit=_num_param(params.get("limit"), 20),
+            sort=str(params.get("sort") or "name"),
             kind=str(params.get("kind") or ""),
             symbols=str(params.get("symbols") or ""),
             clan=str(params.get("clan") or ""),
@@ -21325,6 +21326,23 @@ class DevonEndpoints:
         if out.get("action") == "translate":
             out = {**out, "model": out.get("rung") or "devon"}
         return 200, "application/json", _json_bytes(out)
+
+def _num_param(raw, default):
+    """GET query numbers arrive as strings: coerce numeric
+    strings to int/float, pass anything else through so the
+    organ refuses it by name (never silently default)."""
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, str):
+        try:
+            return int(raw)
+        except ValueError:
+            try:
+                return float(raw)
+            except ValueError:
+                return raw
+    return raw
+
 
 def _json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
