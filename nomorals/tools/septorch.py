@@ -1217,21 +1217,142 @@ def _op_fingerprint(action, key, target, symbol, amount, qty,
         body, sort_keys=True, default=str).encode()).hexdigest()
 
 
+class _StorePathError(OSError):
+    """Named store-path/lock refusal; mapped at dispatch doors."""
+
+
+_HELD_LOCKS = threading.local()
+
+
+def _canonical_store_path(path) -> Path:
+    """One store, one path, whatever spelling reached it.
+
+    Relative, ``~``, ``.``/``..``, symlinked-file and
+    symlinked-directory spellings of the same store must share
+    one lock file and one save target: before this, a symlinked
+    store got its own ``<link>.lock`` (flock excluded nobody)
+    and ``_save``'s os.replace replaced the symlink itself,
+    forking state between the link name and the real name.
+    Dangling symlinks resolve to their target. Unresolvable
+    paths (symlink loop, unknown ~user, .. after a nonexistent
+    component) fail closed with a named error: a fallback
+    spelling would flock a different lock file than a process
+    that resolved fine, voiding exclusion silently. Relative
+    paths are cwd-relative by design and ~ uses this process's
+    HOME; neither unifies across differing cwd/HOME (named).
+    Canonicalize ONCE per operation and pin the result:
+    _load/_save/_store_lock never re-resolve, so retargeting a
+    symlink mid-operation cannot redirect a save to a store
+    whose lock is not held. Retargeting between operations
+    forks the store across operations (named residual;
+    deployments where the old _save already replaced a symlink
+    with a regular file hold a newer orphan at the link path
+    and stale state at the target -- operator must reconcile).
+    """
+    try:
+        p = Path(path).expanduser()
+    except (OSError, RuntimeError) as exc:
+        raise _StorePathError(
+            "store_path_unresolvable: cannot expand store path"
+        ) from exc
+    parts = p.parts
+    for i, part in enumerate(parts):
+        if part == ".." and i > 0:
+            prefix = Path(*parts[:i])
+            if not prefix.exists():
+                raise _StorePathError(
+                    "store_path_unresolvable: .. after "
+                    "nonexistent component")
+    try:
+        return p.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise _StorePathError(
+            "store_path_unresolvable: cannot resolve store path"
+        ) from exc
+
+
 @contextlib.contextmanager
 def _store_lock(path):
     """Interprocess flock so exactly-once holds across processes,
-    not only threads. Falls back to thread lock where flock absent."""
+    not only threads. Falls back to thread lock where flock absent
+        The lock file is the pinned canonical store path + ".lock",
+    so every alias spelling flocks the same inode. The lock is
+    opened O_NOFOLLOW and must be a regular single-link file
+    distinct from the store: a planted lock symlink (e.g. to
+    /dev/null) would flock successfully and exclude nobody.
+    After acquiring, the lock path is stat-verified (dev+ino)
+    against the held fd: if it was unlinked/replaced while we
+    queued (stale-lock cleanup), our flock sits on an orphan
+    inode, so release and retry on the live lock file, bounded,
+    then refuse by name. _save re-verifies before replace.
+    Unlinking .lock after that still breaks exclusion;
+    operators must not unlink it (named residual). No fcntl =
+    refuse by name, never silently thread-lock only. Blocking
+    flock has no timeout: a hung holder queues unboundedly
+    (named residual).
+    """
     try:
         import fcntl
-    except ImportError:
-        yield
-        return
+    except ImportError as exc:
+        raise _StorePathError(
+            "store_lock_unavailable: fcntl absent, refusing "
+            "to run without interprocess exclusion") from exc
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(str(path) + ".lock", "a+")
+    lock_path = Path(str(path) + ".lock")
+    fh = None
+    for _attempt in range(100):
+        try:
+            fd = os.open(lock_path,
+                         os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+                         | os.O_NONBLOCK, 0o600)
+        except OSError as exc:
+            raise _StorePathError(
+                "store_lock_refused: lock file is a symlink "
+                "or unopenable") from exc
+        fh = os.fdopen(fd, "r+")
+        try:
+            fst = os.fstat(fh.fileno())
+            import stat as _stat
+            if not _stat.S_ISREG(fst.st_mode)                     or fst.st_nlink != 1:
+                raise _StorePathError(
+                    "store_lock_refused: lock is not a "
+                    "regular single-link file")
+            try:
+                sst = path.stat()
+            except OSError:
+                sst = None
+            if sst is not None and (sst.st_dev, sst.st_ino) ==                     (fst.st_dev, fst.st_ino):
+                raise _StorePathError(
+                    "store_lock_refused: lock is the store")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                st = lock_path.stat()
+            except OSError:
+                st = None
+            if st is not None and (st.st_dev, st.st_ino) == (
+                    fst.st_dev, fst.st_ino):
+                break
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            fh.close()
+            fh = None
+        except BaseException:
+            fh.close()
+            raise
+    if fh is None:
+        raise _StorePathError(
+            "store_lock_refused: lock file keeps being "
+            "replaced; refusing to run unlocked")
+    held = getattr(_HELD_LOCKS, "stack", None)
+    if held is None:
+        held = _HELD_LOCKS.stack = []
+    held.append((str(lock_path),
+                 os.fstat(fh.fileno()).st_dev,
+                 os.fstat(fh.fileno()).st_ino))
     try:
-        fcntl.flock(fh, fcntl.LOCK_EX)
         yield
     finally:
+        held.pop()
         fcntl.flock(fh, fcntl.LOCK_UN)
         fh.close()
 
@@ -1655,6 +1776,26 @@ UX_BUTTON_TTL_S = 120
 # the same clock as the payload: activation after this refuses
 # and marks inactive, so a queued/held card can never arm late.
 UX_PENDING_TTL_S = UX_BUTTON_TTL_S
+# Cross-process clock skew budget: the store may be shared by
+# processes/hosts whose wall clocks differ, and a clock step
+# must not instantly stale a live tap claim, expire a fresh
+# card, or refuse a just-issued button as future-dated.
+# Every wall-clock freshness/expiry check on UX/link state
+# tolerates this much skew in either direction; the cost is
+# bounded and named: a crashed claim/card/code can live up
+# to this much longer before it is reclaimable/expired.
+# Garbage timestamps beyond the budget still fail closed.
+# Model: single-host multi-process store + wall-clock
+# steps; multi-host shared store is unsupported (flock
+# does not reliably exclude across hosts). Quantified
+# acceptance: claim/pending wedge and write-button
+# validity can reach TTL+2*SKEW=720s reader-time, link
+# code 900+SKEW=1500s; op_id=button-id exactly-once and
+# actor+chat binding still hold inside those windows.
+UX_CLOCK_SKEW_S = 300
+# Link codes share the budget deliberately (attempt cap
+# must survive the same grace the code does).
+LINK_CLOCK_SKEW_S = UX_CLOCK_SKEW_S
 # Pending quotas: a plan that would exceed either refuses whole
 # (no partial registration), bounding registry growth from
 # cards that never land.
@@ -2390,6 +2531,19 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
 UX_TAP_CLAIM_TTL_S = 120
 
 
+def _finite_ts(v):
+    """Float timestamp or None: NaN/inf/bool/string refuse.
+
+    Python json round-trips NaN, and every NaN comparison is
+    False, so an unvalidated NaN timestamp is immortal
+    pending, never-expiring link code, or a crash on int().
+    Every timestamp gate validates through here."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
 def _ux_chat_key(chat_key):
     """Canonical host chat key; '' when unprovable.
 
@@ -2409,10 +2563,13 @@ def _ux_chat_key(chat_key):
 
 
 def _ux_claim_fresh(entry, now):
-    """Fresh iff claimed_at is finite, sane, within TTL.
+    """Fresh iff claimed_at is finite, sane, within TTL+skew.
 
-    Garbage/NaN/future claims are reclaimable, never a
-    permanent wedge (store-write attacker only)."""
+    A claim stamped by a clock up to UX_CLOCK_SKEW_S ahead or
+    behind this one is still a live claim, not a crashed one:
+    reclaiming it would double-execute beside the heartbeat.
+    Garbage/NaN/beyond-skew-future claims are reclaimable,
+    never a permanent wedge (store-write attacker only)."""
     raw = entry.get("tap_claimed_at")
     if isinstance(raw, bool):
         return False
@@ -2421,8 +2578,9 @@ def _ux_claim_fresh(entry, now):
     except (TypeError, ValueError):
         return False
     return (math.isfinite(claimed) and claimed > 0
-            and claimed <= now + 60
-            and now - claimed < UX_TAP_CLAIM_TTL_S)
+            and claimed <= now + UX_CLOCK_SKEW_S
+            and now - claimed < UX_TAP_CLAIM_TTL_S
+            + UX_CLOCK_SKEW_S)
 
 
 
@@ -2637,9 +2795,9 @@ def _ux_tap_execute(player, actor, payload, action, params,
                 "note": "private result goes to DM, "
                         "never the group card",
                 "real_money": False}
-    expires = payload.get("expires_at")
-    if action in _WRITE_ACTIONS and isinstance(expires, (int, float)) \
-            and _now() > float(expires):
+    expires = _finite_ts(payload.get("expires_at"))
+    if action in _WRITE_ACTIONS and expires is not None \
+            and _now() > expires + UX_CLOCK_SKEW_S:
         fresh = septorch("shop" if action == "quick_buy"
                          else "units" if action in (
                              "train", "hire", "trainall",
@@ -2688,13 +2846,13 @@ def _ux_tap_execute(player, actor, payload, action, params,
         return _err("refused", "button payload tampered — "
                     "tap a fresh card, nothing charged")
     if action in _WRITE_ACTIONS:
-        issued = payload.get("issued_at")
-        if isinstance(issued, (int, float)) \
-                and float(issued) > _now() + 60:
+        issued = _finite_ts(payload.get("issued_at"))
+        if issued is not None \
+                and issued > _now() + UX_CLOCK_SKEW_S:
             return _err("refused", "button issued in the "
                         "future — tap a fresh card, "
                         "nothing charged")
-        if not isinstance(issued, (int, float)) \
+        if issued is None \
                 or payload.get("expires_at") != \
                 int(issued) + UX_BUTTON_TTL_S:
             return _err("refused", "button expiry tampered — "
@@ -2777,7 +2935,7 @@ def _resolve_alias(state, name):
     return key
 
 
-def _alias_resolved(store_path, name):
+def _alias_resolved(store_path, name, state=None):
     """Canonical record for a (possibly linked host) name.
 
     UX doors return before the main alias-resolution block, so
@@ -2787,10 +2945,11 @@ def _alias_resolved(store_path, name):
     """
     if not name:
         return ""
-    try:
-        state = _load(_store_path(store_path))
-    except Exception:
-        return _canon(str(name))
+    if state is None:
+        try:
+            state = _load(_store_path(store_path))
+        except Exception:
+            return _canon(str(name))
     if state.get("_corrupt"):
         return _canon(str(name))
     return _resolve_alias(state, name)
@@ -2854,8 +3013,10 @@ def _link_begin(player, actor, target, scope, op_id, store_path):
             f"{salt}|{lk}|{hk}|{raw}".encode()).hexdigest()
         _prior = (state.get("link_challenges", {}) or {}).get(
             f"{lk}|{hk}") or {}
+        _prior_exp = _finite_ts(_prior.get("expires_at"))
         _attempts = int(_prior.get("attempts") or 0) \
-            if _now() <= float(_prior.get("expires_at") or 0) \
+            if _prior_exp is None \
+            or _now() <= _prior_exp + LINK_CLOCK_SKEW_S \
             else 0
         if _attempts >= LINK_MAX_ATTEMPTS:
             return _err("refused", "link attempts capped for "
@@ -2933,7 +3094,15 @@ def _link_redeem(player, actor, target, query, scope, op_id,
         if not chal:
             return _err("refused", "no live link challenge — "
                         "begin again from the legacy player")
-        if _now() > float(chal.get("expires_at") or 0):
+        _chal_exp = _finite_ts(chal.get("expires_at"))
+        if _chal_exp is None:
+            # Garbage expiry never immortalizes the code and
+            # never resets the attempt cap: tombstone it.
+            chal["hash"] = ""
+            chal["expires_at"] = _now() + LINK_CODE_TTL_S
+            _save(path, state)
+            return _err("refused", "link code expired — begin again")
+        if _now() > _chal_exp + LINK_CLOCK_SKEW_S:
             del state["link_challenges"][f"{lk}|{hk}"]
             _save(path, state)
             return _err("refused", "link code expired — begin again")
@@ -3183,14 +3352,11 @@ def _link_unlink(player, actor, target, scope, op_id, store_path):
 
 
 def _ux_pending_expired(entry, now):
-    _raw = entry.get("registered_at")
-    try:
-        reg_at = float(_raw) if not isinstance(
-            _raw, bool) else 0.0
-    except (TypeError, ValueError):
-        reg_at = 0.0
-    return (reg_at <= 0 or reg_at > now + 60
-            or now >= reg_at + UX_PENDING_TTL_S)
+    reg_at = _finite_ts(entry.get("registered_at")) or 0.0
+    return (reg_at <= 0
+            or reg_at > now + UX_CLOCK_SKEW_S
+            or now >= reg_at + UX_PENDING_TTL_S
+            + UX_CLOCK_SKEW_S)
 
 
 def _ux_expire_pending(reg, now):
@@ -3273,12 +3439,14 @@ def _ux_plan(player, actor, query, surface, scope,
         _seen_ids.add(_expect)
         # Envelope age: an old envelope never resurrects, even
         # after its inactive entry was pruned/evicted.
-        try:
-            _issued = float(_pl.get("issued_at"))
-        except (TypeError, ValueError):
+        _issued = _finite_ts(_pl.get("issued_at"))
+        if _issued is None:
             return _err("refused", "button issued_at missing "
                         "— tap a fresh card")
-        if _issued < _now() - UX_BUTTON_TTL_S                 or _issued > _now() + 60:
+        _env_now = _now()
+        if _issued < _env_now - UX_BUTTON_TTL_S \
+                - UX_CLOCK_SKEW_S \
+                or _issued > _env_now + UX_CLOCK_SKEW_S:
             return _err("refused", "card expired — tap a "
                         "fresh card, nothing charged")
     chat_key = _ux_chat_key(chat_key)
@@ -3317,10 +3485,7 @@ def _ux_plan(player, actor, query, surface, scope,
                 state["ux_buttons"] = reg
             now = _now()
             def _safe_exp(v):
-                try:
-                    return float(v.get("expires_at"))
-                except (TypeError, ValueError):
-                    return None
+                return _finite_ts(v.get("expires_at"))
             for bid in [k for k, v in reg.items()
                         if isinstance(v, dict)
                         and v.get("state") != "tapping"
@@ -3354,7 +3519,7 @@ def _ux_plan(player, actor, query, surface, scope,
                                       v.get("payload"), dict)
                                   else {}).get(
                                      "actor") or ""))
-                         == _alias_resolved(store_path, who)]
+                         == _alias_resolved(store_path, who, state)]
                 if len(_mine) + len(_new_ids) \
                         > UX_PENDING_PER_ACTOR:
                     return _err(
@@ -3448,7 +3613,8 @@ def _ux_plan(player, actor, query, surface, scope,
                          v.get("state") not in (
                              "pending", "active")
                          or (_safe_exp(v) is not None
-                             and _safe_exp(v) < now)))),
+                             and _safe_exp(v) < now
+                             - UX_CLOCK_SKEW_S)))),
                     None)
                 if _evict is None:
                     break  # never evict live pending/active
@@ -3654,14 +3820,14 @@ def _ux_activation(player, actor, query, store_path,
                     entry.get("host_chat") or "")))
             if activate and entry.get("state") == "active" \
                     and who and _alias_resolved(
-                        store_path, bound) == _alias_resolved(
-                            store_path, who) and _chat_ok:
+                        store_path, bound, state) == _alias_resolved(
+                            store_path, who, state) and _chat_ok:
                 flipped.append(bid)  # resend: already armed
                 continue
             if entry.get("activation_hash") != tok_hash \
                     or not who or _alias_resolved(
-                        store_path, bound) != _alias_resolved(
-                            store_path, who) \
+                        store_path, bound, state) != _alias_resolved(
+                            store_path, who, state) \
                     or not _chat_ok:
                 refused.append(bid)
                 continue
@@ -3790,9 +3956,81 @@ def _page(rows, query="", page=1, limit=20):
         "limit": limit, "has_more": start+limit < total}
 
 
+def _store_preflight(store_path):
+    """Canonicalize once + refuse unsafe store shapes by name.
+
+    Returns (pinned_path_str, None) or (None, err_dict).
+    Refuses: unresolvable path, non-regular/hardlinked store,
+    planted lock symlink/non-regular/hardlinked lock, lock
+    name too long, NFS/SMB filesystem (flock does not reliably
+    exclude across hosts; multi-host shared store unsupported),
+    absent fcntl. FUSE named residual: flock semantics vary.
+    """
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:
+        return None, _err(
+            "store_lock_unavailable",
+            "fcntl absent — refusing to run without "
+            "interprocess exclusion")
+    try:
+        path = _store_path(store_path)
+    except _StorePathError as exc:
+        return None, _err("store_path_unresolvable", str(exc))
+    if len(path.name) > 250:
+        return None, _err(
+            "store_path_unresolvable",
+            "store basename too long for lock file")
+    import stat as _stat
+    try:
+        st = path.stat()
+    except OSError:
+        st = None
+    if st is not None:
+        if not _stat.S_ISREG(st.st_mode):
+            return None, _err(
+                "store_refused",
+                "store is not a regular file — named, "
+                "not reset")
+        if st.st_nlink > 1:
+            return None, _err(
+                "store_hardlinked",
+                "hardlinked store aliases refused; remove "
+                "the extra link")
+    lock_path = Path(str(path) + ".lock")
+    try:
+        lst = lock_path.lstat()
+    except OSError:
+        lst = None
+    if lst is not None and (not _stat.S_ISREG(lst.st_mode)
+                            or lst.st_nlink != 1):
+        return None, _err(
+            "store_lock_refused",
+            "lock file is a symlink or non-regular — "
+            "refusing to flock an alias")
+    try:
+        fst = os.statvfs(path.parent if path.parent.exists()
+                         else Path.home())
+        if fst.f_type in (0x6969, 0x517B, 0xFF534D42):
+            return None, _err(
+                "store_refused",
+                "store on NFS/SMB — flock does not "
+                "exclude across hosts; unsupported")
+    except (OSError, AttributeError):
+        pass
+    return str(path), None
+
+
 def _store_path(store_path: str = "") -> Path:
     raw = store_path or os.environ.get("NM_SEPTORCH_STORE", "")
-    return Path(raw) if raw else Path.home() / ".nomorals" / "septorch.json"
+    if not store_path and raw and (raw != raw.strip()
+                                   or "$" in raw):
+        raise _StorePathError(
+            "store_path_unresolvable: NM_SEPTORCH_STORE has "
+            "whitespace or unexpanded $VAR")
+    base = Path(raw) if raw else \
+        Path.home() / ".nomorals" / "septorch.json"
+    return _canonical_store_path(base)
 
 
 def _empty() -> dict[str, Any]:
@@ -3811,6 +4049,9 @@ def _empty() -> dict[str, Any]:
 
 
 def _load(path: Path) -> dict[str, Any]:
+    # Pinned path only: never re-resolve inside an operation
+    # (a retargeted symlink must not redirect the read).
+    path = Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -3833,10 +4074,42 @@ def _save(path: Path, state: dict[str, Any]) -> None:
     update or torn state. Serialize first (a dumps failure
     leaves no temp), fsync, replace, clean up on failure.
     Callers still hold _LOCK + _store_lock for RMW atomicity;
-    unique temps only remove the temp-file race itself.
+    unique temps only remove the temp-file race itself. The
+    path is the pinned canonical target (never re-resolved
+    here), so a symlinked store saves through to its target
+    and the link survives. A hardlinked store (nlink > 1)
+    refuses by name: two names would flock two lock files and
+    os.replace would fork the aliases into divergent ledgers.
+    Before replace, a lock held by this thread is re-verified
+    against the lock path; if it was unlinked/replaced
+    mid-hold the commit aborts instead of writing unlocked.
     """
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.dumps(state, sort_keys=True)
+    try:
+        _sst = path.stat()
+    except OSError:
+        _sst = None
+    if _sst is not None:
+        import stat as _stat
+        if not _stat.S_ISREG(_sst.st_mode):
+            raise _StorePathError(
+                "store_refused: store is not a regular file")
+        if _sst.st_nlink > 1:
+            raise _StorePathError(
+                "store_hardlinked: hardlinked store aliases "
+                "refused; remove the extra link")
+    for _lp, _dev, _ino in getattr(_HELD_LOCKS, "stack", []):
+        if _lp == str(path) + ".lock":
+            try:
+                _lst = Path(_lp).stat()
+            except OSError:
+                _lst = None
+            if _lst is None or (_lst.st_dev, _lst.st_ino) !=                     (_dev, _ino):
+                raise _StorePathError(
+                    "store_lock_lost: lock file replaced "
+                    "mid-hold; commit aborted")
     fd, tmp = tempfile.mkstemp(
         dir=str(path.parent), prefix=path.name + ".",
         suffix=".tmp")
@@ -5526,6 +5799,12 @@ def septorch(action: str = "status", *, player: str = "",
                 "real_money": False}
     if action == "benchmark":
         return living_benchmark()
+    if action not in ("catalog", "market", "quotes", "quote",
+                      "cbn"):
+        _pinned_store, _pre_err = _store_preflight(store_path)
+        if _pre_err is not None:
+            return _pre_err
+        store_path = _pinned_store
     if action == "next_actions":
         with _LOCK:
             state = _load(_store_path(store_path))
@@ -5678,14 +5957,15 @@ def septorch(action: str = "status", *, player: str = "",
         # the interprocess flock like the main dispatch, else a
         # second process's transfer/claim is lost-updated by
         # this board read.
-        with _LOCK, _store_lock(_store_path(store_path)):
-            state = _load(_store_path(store_path))
+        _pinned = _store_path(store_path)
+        with _LOCK, _store_lock(_pinned):
+            state = _load(_pinned)
             if state.get("_corrupt"):
                 return _err("store_corrupt",
                             "Devon economy store corrupt — named")
             _rolled = _roll_season(state)
             if _rolled or _lazy_all(state):
-                _save(_store_path(store_path), state)
+                _save(_pinned, state)
             if action in ("alliances", "alliance",
                           "alliance_board"):
                 als = state.get("alliances", {})
