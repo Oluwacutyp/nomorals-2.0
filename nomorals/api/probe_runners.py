@@ -1,4 +1,4 @@
-"""Real deployment probe runners: sparks / buttons / start-bot.
+"""Real deployment probe runners: sparks / buttons / start-bot / media.
 
 Wave 32.  Wave 31 shipped the endpoints
 (:mod:`nomorals.api.probe_routes`) with injected runner seams and
@@ -74,6 +74,13 @@ inventing a pass:
 * ``NM_PROBE_START_PLATFORM`` — bot surface to await it on
   (default ``telegram-bot``; any bot surface matches when the
   configured one is a family prefix — see code).
+* ``NM_PROBE_MEDIA_DOWNLOAD_SHA256`` — optional expected sha256
+  for the media download leg (64 hex; garbage is named
+  ``bad_input`` in the wiring report, never echoed, and the
+  download leg answers unknown — never ok).  Media backends
+  resolve per call from ``media_probe_backends`` mapping or
+  ``media_<leg>_backend`` attrs on the context / runtime; an
+  unwired leg is unknown, overall inconclusive, never minted.
 * ``NM_PUBLIC_BOT_USERNAME`` / ``NM_NOTIFICATION_LEDGER_PATH``
   — the wave-29/30 config the tick and gateway already read.
 
@@ -87,6 +94,7 @@ its authenticated endpoint is called.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -106,7 +114,16 @@ CONFIG_ENV: dict[str, tuple[str, ...]] = {
     "sparks": ("NM_PROBE_SPARKS_GROUP",),
     "buttons": ("NM_PROBE_BUTTONS_CHAT",),
     "start-bot": ("NM_PROBE_START_DM_ID",),
+    "media": ("NM_PROBE_MEDIA_DOWNLOAD_SHA256",),
 }
+
+#: Media leg -> context/runtime attribute spellings, in order.
+MEDIA_BACKEND_ATTRS: dict[str, tuple[str, ...]] = {
+    leg: (f"media_{leg}_backend", f"{leg}_backend",
+          f"probe_{leg}", f"media_{leg}")
+    for leg in ("generation", "download", "tts", "stt")
+}
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 @dataclass(frozen=True)
@@ -122,6 +139,15 @@ class ProbeRunnerConfig:
     start_dm_id: str = ""
     start_platform: str = "telegram-bot"
     public_bot_username: str = ""
+    media_download_sha256: str = ""
+
+    @property
+    def media_sha256_error(self) -> str:
+        """Named garbage refusal, value never echoed."""
+        if self.media_download_sha256 and not _SHA256_RE.match(
+                self.media_download_sha256):
+            return "bad_input:NM_PROBE_MEDIA_DOWNLOAD_SHA256"
+        return ""
 
     def missing(self, probe: str) -> list[str]:
         """Env names still needed before ``probe`` can run."""
@@ -129,6 +155,9 @@ class ProbeRunnerConfig:
             "sparks": (self.sparks_group,),
             "buttons": (self.buttons_chat,),
             "start-bot": (self.start_dm_id,),
+            # Optional pin: absence never blocks the honest
+            # unknown-leg runner.
+            "media": ("configured",),
         }[probe]
         return [name for name, value
                 in zip(CONFIG_ENV[probe], values, strict=True)
@@ -153,18 +182,21 @@ def probe_runner_config(
         public_bot_username=(
             _get("NM_PUBLIC_BOT_USERNAME")
             or _get("NM_TG_BOT_USERNAME")).lstrip("@"),
+        media_download_sha256=_get(
+            "NM_PROBE_MEDIA_DOWNLOAD_SHA256"),
     )
 
 
 @dataclass
 class ProbeRunners:
-    """The three runners (None = unconfigured, endpoint 503s)
+    """The four runners (None = unconfigured, endpoint 503s)
     plus a secret-free wiring report: booleans and env names
     only, never a configured destination."""
 
     sparks: Callable[..., Any] | None = None
     buttons: Callable[..., Any] | None = None
     start_bot: Callable[..., Any] | None = None
+    media: Callable[..., Any] | None = None
     wiring: dict[str, Any] = field(default_factory=dict)
 
 
@@ -988,6 +1020,94 @@ def _start_bot_runner(context: Any, config: ProbeRunnerConfig, *,
     return run
 
 
+# ── media ─────────────────────────────────────────────────────────
+
+
+def _media_backends(context: Any, injected: Any,
+                    ) -> tuple[dict[str, Any], list[str]]:
+    """Resolve leg backends per call; callable only, garbage named.
+
+    Sources, in order: injected mapping, ``media_probe_backends``
+    mapping on context/runtime, then per-leg attrs.  Unknown
+    mapping keys are counted by name in errors (never values);
+    a non-mapping container is ``bad_input:media_probe_backends``.
+    """
+    from .media_probe import MEDIA_LEGS
+
+    errors: list[str] = []
+    holders = [context, getattr(context, "partner_runtime", None),
+               getattr(context, "runtime", None)]
+    mapping: Any = injected
+    if mapping is None:
+        for holder in holders:
+            if holder is not None and hasattr(
+                    holder, "media_probe_backends"):
+                mapping = getattr(holder, "media_probe_backends")
+                break
+    backends: dict[str, Any] = {}
+    if mapping is not None:
+        if not isinstance(mapping, Mapping):
+            errors.append("bad_input:media_probe_backends")
+        else:
+            for key in mapping:
+                if key not in MEDIA_LEGS:
+                    errors.append(
+                        f"bad_input:media_backend:{key}"
+                        if isinstance(key, str)
+                        and re.match(r"^[a-z][a-z0-9_]{0,31}$", key)
+                        else "bad_input:media_backend_key")
+            for leg in MEDIA_LEGS:
+                fn = mapping.get(leg)
+                if callable(fn):
+                    backends[leg] = fn
+    for leg in MEDIA_LEGS:
+        if leg in backends:
+            continue
+        for holder in holders:
+            if holder is None:
+                continue
+            for attr in MEDIA_BACKEND_ATTRS[leg]:
+                fn = getattr(holder, attr, None)
+                if callable(fn):
+                    backends[leg] = fn
+                    break
+            if leg in backends:
+                break
+    return backends, errors
+
+
+def _media_runner(context: Any, config: ProbeRunnerConfig, *,
+                  injected: Any = None) -> Callable[..., Any]:
+    """Media legs over per-call-resolved backends.
+
+    Always built: unwired legs answer unknown / inconclusive
+    (unknown never mints) instead of the endpoint 503ing with
+    no provenance.  Garbage download-sha pin: download leg is
+    unknown ``bad_input``, pin value never echoed.
+    """
+    def run(timeout_s: float) -> dict[str, Any]:
+        from .media_probe import run_media_probe
+
+        backends, _errors = _media_backends(context, injected)
+        sha = ("" if config.media_sha256_error
+               else config.media_download_sha256.lower())
+        result = run_media_probe(
+            backends, timeout_s, download_sha256=sha)
+        if config.media_sha256_error:
+            result["legs"]["download"] = {
+                "verdict": "unknown", "bytes": 0, "sha256": "",
+                "error_code": "bad_input"}
+            verdicts = [leg["verdict"]
+                        for leg in result["legs"].values()]
+            result["ok"] = False
+            result["verdict"] = (
+                "inconclusive" if "unknown" in verdicts
+                else "failed")
+        return result
+
+    return run
+
+
 # ── builder ───────────────────────────────────────────────────────
 
 
@@ -998,6 +1118,7 @@ def build_probe_runners(
         ledger: Any = None,
         tick: Callable[..., Any] | None = None,
         registry: Any = None,
+        media_backends: Any = None,
         poll_s: float = 0.05) -> ProbeRunners:
     """Build the configured runners for ``context``.
 
@@ -1022,9 +1143,12 @@ def build_probe_runners(
         runners.start_bot = _start_bot_runner(
             context, config, gateway=gateway, surface=surface,
             ledger=ledger, cache=cache, poll_s=poll_s)
+    runners.media = _media_runner(
+        context, config, injected=media_backends)
     wired = {"sparks": runners.sparks is not None,
              "buttons": runners.buttons is not None,
-             "start-bot": runners.start_bot is not None}
+             "start-bot": runners.start_bot is not None,
+             "media": True}
     runners.wiring = {
         probe: {
             "runner_configured": wired[probe],
@@ -1033,4 +1157,16 @@ def build_probe_runners(
         }
         for probe in CONFIG_ENV
     }
+    _backends, _errors = _media_backends(context, media_backends)
+    if config.media_sha256_error:
+        _errors = [*_errors, config.media_sha256_error]
+    runners.wiring["media"].update({
+        "legs_wired_at_build": {
+            leg: leg in _backends
+            for leg in ("generation", "download", "tts", "stt")},
+        "download_sha256_configured": bool(
+            config.media_download_sha256
+            and not config.media_sha256_error),
+        "errors": _errors,
+    })
     return runners

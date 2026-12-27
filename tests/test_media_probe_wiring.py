@@ -1,0 +1,109 @@
+"""Media probe deployment wiring: runner built, honest unknowns."""
+from __future__ import annotations
+
+import hashlib
+import types
+import unittest
+
+from nomorals.api.probe_runners import build_probe_runners
+
+
+def _backends():
+    return {
+        "generation": lambda timeout_s: b"gen-bytes",
+        "download": lambda timeout_s: b"dl-bytes",
+        "tts": lambda timeout_s: b"audio-bytes",
+        "stt": lambda audio, timeout_s: "nomorals media probe",
+    }
+
+
+class MediaProbeWiringTests(unittest.TestCase):
+    def test_wired_backends_all_legs_ok(self):
+        ctx = types.SimpleNamespace(media_probe_backends=_backends())
+        runners = build_probe_runners(ctx, env={})
+        self.assertIsNotNone(runners.media)
+        result = runners.media(5.0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["verdict"], "ok")
+        wiring = runners.wiring["media"]
+        self.assertTrue(wiring["runner_configured"])
+        self.assertEqual(wiring["legs_wired_at_build"],
+                         {leg: True for leg in
+                          ("generation", "download", "tts", "stt")})
+        self.assertEqual(wiring["errors"], [])
+
+    def test_unwired_is_unknown_inconclusive_never_ok(self):
+        runners = build_probe_runners(types.SimpleNamespace(), env={})
+        result = runners.media(5.0)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["verdict"], "inconclusive")
+        for leg in result["legs"].values():
+            self.assertEqual(leg["verdict"], "unknown")
+            self.assertEqual(leg["error_code"], "backend_not_wired")
+        self.assertFalse(any(
+            runners.wiring["media"]["legs_wired_at_build"].values()))
+
+    def test_per_call_late_attach_and_attr_spellings(self):
+        ctx = types.SimpleNamespace()
+        runners = build_probe_runners(ctx, env={})
+        self.assertEqual(runners.media(5.0)["verdict"],
+                         "inconclusive")
+        ctx.media_generation_backend = lambda timeout_s: b"g"
+        ctx.download_backend = lambda timeout_s: b"d"
+        ctx.probe_tts = lambda timeout_s: b"a"
+        ctx.media_stt = lambda audio, timeout_s: (
+            "Nomorals Media Probe")
+        self.assertTrue(runners.media(5.0)["ok"])
+
+    def test_garbage_sha_named_no_echo_download_unknown(self):
+        secret = "not-a-sha-secret-value"
+        ctx = types.SimpleNamespace(media_probe_backends=_backends())
+        runners = build_probe_runners(
+            ctx, env={"NM_PROBE_MEDIA_DOWNLOAD_SHA256": secret})
+        result = runners.media(5.0)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["legs"]["download"]["verdict"],
+                         "unknown")
+        self.assertEqual(result["legs"]["download"]["error_code"],
+                         "bad_input")
+        self.assertNotIn(secret, repr(result))
+        self.assertNotIn(secret, repr(runners.wiring))
+        self.assertIn("bad_input:NM_PROBE_MEDIA_DOWNLOAD_SHA256",
+                      runners.wiring["media"]["errors"])
+        self.assertFalse(runners.wiring["media"]
+                         ["download_sha256_configured"])
+
+    def test_valid_sha_pin_enforced(self):
+        ctx = types.SimpleNamespace(media_probe_backends=_backends())
+        good = hashlib.sha256(b"dl-bytes").hexdigest()
+        runners = build_probe_runners(
+            ctx, env={"NM_PROBE_MEDIA_DOWNLOAD_SHA256": good})
+        self.assertTrue(runners.media(5.0)["ok"])
+        self.assertTrue(runners.wiring["media"]
+                        ["download_sha256_configured"])
+        bad = hashlib.sha256(b"other").hexdigest()
+        runners = build_probe_runners(
+            ctx, env={"NM_PROBE_MEDIA_DOWNLOAD_SHA256": bad})
+        result = runners.media(5.0)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["legs"]["download"]["error_code"],
+                         "hash_mismatch")
+
+    def test_garbage_backend_container_named(self):
+        ctx = types.SimpleNamespace(media_probe_backends="junk")
+        runners = build_probe_runners(ctx, env={})
+        self.assertIn("bad_input:media_probe_backends",
+                      runners.wiring["media"]["errors"])
+        self.assertEqual(runners.media(5.0)["verdict"],
+                         "inconclusive")
+        ctx2 = types.SimpleNamespace(
+            media_probe_backends={**_backends(), "bogus": lambda t: b"x"})
+        runners2 = build_probe_runners(ctx2, env={})
+        self.assertIn("bad_input:media_backend:bogus",
+                      runners2.wiring["media"]["errors"])
+        self.assertTrue(runners2.media(5.0)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

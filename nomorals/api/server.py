@@ -1312,7 +1312,7 @@ class APIServer:
                          exc_info=True)
 
         # Deployment probe endpoints + real runners (wave 31/32):
-        # POST /probe/sparks|buttons|start-bot. Runners are built
+        # POST /probe/sparks|buttons|start-bot|media. Runners are built
         # from deployment env config (NM_PROBE_* — see
         # git history); an unconfigured probe gets no
         # runner and answers an honest 503, and building/registering
@@ -1328,7 +1328,8 @@ class APIServer:
                 self, context,
                 sparks_runner=_probe_runners.sparks,
                 buttons_runner=_probe_runners.buttons,
-                start_bot_runner=_probe_runners.start_bot)
+                start_bot_runner=_probe_runners.start_bot,
+                media_runner=_probe_runners.media)
             from .theme_probe_routes import register_theme_probe_routes
             register_theme_probe_routes(self, context)
         except Exception:  # noqa: BLE001 - probe routes additive
