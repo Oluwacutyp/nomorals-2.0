@@ -37,7 +37,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from ..core.limits import register_cap, take, tail
+from ..core.limits import register_cap, tail, take
 
 #: Registered caps (slice 23); 0 = unlimited (see the call sites for
 #: the per-backend translation — Telegram's SearchGlobal takes at

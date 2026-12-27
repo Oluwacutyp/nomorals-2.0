@@ -54,8 +54,7 @@ import re
 from typing import Any, Mapping
 
 from ..core.limits import register_cap, take
-from ..social.chat.present import (Doc, Field, KV, Section, from_dict,
-                                   humanize_key)
+from ..social.chat.present import KV, Doc, Field, Section, from_dict, humanize_key
 
 _log = logging.getLogger(__name__)
 

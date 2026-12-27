@@ -29,12 +29,12 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-
-from ..core.limits import register_cap
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+
 # Canonical dir-fsync (slice 65): the inline open/fsync/close leg this
 # module used to carry is now the single shared helper — behaviourally
 # identical on every leg (open/fsync/close failure all silent, payload

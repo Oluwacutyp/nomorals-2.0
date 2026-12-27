@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from typing import Any
+
 __all__ = ["_key_set", "_direct_approve", "_direct_deny"]
 
 from .failures import record_failure
+
 
 def _key_set(raw: str) -> set[str]:
     from ...social.chat.gateway import parse_chat_keys

@@ -557,8 +557,11 @@ def _insert_before_stamp(text: str, line: str) -> str:
     the text, else append plainly.
     """
     from ..social.chat.typography import (
-        DEFAULT_STAMP_TEXT, STAMP_HTML, STAMP_HTML_LEGACY,
-        STAMP_TEXT_STYLED)
+        DEFAULT_STAMP_TEXT,
+        STAMP_HTML,
+        STAMP_HTML_LEGACY,
+        STAMP_TEXT_STYLED,
+    )
 
     body = str(text or "")
     tail = body.rstrip()

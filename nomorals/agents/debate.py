@@ -13,16 +13,14 @@ router with the ``coder`` / ``critic`` role system prompts.
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_id
+from ..core.lanes import work_kind
 from ..core.logging_setup import get_logger
 from .blackboard import Blackboard
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 
 __all__ = [
     "Debate", "DebateResult", "Issue", "Critique", "WorkArtifact",
@@ -748,7 +746,7 @@ def render_debate(result: Any) -> str:
     Accepts DebateResult, PanelResult, or SymmetricDebateResult.
     Never raises.
     """
-    from .render import ICONS, banner, bullets, kv, section, truncate
+    from .render import ICONS, banner, kv, section, truncate
 
     # pre-bound: the fallback below interpolates verdict, so even a
     # failure on the try's first line must not NameError in it

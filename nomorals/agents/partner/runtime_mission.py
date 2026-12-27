@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable
+from typing import Any
+
 from ...core.logging_setup import get_logger
+
 _log = get_logger(__name__)
 
 
@@ -722,7 +724,7 @@ class RuntimeMissionMixin:
     @staticmethod
     def _fake_message(chat_key: str) -> Any:
         """A minimal message shell for console-style /mind dispatch."""
-        from dataclasses import dataclass, field
+        from dataclasses import dataclass
 
         @dataclass
         class _Msg:

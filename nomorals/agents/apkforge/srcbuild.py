@@ -32,7 +32,6 @@ silent fallbacks — a project that does not fit a route says why.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import hashlib
 import json
@@ -48,10 +47,18 @@ from pathlib import Path
 from typing import Any
 
 from . import signing as signing_mod
+from .failures import record_failure
 from .project import sha256_file
-from .toolchain import (ToolchainError, android_jar_path,
-                        assemble_sdk_root, jvm_truststore, run_tool,
-                        strip_proxy_env, tool_paths, tools_dir)
+from .toolchain import (
+    ToolchainError,
+    android_jar_path,
+    assemble_sdk_root,
+    jvm_truststore,
+    run_tool,
+    strip_proxy_env,
+    tool_paths,
+    tools_dir,
+)
 
 __all__ = [
     "SrcBuildError",

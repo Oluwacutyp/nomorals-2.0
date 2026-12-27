@@ -77,12 +77,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
-from ..llm.brain import brain_for
+from ..core.http import HttpClient
 from ..core.ids import new_id
 from ..core.limits import cap_value, register_cap, take
-from ..core.http import HttpClient
-from .search.engine import SearchEngine
+from ..llm.brain import brain_for
 from .failures import record_failure
+from .search.engine import SearchEngine
 
 _log = logging.getLogger(__name__)
 
@@ -1425,7 +1425,7 @@ class NewsAgent:
         # below walk the whole history.  Opportunistic, hourly, never
         # raises — a failed prune never stops the poll.
         self._maybe_prune_news()
-        from ..agency.sourcehealth import SourceHealth, SourceSpec, RSS
+        from ..agency.sourcehealth import RSS, SourceHealth, SourceSpec
 
         fetched: list[dict[str, str]] = []
         errors: list[str] = []

@@ -22,11 +22,11 @@ import fnmatch
 import json
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .failures import record_failure

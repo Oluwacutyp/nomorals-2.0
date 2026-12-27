@@ -59,10 +59,9 @@ from typing import Any, Callable
 
 from ...core.jobs import (
     current_job,
-    job_cancelled,
-    job_hooks,
     shared_registry,
 )
+
 # job_hooks / job_cancelled are re-exported here so chat handlers import
 # one name from this module; the implementation lives in core.jobs.
 from ...core.limits import env_float, register_cap

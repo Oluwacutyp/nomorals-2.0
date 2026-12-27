@@ -33,7 +33,7 @@ from typing import Any
 from ..core.ids import new_short_id
 from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
-from ..llm.base import LLMResponse, Message, SamplingParams
+from ..llm.base import Message, SamplingParams
 from ..tools.filesystem import safe_path
 from .patch import apply_unified_diff, parse_unified_diff
 from .repo_map import build_repo_map

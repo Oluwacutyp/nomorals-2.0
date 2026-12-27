@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
@@ -171,7 +171,7 @@ def _parse_deadline(raw: float | str) -> float:
         except ValueError:
             pass
         import re as _re
-        from datetime import datetime as _dt, timedelta as _td
+        from datetime import datetime as _dt
         m = _re.fullmatch(r"in\s+(\d+(?:\.\d+)?)\s*([dhm])", text)
         if m:
             qty, unit = float(m.group(1)), m.group(2)
@@ -852,8 +852,9 @@ class GoalSystem:
             return None
         if self._rooms_cache is None:
             try:
-                from ..workspace.rooms import RoomManager
                 from pathlib import Path
+
+                from ..workspace.rooms import RoomManager
                 root = Path(self.context.settings.workspace_dir)
                 self._rooms_cache = RoomManager(root=root, db=self.db)
             except Exception:  # noqa: BLE001 — rooms are optional

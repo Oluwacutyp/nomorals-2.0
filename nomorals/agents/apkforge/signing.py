@@ -17,7 +17,6 @@ Hard rules, enforced by construction:
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import base64
 import contextlib
@@ -30,6 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterator
 
+from .failures import record_failure
 from .toolchain import ToolchainError, run_tool
 
 __all__ = [

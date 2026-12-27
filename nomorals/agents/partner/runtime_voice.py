@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Callable
+from typing import Any
+
 from ...core.logging_setup import get_logger
 from .failures import record_failure
+
 _log = get_logger(__name__)
 
 
@@ -800,8 +802,7 @@ class RuntimeVoiceMixin:
                     f"try it: /voice say {res['voice']} hello there")
 
         if verb in ("talk", "conversation", "voicechat"):
-            from ...voice.conversation import (
-                set_voice_mode, voice_mode_on, list_voice_chats)
+            from ...voice.conversation import list_voice_chats, set_voice_mode, voice_mode_on
             cparts = rest.strip().split(None, 1)
             action = (cparts[0] if cparts else "status").lower()
             if action == "on":
@@ -907,7 +908,7 @@ class RuntimeVoiceMixin:
         /clonevoice <name> — attach a voice note / audio to the message.
         Persists via the voice catalogue (survives restarts).
         """
-        from ...voice.catalogue import default_catalogue, VoiceCatalogue
+        from ...voice.catalogue import VoiceCatalogue, default_catalogue
 
         parts = (tail or "").strip().split(None, 1)
         name = parts[0] if parts else ""
@@ -981,6 +982,7 @@ class RuntimeVoiceMixin:
                             audio_path: str) -> str:
         """Complete a pending /voice clone once the user supplies a name."""
         import os
+
         from ...voice.catalogue import default_catalogue
         if not os.path.exists(audio_path):
             return "🎙️ the audio's gone — send it again with /voice clone"

@@ -1449,8 +1449,7 @@ def edit_pulse(context: Any, verb: str,
     plain ``ok=False`` messages — never a traceback, never a
     half-applied edit.
     """
-    from ..pulses.slots import (PulseConfigError, apply_scoped_edit,
-                                save_store)
+    from ..pulses.slots import PulseConfigError, apply_scoped_edit, save_store
 
     ws = _workspace_dir(context)
     if not ws:
@@ -2582,8 +2581,9 @@ def _slot_due_today(context: Any, slot: str,
     shifts to the first real instant instead.
     """
     try:
-        from ..pulses.slots import last_due_utc, next_run_utc
         from datetime import datetime, timezone
+
+        from ..pulses.slots import last_due_utc, next_run_utc
 
         prefs = _slot_prefs(context, slot, scope=scope)
         now = datetime.now(timezone.utc)
@@ -2845,8 +2845,7 @@ def handle_pulse_command(context: Any, tail: str, *,
     it (identity authorizes, audience routes the reply).
     Anchor verbs are handled by the caller (pulses tool).
     """
-    from ..pulses.slots import (PulseConfigError, config_buttons,
-                                status_buttons)
+    from ..pulses.slots import PulseConfigError, config_buttons, status_buttons
 
     parts = (tail or "").split()
     canonical = _scope(scope)

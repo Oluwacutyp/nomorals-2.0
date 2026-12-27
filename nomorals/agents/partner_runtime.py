@@ -35,9 +35,6 @@ from .partner import (
     PartnerBrain,
     PartnerRuntime,
     PresenceOutcome,
-    _direct_approve,
-    _direct_deny,
-    _key_set,
 )
 
 __all__ = [

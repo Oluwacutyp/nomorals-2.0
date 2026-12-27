@@ -64,10 +64,14 @@ class InvestigateAgent:
             max_candidates: int = 300_000,
             source: str = "") -> dict[str, Any]:
         db = getattr(self.context, "db", None)
-        from ..core.decoder import (analyze, identify_hash,
-                                    known_hash_lookup,
-                                    known_hash_lookup_chained,
-                                    learn_hash, save_report)
+        from ..core.decoder import (
+            analyze,
+            identify_hash,
+            known_hash_lookup,
+            known_hash_lookup_chained,
+            learn_hash,
+            save_report,
+        )
 
         art = (artifact or "").strip()
         if file:

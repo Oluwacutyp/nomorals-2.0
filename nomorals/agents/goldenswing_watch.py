@@ -205,8 +205,10 @@ class GoldenSwingBundleWatcher:
             return result
         try:
             from ..goals.providers import (
-                GS_JOURNAL_BASENAME, _gs_journal_stats,
-                _locate_gs_state_bundle)
+                GS_JOURNAL_BASENAME,
+                _gs_journal_stats,
+                _locate_gs_state_bundle,
+            )
         except Exception as exc:  # noqa: BLE001 - the reader is optional
             result = {"ok": False, "found": False, "new": False,
                       "findings": findings,
