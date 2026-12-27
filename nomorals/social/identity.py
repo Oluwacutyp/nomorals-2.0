@@ -742,6 +742,17 @@ class PersonIdentityStore:
         for person in self._people.values():
             if not person.quarantine:
                 continue
+            suspects = [
+                (f"{_canon_platform(k.split(':', 1)[0])}:"
+                 f"{_canon_surface_id(k.split(':', 1)[0], k.split(':', 1)[1])}"
+                 if ":" in k else k)
+                for k in person.quarantine.get(
+                    "suspect_surfaces", [])]
+            residual = [
+                i for i in person.identities
+                if f"{_canon_platform(i.platform)}:"
+                   f"{_canon_surface_id(i.platform, i.platform_id)}"
+                not in suspects]
             out.append({
                 "person_id": person.person_id,
                 "reason": person.quarantine.get("reason", ""),
@@ -752,21 +763,42 @@ class PersonIdentityStore:
                      "kind": whatsapp_id_kind(
                          k.split(":", 1)[1])
                      if k.startswith("whatsapp:") else "surface"}
-                    for k in person.quarantine.get(
-                        "suspect_surfaces", [])],
+                    for k in suspects],
+                # Non-suspect surfaces are NOT proven to be
+                # one human either: >1 residual surface
+                # needs an operator partition re-attesting
+                # which surfaces stay together.
+                "residual": [
+                    {"platform": _canon_platform(i.platform),
+                     "kind": whatsapp_id_kind(i.platform_id)
+                     if _canon_platform(i.platform)
+                     == "whatsapp" else "surface"}
+                    for i in residual],
+                "partition_required": len(residual) > 1,
             })
         return out
 
     def resolve_quarantine(
             self, person_id: str, *, action: str,
-            attestor: str) -> dict[str, Any]:
+            attestor: str,
+            partition: dict[str, str] | None = None,
+            ) -> dict[str, Any]:
         """Operator resolution of a quarantined conflation.
 
         ``split``: each suspect surface becomes its own
         person (suspects are never grouped — two poison
-        surfaces may be two different strangers).
-        ``confirm``: operator asserts one human; quarantine
-        clears with audit.  Attestor is a closed enum."""
+        surfaces may be two different strangers).  The
+        non-suspect residual is not proven one human
+        either: with >1 residual surface the operator
+        must supply ``partition`` mapping EVERY surface
+        key (``platform:platform_id``, canonical) to a
+        bucket label — surfaces sharing a label are
+        re-attested as one human, the ``residual`` bucket
+        keeps ``person_id``, every other bucket becomes
+        a new person, and a suspect surface must be
+        alone in its bucket.  ``confirm``: operator
+        asserts one human; quarantine clears with audit.
+        Attestor is a closed enum."""
         if attestor not in ("operator", "owner-confirmed"):
             return {"ok": False,
                     "error": "attestor_not_allowlisted"}
@@ -778,51 +810,136 @@ class PersonIdentityStore:
         if not person.quarantine.get("suspect_surfaces"):
             return {"ok": False,
                     "error": "malformed_quarantine_state"}
-        suspects = list(person.quarantine.get(
-            "suspect_surfaces", []))
+        suspects = [
+            (f"{_canon_platform(k.split(':', 1)[0])}:"
+             f"{_canon_surface_id(k.split(':', 1)[0], k.split(':', 1)[1])}"
+             if ":" in k else k)
+            for k in person.quarantine.get(
+                "suspect_surfaces", [])]
+
+        def _key(ident: Any) -> str:
+            return (f"{_canon_platform(ident.platform)}:"
+                    f"{_canon_surface_id(ident.platform, ident.platform_id)}")
+
         new_ids: list[str] = []
+        _snapshot = copy.deepcopy(person)
+        _by_snapshot = dict(self._by_platform)
         if action == "split":
+            by_key = {_key(i): i for i in person.identities}
+            if len(by_key) != len(person.identities):
+                return {"ok": False,
+                        "error": "duplicate_surface"}
+            if not set(suspects) <= set(by_key):
+                return {"ok": False,
+                        "error": "malformed_quarantine_state"}
+            residual_keys = [k for k in by_key
+                             if k not in suspects]
+            if partition is None:
+                if len(residual_keys) > 1:
+                    return {"ok": False,
+                            "error": "partition_required",
+                            "residual_surfaces":
+                                len(residual_keys)}
+                partition = {k: "residual"
+                             for k in residual_keys}
+                partition.update(
+                    {k: f"suspect:{n}" for n, k in
+                     enumerate(suspects) if k in by_key})
+            # Validate the operator partition exactly:
+            # every surface assigned once, no extras,
+            # labels sane, suspects never grouped.
+            if not isinstance(partition, dict) or \
+                    set(partition) != set(by_key):
+                return {"ok": False,
+                        "error": "partition_mismatch"}
+            buckets: dict[str, list[str]] = {}
+            for key, label in partition.items():
+                if not isinstance(label, str) or \
+                        not label.strip() or len(label) > 64:
+                    return {"ok": False,
+                            "error": "partition_label_refused"}
+                buckets.setdefault(label.strip(),
+                                   []).append(key)
+            for label, keys in buckets.items():
+                if any(k in suspects for k in keys) and \
+                        len(keys) > 1:
+                    return {"ok": False,
+                            "error": "suspect_grouped"}
+            if "residual" not in buckets:
+                return {"ok": False,
+                        "error": "partition_no_residual"}
+            if any(k in suspects
+                   for k in buckets["residual"]):
+                # Suspect never inherits person_id/name/notes.
+                return {"ok": False,
+                        "error": "suspect_residual"}
             import random as _random
-            for key in suspects:
-                ident = next(
-                    (i for i in person.identities
-                     if f"{i.platform}:{i.platform_id}" == key),
-                    None)
-                if ident is None:
+            old_links = dict(person.links)
+            person.identities = [
+                by_key[k] for k in buckets["residual"]]
+            person.links = {
+                k: v for k, v in old_links.items()
+                if k in buckets["residual"]}
+            for label in sorted(buckets):
+                if label == "residual":
                     continue
-                person.identities.remove(ident)
+                keys = buckets[label]
                 new_pid = (f"p{int(time.time() * 1000)}"
                            f"{_random.randint(1000, 9999)}")
                 while new_pid in self._people:
                     new_pid += "x"
+                first = by_key[keys[0]]
                 split_person = Person(
                     person_id=new_pid,
-                    display_name=ident.display_name
-                    or ident.platform_id)
-                split_person.identities.append(ident)
-                split_person.links[key] = {
-                    "signal": f"quarantine split from "
-                              f"{person_id} by {attestor}",
-                    "confidence": CONF_HIGH,
-                    "ts": time.time(),
-                    "basis": "quarantine-split",
-                }
+                    display_name=first.display_name or (
+                        "member" if whatsapp_id_kind(
+                            first.platform_id) == "phone_jid"
+                        else first.platform_id))
+                for key in keys:
+                    ident = by_key[key]
+                    split_person.identities.append(ident)
+                    if key in old_links:
+                        split_person.links[key] = \
+                            old_links[key]
+                    split_person.links[key] = {
+                        "signal": f"quarantine split from "
+                                  f"{person_id} by {attestor}"
+                                  f" bucket {label}",
+                        "confidence": CONF_HIGH,
+                        "ts": time.time(),
+                        "basis": "quarantine-split",
+                    }
+                    self._by_platform[
+                        (_canon_platform(ident.platform),
+                         _canon_surface_id(
+                             ident.platform,
+                             ident.platform_id))] = new_pid
                 self._people[new_pid] = split_person
-                self._by_platform[
-                    (ident.platform, ident.platform_id)] = new_pid
                 new_ids.append(new_pid)
             # Owner privilege never survives a split
             # unexamined: residual/split persons re-attest.
             person.is_owner = False
-        for key in suspects:
-            person.links[key] = {
-                "signal": f"quarantine {action} by {attestor}",
-                "confidence": CONF_HIGH,
-                "ts": time.time(),
-                "basis": "quarantine-resolution",
-            }
+        if action == "confirm":
+            for key in suspects:
+                person.links[key] = {
+                    "signal": f"quarantine {action} by {attestor}",
+                    "confidence": CONF_HIGH,
+                    "ts": time.time(),
+                    "basis": "quarantine-resolution",
+                }
         person.quarantine = {}
-        if not self._save():
+        try:
+            saved = self._save()
+        except Exception:
+            saved = False
+        if not saved:
+            # Roll the in-memory split back: a failed save
+            # must not leave a half-split store that the
+            # next save would persist unexamined.
+            for pid in new_ids:
+                self._people.pop(pid, None)
+            self._people[person_id] = _snapshot
+            self._by_platform = _by_snapshot
             return {"ok": False, "error": "save_failed"}
         return {"ok": True, "action": action,
                 "person_id": person_id,

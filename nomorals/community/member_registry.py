@@ -708,6 +708,41 @@ def _canon_platform(platform: Any) -> str:
     return _bridge_canon_platform(platform) or "unknown"
 
 
+def _canon_group_key(group_key: Any) -> str:
+    """Canonical ``platform:chat_id[:thread]`` group key.
+
+    Legacy stores keyed the same group under platform
+    spellings (``wa:``/``baileys:``/``tg:``/
+    ``telegram-bot:``...) and WhatsApp device-suffixed
+    group JIDs, splitting memberships/opt-outs/history
+    across spellings.  Canon: platform via the one
+    spelling union; WhatsApp group local part keeps its
+    ``@g.us`` namespace with any ``:device`` suffix
+    stripped; other chat ids are opaque and preserved
+    byte-exact (case/sign/thread included).  A key with
+    no platform segment is returned stripped, never
+    invented into a platform."""
+    text = str(group_key or "").strip()
+    if ":" not in text:
+        return text
+    platform, rest = text.split(":", 1)
+    plat = _canon_platform(platform)
+    rest = rest.strip()
+    if plat == "whatsapp":
+        low = rest.lower()
+        for domain in ("@g.us", "@s.whatsapp.net", "@c.us",
+                       "@lid"):
+            if domain in low:
+                head, _, tail = low.partition(domain)
+                local = head.split(":", 1)[0].strip()
+                canon_domain = ("@s.whatsapp.net"
+                                if domain == "@c.us"
+                                else domain)
+                rest = f"{local}{canon_domain}{tail}"
+                break
+    return f"{plat}:{rest}"
+
+
 #: Closed phone-provenance vocabulary.  A stored phone HMAC is
 #: only as trustworthy as where the number came from, so every
 #: phone key carries its source; '' on a present HMAC means a
@@ -773,24 +808,100 @@ def shared_member_registry() -> Any:
         return _SHARED_REGISTRY
 
 
+class _RegistryLock:
+    """In-process RLock + cross-process advisory file lock.
+
+    WAL + busy_timeout make concurrent *writes* safe, but
+    registry doors are read-modify-write (merge, resolve,
+    execute, migration): two processes on one store could
+    interleave reads and lose each other's fold.  Every
+    ``with self._lock`` therefore also holds an flock on
+    ``<db>.lock`` for the outermost acquisition.
+    Reentrant per thread; a second process waits up to
+    ``timeout_s`` then raises ``TimeoutError`` by name
+    rather than corrupting silently.  Platforms without
+    ``fcntl`` degrade to in-process only (``cross_process``
+    False, named — never claimed)."""
+
+    def __init__(self, db_path: Path,
+                 timeout_s: float = 10.0) -> None:
+        self._rlock = threading.RLock()
+        self._local = threading.local()
+        self._timeout_s = timeout_s
+        self.cross_process = False
+        self._fh = None
+        try:
+            import fcntl  # noqa: F401
+            self._fh = open(
+                str(db_path) + ".lock", "a+")
+            self.cross_process = True
+        except (ImportError, OSError):
+            self._fh = None
+
+    def acquire(self) -> bool:
+        self._rlock.acquire()
+        depth = getattr(self._local, "depth", 0)
+        if depth == 0 and self._fh is not None:
+            import fcntl
+            deadline = time.monotonic() + self._timeout_s
+            while True:
+                try:
+                    fcntl.flock(self._fh.fileno(),
+                                fcntl.LOCK_EX
+                                | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        self._rlock.release()
+                        raise TimeoutError(
+                            "registry_cross_process_lock_"
+                            "timeout") from None
+                    time.sleep(0.01)
+        self._local.depth = depth + 1
+        return True
+
+    def release(self) -> None:
+        depth = getattr(self._local, "depth", 0)
+        if depth <= 0:
+            # Wrong-thread/extra release must not steal flock.
+            raise RuntimeError(
+                "registry lock released by non-holder")
+        if depth == 1 and self._fh is not None:
+            import fcntl
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        self._local.depth = depth - 1
+        self._rlock.release()
+
+    def __enter__(self) -> "_RegistryLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+
 class MemberRegistry:
     """The member-registry department: registration, reconcile,
-    identity, coverage, and the rminactive core.  Thread-safe;
-    one instance per process per store path."""
+    identity, coverage, and the rminactive core.  Thread-safe
+    and cross-process locked; one instance per process per
+    store path."""
 
     def __init__(self, data_dir: str | Path | None = None, *,
                  path: str | Path | None = None,
                  clock: Callable[[], float] | None = None) -> None:
-        self._path = Path(path).expanduser() if path is not None \
-            else default_registry_path(data_dir)
+        self._path = (Path(path).expanduser()
+                      if path is not None
+                      else default_registry_path(data_dir)
+                      ).resolve()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock or time.time
-        self._lock = threading.RLock()
+        self._lock = _RegistryLock(self._path)
         #: Plans this process is executing right now.  A plan left
         #: 'executing' by a dead process is resumable; a plan in
         #: this set is live and a concurrent confirm reports
         #: in-progress instead of a false empty replay.
         self._executing_plans: set[str] = set()
+        self._executor_token = secrets.token_hex(8)
         #: Optional injected opt-out law (wave 56, R56-4c):
         #: ``checker(group_key, surface_user_id) -> bool`` —
         #: the runtime wires the group policy store here so a
@@ -801,6 +912,9 @@ class MemberRegistry:
                                    check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         with self._lock:
+            # Migration is a cross-process read-modify-write:
+            # flock (above) + BEGIN IMMEDIATE so a second
+            # opener waits instead of folding twice.
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA busy_timeout=5000")
             self._db.execute("PRAGMA synchronous=NORMAL")
@@ -825,7 +939,14 @@ class MemberRegistry:
                     "('phone_salt', ?)", (self._salt,))
             else:
                 self._salt = str(row["value"])
-            self._migrate_surface_spellings()
+            self._db.commit()
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._migrate_group_keys()
+                self._migrate_surface_spellings()
+            except Exception:
+                self._db.rollback()
+                raise
             self._db.commit()
 
     # -- plumbing ---------------------------------------------------
@@ -837,6 +958,190 @@ class MemberRegistry:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+        fh = getattr(self._lock, "_fh", None)
+        if fh is not None:
+            fh.close()
+            self._lock._fh = None
+            self._lock.cross_process = False
+
+    def _migrate_group_keys(self) -> None:
+        """Fold legacy group_key spellings onto canonical.
+
+        Same group under ``wa:``/``tg:``/... spellings
+        split memberships, opt-outs and history; canon
+        doors alone would orphan the legacy rows.  Plans,
+        audit and history rekey in place.  Groups,
+        memberships and opt-outs fold deterministically
+        (present beats left, higher role wins, activity
+        is max not sum — the same events were counted
+        under both spellings).  Idempotent."""
+        def _fold(table: str, key_cols: tuple,
+                  merge) -> None:
+            rows = [dict(r) for r in self._db.execute(
+                f"SELECT * FROM {table}").fetchall()]
+            groups: dict = {}
+            for row in rows:
+                canon = _canon_group_key(row["group_key"])
+                key = (canon,) + tuple(
+                    row[c] for c in key_cols)
+                groups.setdefault(key, []).append(row)
+            for (canon, *rest), members in groups.items():
+                if len(members) == 1 and \
+                        members[0]["group_key"] == canon:
+                    continue
+                merged = merge(members)
+                merged["group_key"] = canon
+                for c, v in zip(key_cols, rest):
+                    merged[c] = v
+                where = " AND ".join(
+                    f"{c}=?" for c in
+                    ("group_key",) + key_cols)
+                for row in members:
+                    self._db.execute(
+                        f"DELETE FROM {table} WHERE {where}",
+                        tuple(row[c] for c in
+                              ("group_key",) + key_cols))
+                cols = list(merged)
+                self._db.execute(
+                    f"INSERT INTO {table}({','.join(cols)})"
+                    f" VALUES({','.join('?' * len(cols))})",
+                    tuple(merged[c] for c in cols))
+
+        def _min(rows, col):
+            vals = [r[col] for r in rows
+                    if r[col] is not None]
+            return min(vals) if vals else None
+
+        def _max(rows, col):
+            vals = [r[col] for r in rows
+                    if r[col] is not None]
+            return max(vals) if vals else None
+
+        def _first(rows, col):
+            for r in rows:
+                if r[col]:
+                    return r[col]
+            return rows[0][col]
+
+        def _merge_group(rows):
+            out = dict(rows[0])
+            out["title"] = _first(rows, "title")
+            out["roster_total"] = _max(rows, "roster_total")
+            out["roster_source"] = _first(
+                rows, "roster_source")
+            out["coverage"] = max(
+                rows, key=lambda r: (
+                    r["updated_at"] or 0))["coverage"]
+            out["coverage_note"] = _first(
+                rows, "coverage_note")
+            out["last_reconcile_at"] = _max(
+                rows, "last_reconcile_at")
+            out["last_reconcile_attempt_at"] = _max(
+                rows, "last_reconcile_attempt_at")
+            out["last_reconcile_error"] = _first(
+                rows, "last_reconcile_error")
+            out["created_at"] = _min(rows, "created_at")
+            out["updated_at"] = _max(rows, "updated_at")
+            return out
+
+        def _merge_membership(rows):
+            out = dict(rows[0])
+            # Latest spelling wins status/role: present-
+            # beats-left would resurrect a kicked admin
+            # from a stale legacy row.
+            newest = max(rows, key=lambda r: (
+                r["updated_at"] or 0))
+            present = [newest] if newest["status"] == \
+                _PRESENT else []
+            out["status"] = newest["status"]
+            out["role"] = newest["role"]
+            out["is_bot"] = int(any(
+                r["is_bot"] for r in rows))
+            out["account_deleted"] = int(any(
+                r["account_deleted"] for r in rows))
+            out["first_seen_at"] = _min(
+                rows, "first_seen_at")
+            out["joined_at"] = _min(rows, "joined_at")
+            out["joined_basis"] = _first(
+                present or rows, "joined_basis")
+            latest = max(
+                rows, key=lambda r: (
+                    r["last_group_activity_at"] or 0))
+            out["last_group_activity_at"] = \
+                latest["last_group_activity_at"]
+            out["last_group_activity_kind"] = \
+                latest["last_group_activity_kind"]
+            out["activity_count"] = max(
+                r["activity_count"] or 0 for r in rows)
+            seen = max(rows, key=lambda r: (
+                r["account_last_seen_at"] or 0))
+            out["account_last_seen_at"] = \
+                seen["account_last_seen_at"]
+            out["account_last_seen_class"] = \
+                seen["account_last_seen_class"]
+            out["account_last_seen_source"] = \
+                seen["account_last_seen_source"]
+            out["registered_via"] = _first(
+                rows, "registered_via")
+            out["display_name"] = _first(
+                rows, "display_name")
+            out["username"] = _first(rows, "username")
+            out["left_at"] = None if present else \
+                newest["left_at"]
+            out["updated_at"] = _max(rows, "updated_at")
+            return out
+
+        def _merge_optout(rows):
+            out = dict(rows[0])
+            out["at"] = _min(rows, "at")
+            return out
+
+        _fold("groups", (), _merge_group)
+        _fold("memberships", ("canonical_id",),
+              _merge_membership)
+        _fold("identity_optouts",
+              ("canonical_id", "scope"), _merge_optout)
+        if self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE"
+                " type='table' AND"
+                " name='runtime_group_state'").fetchone():
+            def _merge_state(rows):
+                out = dict(max(rows, key=lambda r: (
+                    r["updated_at"] or 0)))
+                out["next_reconcile_at"] = _min(
+                    rows, "next_reconcile_at")
+                out["consecutive_failures"] = max(
+                    r["consecutive_failures"] or 0
+                    for r in rows)
+                # A live lease under any spelling stands.
+                leased = [r for r in rows
+                          if r["lease_until"]]
+                if leased:
+                    top = max(leased, key=lambda r: (
+                        r["lease_until"] or 0))
+                    out["lease_until"] = top["lease_until"]
+                    out["lease_owner"] = top["lease_owner"]
+                out["updated_at"] = _max(
+                    rows, "updated_at")
+                return out
+            _fold("runtime_group_state", (), _merge_state)
+        for table in ("removal_plans", "removal_audit",
+                      "identity_history",
+                      "runtime_event_claims"):
+            if not self._db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE"
+                    " type='table' AND name=?",
+                    (table,)).fetchone():
+                continue
+            for row in self._db.execute(
+                    f"SELECT DISTINCT group_key FROM {table}"
+                    ).fetchall():
+                canon = _canon_group_key(row[0])
+                if canon != row[0]:
+                    self._db.execute(
+                        f"UPDATE {table} SET group_key=?"
+                        " WHERE group_key=?",
+                        (canon, row[0]))
 
     def _migrate_surface_spellings(self) -> None:
         """Fold pre-canon identity_surfaces rows onto the
@@ -1103,6 +1408,7 @@ class MemberRegistry:
 
     def _ensure_group(self, group_key: str, now: float,
                       title: str = "") -> None:
+        group_key = _canon_group_key(group_key)
         self._db.execute(
             "INSERT INTO groups(group_key, title, created_at,"
             " updated_at) VALUES(?,?,?,?)"
@@ -2031,6 +2337,7 @@ class MemberRegistry:
     def merge_candidates(self, group_key: str) -> list[dict[str, Any]]:
         """Possible same-person pairs in a group by normalised
         name variant — reported, never auto-merged."""
+        group_key = _canon_group_key(group_key)
         members = self.members(group_key, include_left=True)
         by_key: dict[str, list[dict[str, Any]]] = {}
         for member in members:
@@ -2063,6 +2370,7 @@ class MemberRegistry:
                            first_seen_at: float | None = None,
                            ) -> None:
         """Caller holds lock; no commit."""
+        group_key = _canon_group_key(group_key)
         fields = dict(fields)
         fields["name"] = redact_phone_shaped(fields.get("name"))
         fields["username"] = redact_phone_shaped(
@@ -2190,6 +2498,7 @@ class MemberRegistry:
                             canonical: str) -> bool:
         """Caller holds lock.  Registry-local opt-out rows plus
         the injected policy checker (per surface id)."""
+        group_key = _canon_group_key(group_key)
         row = self._db.execute(
             "SELECT 1 FROM identity_optouts WHERE canonical_id=?"
             " AND group_key IN (?, '*') LIMIT 1",
@@ -2226,6 +2535,7 @@ class MemberRegistry:
         Works before the member registers: the surface identity
         is resolved so the later registration lands opted out.
         """
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         if scope != "all":
             return {"ok": False,
@@ -2280,6 +2590,7 @@ class MemberRegistry:
     def group_first_seen(self, group_key: str) -> float | None:
         """When this tenant first entered the registry (the
         fairness clock for never-reconciled groups)."""
+        group_key = _canon_group_key(group_key)
         with self._lock:
             row = self._db.execute(
                 "SELECT created_at FROM groups WHERE group_key=?",
@@ -2315,6 +2626,7 @@ class MemberRegistry:
         checked BEFORE minting so an opted-out stranger is
         never created — skips the feed entirely (no profile
         refresh, no alias growth, no last-seen touch)."""
+        group_key = _canon_group_key(group_key)
         plat = _canon_platform(platform)
         uid = _canon_surface_id(
             plat, str(user_id or "").strip())
@@ -2387,6 +2699,7 @@ class MemberRegistry:
                         at: float | None = None) -> dict[str, Any]:
         """Register (or refresh) one member — the backfill /
         manual path.  Returns the member record."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         fields = {"name": name, "username": username,
                   "role": role if role in _ROLES else "member",
@@ -2413,6 +2726,7 @@ class MemberRegistry:
         """A join / service event: registers the member immediately
         (before they ever text) and counts the join itself as
         group activity."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         with self._lock:
             canonical = self._resolve_identity(
@@ -2437,6 +2751,7 @@ class MemberRegistry:
                       at: float | None = None) -> dict[str, Any]:
         """Leave / kicked / banned service event.  The record is
         kept (history, rejoin dedupe) with its status labelled."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         status = "banned" if banned else "kicked" if kicked \
             else "left"
@@ -2470,6 +2785,7 @@ class MemberRegistry:
                          at: float | None = None) -> dict[str, Any]:
         """Message / reaction / button activity: register-or-touch.
         This is the speaker path — necessary, never sufficient."""
+        group_key = _canon_group_key(group_key)
         if kind not in ACTIVITY_KINDS:
             kind = "message"
         now = self._now(at)
@@ -2497,6 +2813,7 @@ class MemberRegistry:
         ``new_chat_members`` / ``left_chat_member``, and
         ``chat_member`` status transitions.  Unknown types are
         ignored (returned empty), never guessed."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         plat = platform or str(event.get("platform") or "")
         etype = str(event.get("type") or event.get("kind")
@@ -2572,6 +2889,7 @@ class MemberRegistry:
         from a complete enumeration: absence from a truncated or
         known-only list proves nothing.  An unavailable fetch
         records the attempt + limitation and changes no member."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         plat = platform or group_key.split(":", 1)[0] or "unknown"
         with self._lock:
@@ -2733,6 +3051,7 @@ class MemberRegistry:
         """Fetch via the adapter protocol, then reconcile.  A
         raising adapter degrades to a labelled unavailable fetch,
         never an exception into the upkeep lane."""
+        group_key = _canon_group_key(group_key)
         try:
             fetch = adapter.fetch_roster(group_key)
         except Exception as exc:  # noqa: BLE001 - labelled
@@ -2755,6 +3074,7 @@ class MemberRegistry:
         the legacy speaker ledger (activity history).  Each source
         is labelled in the result; a missing roster leaves coverage
         incomplete, it does not block the rest."""
+        group_key = _canon_group_key(group_key)
         result: dict[str, Any] = {"group_key": group_key,
                                   "sources": []}
         if rows is not None:
@@ -2790,6 +3110,7 @@ class MemberRegistry:
         joined_ts, first_seen, left_ts, message_count}}``).
         Activity history lands; nobody is invented — speakers only,
         which is exactly why roster reconcile must run beside it."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         plat = platform or group_key.split(":", 1)[0] or "unknown"
         imported = 0
@@ -2833,6 +3154,7 @@ class MemberRegistry:
         """Bot-API path: refresh already-known members one by one
         (getChatMember).  Discovers nobody new; coverage stays
         incomplete and says so."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         plat = platform or group_key.split(":", 1)[0] or "unknown"
         known = self.members(group_key)
@@ -2983,6 +3305,7 @@ class MemberRegistry:
 
     def member(self, group_key: str,
                canonical_id: str) -> dict[str, Any] | None:
+        group_key = _canon_group_key(group_key)
         with self._lock:
             row = self._db.execute(
                 self._MEMBER_SQL + " WHERE m.group_key=?"
@@ -2992,6 +3315,7 @@ class MemberRegistry:
 
     def find_member(self, group_key: str, *, platform: str,
                     user_id: str) -> dict[str, Any] | None:
+        group_key = _canon_group_key(group_key)
         with self._lock:
             row = self._db.execute(
                 "SELECT canonical_id FROM identity_surfaces"
@@ -3018,6 +3342,7 @@ class MemberRegistry:
         observation; earlier changes are labelled unknown, never
         implied absent.  Phone numbers are never stored/rendered.
         """
+        group_key = _canon_group_key(group_key)
         canonical = str(canonical_id or "")
         with self._lock:
             if canonical:
@@ -3071,6 +3396,7 @@ class MemberRegistry:
 
     def members(self, group_key: str, *,
                 include_left: bool = False) -> list[dict[str, Any]]:
+        group_key = _canon_group_key(group_key)
         with self._lock:
             sql = self._MEMBER_SQL + " WHERE m.group_key=?"
             if not include_left:
@@ -3084,6 +3410,7 @@ class MemberRegistry:
         """Known X of roster Y, with Y unknown-labelled when the
         platform never gave a total.  ``unknown_count`` is None
         (labelled) rather than 0 whenever completeness is unproven."""
+        group_key = _canon_group_key(group_key)
         with self._lock:
             known = self._db.execute(
                 "SELECT COUNT(*) AS n FROM memberships"
@@ -3152,6 +3479,7 @@ class MemberRegistry:
     def needs_reconcile(self, group_key: str, interval_s: float, *,
                         at: float | None = None) -> bool:
         """Periodic-reconcile due check for the upkeep lane."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         with self._lock:
             row = self._db.execute(
@@ -3347,6 +3675,7 @@ class MemberRegistry:
         Verdict honesty: with incomplete coverage and no
         candidates the verdict is ``unknown`` — never
         "no inactive members"."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         days = max(1, min(3650, int(days)))
         if confirm_token is not None:
@@ -3424,6 +3753,7 @@ class MemberRegistry:
 
     def cancel_plan(self, group_key: str, confirm_token: str, *,
                     at: float | None = None) -> dict[str, Any]:
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         token_hash = hashlib.sha256(
             str(confirm_token or "").encode()).hexdigest()
@@ -3467,6 +3797,7 @@ class MemberRegistry:
         class) offers a resumable, audited, exactly-once
         inactive-removal plan; this is the surpass bar.
         """
+        group_key = _canon_group_key(group_key)
         token_hash = hashlib.sha256(
             str(confirm_token or "").encode()).hexdigest()
         resumed = False
@@ -3515,11 +3846,25 @@ class MemberRegistry:
                 return self._plan_result(
                     group_key, plan_id, candidate_ids,
                     already_executed=True)
-            if plan["status"] == "executing" \
-                    and plan_id in self._executing_plans:
-                return self._plan_result(
-                    group_key, plan_id, candidate_ids,
-                    in_progress=True)
+            if plan["status"] == "executing":
+                _claim = self._db.execute(
+                    "SELECT value FROM meta WHERE key=?",
+                    (f"executing:{plan_id}",)).fetchone()
+                _live_claim = False
+                if _claim is not None:
+                    _owner, _, _exp = str(
+                        _claim[0]).partition(":")
+                    try:
+                        _live_claim = (
+                            _owner != self._executor_token
+                            and float(_exp) > now)
+                    except ValueError:
+                        _live_claim = False
+                if plan_id in self._executing_plans \
+                        or _live_claim:
+                    return self._plan_result(
+                        group_key, plan_id, candidate_ids,
+                        in_progress=True)
             if plan["status"] not in ("pending", "executing"):
                 return {"ok": False, "dry_run": False,
                         "group_key": group_key, "plan_id": plan_id,
@@ -3571,6 +3916,12 @@ class MemberRegistry:
                 "UPDATE removal_plans SET status='executing',"
                 " actor=? WHERE plan_id=?",
                 (actor, plan_id))
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES(?,?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (f"executing:{plan_id}",
+                 f"{self._executor_token}:{now + 300}"))
             self._db.commit()
             self._executing_plans.add(plan_id)
             plan_days = int(plan["days"])
@@ -3713,6 +4064,12 @@ class MemberRegistry:
         finally:
             with self._lock:
                 self._executing_plans.discard(plan_id)
+                self._db.execute(
+                    "DELETE FROM meta WHERE key=?"
+                    " AND value LIKE ?",
+                    (f"executing:{plan_id}",
+                     f"{self._executor_token}:%"))
+                self._db.commit()
         # Terminal only when every candidate is terminal in the
         # ledger; a candidate claimed by a concurrent executor
         # keeps the plan 'executing' for a later resume/replay.
@@ -3750,6 +4107,7 @@ class MemberRegistry:
 
     def _audit_entry(self, group_key: str,
                      row: Mapping[str, Any]) -> dict[str, Any]:
+        group_key = _canon_group_key(group_key)
         member = self.member(group_key,
                              str(row["canonical_id"]))
         return {"canonical_id": row["canonical_id"],
@@ -3765,6 +4123,7 @@ class MemberRegistry:
         """Replay / live-progress view of a plan from its audit
         ledger — every candidate accounted for, claimed-but-
         unresolved rows surfaced as in_progress, never dropped."""
+        group_key = _canon_group_key(group_key)
         audit = self._plan_audit(plan_id)
         by_outcome = {
             name: [a for a in audit if a["outcome"] == name]
@@ -3796,6 +4155,7 @@ class MemberRegistry:
                     actor: str, now: float) -> bool:
         """Insert the audit row; False when the (plan, member) pair
         was already claimed — the exactly-once gate."""
+        group_key = _canon_group_key(group_key)
         with self._lock:
             try:
                 self._db.execute(
@@ -3828,6 +4188,7 @@ class MemberRegistry:
 
     def removal_audit(self, group_key: str) -> list[dict[str, Any]]:
         """The durable removal ledger for a group (newest last)."""
+        group_key = _canon_group_key(group_key)
         with self._lock:
             rows = self._db.execute(
                 "SELECT plan_id FROM removal_audit"
@@ -4102,6 +4463,7 @@ class MemberRegistryRuntime:
         return float(at) if at is not None else float(self._clock())
 
     def _jitter(self, group_key: str, failures: int) -> float:
+        group_key = _canon_group_key(group_key)
         frac = self.config.jitter_fraction
         if not frac:
             return 0.0
@@ -4115,10 +4477,13 @@ class MemberRegistryRuntime:
         """'' when the event belongs to this tenant, else the
         refusal reason.  Only *known* platform prefixes are
         enforced — a bare group id carries no platform claim."""
+        group_key = _canon_group_key(group_key)
         embedded_group = _event_get(
             event, "group_key", "chat_key")
+        group_key = _canon_group_key(group_key)
         if embedded_group not in (None, "") \
-                and str(embedded_group) != group_key:
+                and _canon_group_key(
+                    str(embedded_group)) != group_key:
             return (f"event belongs to group "
                     f"{embedded_group!r}, not {group_key!r} — "
                     "refused, nothing written")
@@ -4148,6 +4513,7 @@ class MemberRegistryRuntime:
                now: float) -> str:
         """'claimed' | 'duplicate' | 'inflight'.  Atomic across
         processes sharing the store: the INSERT is the claim."""
+        group_key = _canon_group_key(group_key)
         reg = self.registry
         with reg._lock:
             try:
@@ -4232,6 +4598,7 @@ class MemberRegistryRuntime:
         caller is told exactly-once could not be promised,
         instead of the seam pretending.
         """
+        if group_key is not None: group_key = _canon_group_key(group_key)
         now = self._now(at)
         try:
             return self._observe_event(
@@ -4247,11 +4614,12 @@ class MemberRegistryRuntime:
                        group_key: str | None, platform: str,
                        event_id: str | None,
                        now: float) -> dict[str, Any]:
+        group_key = _canon_group_key(group_key)
         chat = _event_get(event, "chat")
-        group = str(group_key or _event_get(
+        group = _canon_group_key(str(group_key or _event_get(
             event, "group_key", "chat_key")
             or _event_get(chat, "key", "group_key", "chat_key")
-            or "")
+            or ""))
         plat = _norm_platform(
             platform or _event_get(event, "platform")
             or _event_get(chat, "platform")
@@ -4304,6 +4672,7 @@ class MemberRegistryRuntime:
 
     def _apply_event(self, event: Any, *, group: str, plat: str,
                      kind: str, now: float) -> dict[str, Any]:
+        group = _canon_group_key(group)
         reg = self.registry
         service = kind in (
             "join", "joined", "left", "leave", "kicked", "banned",
@@ -4388,6 +4757,7 @@ class MemberRegistryRuntime:
         """Batch intake (backlog drain / multi-route merge):
         each event exactly-once, one bad event never blocks the
         rest, counts labelled."""
+        group_key = _canon_group_key(group_key)
         results = [self.observe_event(
             e, group_key=group_key, platform=platform, at=at)
             for e in events]
@@ -4404,6 +4774,7 @@ class MemberRegistryRuntime:
     # -- periodic reconcile: the upkeep-lane entrypoint ----------------
 
     def _group_state(self, group_key: str) -> dict[str, Any]:
+        group_key = _canon_group_key(group_key)
         reg = self.registry
         with reg._lock:
             row = reg._db.execute(
@@ -4417,6 +4788,7 @@ class MemberRegistryRuntime:
     def _save_state(self, group_key: str, now: float, *,
                     next_at: float | None, failures: int,
                     outcome: str) -> None:
+        group_key = _canon_group_key(group_key)
         reg = self.registry
         with reg._lock:
             reg._db.execute(
@@ -4449,6 +4821,7 @@ class MemberRegistryRuntime:
 
     def _lease(self, group_key: str, now: float) -> bool:
         """Exactly-once reconcile lease across ticks/processes."""
+        group_key = _canon_group_key(group_key)
         reg = self.registry
         until = now + self.config.reconcile_lease_s
         with reg._lock:
@@ -4467,6 +4840,7 @@ class MemberRegistryRuntime:
     def _renew_lease(self, group_key: str, now: float) -> bool:
         """Extend OUR lease (owner-checked); False when the
         lease is no longer ours to extend."""
+        group_key = _canon_group_key(group_key)
         reg = self.registry
         with reg._lock:
             cur = reg._db.execute(
@@ -4483,6 +4857,7 @@ class MemberRegistryRuntime:
         (wave 56, R56-9): a slow enumeration keeps its lease
         instead of losing it mid-flight.  Self-terminates when
         the lease is cleared or another owner holds it."""
+        group_key = _canon_group_key(group_key)
         lease_s = self.config.reconcile_lease_s
         interval = max(0.05, min(60.0, lease_s / 3.0))
         deadline = time.monotonic() + max(lease_s * 40, 3600.0)
@@ -4513,7 +4888,8 @@ class MemberRegistryRuntime:
         now = self._now(at)
         raw = list(groups) if groups is not None \
             else self.registry.groups()
-        candidates = list(dict.fromkeys(str(g) for g in raw))
+        candidates = list(dict.fromkeys(
+            _canon_group_key(str(g)) for g in raw))
         scored: list[tuple[float, int, str]] = []
         for index, group in enumerate(candidates):
             state = self._group_state(group)
@@ -4542,6 +4918,7 @@ class MemberRegistryRuntime:
         lease, never tenant checks.  A surface with no
         enumeration route is a labelled ``no_route`` with
         backoff, not an error and not a coverage downgrade."""
+        group_key = _canon_group_key(group_key)
         now = self._now(at)
         group = str(group_key)
         plat = _norm_platform(
