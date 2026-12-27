@@ -1,6 +1,8 @@
 """audio department tool surface (wave 11). Corporation: nomorals.audio.department."""
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

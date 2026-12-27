@@ -14,10 +14,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_home
 from ..integrations.naija_shopping import NaijaShoppingEngine
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["register", "init_deals_tool", "init_deal_hunter",
            "deals_query", "format_deals_query"]
@@ -293,7 +293,6 @@ def register(registry: Any) -> None:
         if loop is not None:
             # Already in a loop (shouldn't happen via registry, but be safe):
             # run in a fresh thread with its own loop.
-            import concurrent.futures
             with ThreadPoolExecutor(max_workers=1, work_kind="io") as pool:  # deal fetches
                 return pool.submit(
                     asyncio.run, deals(action, **kwargs)).result()

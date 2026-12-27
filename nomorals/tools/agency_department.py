@@ -5,7 +5,9 @@ verbs preserved; parity verbs delegate to
 nomorals.agency.query via run_agency_department.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 

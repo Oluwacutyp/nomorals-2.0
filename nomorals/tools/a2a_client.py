@@ -82,9 +82,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.http import RequestError, http_urlopen
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
-from ..core.http import RequestError, http_urlopen
 
 _log = get_logger(__name__)
 

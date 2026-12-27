@@ -112,11 +112,12 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from nomorals.tools.imagedb_failures import record_failure
+
 from ..core.errors import http_status_of
+from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_home
-from ..core.http import HttpClient
-from nomorals.tools.imagedb_failures import record_failure
 
 _log = get_logger(__name__)
 
@@ -148,7 +149,7 @@ def _pil_image():
 
 def _pil_exif_tags():
     try:
-        from PIL.ExifTags import TAGS, GPSTAGS
+        from PIL.ExifTags import GPSTAGS, TAGS
     except ImportError:
         return None, None
     return TAGS, GPSTAGS

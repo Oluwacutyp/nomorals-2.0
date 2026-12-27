@@ -1,6 +1,8 @@
 """hub_department tool surface: delegates to hub_query (wave 233)."""
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 def register(registry: Any) -> Any:

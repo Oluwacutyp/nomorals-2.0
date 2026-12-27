@@ -44,7 +44,7 @@ def _engine(registry: Any) -> Any:
                          suggest=suggest)
         # invented games join the roster
         try:
-            from ..games.invent import load_designs, InventedGame
+            from ..games.invent import InventedGame, load_designs
             for design in load_designs():
                 try:
                     eng.register(InventedGame(design, suggest=suggest))
@@ -241,7 +241,7 @@ def register(registry: Any) -> None:
         if action == "invent":
             if not theme:
                 return {"ok": False, "error": "invent needs a theme"}
-            from ..games.invent import design_game, save_design, InventedGame
+            from ..games.invent import InventedGame, design_game, save_design
             context = getattr(registry, "context", None)
             suggest = getattr(context, "suggest", None) if context else None
             try:
@@ -362,8 +362,10 @@ def register(registry: Any) -> None:
             # means the caller themself. Completing a step pays out
             # through the engine stores, in order only.
             from ..games.onboarding import (
-                complete_tutorial_step, normalize_step_id,
-                onboarding_status, start_boost,
+                complete_tutorial_step,
+                normalize_step_id,
+                onboarding_status,
+                start_boost,
             )
             from ..games.progression import award_xp
             target = _onboarding_target(eng, name)

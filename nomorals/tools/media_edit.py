@@ -216,8 +216,8 @@ def register(registry: Any) -> None:
                    ops: list[dict[str, Any]] | None = None,
                    suffix: str = "edited") -> dict[str, Any]:
         """Edit an image via natural language or an explicit op chain."""
-        from ..media_edit.images import edit_image, validate_ops, MediaEditError
-        from ..media_edit.intent import parse_instruction, ParsedIntent
+        from ..media_edit.images import MediaEditError, edit_image, validate_ops
+        from ..media_edit.intent import ParsedIntent, parse_instruction
         src = _sandbox(context, image_path)
         _check_image_size(src)
         if ops is not None:
@@ -249,7 +249,7 @@ def register(registry: Any) -> None:
                          action: dict[str, Any] | None = None) -> dict[str, Any]:
         """Edit a video via natural language or an explicit action descriptor."""
         from ..media_edit.images import MediaEditError
-        from ..media_edit.intent import parse_instruction, ParsedIntent
+        from ..media_edit.intent import ParsedIntent, parse_instruction
         from ..media_edit.jobs import get_manager
         src = _sandbox(context, video_path)
         _check_video_size(src)
@@ -318,8 +318,7 @@ def register(registry: Any) -> None:
     )
     def media_convert(path: str, format: str) -> dict[str, Any]:
         """Convert a media file to another format, keeping the original."""
-        from ..media_edit.images import edit_image, MediaEditError
-        from ..media_edit.jobs import get_manager
+        from ..media_edit.images import MediaEditError, edit_image
         src = _sandbox(context, path)
         fmt = format.strip().lower().lstrip(".")
         image_fmts = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "avif"}

@@ -50,15 +50,15 @@ import os
 import queue
 import subprocess
 import threading
-import uuid
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from ..core.logging_setup import get_logger
 from ..core.http import http_urlopen
 from ..core.limits import register_cap
+from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

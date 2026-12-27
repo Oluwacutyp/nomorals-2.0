@@ -19,11 +19,8 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import re
 import struct
-import tempfile
-import time
 import urllib.parse
 import urllib.request
 import zipfile

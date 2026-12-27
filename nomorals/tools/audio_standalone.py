@@ -158,8 +158,7 @@ def run_action(action: str = "status", audio: str = "", *,
         if act == "hum":
             # Identify-from-hum: melodic hypotheses only, honestly
             # labeled — a hum never yields an identification.
-            from ..audio.melodic import (match_melody_db,
-                                         render_hypothesis_lines)
+            from ..audio.melodic import match_melody_db, render_hypothesis_lines
             result = match_melody_db(audio, limit=int(limit) or 5)
             hyps = result.get("hypotheses") or []
             return {**result,

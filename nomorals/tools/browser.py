@@ -15,7 +15,6 @@ One tool: ``browser(action, ...)`` behind ``NET_BROWSER``.
 
 from __future__ import annotations
 
-import html
 import http.cookiejar
 import json
 import mimetypes
@@ -2688,8 +2687,7 @@ def register(registry: Any) -> None:
     # factory and the rung stays honestly unwired there.
     try:
         from ..accounts.cf_cookie_store import default_cf_cookie_store
-        from ..browser.cloudflare_solver import (
-            set_default_cookie_store_factory)
+        from ..browser.cloudflare_solver import set_default_cookie_store_factory
         _cf_store = default_cf_cookie_store(
             registry.context, actor="cloudflare-solver")
         if _cf_store is not None:
@@ -3021,8 +3019,7 @@ def register(registry: Any) -> None:
         if verb == "profiles":
             out: dict[str, Any] = {"action": "profiles"}
             try:
-                from ..browser.devon_browser import (
-                    FINGERPRINT_PRESETS, DevonBrowserStore)
+                from ..browser.devon_browser import FINGERPRINT_PRESETS, DevonBrowserStore
                 out["fingerprint_presets"] = sorted(FINGERPRINT_PRESETS)
                 resolve = getattr(settings, "resolve", None)
                 if callable(resolve):

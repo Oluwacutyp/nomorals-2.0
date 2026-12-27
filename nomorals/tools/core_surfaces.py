@@ -476,9 +476,13 @@ def caps_data() -> dict[str, Any]:
 
 def core_data(action: str = "truth", key: str = "", *,
               settings: Any = None) -> dict[str, Any]:
-    from ..core.config import (config_env_status, config_truth,
-                               explain_config, get_settings,
-                               validate_settings)
+    from ..core.config import (
+        config_env_status,
+        config_truth,
+        explain_config,
+        get_settings,
+        validate_settings,
+    )
 
     root = settings or get_settings()
     action = (action or "truth").strip().lower()
@@ -523,8 +527,13 @@ def core_data(action: str = "truth", key: str = "", *,
 
 def context_data(action: str = "budget", text: str = "", *,
                  budget: int = 0, ordering: str = "priority") -> dict[str, Any]:
-    from ..context import (BUDGET_PROFILES, ContextBudget, ContextEngine,
-                          WasteDetector, audit_prefix_stability)
+    from ..context import (
+        BUDGET_PROFILES,
+        ContextBudget,
+        ContextEngine,
+        WasteDetector,
+        audit_prefix_stability,
+    )
 
     action = (action or "budget").strip().lower()
     if action in ("budget", "profiles", "status"):
@@ -553,8 +562,8 @@ def context_data(action: str = "budget", text: str = "", *,
                 "commands": ["/context preview", "/context waste",
                              "nm context preview"]}
     if action == "waste":
-        from ..context.sections import Section
         from ..context.engine import BuiltContext
+        from ..context.sections import Section
         section = Section(name="input", content=text or "")
         built = BuiltContext(text=text or "", sections=[section],
                              total_tokens=section.tokens)

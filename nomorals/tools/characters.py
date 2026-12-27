@@ -63,7 +63,6 @@ def run_characters(context: Any, action: str = "list", target: str = "",
     accepted for surface symmetry and future use.
     """
     _ = context
-    from ..characters import Character
     from ..characters.arcs import arc_summary
     from ..characters.casting import ROLE_PRESETS, cast_for, cast_preset
     from ..characters.dialogue import converse
@@ -74,6 +73,7 @@ def run_characters(context: Any, action: str = "list", target: str = "",
         # Department corporation surface (wave 10): target is the
         # department action, e.g. target="qa" / "speed-proof".
         import json as _json
+
         from ..characters.department import run_characters_department
         return _json.dumps(
             run_characters_department(target or "health"),

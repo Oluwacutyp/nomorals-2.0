@@ -19,17 +19,25 @@ nothing is transmitted, ever.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Any
 
-from ..core.decoder import (DECODERS, MATERIALIZE_LIMIT, StagedOutput,
-                                materialize_limit,
-                            analyze, analyze_path, decode_any,
-                            identify_hash, identify_magic,
-                            known_hash_lookup, known_hash_lookup_chained,
-                            learn_hash, min_free_disk_bytes,
-                            owner_ceiling_bytes, quarantine_budget_bytes,
-                            save_report)
+from ..core.decoder import (
+    DECODERS,
+    MATERIALIZE_LIMIT,
+    StagedOutput,
+    analyze,
+    analyze_path,
+    identify_hash,
+    identify_magic,
+    known_hash_lookup,
+    known_hash_lookup_chained,
+    learn_hash,
+    materialize_limit,
+    min_free_disk_bytes,
+    owner_ceiling_bytes,
+    quarantine_budget_bytes,
+    save_report,
+)
 from ..core.errors import ToolError
 from ..core.policy import Capability
 

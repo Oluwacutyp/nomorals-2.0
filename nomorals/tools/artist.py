@@ -39,6 +39,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..core.policy import Capability
 from ..media.artist.generate import ArtistEngine
 from ..media.artist.scene import (
     LAYER_KINDS,
@@ -50,7 +51,6 @@ from ..media.artist.scene import (
     Scene,
 )
 from ..media.artist.store import ArtistStore, artist_dir, artist_path
-from ..core.policy import Capability
 
 __all__ = ["register", "parse_artist_request", "artist_query",
            "format_artist_query"]

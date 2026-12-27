@@ -6,7 +6,9 @@ validated query (nomorals.craft.query) under the local tool
 scope.
 """
 from __future__ import annotations
+
 from typing import Any
+
 __all__ = ["register"]
 
 _LEGACY = ("health", "qa", "speed", "parallel", "demo",
