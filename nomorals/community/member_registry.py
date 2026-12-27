@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS identities (
     account_deleted INTEGER NOT NULL DEFAULT 0,
     phone_hmac TEXT NOT NULL DEFAULT '',
     phone_source TEXT NOT NULL DEFAULT '',
+    phone_salt_fp TEXT NOT NULL DEFAULT '',
     aliases_json TEXT NOT NULL DEFAULT '[]',
     first_seen_at REAL,
     merged_into TEXT NOT NULL DEFAULT '',
@@ -173,11 +174,14 @@ CREATE TABLE IF NOT EXISTS identity_surfaces (
     username TEXT NOT NULL DEFAULT '',
     phone_hmac TEXT NOT NULL DEFAULT '',
     phone_source TEXT NOT NULL DEFAULT '',
+    phone_salt_fp TEXT NOT NULL DEFAULT '',
     first_seen_at REAL,
     last_seen_at REAL,
     PRIMARY KEY (platform, surface_user_id));
 CREATE INDEX IF NOT EXISTS idx_surfaces_canonical
     ON identity_surfaces(canonical_id);
+CREATE INDEX IF NOT EXISTS idx_identities_phone
+    ON identities(phone_hmac);
 CREATE INDEX IF NOT EXISTS idx_surfaces_phone
     ON identity_surfaces(phone_hmac);
 CREATE TABLE IF NOT EXISTS memberships (
@@ -258,6 +262,14 @@ CREATE TABLE IF NOT EXISTS surface_migration_conflicts (
     at REAL NOT NULL,
     PRIMARY KEY (platform, surface_user_id, canonical_id,
                  conflict_canonical_id, reason));
+CREATE TABLE IF NOT EXISTS identity_dispositions (
+    canonical_id TEXT PRIMARY KEY,
+    disposition TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    keep_canonical_id TEXT NOT NULL DEFAULT '',
+    attestor TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS identity_optouts (
     group_key TEXT NOT NULL,
     canonical_id TEXT NOT NULL,
@@ -956,6 +968,15 @@ class MemberRegistry:
                     self._db.execute(
                         f"ALTER TABLE {_table} ADD COLUMN"
                         " phone_source TEXT NOT NULL DEFAULT ''")
+                if "phone_salt_fp" not in _cols:
+                    # Per-row salt-era tag: completion is
+                    # provable only when every phone row is
+                    # tagged target-fp; legacy/old-writer rows
+                    # stay '' and block honestly.
+                    self._db.execute(
+                        f"ALTER TABLE {_table} ADD COLUMN"
+                        " phone_salt_fp TEXT NOT NULL"
+                        " DEFAULT ''")
             # Phone-HMAC salt SEPARATED from the DB: env
             # NM_MEMBER_REGISTRY_PHONE_SALT or the 0600
             # ``<db>.phone-salt`` file; meta keeps only a
@@ -987,6 +1008,31 @@ class MemberRegistry:
             _priors = ([_legacy] if _legacy else []) + [
                 v for v in _resolved["legacy_salts"]
                 if v != _legacy]
+            # Env-only rotation chain: the outgoing env salt
+            # is presented once as *_PREV while the new env
+            # salt is the target — otherwise replacing the
+            # env value destroys the only copy of the salt
+            # the stored reps are keyed by.  Never persisted.
+            _prev_env = (os.environ.get(
+                "NM_MEMBER_REGISTRY_PHONE_SALT_PREV")
+                or "").strip()
+            if _prev_env:
+                if not (32 <= len(_prev_env) <= 128
+                        and all(c in "0123456789abcdef"
+                                for c in _prev_env)):
+                    self._db.close()
+                    raise ValueError(
+                        "NM_MEMBER_REGISTRY_PHONE_SALT_PREV"
+                        " must be 32-128 lowercase hex")
+                if _prev_env not in _priors:
+                    _priors.append(_prev_env)
+            # The stored reps' salt is the one meta's
+            # fingerprint names — after a completed rotation
+            # that is the NEW salt, and older secondaries in
+            # the .legacy file must not reclaim primary on
+            # the next rotation.
+            _priors.sort(key=lambda v: (
+                _salt_fp(v) != _expected_fp))
             _prior = next(
                 (v for v in _priors
                  if v != _resolved["salt"]), "")
@@ -997,14 +1043,83 @@ class MemberRegistry:
                     "SELECT 1 FROM identity_surfaces"
                     " WHERE phone_hmac<>'' LIMIT 1"
                 ).fetchone())
-            if _prior and _has_hmacs:
+            self._legacy_salts = [
+                v for v in dict.fromkeys(
+                    _priors + list(
+                        _resolved["legacy_salts"]))
+                if v]
+            self._pending_salt = ""
+            self._pending_source = ""
+            self._rotation = self._load_rotation_state()
+            _rot_done = bool(
+                self._rotation
+                and self._rotation.get("status")
+                == "complete"
+                and self._rotation.get("to_fp")
+                == _salt_fp(_resolved["salt"]))
+            self._rotation_blocked = ""
+            if _prior and _has_hmacs and not _rot_done \
+                    and _resolved["source"] == \
+                    "ephemeral_unpersisted":
+                # Rekeying onto a salt that dies with the
+                # process orphans every migrated row.
                 self._salt = _prior
                 self._salt_source = (
                     "legacy_primary_rotation_owed")
+                self._rotation_blocked = \
+                    "pending_salt_ephemeral"
+            elif _prior and _has_hmacs and not _rot_done:
+                # Rotation pending, not owed-forever: prior
+                # stays primary for stored reps, the env/file
+                # salt is the re-attestation target.  Each
+                # tier>=1 sighting presenting the digits
+                # rekeys that phone's HMAC value across both
+                # tables; lookups dual-check every candidate
+                # salt meanwhile, so migrated and unmigrated
+                # rows both resolve and never split.
+                self._salt = _prior
+                self._pending_salt = _resolved["salt"]
+                self._pending_source = _resolved["source"]
+                self._salt_source = (
+                    "legacy_primary_rotation_pending")
+                if not (self._rotation and self._rotation.get(
+                        "status") == "pending" and self._rotation.get(
+                        "to_fp") == _salt_fp(
+                            self._pending_salt)):
+                    self._rotation = {
+                        "started_at": self._now(),
+                        "status": "pending",
+                        "from_fp": _salt_fp(_prior),
+                        "to_fp": _salt_fp(
+                            self._pending_salt),
+                        "remaining": sorted({
+                            str(r[0]) for r in self._db.execute(
+                                "SELECT phone_hmac FROM"
+                                " identities WHERE"
+                                " phone_hmac<>'' UNION SELECT"
+                                " phone_hmac FROM"
+                                " identity_surfaces WHERE"
+                                " phone_hmac<>''")}),
+                    }
+                    self._save_rotation_state()
+                else:
+                    _present = {str(r[0]) for r in
+                                self._db.execute(
+                        "SELECT phone_hmac FROM identities"
+                        " WHERE phone_hmac<>'' UNION SELECT"
+                        " phone_hmac FROM identity_surfaces"
+                        " WHERE phone_hmac<>''")}
+                    self._rotation["remaining"] = [
+                        v for v in self._rotation.get(
+                            "remaining", [])
+                        if v in _present]
+                    self._save_rotation_state()
                 _log.warning(
                     "registry: env/file phone salt differs "
-                    "from prior; prior stays primary, "
-                    "rotation migration owed")
+                    "from prior; rotation pending, %d "
+                    "distinct phone HMACs awaiting "
+                    "re-attestation",
+                    len(self._rotation["remaining"]))
             else:
                 # No stored HMACs: rotation adopts cleanly.
                 self._salt = _resolved["salt"]
@@ -1014,6 +1129,18 @@ class MemberRegistry:
                     self._db.execute(
                         "DELETE FROM meta"
                         " WHERE key='phone_salt'")
+            if self._rotation.get("status") == "pending" \
+                    and not self._pending_salt:
+                # Persisted rotation this process cannot
+                # serve (replica missing *_PREV, salt file
+                # lost): fail closed on phone writes, named,
+                # instead of silently adopting the target.
+                _from_fp = self._rotation.get("from_fp", "")
+                if _from_fp and _from_fp not in {
+                        _salt_fp(v) for v in
+                        self._candidate_salts()}:
+                    self._rotation_blocked = \
+                        "rotation_from_salt_missing"
             self._salt_fp_mismatch = bool(
                 _expected_fp
                 and _expected_fp != _salt_fp(self._salt)
@@ -1024,7 +1151,7 @@ class MemberRegistry:
                     "mismatch (salt file lost or env "
                     "unset?); stored phone_hmac joins may "
                     "not verify until salt restored")
-            elif not _prior or not _has_hmacs:
+            elif not self._pending_salt:
                 self._db.execute(
                     "INSERT INTO meta(key, value) VALUES"
                     "('phone_salt_fp', ?)"
@@ -1286,14 +1413,28 @@ class MemberRegistry:
             _local = _sid.split("@", 1)[0].split(":", 1)[0]
             _jid = _local if _plat == "whatsapp" and \
                 _sid.endswith("@s.whatsapp.net") else ""
-            _bad = (_r["phone_hmac"] == self._phone_hmac(
+            # Candidate-aware: during/after salt rotation a
+            # legit row may carry the pending or a legacy
+            # salt's HMAC — comparing only against primary
+            # would scrub migrated whatsapp_jid rows as
+            # forged on boot.
+            _local_cands = {
+                self._hmac_digits(
+                    salt, strong_phone_digits(
                         _local, platform_jid=True,
-                        lookup=True)
+                        lookup=True))
+                for salt in self._candidate_salts()}
+            _jid_cands = {
+                self._hmac_digits(
+                    salt, strong_phone_digits(
+                        _jid, platform_jid=True))
+                for salt in self._candidate_salts()} \
+                if _jid else set()
+            _bad = (_r["phone_hmac"] in _local_cands
                     and not _jid) or (
                     _r["phone_source"] == "whatsapp_jid"
-                    and (not _jid or _r["phone_hmac"] !=
-                         self._phone_hmac(
-                             _jid, platform_jid=True)))
+                    and (not _jid or _r["phone_hmac"]
+                         not in _jid_cands))
             if _bad:
                 self._db.execute(
                     "UPDATE identity_surfaces SET"
@@ -1426,6 +1567,176 @@ class MemberRegistry:
                 "SELECT * FROM surface_migration_conflicts"
                 " WHERE resolved='' ORDER BY at")]
 
+    def _dispose_loser_identity(
+            self, loser: str, keep: str, attestor: str,
+            now: float) -> dict:
+        """Disposition for the canonical that lost a surface
+        spelling conflict.  Identities are never merged by
+        resolution, so the loser needs an explicit fate:
+        retained with its other surfaces; surfaceless but
+        carrying memberships/opt-outs/history/phone/audit
+        truth -> orphaned_retained (deleting it would
+        resurrect opt-outs and erase group truth); totally
+        empty ghost -> purged, so external stamps degrade
+        honestly instead of joining a phantom.  A phone
+        HMAC identical to keep's is cleared on the loser —
+        the same number under two live canonicals is
+        top-tier ambiguity forever; a DIFFERENT number is
+        retained, it is the loser's own return key.
+        Caller holds the lock; no commit here."""
+        row = self._db.execute(
+            "SELECT * FROM identities WHERE canonical_id=?",
+            (loser,)).fetchone()
+        if row is None or row["merged_into"]:
+            return {"canonical_id": loser,
+                    "disposition": "already_merged_away"}
+        counts = {}
+        for name, sql in (
+                ("surfaces",
+                 "SELECT COUNT(*) FROM identity_surfaces"
+                 " WHERE canonical_id=?"),
+                ("memberships",
+                 "SELECT COUNT(*) FROM memberships"
+                 " WHERE canonical_id=?"),
+                ("optouts",
+                 "SELECT COUNT(*) FROM identity_optouts"
+                 " WHERE canonical_id=?"),
+                ("history",
+                 "SELECT COUNT(*) FROM identity_history"
+                 " WHERE canonical_id=?"),
+                ("removal_audit",
+                 "SELECT COUNT(*) FROM removal_audit"
+                 " WHERE canonical_id=?")):
+            counts[name] = int(self._db.execute(
+                sql, (loser,)).fetchone()[0])
+        counts["phone_present"] = bool(row["phone_hmac"])
+        # References that make even an empty ghost load-
+        # bearing: removal plans naming it as a candidate
+        # and unresolved conflicts naming it either side.
+        counts["removal_plans"] = sum(
+            1 for r in self._db.execute(
+                "SELECT candidates_json FROM removal_plans"
+                " WHERE status IN ('pending','executing')")
+            if loser in str(r[0] or ""))
+        counts["merged_into_inbound"] = int(
+            self._db.execute(
+                "SELECT COUNT(*) FROM identities WHERE"
+                " merged_into=?", (loser,)).fetchone()[0])
+        counts["named"] = bool(
+            row["display_name"] or row["username"]
+            or json.loads(row["aliases_json"] or "[]"))
+        counts["open_conflicts"] = int(self._db.execute(
+            "SELECT COUNT(*) FROM"
+            " surface_migration_conflicts WHERE resolved=''"
+            " AND (canonical_id=? OR"
+            " conflict_canonical_id=?)",
+            (loser, loser)).fetchone()[0])
+        # Duplicate-phone ambiguity across identity+surface
+        # rows either side is named, never left silent.
+        def _phones(cid):
+            return {str(r[0]) for r in self._db.execute(
+                "SELECT phone_hmac FROM identities WHERE"
+                " canonical_id=? AND phone_hmac<>'' UNION"
+                " SELECT phone_hmac FROM identity_surfaces"
+                " WHERE canonical_id=? AND phone_hmac<>''",
+                (cid, cid))}
+        counts["duplicate_phone_ambiguity"] = bool(
+            _phones(loser) & _phones(keep))
+        # Opt-outs union onto keep (merge semantics,
+        # earliest wins, opted history purged): the person
+        # now surfaces under keep, and privacy fails closed
+        # even though personhood is operator-asserted here,
+        # not proven same-human.
+        _opts = self._db.execute(
+            "SELECT group_key, scope, at FROM"
+            " identity_optouts WHERE canonical_id=?",
+            (loser,)).fetchall()
+        for _o in _opts:
+            self._db.execute(
+                "INSERT INTO identity_optouts(group_key,"
+                " canonical_id, scope, at) VALUES(?,?,?,?)"
+                " ON CONFLICT(group_key, canonical_id,"
+                " scope) DO UPDATE SET"
+                " at=MIN(at, excluded.at)",
+                (_o["group_key"], keep, _o["scope"],
+                 _o["at"]))
+            if _o["group_key"] == "*":
+                self._db.execute(
+                    "DELETE FROM identity_history WHERE"
+                    " canonical_id=?", (keep,))
+            else:
+                self._db.execute(
+                    "DELETE FROM identity_history WHERE"
+                    " group_key=? AND canonical_id=?",
+                    (_o["group_key"], keep))
+        counts["optouts_carried_to_keep"] = len(_opts)
+        if counts["surfaces"]:
+            disposition = "retained_live_surfaces"
+        elif any(counts[k] for k in (
+                "memberships", "optouts", "history",
+                "removal_audit", "removal_plans",
+                "open_conflicts",
+                "merged_into_inbound")) \
+                or counts["phone_present"]:
+            disposition = "orphaned_retained"
+            keep_row = self._db.execute(
+                "SELECT phone_hmac FROM identities WHERE"
+                " canonical_id=?", (keep,)).fetchone()
+            if row["phone_hmac"] and keep_row is not None \
+                    and keep_row["phone_hmac"] == \
+                    row["phone_hmac"]:
+                self._db.execute(
+                    "UPDATE identities SET phone_hmac='',"
+                    " phone_source='', updated_at=?"
+                    " WHERE canonical_id=?", (now, loser))
+                counts["phone_cleared_duplicate_of_keep"] = \
+                    True
+                counts["phone_present"] = False
+        else:
+            disposition = "purged_empty"
+            self._db.execute(
+                "DELETE FROM identities"
+                " WHERE canonical_id=?", (loser,))
+        if disposition == "retained_live_surfaces":
+            # Return-only: a live identity must not stay
+            # labelled in the disposition listing.
+            return {"canonical_id": loser,
+                    "disposition": disposition, **counts}
+        self._db.execute(
+            "INSERT INTO identity_dispositions(canonical_id,"
+            " disposition, reason, keep_canonical_id,"
+            " attestor, detail_json, at) VALUES(?,?,?,?,?,?,?)"
+            " ON CONFLICT(canonical_id) DO UPDATE SET"
+            " disposition=excluded.disposition,"
+            " reason=excluded.reason,"
+            " keep_canonical_id=excluded.keep_canonical_id,"
+            " attestor=excluded.attestor,"
+            " detail_json=excluded.detail_json,"
+            " at=excluded.at",
+            (loser, disposition,
+             "surface_spelling_conflict_loser", keep,
+             attestor, json.dumps(counts), now))
+        return {"canonical_id": loser,
+                "disposition": disposition, **counts}
+
+    def identity_dispositions(self) -> list[dict]:
+        """Operator listing of loser dispositions (counts
+        only — no digits, no HMACs, no surface ids)."""
+        with self._lock:
+            return [{
+                "canonical_id": r["canonical_id"],
+                "disposition": r["disposition"],
+                "reason": r["reason"],
+                "keep_canonical_id":
+                    r["keep_canonical_id"],
+                "attestor": r["attestor"],
+                "detail": json.loads(
+                    r["detail_json"] or "{}"),
+                "at": r["at"],
+            } for r in self._db.execute(
+                "SELECT * FROM identity_dispositions"
+                " ORDER BY at")]
+
     def resolve_surface_conflict(
             self, platform: str, surface_user_id: str, *,
             keep_canonical_id: str,
@@ -1480,17 +1791,59 @@ class MemberRegistry:
             if keep_canonical_id not in owners:
                 return {"ok": False,
                         "error": "keep_not_an_owner"}
+            # Executing removal plan naming any owner blocks
+            # resolve exactly as it blocks merge.
+            for _plan in self._db.execute(
+                    "SELECT candidates_json FROM"
+                    " removal_plans WHERE"
+                    " status='executing'"):
+                try:
+                    _cands = json.loads(_plan[0] or "[]")
+                except (TypeError, ValueError):
+                    _cands = None
+                if (isinstance(_cands, list)
+                        and owners & set(_cands)) or (
+                        not isinstance(_cands, list)
+                        and any(o in str(_plan[0] or "")
+                                for o in owners)):
+                    return {"ok": False,
+                            "error": "identity_in_executing_"
+                                     "removal_plan"}
             if target is not None and str(
                     target["canonical_id"]) != \
                     keep_canonical_id:
+                # Phone: fill-empty / same-HMAC upgrade only.
+                # Legacy empty must never erase keep's tier-2
+                # JID phone; legacy tier-0 never overwrites
+                # tier-2; a different number never splits
+                # keep identity vs surface reps.  A WhatsApp
+                # JID canon surface recomputes its own phone.
+                _ph, _ps = (target["phone_hmac"],
+                            target["phone_source"])
+                if plat == "whatsapp" and sid.endswith(
+                        "@s.whatsapp.net"):
+                    _jd = strong_phone_digits(
+                        sid, platform_jid=True)
+                    if _jd:
+                        _ph = self._stored_rep(_jd) or \
+                            self._hmac_digits(
+                                self._target_salt(), _jd)
+                        _ps = "whatsapp_jid"
+                elif not _ph and legacy["phone_hmac"]:
+                    _ph, _ps = (legacy["phone_hmac"],
+                                legacy["phone_source"])
+                elif _ph == legacy["phone_hmac"] and \
+                        _phone_tier(
+                            legacy["phone_source"]) > \
+                        _phone_tier(_ps):
+                    _ps = legacy["phone_source"]
                 self._db.execute(
                     "UPDATE identity_surfaces SET"
                     " canonical_id=?, phone_hmac=?,"
                     " phone_source=? WHERE platform=?"
                     " AND surface_user_id=?",
-                    (keep_canonical_id,
-                     legacy["phone_hmac"],
-                     legacy["phone_source"], plat, sid))
+                    (keep_canonical_id, _ph, _ps,
+                     plat, sid))
             elif target is None:
                 self._db.execute(
                     "UPDATE identity_surfaces SET platform=?,"
@@ -1505,16 +1858,51 @@ class MemberRegistry:
                     " platform=? AND surface_user_id=?",
                     (legacy["platform"],
                      legacy["surface_user_id"]))
+            # Resolve only conflict rows adjudicated here
+            # (participants subset of owners); third-party
+            # claims stay open and named, never silently
+            # resolved without disposition.
+            _third = 0
+            for _cr in self._db.execute(
+                    "SELECT canonical_id,"
+                    " conflict_canonical_id FROM"
+                    " surface_migration_conflicts WHERE"
+                    " platform=? AND surface_user_id=?"
+                    " AND resolved=''",
+                    (str(platform),
+                     str(surface_user_id))).fetchall():
+                _parts = {str(_cr[0]), str(_cr[1])} - {""}
+                if _parts <= owners:
+                    self._db.execute(
+                        "UPDATE surface_migration_conflicts"
+                        " SET resolved=? WHERE platform=?"
+                        " AND surface_user_id=? AND"
+                        " canonical_id=? AND"
+                        " conflict_canonical_id=? AND"
+                        " resolved=''",
+                        (f"keep:{keep_canonical_id} by"
+                         f" {attestor}", str(platform),
+                         str(surface_user_id), _cr[0],
+                         _cr[1]))
+                else:
+                    _third += 1
+            # Losers are LIVE successors: a merged-away owner
+            # row's person is its follow-merged identity.
+            _live_losers = sorted({
+                self._follow_merged(o) for o in owners
+            } - {keep_canonical_id, ""})
+            losers = [self._dispose_loser_identity(
+                loser, keep_canonical_id, attestor,
+                self._now()) for loser in _live_losers]
             self._db.execute(
-                "UPDATE surface_migration_conflicts SET"
-                " resolved=? WHERE platform=?"
-                " AND surface_user_id=? AND resolved=''",
-                (f"keep:{keep_canonical_id} by {attestor}",
-                 str(platform), str(surface_user_id)))
+                "DELETE FROM identity_dispositions WHERE"
+                " canonical_id=?", (keep_canonical_id,))
             self._db.commit()
             return {"ok": True,
                     "canonical_id": keep_canonical_id,
-                    "attestor": attestor}
+                    "attestor": attestor,
+                    "losers": losers,
+                    "third_party_conflicts_open": _third}
 
     def _now(self, at: float | None = None) -> float:
         return float(at) if at is not None else float(self._clock())
@@ -1528,6 +1916,238 @@ class MemberRegistry:
             return ""
         return hmac.new(self._salt.encode(), digits.encode(),
                         hashlib.sha256).hexdigest()
+
+    # -- phone-salt rotation (re-attestation migration) -------
+
+    def _candidate_salts(self) -> list:
+        """Every salt a stored phone HMAC may be keyed by:
+        primary, pending rotation target, legacy secondaries.
+        Lookups check all; writes use pending-or-primary."""
+        out = []
+        for v in ([getattr(self, "_salt", ""),
+                   getattr(self, "_pending_salt", "")]
+                  + list(getattr(
+                      self, "_legacy_salts", []))):
+            if v and v not in out:
+                out.append(v)
+        return out
+
+    @staticmethod
+    def _hmac_digits(salt: str, digits: str) -> str:
+        if not salt or not digits:
+            return ""
+        return hmac.new(salt.encode(), digits.encode(),
+                        hashlib.sha256).hexdigest()
+
+    def _target_salt(self) -> str:
+        return getattr(self, "_pending_salt", "") \
+            or self._salt
+
+    def _load_rotation_state(self) -> dict:
+        try:
+            row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='phone_salt_rotation'").fetchone()
+            state = json.loads(row[0]) if row else {}
+            return state if isinstance(state, dict) else {}
+        except Exception:  # noqa: BLE001 - malformed = none
+            return {}
+
+    def _save_rotation_state(self) -> None:
+        self._db.execute(
+            "INSERT INTO meta(key, value) VALUES"
+            "('phone_salt_rotation', ?)"
+            " ON CONFLICT(key) DO UPDATE"
+            " SET value=excluded.value",
+            (json.dumps(self._rotation),))
+
+    def _stored_rep(self, digits: str) -> str:
+        """The representation of ``digits`` already stored
+        under ANY candidate salt, or '' — one phone, one
+        stored value, whichever salt era wrote it."""
+        for salt in self._candidate_salts():
+            cand = self._hmac_digits(salt, digits)
+            if cand and self._db.execute(
+                    "SELECT 1 FROM identities WHERE"
+                    " phone_hmac=? UNION ALL SELECT 1 FROM"
+                    " identity_surfaces WHERE phone_hmac=?"
+                    " LIMIT 1", (cand, cand)).fetchone():
+                return cand
+        return ""
+
+    def _rekey_phone(self, digits: str) -> str:
+        """Re-attestation rekey: digits presented by a
+        tier>=1 door (whatsapp JID / contact-share /
+        operator) rewrite that phone's stored HMAC value
+        across BOTH tables to the target salt.  Representation
+        only — phone_source and ownership untouched, so no
+        trust is minted by rekeying; equality semantics are
+        preserved exactly (same digits, new key).  Returns
+        the target-salt HMAC for the caller's write path.
+        Caller holds the lock; no commit here."""
+        self._sync_rotation_state()
+        target = self._hmac_digits(
+            self._target_salt(), digits)
+        if not target:
+            return ""
+        rot = getattr(self, "_rotation", {}) or {}
+        if rot.get("status") == "pending" and \
+                rot.get("to_fp") != _salt_fp(
+                    self._target_salt()):
+            # Direction is pinned in meta: a process whose
+            # target is not the persisted to_fp (old env)
+            # must never reverse-rekey.  It dual-lookups
+            # only; storage rep is whatever already exists.
+            return self._stored_rep(digits) or target
+        # Rewrite EVERY salt-era representation present, not
+        # just the first found: a split-brain duplicate under
+        # two salts must converge, not strand one rep.
+        rewritten = []
+        for salt in self._candidate_salts():
+            cand = self._hmac_digits(salt, digits)
+            if not cand or cand == target:
+                continue
+            hit = False
+            for table in ("identities",
+                          "identity_surfaces"):
+                hit = bool(self._db.execute(
+                    f"UPDATE {table} SET phone_hmac=?,"
+                    " phone_salt_fp=?"
+                    " WHERE phone_hmac=?",
+                    (target, _salt_fp(self._target_salt()),
+                     cand)).rowcount) or hit
+            if hit:
+                rewritten.append(cand)
+        if rewritten:
+            # Reload before save: another process may have
+            # removed values since our boot snapshot; last
+            # writer must not resurrect them.
+            persisted = self._load_rotation_state()
+            rot = persisted if persisted.get(
+                "status") == "pending" else \
+                getattr(self, "_rotation", {}) or {}
+            self._rotation = rot
+            if rot.get("status") == "pending":
+                rot["remaining"] = [
+                    v for v in rot.get("remaining", [])
+                    if v not in rewritten]
+                self._save_rotation_state()
+                self._maybe_complete_rotation()
+        return target
+
+    def _sync_rotation_state(self) -> None:
+        """Re-derive rotation state from meta under the
+        caller's lock: adopt completion another process
+        landed, never overwrite it back to pending."""
+        persisted = self._load_rotation_state()
+        if not persisted:
+            return
+        if persisted.get("status") == "complete" and \
+                getattr(self, "_pending_salt", "") and \
+                persisted.get("to_fp") == _salt_fp(
+                    self._pending_salt):
+            self._rotation = persisted
+            self._salt = self._pending_salt
+            self._salt_source = self._pending_source \
+                or self._salt_source
+            self._pending_salt = ""
+            self._pending_source = ""
+        elif persisted.get("status") == "pending":
+            self._rotation = persisted
+
+    def _maybe_complete_rotation(self) -> None:
+        rot = getattr(self, "_rotation", {}) or {}
+        if rot.get("status") != "pending" \
+                or rot.get("remaining"):
+            return
+        # Snapshot-empty is not proof: rows minted after the
+        # snapshot by old-env/old-code writers arrive
+        # untagged (or old-fp) and block completion.
+        _target_fp = _salt_fp(self._pending_salt)
+        _untagged = self._db.execute(
+            "SELECT (SELECT COUNT(*) FROM identities WHERE"
+            " phone_hmac<>'' AND phone_salt_fp<>?) +"
+            " (SELECT COUNT(*) FROM identity_surfaces WHERE"
+            " phone_hmac<>'' AND phone_salt_fp<>?)",
+            (_target_fp, _target_fp)).fetchone()[0]
+        if _untagged:
+            rot["blocked_untagged_rows"] = int(_untagged)
+            self._save_rotation_state()
+            return
+        # Every snapshot HMAC re-attested (or scrubbed):
+        # flip primary to the env/file salt.  Legacy salts
+        # stay lookup candidates, so a row an old-env
+        # process wrote mid-rotation still resolves and
+        # rekeys on its next attested sighting.
+        self._salt = self._pending_salt or self._salt
+        self._salt_source = self._pending_source \
+            or self._salt_source
+        self._pending_salt = ""
+        self._pending_source = ""
+        rot["status"] = "complete"
+        rot["remaining"] = []
+        self._save_rotation_state()
+        self._db.execute(
+            "INSERT INTO meta(key, value) VALUES"
+            "('phone_salt_fp', ?)"
+            " ON CONFLICT(key) DO UPDATE"
+            " SET value=excluded.value",
+            (_salt_fp(self._salt),))
+        # Retire the co-located legacy salt copy now the
+        # rotation it blocked is complete.
+        self._db.execute(
+            "DELETE FROM meta WHERE key='phone_salt'")
+        _log.warning(
+            "registry: phone salt rotation complete; "
+            "env/file salt is primary")
+
+    def salt_rotation_status(self) -> dict[str, Any]:
+        """Rotation truth without secrets: fingerprints and
+        counts only, never salts/digits/HMAC values."""
+        with self._lock:
+            rot = getattr(self, "_rotation", {}) or {}
+            return {
+                "ok": True,
+                "source": self._salt_source,
+                "primary_fp": _salt_fp(self._salt),
+                "pending": bool(
+                    getattr(self, "_pending_salt", "")),
+                "pending_fp": _salt_fp(
+                    self._pending_salt)
+                if getattr(self, "_pending_salt", "")
+                else "",
+                "status": rot.get("status", "none"),
+                "remaining_distinct_hmacs": len(
+                    rot.get("remaining", [])),
+                "fingerprint_mismatch": bool(
+                    getattr(self, "_salt_fp_mismatch",
+                            False)),
+                "blocked": getattr(
+                    self, "_rotation_blocked", ""),
+                "started_at": rot.get("started_at"),
+                "blocked_untagged_rows": rot.get(
+                    "blocked_untagged_rows", 0),
+                "legacy_salts_retained": len([
+                    v for v in getattr(
+                        self, "_legacy_salts", [])
+                    if v != self._salt]),
+                "remaining_by_source": {
+                    str(r[0] or "legacy_unlabelled"):
+                    int(r[1]) for r in self._db.execute(
+                        "SELECT phone_source, COUNT(*) FROM"
+                        " (SELECT phone_source, phone_hmac"
+                        " FROM identities WHERE"
+                        " phone_hmac<>'' AND"
+                        " phone_salt_fp<>? UNION ALL SELECT"
+                        " phone_source, phone_hmac FROM"
+                        " identity_surfaces WHERE"
+                        " phone_hmac<>'' AND"
+                        " phone_salt_fp<>?)"
+                        " GROUP BY phone_source",
+                        (_salt_fp(self._target_salt()),
+                         _salt_fp(self._target_salt())))}
+                if rot.get("status") == "pending" else {},
+            }
 
     def _ensure_group(self, group_key: str, now: float,
                       title: str = "") -> None:
@@ -1591,6 +2211,38 @@ class MemberRegistry:
             # caller-supplied number is discarded, never stored
             # against a surface asserting a different phone.
             phone_h, phone_source = jid_h, "whatsapp_jid"
+        _digits = ""
+        if phone_h:
+            _digits = strong_phone_digits(
+                user_id, platform_jid=True) if jid_h else \
+                strong_phone_digits(phone)
+        if phone_h and getattr(
+                self, "_rotation_blocked", ""):
+            # Rotation this process cannot serve: surfaces
+            # still register, phone-bearing writes refuse
+            # by name instead of minting wrong-era reps.
+            phone_h, phone_source, jid_h = "", "", ""
+            _digits = ""
+        elif phone_h and _digits:
+            if _phone_tier(phone_source) >= 1:
+                # Tier>=1 sighting = re-attestation: rekey
+                # the stored representation to the target
+                # salt (or write new claims under it).
+                phone_h = self._rekey_phone(_digits) \
+                    or phone_h
+            else:
+                # Tier-0 typed claims never migrate a row —
+                # knowing a number is not attesting it — but
+                # storage rep is still target-era: reuse the
+                # already-stored rep if one exists (never
+                # duplicate split-brain across salts), else
+                # write under the target salt, tagged.
+                phone_h = self._stored_rep(_digits) or \
+                    self._hmac_digits(
+                        self._target_salt(), _digits) \
+                    or phone_h
+            if jid_h:
+                jid_h = phone_h
         canonical = ""
         if user_id:
             row = self._db.execute(
@@ -1600,8 +2252,12 @@ class MemberRegistry:
             if row is not None:
                 canonical = self._follow_merged(
                     str(row["canonical_id"]))
+        _cands = [self._hmac_digits(salt, _digits)
+                  for salt in self._candidate_salts()
+                  if _digits] or ([phone_h] if phone_h
+                                  else [])
         phone_owner, phone_owner_tier, phone_ambiguous = \
-            self._phone_owner(phone_h)
+            self._phone_owner_candidates(_cands)
         # Label-only upgrade: this canonical already
         # stores THIS HMAC (e.g. member-typed claim now
         # contact-shared).  Keeping phone_h duplicates
@@ -1771,6 +2427,29 @@ class MemberRegistry:
                  "excluded.last_seen_at)",
                 (platform, user_id, canonical, username, phone_h,
                  phone_source, now, now))
+            if phone_h:
+                # Tag the salt era of every row this write
+                # carries the phone on (completion proof).
+                _fp = _salt_fp(self._target_salt()) \
+                    if phone_h == self._hmac_digits(
+                        self._target_salt(), _digits) \
+                    else ""
+                if _fp:
+                    for _t in ("identities",
+                               "identity_surfaces"):
+                        self._db.execute(
+                            f"UPDATE {_t} SET"
+                            " phone_salt_fp=? WHERE"
+                            " canonical_id=? AND"
+                            " phone_hmac=?",
+                            (_fp, canonical, phone_h))
+            # A disposed orphan that regains a surface is a
+            # live person again; the disposition record must
+            # not keep labelling it a ghost.
+            self._db.execute(
+                "DELETE FROM identity_dispositions WHERE"
+                " canonical_id=? AND disposition="
+                "'orphaned_retained'", (canonical,))
         return canonical
 
     # -- canonical join (read door for alias consumers) ----------
@@ -1824,6 +2503,26 @@ class MemberRegistry:
             return "", tier, True
         return next(iter(owners[tier])), tier, False
 
+    def _phone_owner_candidates(
+            self, cands: list) -> tuple[str, int, bool]:
+        """_phone_owner across every salt-era representation
+        of one number; same tier/ambiguity law."""
+        owners: dict[int, set[str]] = {}
+        for cand in dict.fromkeys(c for c in cands if c):
+            owner, tier, ambiguous = self._phone_owner(cand)
+            if ambiguous:
+                owners.setdefault(tier, set()).update(
+                    {"", "ambiguous"})
+            elif owner:
+                owners.setdefault(tier, set()).add(owner)
+        if not owners:
+            return "", 0, False
+        tier = max(owners)
+        live = {o for o in owners[tier] if o}
+        if len(owners[tier]) > 1 or not live:
+            return "", tier, True
+        return next(iter(live)), tier, False
+
     def canonical_for(self, platform: str, user_id: str, *,
                       phone: Any = "") -> str:
         """Canonical id for a surface identity, READ-ONLY: never
@@ -1836,11 +2535,16 @@ class MemberRegistry:
         platform = _canon_platform(platform)
         user_id = _canon_surface_id(
             platform, str(user_id or "").strip())
-        phone_h = self._phone_hmac(phone, lookup=True)
-        if not phone_h and platform == "whatsapp" \
+        _digits = strong_phone_digits(phone, lookup=True)
+        if not _digits and platform == "whatsapp" \
                 and user_id.endswith("@s.whatsapp.net"):
-            phone_h = self._phone_hmac(
+            _digits = strong_phone_digits(
                 user_id, platform_jid=True)
+        # Dual-salt lookup: migrated and unmigrated reps of
+        # the same number both resolve during rotation.
+        _cands = [self._hmac_digits(salt, _digits)
+                  for salt in self._candidate_salts()
+                  if _digits]
         with self._lock:
             canonical = ""
             if user_id:
@@ -1850,13 +2554,13 @@ class MemberRegistry:
                     (platform, user_id)).fetchone()
                 if row is not None:
                     canonical = str(row["canonical_id"])
-            if not canonical and phone_h:
+            if not canonical and _cands:
                 # Phone-only resolution requires a labelled
                 # (trusted) claim.  A legacy-unlabelled HMAC
                 # alone never resolves a person — it may be a
                 # pre-provenance caller-supplied pre-claim.
                 owner, tier, ambiguous = \
-                    self._phone_owner(phone_h)
+                    self._phone_owner_candidates(_cands)
                 if tier >= 1 and not ambiguous:
                     canonical = owner
             return self._follow_merged(canonical)
@@ -2563,6 +3267,9 @@ class MemberRegistry:
             self._db.execute(
                 "UPDATE identities SET merged_into=?, updated_at=?"
                 " WHERE canonical_id=?", (keep, now, drop))
+            self._db.execute(
+                "DELETE FROM identity_dispositions WHERE"
+                " canonical_id IN (?,?)", (drop, keep))
             self._db.execute("RELEASE merge_identities")
             self._db.commit()
             return {"ok": True, "canonical_id": keep,
@@ -2984,7 +3691,17 @@ class MemberRegistry:
                     "*", existing):
                 return {"ok": False, "error": "opted_out",
                         "opted_out": True}
-            phone_h = self._phone_hmac("+" + digits)
+            if getattr(self, "_rotation_blocked", ""):
+                return {"ok": False,
+                        "error": self._rotation_blocked}
+            # Contact-share is a tier-1 re-attestation:
+            # rekey first so owner/conflict checks judge the
+            # target representation.  Commit the
+            # representation-only rekey immediately so a
+            # later refusal/exception cannot leave it dangling
+            # in an open transaction for an unrelated door.
+            phone_h = self._rekey_phone(digits)
+            self._db.commit()
             owner, owner_tier, ambiguous = \
                 self._phone_owner(phone_h)
             if ambiguous and not existing:
@@ -3921,6 +4638,12 @@ class MemberRegistry:
                     "SELECT COUNT(*) AS n FROM identities"
                     " WHERE merged_into=''").fetchone()["n"]),
                 "removal_audit": audit,
+                "salt_rotation": self.salt_rotation_status(),
+                "identity_dispositions": int(
+                    self._db.execute(
+                        "SELECT COUNT(*) FROM"
+                        " identity_dispositions"
+                    ).fetchone()[0]),
             }
 
     # -- rminactive -----------------------------------------------------

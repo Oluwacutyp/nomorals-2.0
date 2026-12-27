@@ -145,7 +145,7 @@ def test_registry_env_mismatch_keeps_legacy_primary(tmp_path):
     # rotation cannot rehash: legacy stays, joins intact
     assert reg2._salt == salt
     assert reg2._salt_source == (
-        "legacy_primary_rotation_owed")
+        "legacy_primary_rotation_pending")
     assert reg2.canonical_for("whatsapp", JID) == canon
     reg2.close()
     os.environ.pop("NM_MEMBER_REGISTRY_PHONE_SALT", None)
