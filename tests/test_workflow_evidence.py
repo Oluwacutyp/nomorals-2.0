@@ -20,7 +20,15 @@ Contract pinned here, parsed from the workflow files themselves
 * every path-listed test file either runs in the shared
   measurement pytest list or is named in ``_TRIGGER_ONLY`` with a
   reason — silent trigger-without-evidence is refused;
-* every shared-run pytest entry names a test file that exists.
+* every shared-run pytest entry names a test file that exists;
+* the trigger-only exemptions stay honest (Merlin PR968 condition):
+  measurement never claims them as evidence, and the CI full suite
+  they defer to is the unshrunk ``tests/`` population — shard list
+  partitions ``0..shard-count-1`` exactly, collection is over all
+  of ``tests``, the awk partition and shard-file execution are
+  present, and no pytest line shrinks the population with
+  ``-k``/``--ignore``/``--deselect`` — so gate/plain_word coverage
+  cannot silently rot while this pin stays green.
 """
 
 from __future__ import annotations
@@ -78,7 +86,7 @@ def _path_lists(text: str) -> dict[str, list[str]]:
         elif in_paths and stripped.startswith("- "):
             entry = stripped[2:].strip().strip("'\"")
             if not entry or "/" not in entry:
-                raise AssertionError(f"bad_input:path entry {entry!r}")
+                raise AssertionError("bad_input:path_entry")
             lists[event].append(entry)
         elif in_paths and stripped:
             in_paths = False
@@ -96,6 +104,39 @@ def _shared_run_files(text: str) -> list[str]:
     if not files:
         raise AssertionError("shared-measurement pytest run is empty")
     return files
+
+
+_SHRINKING = (" -k ", " --ignore", " --deselect", " --ignore-glob")
+
+
+def _ci_suite_contract(ci_text: str, shared_text: str) -> dict:
+    """Exact full-suite coverage contract; garbage is bad_input, no echo."""
+    shards_match = re.search(r'shards:\s*"\[([0-9, ]+)\]"', ci_text)
+    count_match = re.search(r"shard-count:\s*(\d+)", ci_text)
+    if not shards_match or not count_match:
+        raise AssertionError("bad_input:ci_shards")
+    try:
+        shards = [int(x) for x in shards_match.group(1).split(",")]
+        count = int(count_match.group(1))
+    except ValueError:
+        raise AssertionError("bad_input:ci_shards") from None
+    if count < 1 or sorted(shards) != list(range(count)):
+        raise AssertionError("bad_input:ci_shard_partition")
+    required = (
+        "python3 -m pytest tests --collect-only",
+        "NR % n == s",
+        "python3 -m pytest $(cat /tmp/shard_files.txt)",
+    )
+    missing = [marker for marker in required if marker not in shared_text]
+    if missing:
+        raise AssertionError("bad_input:ci_suite_population")
+    shrinking = [line.strip() for line in shared_text.splitlines()
+                 if "pytest" in line
+                 and any(token in f" {line} " for token in _SHRINKING)]
+    if shrinking:
+        raise AssertionError("bad_input:ci_suite_shrinking")
+    return {"shards": shards, "shard_count": count,
+            "population": "tests", "shrinking": []}
 
 
 class TestWorkflowEvidence(unittest.TestCase):
@@ -136,6 +177,38 @@ class TestWorkflowEvidence(unittest.TestCase):
     def test_shared_run_entries_exist_on_disk(self):
         missing = [f for f in self.run_files if not (REPO / f).exists()]
         self.assertEqual(missing, [])
+
+    def test_trigger_only_never_measurement_evidence(self):
+        # Trigger-only means exactly that: measurement must not claim
+        # these files, and they must exist for CI to cover them.
+        self.assertEqual(set(_TRIGGER_ONLY) & set(self.run_files), set())
+        missing = [f for f in _TRIGGER_ONLY if not (REPO / f).exists()]
+        self.assertEqual(missing, [])
+
+    def test_ci_full_suite_covers_gate_and_plain_word_unshrunk(self):
+        contract = _ci_suite_contract(
+            _read(WORKFLOWS / "ci.yml"),
+            _read(WORKFLOWS / "shared-ci.yml"))
+        self.assertEqual(contract["population"], "tests")
+        self.assertEqual(contract["shrinking"], [])
+        self.assertEqual(sorted(contract["shards"]),
+                         list(range(contract["shard_count"])))
+        covered = [f for f in _TRIGGER_ONLY
+                   if "plain_word" in f or "gate_attribution" in f]
+        self.assertEqual(set(covered), set(_TRIGGER_ONLY))
+
+    def test_ci_suite_contract_garbage_is_bad_input_no_echo(self):
+        secret = "ghp_" + "x" * 20
+        for ci_text, shared_text in (
+                (f'shards: "[{secret}]" shard-count: 8', "x"),
+                ('shards: "[0, 1]" shard-count: 8', "x"),
+                ('shards: "[0]" shard-count: 1',
+                 "python3 -m pytest tests --collect-only -k plain_word"),
+        ):
+            with self.assertRaises(AssertionError) as ctx:
+                _ci_suite_contract(ci_text, shared_text)
+            self.assertTrue(str(ctx.exception).startswith("bad_input:"))
+            self.assertNotIn(secret, str(ctx.exception))
 
 
 if __name__ == "__main__":
