@@ -3,7 +3,7 @@
 Status as of the current commit. Verified means covered by a test that runs
 offline in CI, or executed by hand with the result recorded here.
 
-## Verified live counts (2026-12-22, wave-14M final reconciler)
+## Verified live counts (2026-12-26, drain5 merged stack)
 
 Derived from the code, not hand-edited (M-20): the pinned census
 lives in `tests/registry_census.py`, `tests/test_audit_fix_docs.py`
@@ -19,9 +19,9 @@ packages: 136
 schema version: 97
 migrations: 97
 tables: 128 real (156 total incl. FTS shadow tables)
-tools: 1182 (83 needs-brain, 0 failed modules)
-cli commands: 254 (131 aliases)
-chat commands: 1016 (566 public, all listed)
+tools: 1021 (70 needs-brain, 86 failed modules — NO_DEFAULT import break in the drain5 merged stack, repair + recount owed; see tests/registry_census.py)
+cli commands: 258 (131 aliases)
+chat commands: 1311 (855 public, 1310 listed, unlisted: /plain)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
 `__pycache__` (136 measured 2026-12-26, Wave 251 toolbirth);

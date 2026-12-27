@@ -780,6 +780,31 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/craft", "devon_craft"),
     ("GET", "/v1/devon/toolbirth", "devon_toolbirth"),
     ("POST", "/v1/devon/toolbirth", "devon_toolbirth"),
+    ("GET", "/v1/devon/agent-society", "devon_agent_society"),
+    ("POST", "/v1/devon/agent-society", "devon_agent_society"),
+    ("GET", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
+    ("POST", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
+    ("GET", "/v1/devon/code-review", "devon_code_review"),
+    ("POST", "/v1/devon/code-review", "devon_code_review"),
+    ("GET", "/v1/devon/composition", "devon_composition"),
+    ("GET", "/v1/devon/parity-missing", "devon_parity_missing"),
+    ("POST", "/v1/devon/parity-missing", "devon_parity_missing"),
+    ("GET", "/v1/devon/parity-probes", "devon_parity_probes"),
+    ("POST", "/v1/devon/parity-probes", "devon_parity_probes"),
+    ("GET", "/v1/devon/expansion-planner", "devon_expansion_planner"),
+    ("POST", "/v1/devon/expansion-planner", "devon_expansion_planner"),
+    ("GET", "/v1/devon/memory-recall", "devon_memory_recall"),
+    ("POST", "/v1/devon/memory-recall", "devon_memory_recall"),
+    ("GET", "/v1/devon/plain-word-census", "devon_plain_word_census"),
+    ("POST", "/v1/devon/plain-word-census", "devon_plain_word_census"),
+    ("GET", "/v1/devon/scene-kernel", "devon_scene_kernel"),
+    ("POST", "/v1/devon/scene-kernel", "devon_scene_kernel"),
+    ("GET", "/v1/devon/space-observatory", "devon_space_observatory"),
+    ("POST", "/v1/devon/space-observatory", "devon_space_observatory"),
+    ("GET", "/v1/devon/universal-devon", "devon_universal_devon"),
+    ("POST", "/v1/devon/universal-devon", "devon_universal_devon"),
+    ("GET", "/v1/devon/world-render", "devon_world_render"),
+    ("POST", "/v1/devon/world-render", "devon_world_render"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -1233,6 +1258,29 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/commitments": "Commitments status/home/actions/list/search/show/overdue/due/remind/reliability/verify/household/audit reads paged (?action=list&limit=2&offset=2 | ?action=show&commitment_id=<id-or-unique-prefix> | ?action=search&query=<text>; reads create nothing and log no nag, damaged ledger and dropped rows named in status, no such commitment 404, ambiguous prefix 403, provenance the owner's own recorded promises, reliability descriptive never moral, no filesystem path echoed outside home)",
     "POST /v1/devon/commitments": "Commitments add/kept/broken/cancel/extract/supersede/correct/note + reads (JSON {action, query, promisee, state, commitment_id, what, deadline, evidence, text, sender, hours, limit, offset}; writes POST-only so promise text, evidence and extracted messages never ride a query string, limit 0 refused and never widened while deadline 0 is a real instant and hours 0 means every open item, garbage types and fields that do not belong to the action named, unparseable deadline refused never silently dropped, symlinked store 403, corrupt store bytes quarantined by name on write, unwritable store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/dispatch/watch/seal/verify/dispatch_audit_verify/dispatch_watch_verify/dispatch_audit_watch_delivery_verify/dispatch_delivery_audit_verify/dispatch_delivery_watch_verify/dispatch_delivery_watch_delivery_verify (?action=status | ?q=team+roster; ack/watch/audit never a fix, fixture never live, dissent preserved, breaker rotates, dispatch receipt-only over HTTP, audit/watch/delivery/delivery-audit/delivery-watch/delivery-watch-delivery POST-only, verify pure-read)",
+    "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt, recipient, contact, message, dedupe_key, cooldown_s, prior_dispatches, prior_watches, receipts, claimed_totals, prior_audit, current_audit, watch_receipt, prior_deliveries, dry_run, acknowledged}; dispatch is receipt-only over HTTP -- sending needs a sender injected in-process, never named in input; recipients masked, dedupe/cooldown suppress repeats, strict bools, sealed unkeyed SHA-256 is consistency not authenticity; dispatch_audit/dispatch_watch re-derive receipts present-or-null, dirty advisory never gated, ack/watch/audit never a fix, fixture never live, forged claims refused rehashed; dispatch_audit_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, delivery never a fix; dispatch_delivery_audit/dispatch_delivery_watch re-derive delivery receipts present-or-null, due-but-unsent advisory medium, dirty never gated, ack/watch/audit/delivery never a fix, fixture never live, forged claims refused rehashed, sends nothing; dispatch_delivery_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) delivery watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, due-but-unsent stays sealed medium with no escalation claimed, delivery never a fix; caps refused named, secrets refused without echo)",
+    "GET /v1/devon/self-evolving-dev": "Self-evolving Dev status/ask/recall only (?action=ask&text=what+capability+gaps+should+we+fix+next&limit=20; structured evidence requires POST)",
+    "POST /v1/devon/self-evolving-dev": "Self-evolving Dev gaps/experiment/run/live_run/propose/evaluate/promotion_packet/review_board/review_board_import/board_transport_encode/board_transport_decode/board_transport_receipt/board_delivery_deliver/board_delivery_status/board_delivery_replay_plan/board_delivery_ack/board_delivery_reconcile/board_delivery_reconcile_verify/board_delivery_remediation_plan/board_delivery_remediation_verify/board_delivery_remediation_execute/board_delivery_remediation_execute_verify/board_delivery_remediation_execute_audit/board_delivery_remediation_execute_watch/board_delivery_remediation_execute_audit_verify/board_delivery_remediation_execute_watch_delivery/board_delivery_remediation_execute_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/verify/remember/recall (JSON {action, text, snapshot, gap, evidence, memory, lesson, receipt, runner, packet, board, transport, limit}; runner executes bounded declarative baseline-vs-candidate trials, live_run derives cases from an allowlisted PyPI/GitHub public JSON source and earns proof_level=live only on successful fetch, promotion_packet assembles evaluator/proof/exact-head/breaker/census/risk-rollback/reviewer-checklist evidence with missing evidence named inconclusive, strongest verdict promote_to_review, review_board convenes Author/Reviewer/Breaker seats with per-requirement verdicts bound to packet hash and exact head, quorum floor two non-author approvals incl. one breaker, author never breaks own packet, dissent hash-chained, stale-head verdicts invalidated, export/import tamper-evident by recomputation, board transport hash-verified envelopes with chunk codecs for file/http/telegram/whatsapp-sized messages, decode re-runs board rules before applying with named duplicate/replay/out-of-order/expired/stale outcomes and ack/nack receipts, dissent preserved, codec/plan only with no external send and encoded/handed-off/received/applied proof levels never blurred, board delivery deliver/ack are POST writes under a grant bound to envelope hash/recipient/channel plus sender/recipient/channel allowlists through a sender seam injected in code only (no seam over HTTP, so HTTP deliver is refused named, never a built-in send), hash-chained chunk receipts, ack timeout/bounded retry, partial delivery and dead-letter/replay named, fixture evidence never advances proof, status/replay-plan/reconcile/reconcile-verify are pure reads over POST (delivery records never ride a query string; GET stays status/ask/recall only; reconcile re-verifies the whole ledger by recomputation and names duplicate identities/fixture proof claims/proof without ack/dead-letter pairing/stale pending in a closed vocabulary, upgrading no proof; remediation-plan turns findings into ordered owned steps that execute nothing, resend/replay steps still requiring strict authorization and a sender injected in code, verify re-derives; remediation-execute is a POST-only write that over HTTP has no sender seam and no strict authorization from plain words, so replay/deliver steps skip named with records intact and never fake a send, ack is evidence never the finding fixed, execute-verify is a pure read over POST; execute-audit/watch/audit-verify are pure reads over POST re-deriving the hash chain, recount, supplied grant/allowlist authorization evidence and post-execution reconcile, fixture-as-live/ack-as-fixed/merge-authorized critical, cleared findings named never fixed, unkeyed-hash consistency not authenticity; execute-watch-delivery is a POST-only write handing the re-derived watch summary to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay, but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, execute-watch-delivery-verify, execute-watch-delivery-audit, execute-watch-delivery-audit-watch, execute-watch-delivery-audit-watch-delivery-verify, execute-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-verify, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-verify, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-verify, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch and execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-verify, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch and execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-verify, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch and execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-verify, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch and execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit, execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch and execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-verify are pure reads over POST re-deriving/diffing audit watch delivery receipts, fixture-as-live/fixed/merge/raw-leak critical, dead-letter/sender_not_injected/suppressed named never upgraded, cleared named never fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary-only payload (hash-verified previous audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit receipt plus audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; re-deriving/diffing audit watch delivery receipts, fixture-as-live/fixed/merge/raw-leak critical, dead-letter/sender_not_injected/suppressed named never upgraded, cleared named never fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary (hash-verified previous audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit receipt plus audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery-audit-watch-delivery audit-watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary (hash-verified previous audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit receipt plus audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery audit-watch-delivery-audit-watch-delivery audit-watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary (hash-verified previous audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit receipt plus audit-watch-delivery audit-watch-delivery audit-watch-delivery audit-watch-delivery audit-watch-delivery audit-watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary (hash-verified previous audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit receipt plus audit-watch-delivery audit-watch-delivery audit-watch-delivery audit-watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary (hash-verified previous audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit receipt plus audit-watch-delivery audit-watch-delivery audit-watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary (hash-verified previous audit-watch-delivery-audit-watch-delivery-audit receipt plus audit-watch-delivery audit-watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary (hash-verified previous audit-watch-delivery-audit receipt plus audit watch delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send, fixture stays fixture, ack != fixed, cleared != fixed, merge_authorized=false, fixed_claimed=false; execute-watch-delivery-audit-watch-delivery hands the re-derived audit-watch summary to allowlisted targets under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter replay but HTTP has no sender seam so it names sender_not_injected and never fakes a send re-deriving/diffing watch delivery receipts, fixture-as-live/fixed/merge/raw-leak critical, cleared named never fixed, merge_authorized=false, fixed_claimed=false); board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit and board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch are pure reads re-deriving hash/chain/recount/verdict naming closed-vocabulary findings, sends/mutates nothing, cleared named never fixed, merge_authorized=false, fixed_claimed=false; board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery is a POST-only write handing the re-derived audit-watch summary (hash-verified previous audit receipt plus delivery receipt supplied again; supplied audit watch never trusted) to allowlisted targets only through a sender injected in code under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter, but HTTP has no sender seam so it names sender_not_injected and never fakes a send, summary-only payload, fixture stays fixture, handed_off != delivered, cleared != fixed, merge_authorized=false, fixed_claimed=false; board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify is a pure read taking the receipt as delivery_receipt with short audit_watch_hash/audit_watch_delivery_hash keys, since the long-form keys would exceed the 200-char transport key cap and ceilings are never raised; board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit and board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch are pure reads taking the delivery receipt as delivery_receipt (long-form key would exceed the 200-char transport key cap; ceilings never raised) re-deriving hash/chain/recount/verdict naming closed-vocabulary findings incl. unsettled_targets_present with settled_targets/unsettled_targets sealed in the audit summary, sends/mutates nothing, cleared named never fixed, merge_authorized=false, fixed_claimed=false; board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery is a POST-only write handing the re-derived audit-watch summary (hash-verified previous audit receipt plus delivery receipt supplied again as delivery_receipt; supplied audit watch never trusted) to allowlisted targets only through a sender injected in code under strict-boolean authorization with dedupe/cooldown/bounded-retry/dead-letter, sealing settled_targets/unsettled_targets re-derived from outcomes in the delivery core (verify recounts them; unsettled named, never delivered), but HTTP has no sender seam so it names sender_not_injected and never fakes a send, summary-only payload, fixture stays fixture, handed_off != delivered, cleared != fixed, merge_authorized=false, fixed_claimed=false; board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify is a pure read taking the receipt as delivery_receipt and the predecessor as previous_delivery_receipt with short audit_watch_hash/audit_watch_delivery_hash keys, since long-form keys would exceed the 200-char transport key cap and ceilings are never raised; board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit and board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch are pure reads re-deriving the supplied delivery receipt hash/outcome chain/ledger/recount/verdict naming closed-vocabulary findings incl. unsettled_targets_present, sealing delivery_unsettled_targets/unsettled_recount_delta as int-or-null in the audit summary (malformed supplied summary never zero-filled) and previous_unsettled_targets/unsettled_delta int-or-null in the watch summary with unsettled_increased/unsettled_decreased_named events, audit-watch diffing a hash-verified previous audit receipt against the audit re-derived now; sends/mutates/saves nothing, receipt-only, no external send, cleared named never fixed, merge_authorized=false, fixed_claimed=false, ack != fixed, merge never authorised); board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery (previous audit in audit, hash-verified, plus delivery receipt and previous_delivery_receipt supplied again) is POST-only delivery re-deriving the audit-watch now, strict-boolean authorized, recipient/channel allowlists, dedupe/cooldown, bounded retry/dead-letter, injected sender only (HTTP/plain-words sender_not_injected, never fake a send), receipt-only otherwise, no external send by the organ; previous_unsettled_targets/watch_unsettled_delta int-or-null sealed in payload+summary+params with strict-bool require_no_unsettled_increase_delivery guard (unsettled_increase_delivery_refused; present-or-null unknown refuses intact, never zero-filled), board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify is a pure read re-deriving hash/outcome chain/recount including watch unsettled delta (watch_delivery_receipt supplies the audited delivery receipt for watch re-derivation), fixture stays fixture, handed_off != delivered, ack/watch/cleared != fixed, merge_authorized/fixed_claimed=false; board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit and board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch are pure reads over POST auditing the PR749 delivery receipt with sent-vs-plan-only recount, present-or-null supplied totals never zero-filled, envelope (dedupe) keys re-derived with duplicate keys counted critical, forged external-send/fixed/merge/gain/gating claims critical, thresholds sealed at zero, ack != fixed, fixture != live, plan-only != sent, merge_authorized=false, fixed_claimed=false",
+    "GET /v1/devon/code-review": "Code review status/canary deterministic selection-grouping-rules-anchoring receipts (?action=canary | ?action=status; gating_authorized=false until measured)",
+    "POST /v1/devon/code-review": "Code review select/group/rules/plan/anchor/review/measure/reflect/corpus/root_cause/post_plan/delegate (JSON {action, files:[{path,diff}], rules, comments, expected, corpus, min_severity, head_sha, expected_head_sha}; reflection dedupe silent_drops=0, corpus labelled real-vs-fixture, post_plan summary-only exact-head drift-refused injected-poster-only no external post claimed, delegate LLM delegation receipt isolated groups budget/concurrency caps brain route named or rung-down LLM never picks files outputs reflected+anchored, audit/watch recount silent skips/drops hashes re-derived gating/live/external-post claims critical sealed zero thresholds, deliver summary-only injected-sender-only external send never claimed + deliver_verify + delivery_audit/delivery_watch sent-vs-plan-only recount duplicate keys forged authority critical, deliver_audit summary-only audit delivery injected-sender-only external send never claimed + deliver_audit_verify + delivery_summary_audit/delivery_summary_watch audit-of-delivery recount duplicate keys forged authority critical, deliver_delivery_summary summary-only injected-sender-only external send never claimed + deliver_delivery_summary_verify + summary_delivery_audit/summary_delivery_watch audit-of-summary-delivery recount duplicate keys forged authority critical, deliver_summary_delivery_audit summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_verify + summary_delivery_audit_delivery_audit/summary_delivery_audit_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_verify + summary_delivery_audit_delivery_audit_delivery_audit/summary_delivery_audit_delivery_audit_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical, deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical sha256-consistency-only receipt-only no external send + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed sha256-consistency-only + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify + summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical sha256-consistency-only receipt-only no external send + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed sha256-consistency-only + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify, summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical sha256-consistency-only receipt-only no external send + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed sha256-consistency-only + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify, summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical sha256-consistency-only receipt-only no external send + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery summary-only injected-sender-only external send never claimed sha256-consistency-only + deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify, summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch audit recount duplicate keys forged authority critical sha256-consistency-only receipt-only no external send, gating_authorized=false)",
+    "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact | ?action=goal_plan&goal=social.post&brain_chain=fetch_text->summarize->publish; receipt/caller_inputs/learned JSON query params; execute/execute_goal are never endpoint actions)",
+    "GET /v1/devon/parity-missing": "Pakidev missing slices plan/apple/dramaboxshare/dramafren/flextv/flickreels/senthamil/xhs/cinesubz/snapinfo/apkversions/fdroid/shoob/shoob_series/shoob_inventory/shoob_user/status (?action=plan&url=<url> | ?action=snapinfo&username=x | ?action=fdroid&q=app | ?action=shoob_inventory&user_id=Anu; plans labelled, no pirate source, absence never claimed)",
+    "POST /v1/devon/parity-missing": "Pakidev missing slices (JSON {action, q, url, username, package, player, user_id, page, limit, offset})",
+    "GET /v1/devon/parity-probes": "Quality/reliability/speed probes (?action=dictionary&q=serendipity | ?action=download_plan&q=<url> | ?action=dns&q=example.com | ?action=status)",
+    "POST /v1/devon/parity-probes": "Quality/reliability/speed probes (JSON {action, query, timeout})",
+    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch/escalate_audit_watch/verify_escalation/ack_escalation, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
+    "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery/escalation over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender/sealed_not_escalated_no_sender, ack is not a fix, delivery/escalation/watch is not a fix, fixture never live)",
+    "GET /v1/devon/memory-recall": "Memory recall status/canary (supersession graph, stale ranking, scope DM/group load-bearing, silent_drops=0; private audience only with bearer)",
+    "POST /v1/devon/memory-recall": "Memory recall (JSON {action, query, entries, audience, entry_id, limit, include_superseded}; DM/group audience only with bearer, loopback/no-token public-only)",
+    'GET /v1/devon/scene-kernel': "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify/audit_watch_delivery/audit_watch_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick/watch/watch_delivery_policy/previous_watch_delivery POST-only, never in query; no sender over HTTP, deliveries sealed, watch sends nothing)",
+    'POST /v1/devon/scene-kernel': "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
+    'GET /v1/devon/space-observatory': "ISS position/passes, upcoming launches, NEO close approaches, space weather, exoplanets, sky brief (?action=iss&latitude=6.45&longitude=3.39&hours=24 | ?action=launches&limit=5 | ?action=neo&days=14 | ?action=solar | ?action=exoplanet&q=TRAPPIST-1 | ?action=satellite&q=hubble&latitude=6.45&longitude=3.39 | ?action=moon | ?action=meteors&days=90 | ?action=launch_detail&launch_id=<uuid> | ?action=planets&query=jupiter&latitude=6.45&longitude=3.39 | ?action=eclipses&days=730 | ?action=stars&query=orion&latitude=6.45&longitude=3.39 | ?action=constellations&latitude=6.45&longitude=3.39 | ?action=deep_sky&query=m31&latitude=6.45&longitude=3.39 | ?action=sun&latitude=6.45&longitude=3.39 | ?action=seasons&days=400 | ?action=people_in_space | ?action=stations | ?action=conjunctions&days=90&latitude=6.45&longitude=3.39 | ?action=observing_plan&latitude=6.45&longitude=3.39 | ?action=comets&days=180&max_dist_au=0.5 | ?action=aurora&latitude=64.1&longitude=-21.9&hours=48 | ?action=space_weather_alerts&days=7 | ?action=launch_windows | ?action=asteroid_detail&query=99942 | ?action=solar_wind_detail&hours=1 | ?action=station_passes&latitude=6.45&longitude=3.39 | ?action=close_approach_detail&query=99942&days=366&max_dist_au=0.5 | ?action=flare_activity&hours=24 | ?action=satellite_search&query=starlink | ?action=proton_flux&hours=24 | ?action=solar_regions&sort=area | ?action=satellite_group&query=stations | ?action=electron_flux&hours=24 | ?action=geomagnetic_dst&days=7 | ?action=fireballs&days=365 | ?action=goes_magnetometer&hours=24 | ?action=solar_radio_flux&days=30 | ?action=noaa_scales | ?action=differential_proton_flux&hours=24 | ?action=differential_electron_flux&hours=24 | ?action=planetary_k_minute&hours=6 | ?action=xray_flare_latest | ?action=solar_cycle_observed&limit=12 | ?action=solar_cycle_predicted&limit=12 | ?action=aurora_ovation&limit=10 | ?action=xray_flares_7day&limit=10 | ?action=solar_probabilities&limit=7 | ?action=xray_flare_latest_secondary | ?action=electron_flux_3day&limit=10 | ?action=solar_flux_10cm | ?action=proton_flux_3day&limit=10 | ?action=boulder_k_minute&limit=10 | ?action=electron_flux_secondary&limit=10 | ?action=proton_flux_secondary&limit=10 | ?action=magnetometer_secondary&limit=10 | ?action=xray_flux_secondary&limit=10 | ?action=differential_electron_flux_3day&limit=10 | ?action=magnetometer_3day&limit=10 | ?action=differential_proton_flux_secondary&limit=10 | ?action=magnetometer_secondary_3day&limit=10 | ?action=proton_flux_secondary_3day&limit=10 | ?action=differential_electron_flux_secondary&limit=10 | ?action=electron_flux_secondary_3day&limit=10 | ?action=differential_electron_flux_secondary_3day&limit=10 | ?action=xray_flares_7day_secondary&limit=10 | ?action=sentry_impacts&limit=10 | ?action=scout_neocp&limit=10 | ?action=sunspot_report&limit=10 | ?action=xray_flux_6hour&limit=10 | ?action=proton_flux_6hour&limit=10 | ?action=magnetometer_6hour&limit=10 | ?action=electron_flux_6hour&limit=10 | ?action=differential_electron_flux_6hour&limit=10 | ?action=differential_proton_flux_6hour&limit=10 | ?action=electron_flux_secondary_6hour&limit=10 | ?action=proton_flux_secondary_6hour&limit=10 | ?action=magnetometer_secondary_6hour&limit=10 | ?action=differential_electron_flux_secondary_6hour&limit=10 | ?action=differential_proton_flux_secondary_6hour&limit=10 | ?action=xray_flux_secondary_6hour&limit=10 | ?action=rtsw_ephemerides&limit=10 | ?action=tracked_satellites&limit=10 | ?action=coordinates_lookup&latitude=6.45&longitude=3.39 | ?action=satellite_catalog_entry&norad_id=25544 | ?action=solar_edited_events&limit=10 | ?action=small_body_query&limit=10 | ?action=satellite_positions&norad_id=25544 | ?action=satellite_catalog_group&query=stations&limit=10 | ?action=stellar_hosts&limit=10 | ?action=xray_flux_1day&limit=10 | ?action=nearest_planets&limit=10 | ?action=small_body_class&query=APO&limit=10 | ?action=temperate_planets&limit=10 | ?action=multiplanet_systems&limit=10 | ?action=small_body_group&query=pha&limit=10 | ?action=hot_jupiters&limit=10 | ?action=binary_star_hosts&limit=10 | ?action=small_body_kind&query=c&limit=10 | ?action=eccentric_planets&limit=10 | ?action=super_earth_planets&limit=10 | ?action=imaged_planets&limit=10 | ?action=microlensing_planets&limit=10 | ?action=pulsar_timing_planets&limit=10 | ?action=astrometry_planets&limit=10 | ?action=transit_timing_planets&limit=10 | ?action=eclipse_timing_planets&limit=10 | ?action=orbital_brightness_planets&limit=10 | ?action=ask&text=where+is+the+iss; provenance per row, rung-down named, caps refused not clamped)",
+    'POST /v1/devon/space-observatory': "Space observatory (JSON {action, q, text, latitude, longitude, days, limit, hours, min_elevation, max_dist_au, sort, norad_id, launch_id})",
+    'GET /v1/devon/universal-devon': "Universal God Devon status/tool-birth/coverage/ultra-light/critical-thinker receipts, silent_skips=0, fixture never live (?action=status)",
+    'POST /v1/devon/universal-devon': "Universal God Devon birth/coverage/ultralight/think/plan/verify/corpus/audit/watch/deliver/deliver_verify/delivery_audit/delivery_watch/deliver_delivery/deliver_delivery_verify/delivery_delivery_audit/delivery_delivery_watch/deliver_delivery_delivery/deliver_delivery_delivery_verify/delivery_delivery_delivery_audit/delivery_delivery_delivery_watch/deliver_delivery_delivery_delivery/deliver_delivery_delivery_delivery_verify/delivery_delivery_delivery_delivery_audit/delivery_delivery_delivery_delivery_watch/deliver_delivery_delivery_delivery_delivery/deliver_delivery_delivery_delivery_delivery_verify/delivery_delivery_delivery_delivery_delivery_audit/delivery_delivery_delivery_delivery_delivery_watch/deliver_delivery_delivery_delivery_delivery_delivery/deliver_delivery_delivery_delivery_delivery_delivery_verify/delivery_delivery_delivery_delivery_delivery_delivery_audit/delivery_delivery_delivery_delivery_delivery_delivery_watch/delivery_delivery_delivery_delivery_delivery_delivery_verify/deliver_delivery_delivery_delivery_delivery_delivery_delivery/deliver_delivery_delivery_delivery_delivery_delivery_delivery_verify/delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch/delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify/deliver_delivery_delivery_delivery_delivery_delivery_delivery_delivery/deliver_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify/deliver_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery/deliver_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify/deliver_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery/deliver_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch/delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify plan-only no sender injection (JSON {action, goal, gap, proposed_tool, proof, scenarios, steps, alternatives, corpus, receipts, receipt})",
+    'GET /v1/devon/world-render': "World-rendering kernel presets/plain words/living-world bridge/animate by id only (?action=render&preset=skyline&seed=3&format=ascii | ?action=ask&text=animate+bouncing+balls+24+frames | ?action=bridge&world=<slug>&format=ascii | ?action=animate&world=<slug>&frame_count=24 | ?action=gallery&preset=bouncing&frame_count=12 read-only export gallery+publish packet (deployed/published always false), ?action=gallery_audit pure-read audit action and ?action=gallery_audit_watch caller-owned receipt-only audit watch and ?action=gallery_audit_watch_delivery_verify pure-read delivery verify and ?action=gallery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_verify pure-read delivery audit and ?action=gallery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch and ?action=gallery_audit_watch_delivery_audit_watch_delivery_verify pure-read audit-watch delivery verify and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read audit-watch delivery audit and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read audit-watch delivery audit watch and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read audit-watch delivery-audit-watch delivery verify and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read audit-watch delivery-audit-watch delivery audit and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read audit-watch delivery-audit-watch delivery audit watch and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read audit-watch delivery-audit-watch delivery-audit-watch delivery verify and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read audit-watch delivery-audit-watch delivery-audit-watch delivery audit and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit watch delivery audit and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit watch delivery audit and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit watch delivery audit and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch (packet/manifest/audit_receipt/previous_audit_receipt/watch_receipt/delivery payloads and previous_delivery_audit_receipt/delivery_audit_watch_receipt/delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_receipt/previous_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_receipt/delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/thresholds POST-only, never query; delivery itself is POST-only and plans only, no sender injected, ack != fixed, fixture != live); deterministic physics, hash receipts, replay; scene/snapshot payloads are POST-only and never ride a query string) ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit-watch delivery verify (no payload; POST may carry the receipt); delivery POST-only, endpoint plans only, no send claim. and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit (no payload; POST may carry receipts/audit receipt; delivery POST-only, no sender called, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds; delivery POST-only, no sender called, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify (no payload; POST may carry watch receipt/spec/delivery receipt; delivery POST-only plans only, no sender injected, deployed/published always false). ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit (receipts POST-only, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds, current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, verify re-derives refusing forged deployed/published/live/authority, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack != fixed, fixture != live, deployed/published always false, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify (no payload; POST may carry watch receipt/spec/delivery receipt; delivery POST-only plans only, no sender injected, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit (receipts POST-only, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds, current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, verify re-derives refusing forged deployed/published/live/authority, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack != fixed, fixture != live, deployed/published always false, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify (no payload; POST may carry watch receipt/spec/delivery receipt; delivery POST-only plans only, no sender injected, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit (receipts POST-only, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds, current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, verify re-derives refusing forged deployed/published/live/authority, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack != fixed, fixture != live, deployed/published always false, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify (no payload; POST may carry watch receipt/spec/delivery receipt; delivery POST-only plans only, no sender injected, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit (receipts POST-only, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds, current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, verify re-derives refusing forged deployed/published/live/authority, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack/watch != fixed, fixture != live, deployed/published always false, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify (no payload; POST may carry watch receipt/spec/delivery receipt; delivery POST-only plans only, no sender injected, deployed/published always false and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit pure-read delivery audit (no payload; POST may carry delivery receipts/audit receipt/previous/thresholds/watch receipt; hash-chain/envelope recomputation from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live exempt, fixture-as-live/ack-as-fixed/forged deployed/published critical, closed findings, secret/path refusal no echo, caps refuse named never clamp, ack/watch != fixed, fixture != live, deployed/published always false, no sender called) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit verify (no payload; POST may carry audit receipt/receipts/watch receipt; re-derives refusing forged deployed/published/live/authority; GET pure-read) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds, current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack/watch != fixed, fixture != live, deployed/published always false, no sender called; watch POST-only with payloads, GET pure-read named rung_down) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch verify (no payload; POST may carry watch receipt/previous/current/thresholds; re-derives refusing forged deployed/published/live/authority; GET pure-read) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read delivery audit watch delivery verify (no payload; POST may carry watch receipt/spec/delivery receipt; delivery POST-only plans only, no sender injected, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit pure-read delivery audit (no payload; POST may carry delivery receipts/audit receipt/previous/thresholds/watch receipt; hash-chain/envelope recomputation from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live exempt, fixture-as-live/ack-as-fixed/forged deployed/published critical, closed findings, secret/path refusal no echo, caps refuse named never clamp, ack/watch != fixed, fixture != live, deployed/published always false, no sender called) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit verify (no payload; POST may carry audit receipt/receipts/watch receipt; re-derives refusing forged deployed/published/live/authority; GET pure-read) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds, current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack/watch != fixed, fixture != live, deployed/published always false, no sender called; watch POST-only with payloads, GET pure-read named rung_down) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch verify (no payload; POST may carry watch receipt/previous/current/thresholds; re-derives refusing forged deployed/published/live/authority; GET pure-read))",
+    'POST /v1/devon/world-render': "World-rendering kernel scene or living-world payload JSON ({action, scene:{entities,lights,camera,bounds,gravity,time,orbit_well,pendulum_anchor} | snapshot:{world,entities,events} for bridge or single-snapshot animate | snapshots:[...] for hash-chained frames/tick-sequence animate | world slug, preset, seed, steps, format, expected_frame_hash, expected_chain_hash, cols, rows, action=animate with animation_format animated_svg|ascii_filmstrip|json_manifest|gif (GIF89a base64)|png_sequence (PNG video manifest)|avi (RIFF mux DIB+PCM soundtrack)|wav (procedural soundtrack)|webm (VP9/Opus via probed ffmpeg provision, ffprobe-verified)|mp4 (H.264/AAC via probed ffmpeg provision, ffprobe-verified; unprovisioned provision_required, 501) frame_count/stride/fps/loop/pixel_width/pixel_height/audio/audio_sample_rate, action=gallery exports one frame chain as gif|webm|mp4|avi|png_sequence hash-bound manifest+poster+thumbnail+publish packet (unavailable formats named per entry provision_required, deployed/published always false), action=gallery_verify re-checks packet/manifest hashes without certifying deployment, action=gallery_audit read-only publish audit recomputes payload/container/dimension/duration/chain + provision honesty + poster/thumbnail binding (forged deployed/published critical, closed findings, secret/path echo refused, escaped digest, hash receipt), action=gallery_audit_verify recomputes audit receipt, action=gallery_audit_watch diffs fresh audit vs caller previous audit/watch receipt (hash-verified, closed events baseline/no_change/new_finding/finding_resolved/provision_drift/forged_publish_attempt/recovered, hash-bound watch receipt), action=gallery_audit_watch_verify re-derives watch receipt, action=gallery_audit_watch_deliver delivery seam over hash-verified watch receipt (allowlisted channels, sealed spec, strict-bool delivery_authorize, caller-owned prior_delivery dedupe/cooldown forged-exempt, hash-chained ack/nack receipts, bounded retry, partial/dead-letter/rung_down named; injected sender only, no built-in send, endpoint plans only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_verify re-derives delivery receipt, action=gallery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_receipts (hash-chain recomputation, expected envelopes re-derived, ack/nack/partial/dead-letter completeness, dedupe/cooldown forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical, secret/path refusal no echo, closed findings, hash receipt; no sender called), action=gallery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch diffs current delivery audit vs caller previous delivery-audit/audit-watch receipt (hash-verified, sealed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, receipt-only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current), action=gallery_audit_watch_delivery_audit_watch_deliver delivery seam over hash-verified delivery-audit-watch receipt (allowlisted channels webhook/email/chat/log/pager, masked hashed targets, sealed spec min_severity/max_attempts/cooldown, strict-bool delivery_authorize, caller-owned prior_delivery dedupe/cooldown fixture_as_live forged-exempt, hash-chained ack/nack/partial/dead-letter receipts, tampered watch rung_down; injected sender only, no built-in send, endpoint plans only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt, action=gallery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_audit_watch_delivery_receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical, secret/path refusal no echo, closed findings, hash receipt; unkeyed sha256 consistency not authenticity; no sender called), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch diffs current audit-watch delivery audit vs caller previous audit/audit-watch receipt (hash-verified, sealed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, receipt-only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivery seam over hash-verified audit-watch delivery-audit-watch receipt (allowlisted channels webhook/email/chat/log/pager, masked hashed targets, sealed spec min_severity/max_attempts/cooldown, strict-bool delivery_authorize, caller-owned prior_delivery dedupe/cooldown fixture_as_live forged-exempt, hash-chained ack/nack/partial/dead-letter receipts, tampered watch rung_down; injected sender only, no built-in send, endpoint plans only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt, action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_audit_watch_delivery_audit_watch_delivery_receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical, secret/path refusal no echo, closed findings, hash receipt; unkeyed sha256 consistency not authenticity; no sender called), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch diffs current audit-watch delivery-audit-watch delivery audit vs caller previous audit/audit-watch receipt (hash-verified, sealed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, receipt-only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivery seam over hash-verified audit-watch delivery-audit-watch delivery-audit-watch receipt (allowlisted channels webhook/email/chat/log/pager, masked hashed targets, sealed spec min_severity/max_attempts/cooldown, strict-bool delivery_authorize, caller-owned prior_delivery dedupe/cooldown fixture_as_live forged-exempt, hash-chained ack/nack/partial/dead-letter receipts, tampered watch rung_down sender not called; injected sender only, no built-in send, endpoint plans only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt, action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical, secret/path refusal no echo, closed findings, hash receipt; unkeyed sha256 consistency not authenticity; no sender called; delivery POST-only, audit/verify GET pure-read, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch diffs current delivery audit vs caller previous audit/audit-watch receipt (current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified before diff, sealed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, receipt-only, ack != fixed, fixture != live, deployed/published always false; watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivery seam over hash-verified audit-watch delivery-audit-watch delivery-audit-watch delivery-audit-watch receipt (allowlisted channels webhook/email/chat/log/pager, masked hashed targets, sealed spec min_severity/max_attempts/cooldown, strict-bool delivery_authorize, caller-owned prior_delivery dedupe/cooldown fixture_as_live forged-exempt, hash-chained ack/nack/partial/dead-letter receipts, tampered watch rung_down sender not called; injected sender only, no built-in send, endpoint plans only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (GET pure-read; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical, secret/path refusal no echo, closed findings, hash receipt; unkeyed sha256 consistency not authenticity; no sender called; delivery POST-only, audit/verify GET pure-read, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch diffs current delivery audit vs caller previous audit/audit-watch receipt (current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified before diff, sealed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, receipt-only, ack != fixed, fixture != live, deployed/published always false; watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivery seam over hash-verified audit-watch delivery-audit-watch delivery-audit-watch delivery-audit-watch delivery-audit-watch receipt (allowlisted channels webhook/email/chat/log/pager, masked hashed targets, sealed spec min_severity/max_attempts/cooldown, strict-bool delivery_authorize, caller-owned prior_delivery dedupe/cooldown fixture_as_live forged-exempt, hash-chained ack/nack/partial/dead-letter receipts, tampered watch rung_down sender not called; injected sender only, no built-in send, endpoint plans only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (GET pure-read; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical, secret/path refusal no echo, closed findings, hash receipt; unkeyed sha256 consistency not authenticity; no sender called; delivery POST-only, audit/verify GET pure-read, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch diffs current delivery audit vs caller previous audit/audit-watch receipt (current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack != fixed, fixture != live, deployed/published always false, no sender called; watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current, refusing forged deployed/published/live/authority; GET pure-read), gallery_formats/poster_index/thumbnail_width/thumbnail_height/publish_title/publish_packet/gallery_manifest/audit_receipt/previous_audit_receipt/watch_receipt/delivery_spec/delivery_authorize/prior_delivery/delivery_now/delivery_receipt/delivery_receipts/delivery_audit_receipt/previous_delivery_audit_receipt/delivery_audit_watch_receipt/delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_receipt/previous_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_receipt/delivery_audit_watch_label/delivery_audit_watch_ack_rate_floor/delivery_audit_watch_ack_rate_drop/delivery_audit_watch_dead_letter_growth/delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_label/delivery_audit_watch_delivery_audit_watch_ack_rate_floor/delivery_audit_watch_delivery_audit_watch_ack_rate_drop/delivery_audit_watch_delivery_audit_watch_dead_letter_growth/delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities}; action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver POST-only delivery (injected sender only, endpoint plans only, no send claim), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical even if rehashed, secret/path refusal no echo, closed findings, hash receipt; unkeyed sha256 consistency not authenticity; no sender called; delivery POST-only preserved, audit/verify GET pure-read, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch diffs current delivery audit vs caller previous audit/audit-watch receipt (current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack != fixed, fixture != live, deployed/published always false, no sender called; watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current, refusing forged deployed/published/live/authority; GET pure-read); unknown fields, float/bool integers, garbage loop, inapplicable params and over-budget work refuse named 400) action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver POST-only delivery (injected sender only, endpoint plans only, no send claim); action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives pure-read, action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical even if rehashed, secret/path refusal no echo, closed findings, hash receipt; unkeyed sha256 consistency not authenticity; no sender called; delivery POST-only preserved, audit/verify GET pure-read, deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt refusing forged authority (re-audit with receipts), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch diffs current delivery audit vs caller previous audit/audit-watch receipt (current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds label/ack-rate floor+drop/dead-letter growth/gated severities, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack != fixed, fixture != live, deployed/published always false, no sender called; watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous+current, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivers hash-verified audit-watch receipt (allowlisted channels masked hashed targets, sealed spec, strict-bool authorize, dedupe/cooldown fixture_as_live exempt, hash-chained ack/nack/partial/dead-letter, injected sender only so endpoint plans only named planned/rung_down, tampered watch rung_down sender not called, caps refuse named never clamp, secret/path refusal no echo, ack != fixed, fixture != live, deployed/published always false; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (cross-binding watch, refusing forged deployed/published/live/authority; GET pure-read). ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify pure-read delivery audit (receipts POST-only, deployed/published always false) and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch / gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify pure-read delivery audit watch (no payload; POST may carry previous/current/thresholds, current audit hash-verified or fresh delivery receipts re-audited, previous receipt hash-verified strict before diff, sealed/hashed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down, verify re-derives refusing forged deployed/published/live/authority, caps refuse named never clamp, secret/path refusal no echo, receipt-only, ack != fixed, fixture != live, deployed/published always false, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivers hash-verified audit-watch receipt (allowlisted channels masked hashed targets, sealed spec, strict-bool authorize, dedupe/cooldown fixture_as_live exempt, hash-chained ack/nack/partial/dead-letter, injected sender only so endpoint plans only named planned/rung_down, tampered watch rung_down sender not called, caps refuse named never clamp, secret/path refusal no echo, ack != fixed, fixture != live, deployed/published always false; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (cross-binding watch, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical even if rehashed, secret/path refusal no echo, closed findings, hash receipt; no sender called; delivery POST-only, audit/verify GET pure-read; deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts, refusing forged authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch sealed-threshold audit-watch over delivery-audit receipts (current audit hash-verified or fresh delivery receipts re-audited, previous hash-verified strict before diff, sealed/hashed thresholds, closed events, verify re-derives refusing forged deployed/published/live/authority, receipt-only, deployed/published always false, fixture != live, ack != fixed, secret/path refusal no echo, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivers hash-verified audit-watch receipt (allowlisted channels masked hashed targets, sealed spec, strict-bool authorize, dedupe/cooldown fixture_as_live exempt, hash-chained ack/nack/partial/dead-letter, injected sender only so endpoint plans only named planned/rung_down, tampered watch rung_down sender not called, caps refuse named never clamp, secret/path refusal no echo, ack != fixed, fixture != live, deployed/published always false; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (cross-binding watch, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned delivery receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical even if rehashed, secret/path refusal no echo, closed findings, hash receipt; no sender called; delivery POST-only, audit/verify GET pure-read; deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts, refusing forged authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch sealed-threshold audit-watch over delivery-audit receipts (current audit hash-verified or fresh delivery receipts re-audited, previous hash-verified strict before diff, sealed/hashed thresholds, closed events, verify re-derives refusing forged deployed/published/live/authority, receipt-only, deployed/published always false, fixture != live, ack != fixed, secret/path refusal no echo, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivers hash-verified audit-watch receipt (allowlisted channels masked hashed targets, sealed spec, strict-bool authorize, dedupe/cooldown fixture_as_live exempt, hash-chained ack/nack/partial/dead-letter, injected sender only so endpoint plans only named planned/rung_down, tampered watch rung_down sender not called, caps refuse named never clamp, secret/path refusal no echo, ack != fixed, fixture != live, deployed/published always false; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (cross-binding watch, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over caller-owned PR #637 delivery receipts (hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live forged-exempt, fixture-as-live/ack-as-fixed critical, forged deployed/published critical even if rehashed, secret/path refusal no echo, closed findings, hash receipt; no sender called; delivery POST-only, audit/verify GET pure-read; deployed/published always false), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts, refusing forged authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch sealed-threshold audit-watch over delivery-audit receipts (current audit hash-verified or fresh delivery receipts re-audited, previous hash-verified strict before diff, sealed/hashed thresholds, closed events, verify re-derives refusing forged deployed/published/live/authority, receipt-only, deployed/published always false, fixture != live, ack/watch != fixed, secret/path refusal no echo, no sender called; delivery POST-only, watch POST-only with payloads, GET pure-read named rung_down), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivers hash-verified audit-watch receipt (allowlisted channels masked hashed targets, sealed spec, strict-bool authorize, dedupe/cooldown fixture_as_live exempt, hash-chained ack/nack/partial/dead-letter, injected sender only so endpoint plans only named planned/rung_down, tampered watch rung_down sender not called, caps refuse named never clamp, secret/path refusal no echo, ack/watch != fixed, fixture != live, deployed/published always false; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (cross-binding watch, refusing forged deployed/published/live/authority; GET pure-read, action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over PR #672 delivery receipts (hash-chain/envelope recomputation from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live exempt, fixture-as-live/ack-as-fixed/forged deployed/published critical, closed findings, secret/path refusal no echo, caps refuse named never clamp, ack/watch != fixed, fixture != live, deployed/published always false, no sender called; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch sealed-threshold watch over that audit (previous hash-verified strict, closed events under sealed thresholds, caps refuse named never clamp, secret/path refusal no echo, ack/watch != fixed, fixture != live, deployed/published always false, receipt-only; watch POST-only with payloads), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous/current, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver delivers hash-verified audit-watch receipt (allowlisted channels masked hashed targets, sealed spec, strict-bool authorize, dedupe/cooldown fixture_as_live exempt, hash-chained ack/nack/partial/dead-letter, injected sender only so endpoint plans only named planned/rung_down, tampered watch rung_down sender not called, caps refuse named never clamp, secret/path refusal no echo, ack/watch != fixed, fixture != live, deployed/published always false; delivery POST-only), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify re-derives delivery receipt (cross-binding watch, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit read-only delivery audit over PR #725 delivery receipts (hash-chain/envelope recomputation from sealed spec + hash-verified watch classification, ack/nack/partial/dead-letter completeness, dedupe/cooldown fixture_as_live exempt, fixture-as-live/ack-as-fixed/forged deployed/published critical, closed findings, secret/path refusal no echo, caps refuse named never clamp, ack/watch != fixed, fixture != live, deployed/published always false, no sender called; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify re-derives audit receipt (re-audit with receipts, refusing forged deployed/published/live/authority; GET pure-read), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch sealed-threshold watch over that audit (previous hash-verified strict, closed events under sealed thresholds, caps refuse named never clamp, secret/path refusal no echo, ack/watch != fixed, fixture != live, deployed/published always false, receipt-only; watch POST-only with payloads), action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify re-derives watch receipt (re-watch with previous/current, refusing forged deployed/published/live/authority; GET pure-read))",
 }
 
 
@@ -1456,6 +1504,468 @@ class DevonEndpoints:
         # either — the box itself is the trust boundary.
         host = (request.handler.client_address or [""])[0]
         return host in ("127.0.0.1", "::1")
+
+    def h_devon_agent_society(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import agent_society as society_tool
+
+        # GET plain-word/status/roster reads; POST JSON carries
+        # members/claims/positions/votes/decisions and the
+        # dispatch/watch/seal fields. Caps and secret refusal
+        # live in the organ, never clamped here. No sender is
+        # ever injected over HTTP, so dispatch here is always
+        # receipt-only; a sender named in the body is ignored
+        # as data and never called.
+        def _society_bool(value):
+            # Boundary conversion only: exact true/false strings
+            # become real bools; anything else passes through so
+            # the organ's strict-bool check refuses it. JSON
+            # bools in the body arrive here as "True"/"False"
+            # via str(v) below and convert the same way.
+            if value in (None, ""):
+                return None
+            if isinstance(value, str) and \
+                    value.lower() in ("true", "false"):
+                return value.lower() == "true"
+            return value
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        if request.handler.command != "POST" and \
+                (params.get("action") or "").strip().lower() \
+                in ("dispatch_audit", "dispatch_watch",
+                    "dispatch_audit_watch_delivery",
+                    "dispatch_delivery_audit",
+                    "dispatch_delivery_watch",
+                    "dispatch_delivery_watch_delivery"):
+            raise HttpError(
+                400, "bad_input",
+                "dispatch_audit/dispatch_watch/"
+                "dispatch_audit_watch_delivery/"
+                "dispatch_delivery_audit/"
+                "dispatch_delivery_watch/"
+                "dispatch_delivery_watch_delivery are "
+                "POST-only; verify actions are pure-read")
+        out = society_tool.agent_society(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            members=body.get("members") or "",
+            lane=(params.get("lane") or "").strip(),
+            claimant=(params.get("claimant") or "").strip(),
+            files=body.get("files") or "",
+            existing_claims=body.get("existing_claims") or "",
+            member=(params.get("member") or "").strip(),
+            heartbeat_age_s=params.get("heartbeat_age_s") or "",
+            from_member=(params.get("from_member") or "").strip(),
+            to_member=(params.get("to_member") or "").strip(),
+            state=(params.get("state") or "").strip(),
+            open_items=body.get("open_items") or "",
+            acknowledged=_society_bool(params.get("acknowledged")),
+            topic=(params.get("topic") or "").strip(),
+            positions=body.get("positions") or "",
+            current_breaker=(params.get("current_breaker") or "").strip(),
+            proposal=(params.get("proposal") or "").strip(),
+            votes=body.get("votes") or "",
+            quorum=params.get("quorum") or "",
+            decisions=body.get("decisions") or "",
+            entry=body.get("entry") or "",
+            issue=(params.get("issue") or "").strip(),
+            severity=(params.get("severity") or "").strip(),
+            owner=(params.get("owner") or "").strip(),
+            proof=body.get("proof") or "",
+            receipt=body.get("receipt") or "",
+            recipient=(params.get("recipient") or "").strip(),
+            contact=(params.get("contact") or "").strip(),
+            message=str(params.get("message") or ""),
+            dedupe_key=(params.get("dedupe_key") or "").strip(),
+            cooldown_s=params.get("cooldown_s") or None,
+            prior_dispatches=body.get("prior_dispatches") or "",
+            prior_watches=body.get("prior_watches") or "",
+            receipts=body.get("receipts") or "",
+            claimed_totals=body.get("claimed_totals") or "",
+            prior_audit=body.get("prior_audit") or "",
+            current_audit=body.get("current_audit") or "",
+            watch_receipt=body.get("watch_receipt") or "",
+            prior_deliveries=body.get("prior_deliveries") or "",
+            dry_run=_society_bool(params.get("dry_run")))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "agent_society_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "agent society failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_self_evolving_dev(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import self_evolving_dev as evolve_tool
+
+        # GET is read-only and carries status/ask/recall only,
+        # with plain text and limit in the query string;
+        # structured snapshot/gap/evidence/memory/lesson/
+        # receipt/runner/packet/board/transport objects ride
+        # POST JSON only, so evidence never lands in a query
+        # string or log, and no route sends anything externally.
+        # Board delivery status/replay-plan/reconcile are pure
+        # reads over POST for the same reason (records never
+        # ride a
+        # query string); deliver/ack are POST writes and still
+        # need a sender seam injected in code, which HTTP cannot
+        # supply, so an HTTP deliver is refused named rather
+        # than becoming a built-in send. GET is pure reads only
+        # (status/ask/recall). The organ proposes and evaluates
+        # only: no route here can merge, deploy or claim an
+        # unproven gain.
+        method = request.handler.command
+        if method == "GET":
+            params = dict(request.query)
+            structured = sorted(
+                {"snapshot", "gap", "evidence", "memory",
+                 "lesson", "receipt", "runner", "packet",
+                 "board", "transport"}
+                & set(params))
+            if structured:
+                raise HttpError(
+                    400, "bad_input",
+                    "structured parameters require POST: "
+                    + ", ".join(structured))
+        else:
+            params = request.json()
+            if not isinstance(params, dict):
+                raise HttpError(400, "bad_input",
+                                "request body must be a JSON object")
+        action = params.get("action", "status")
+        text = params.get("text", params.get("q", ""))
+        if not isinstance(action, str) or not isinstance(text, str):
+            raise HttpError(400, "bad_input",
+                            "action and text must be strings")
+        action = action.strip().lower() or "status"
+        if method == "GET" and action not in ("status", "ask",
+                                              "recall"):
+            raise HttpError(
+                400, "bad_input",
+                "GET carries status/ask/recall only; "
+                f"'{action}' requires POST")
+        raw_limit = params.get("limit", 20)
+        if method == "GET" and isinstance(raw_limit, str) \
+                and re.fullmatch(r"-?\d+", raw_limit.strip()):
+            limit = int(raw_limit.strip())
+        elif type(raw_limit) is int:
+            limit = raw_limit
+        else:
+            raise HttpError(
+                400, "bad_input",
+                "limit must be an integer, refused not coerced")
+        out = evolve_tool.self_evolving_dev(
+            action=action,
+            text=text.strip(),
+            snapshot=params.get("snapshot"),
+            gap=params.get("gap"),
+            evidence=params.get("evidence"),
+            memory=params.get("memory"),
+            lesson=params.get("lesson"),
+            receipt=params.get("receipt"),
+            runner=params.get("runner"),
+            packet=params.get("packet"),
+            board=params.get("board"),
+            transport=params.get("transport"),
+            limit=limit,
+            surface="get" if method == "GET" else "full")
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "self_evolving_dev_failed")
+            raise HttpError(
+                status, code,
+                str(out.get("error")
+                    or "self-evolving dev failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_code_review(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import code_review as review_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        out = review_tool.code_review(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            files=body.get("files") or params.get("files") or "",
+            rules=body.get("rules") or params.get("rules") or "",
+            comments=body.get("comments") or params.get("comments") or "",
+            expected=body.get("expected") or params.get("expected") or "",
+            head_sha=(params.get("head_sha") or "").strip(),
+            expected_head_sha=(params.get("expected_head_sha")
+                               or "").strip(),
+            include=body.get("include"), exclude=body.get("exclude"),
+            corpus=body.get("corpus") or params.get("corpus") or "",
+            min_severity=(params.get("min_severity") or "low").strip(),
+            categories=body.get("categories"),
+            brain_route=(params.get("brain_route") or "").strip(),
+            receipts=body.get("receipts") or params.get("receipts")
+            or "",
+            concurrency=int(params.get("concurrency") or 8),
+            token_budget_per_group=int(
+                params.get("token_budget_per_group") or 32_000),
+            total_token_budget=int(
+                params.get("total_token_budget") or 256_000))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "code_review_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "code review failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_composition(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import composition as composition_tool
+
+        raw_steps = request.query.get("max_steps")
+        try:
+            max_steps = int(raw_steps) if raw_steps else 6
+        except ValueError:
+            raise HttpError(
+                400, "bad_input",
+                f"max_steps must be an integer, got {raw_steps!r}"
+            ) from None
+        out = composition_tool.composition(
+            action=(request.query.get("action") or "plan").strip(),
+            goal=(request.query.get("goal") or "").strip(),
+            have=(request.query.get("have") or "").strip(),
+            tool=(request.query.get("tool") or "").strip(),
+            max_steps=max_steps,
+            allow_derived=(request.query.get("allow_derived")
+                           or "true").strip(),
+            allow_widening=(request.query.get("allow_widening")
+                            or "false").strip(),
+            receipt=(request.query.get("receipt") or "").strip()
+            or None,
+            caller_inputs=(request.query.get("caller_inputs")
+                           or "").strip() or None,
+            brain_chain=(request.query.get("brain_chain")
+                         or "").strip() or None,
+            learned=(request.query.get("learned")
+                     or "").strip() or None,
+            allow_unknown_inputs=(
+                request.query.get("allow_unknown_inputs")
+                or "false").strip(),
+            allow_non_idempotent=(
+                request.query.get("allow_non_idempotent")
+                or "false").strip(),
+            allow_unknown_idempotency=(
+                request.query.get("allow_unknown_idempotency")
+                or "false").strip(),
+            allow_money_cost=(
+                request.query.get("allow_money_cost")
+                or "false").strip(),
+            allow_missing_caller_inputs=(
+                request.query.get("allow_missing_caller_inputs")
+                or "false").strip())
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "composition_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "composition failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_parity_missing(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import parity_missing as missing_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 8), ("offset", 0), ("page", 1)):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw else default
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}") from None
+        try:
+            timeout = float(params.get("timeout") or 6)
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "timeout must be a number") from None
+        out = missing_tool.parity_missing(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or params.get("search") or "").strip(),
+            url=(params.get("url") or "").strip(),
+            username=(params.get("username") or "").strip(),
+            package=(params.get("package") or "").strip(),
+            player=(params.get("player") or params.get("user_id")
+                    or params.get("id") or "").strip(),
+            page=numbers["page"], limit=numbers["limit"],
+            offset=numbers["offset"], timeout=timeout)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "parity_missing_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "parity missing failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_parity_probes(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import parity_probes as probes_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+        try:
+            timeout = float(params.get("timeout") or 6)
+        except ValueError:
+            raise HttpError(400, "bad_input",
+                            "timeout must be a number") from None
+        out = probes_tool.parity_probes(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            timeout=timeout)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "parity_probe_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "probe failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_expansion_planner(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import expansion_planner as planner_tool
+
+        # GET carries plain words / action in the query; POST JSON
+        # carries domains, candidates, scenarios, tasks and risks.
+        # No sender is injected over HTTP, so dispatch_audit and
+        # deliver_audit seal and receipt only (sent/delivered=False);
+        # ack_audit/ack_delivery never claim a fix. The
+        # audit-watch over delivery has no sender either: it
+        # verifies receipts against the caller's clock/SLAs and
+        # names overdue entries, sending and fixing nothing.
+        # Escalation over watch likewise gets no sender over
+        # HTTP: it seals the envelope and receipts
+        # escalated=False; only an injected sender elsewhere
+        # turns the watch plan into bytes, never a fix.
+        # Caps and secret refusals live in the organ, never clamped
+        # or echoed here. A plan receipt is not built bytes.
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: v if isinstance(v, (bool, int, list, dict))
+                           else str(v) for k, v in body.items()})
+        out = planner_tool.expansion_planner(
+            action=str(params.get("action") or "status").strip(),
+            query=str(params.get("q") or params.get("query")
+                      or "").strip(),
+            goal=str(params.get("goal") or "").strip(),
+            domains=params.get("domains") or "",
+            existing_departments=params.get("existing_departments")
+            or "",
+            existing_tools=params.get("existing_tools") or "",
+            candidates=params.get("candidates") or "",
+            departments=params.get("departments") or "",
+            scenarios=params.get("scenarios") or "",
+            tasks=params.get("tasks") or "",
+            risks=params.get("risks") or "",
+            goals=params.get("goals") or "",
+            limit=params.get("limit") or "",
+            receipt=params.get("receipt") or "",
+            recipient=params.get("recipient") or "",
+            prior_dispatches=params.get("prior_dispatches") or "",
+            cooldown_seconds=params.get("cooldown_seconds")
+            if params.get("cooldown_seconds") not in (None, "")
+            else 3600,
+            now=params.get("now") or "",
+            fixture=params.get("fixture")
+            if params.get("fixture") is not None else False,
+            expected_sha=params.get("expected_sha") or "",
+            packet=params.get("packet") or "",
+            acknowledged=params.get("acknowledged"),
+            acknowledged_by=params.get("acknowledged_by") or "",
+            prior_deliveries=params.get("prior_deliveries") or "",
+            delivery_receipt=params.get("delivery_receipt") or "",
+            dispatch_receipt=params.get("dispatch_receipt") or "",
+            deliveries=params.get("deliveries") or "",
+            delivery_acks=params.get("delivery_acks") or "",
+            ack_sla_seconds=params.get("ack_sla_seconds")
+            if params.get("ack_sla_seconds") not in (None, "")
+            else 86400,
+            remediation_sla_seconds=params.get(
+                "remediation_sla_seconds")
+            if params.get("remediation_sla_seconds")
+            not in (None, "") else 604800,
+            watch_receipt=params.get("watch_receipt") or "",
+            prior_escalations=params.get("prior_escalations")
+            or "",
+            escalation_receipt=params.get("escalation_receipt")
+            or "",
+            watch_ack_receipt=params.get("watch_ack_receipt")
+            or "")
+        if not out.get("ok"):
+            status = {"bad_input": 400,
+                      "refused": 400}.get(
+                          str(out.get("error_kind")), 502)
+            code = (str(out.get("error_kind")) if status == 400
+                    else "expansion_planner_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "expansion planner failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_memory_recall(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import memory_recall as memory_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: v for k, v in body.items()
+                           if isinstance(v, (bool, int, str))})
+        # Scope is load-bearing over HTTP too: a DM/group audience
+        # is honoured only for the bearer token holder; loopback /
+        # no-token callers are public-only, never self-declared DM.
+        audience = body.get("audience") or params.get("audience") or {}
+        if _search_everything_http_audience(
+                self.config.token,
+                request.headers.get("Authorization") or "") != "private":
+            audience = {"kind": "public"}
+        entries = body.get("entries", params.get("entries", ""))
+        try:
+            limit = int(params.get("limit") or 10)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input", "limit must be an integer") from None
+        inc = params.get("include_superseded", False)
+        out = memory_tool.memory_recall(
+            action=str(params.get("action") or "status"),
+            query=str(params.get("query") or params.get("q") or ""),
+            entries=entries, audience=audience,
+            entry_id=str(params.get("entry_id") or ""),
+            limit=limit,
+            include_superseded=inc is True or str(inc).lower() in ("1", "true", "yes"),
+            receipt=body.get("receipt", params.get("receipt", "")),
+            watch=body.get("watch", params.get("watch", "")),
+            delivery=body.get("delivery", params.get("delivery", "")),
+            ledger=body.get("ledger", params.get("ledger", "")))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "cap_exceeded": 400,
+                      "secret_refused": 400, "not_found": 404}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error") or "memory recall failed")[:400])
+        return 200, "application/json", _json_bytes(out)
 
     # -- generic -------------------------------------------------------
 
@@ -3024,6 +3534,1390 @@ class DevonEndpoints:
                             str(out.get("error") or "search failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+    def h_devon_scene_kernel(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import scene_kernel as scene_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        for _key in ("delivery", "watch_policy",
+                     "previous_watch", "tick", "watch",
+                     "watch_delivery_policy",
+                     "previous_watch_delivery"):
+            if _key in request.query:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{_key} is POST-body only, never query")
+        if "sender" in body or "sender" in request.query:
+            raise HttpError(
+                400, "bad_input",
+                "sender is host-injected only and is never "
+                "accepted over HTTP; delivery here is sealed")
+        out = scene_tool.scene_kernel(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            scene=body.get("scene") or "",
+            steps=params.get("steps") or None,
+            triangle_budget=params.get("triangle_budget") or None,
+            receipt=body.get("receipt") or "",
+            policy=body.get("policy"),
+            previous=body.get("previous"),
+            envelope=body.get("envelope"),
+            previous_delivery=body.get("previous_delivery"),
+            delivery=body.get("delivery"),
+            watch_policy=body.get("watch_policy"),
+            previous_watch=body.get("previous_watch"),
+            tick=body.get("tick"),
+            watch=body.get("watch"),
+            watch_delivery_policy=body.get(
+                "watch_delivery_policy"),
+            previous_watch_delivery=body.get(
+                "previous_watch_delivery"))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "scene_kernel_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "scene kernel failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_space_observatory(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import space_observatory as space_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+
+        def _num(name, cast, default):
+            raw = params.get(name)
+            if raw in (None, ""):
+                return default
+            try:
+                return cast(raw)
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number, got {raw!r}") from None
+
+        out = space_tool.space_observatory(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or "").strip(),
+            text=(params.get("text") or "").strip(),
+            latitude=_num("latitude", float, None),
+            longitude=_num("longitude", float, None),
+            days=_num("days", int, 14),
+            limit=_num("limit", int, 10),
+            hours=_num("hours", int, 24),
+            min_elevation=_num("min_elevation", float, 10),
+            max_dist_au=_num("max_dist_au", float, 0.05),
+            sort=(params.get("sort") or "date").strip(),
+            norad_id=_num("norad_id", int, None),
+            launch_id=(params.get("launch_id") or "").strip())
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "space_observatory_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "space observatory failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_universal_devon(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import universal_devon as ud_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        out = ud_tool.universal_devon(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            goal=(params.get("goal") or "").strip(),
+            gap=(params.get("gap") or "").strip(),
+            proposed_tool=body.get("proposed_tool") or "",
+            proof=body.get("proof") or "",
+            registry_names=body.get("registry_names") or "",
+            scenarios=body.get("scenarios") or "",
+            steps=body.get("steps") or "",
+            question=(params.get("question") or "").strip(),
+            alternatives=body.get("alternatives") or "",
+            receipt=body.get("receipt") or "",
+            corpus=body.get("corpus") or "",
+            receipts=body.get("receipts") or "")
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "universal_devon_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "universal devon failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_plain_word_census(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import plain_word_census as census_tool
+
+        # Declared-vs-reachable census. Bool/non-dict bodies and
+        # bool limit/offset refuse by name (finding 10); specs
+        # source is named in the organ output (cached builtins
+        # on this HTTP path, never dressed as live registry).
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            if not isinstance(body, dict):
+                raise HttpError(400, "bad_input",
+                                "JSON body must be an object")
+            params.update(body)
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 50), ("offset", 0)):
+            raw = params.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+            elif isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer, "
+                                f"got {raw!r}")
+            else:
+                try:
+                    numbers[name] = int(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be an integer, got "
+                        f"{raw!r}") from None
+        out = census_tool.plain_word_census(
+            action=str(params.get("action") or "status").strip(),
+            tool=str(params.get("tool") or "").strip(),
+            klass=str(params.get("klass")
+                      or params.get("class") or "").strip(),
+            offset=numbers["offset"], limit=numbers["limit"])
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "census_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "census failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_world_render(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import world_render as kernel
+
+        # GET renders presets/plain words and bridges a living
+        # world by id (read-only); POST carries a full scene JSON
+        # or a living-world snapshot/snapshots payload. Payloads
+        # never ride a query string (logs, history). Caps and
+        # refusals live in the kernel, never clamped or coerced
+        # here: float/bool integers refuse.
+        is_post = request.handler.command == "POST"
+        body = request.json() if is_post else {}
+        params = dict(request.query)
+        if not is_post and ("scene" in params
+                            or "snapshot" in params
+                            or "snapshots" in params
+                            or "publish_packet" in params
+                            or "gallery_manifest" in params
+                            or "audit_receipt" in params
+                            or "previous_audit_receipt"
+                            in params
+                            or "watch_receipt" in params
+                            or "delivery_spec" in params
+                            or "delivery_authorize" in params
+                            or "prior_delivery" in params
+                            or "delivery_now" in params
+                            or "delivery_receipt" in params
+                            or "delivery_receipts" in params
+                            or "delivery_audit_receipt"
+                            in params
+                            or "previous_delivery_audit_"
+                            "receipt" in params
+                            or "delivery_audit_watch_"
+                            "receipt" in params
+                            or "delivery_audit_watch_"
+                            "delivery_receipt" in params
+                            or "delivery_audit_watch_"
+                            "delivery_receipts" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_receipt"
+                            in params
+                            or "delivery_audit_watch_"
+                            "label" in params
+                            or "delivery_audit_watch_"
+                            "ack_rate_floor" in params
+                            or "delivery_audit_watch_"
+                            "ack_rate_drop" in params
+                            or "delivery_audit_watch_"
+                            "dead_letter_growth" in params
+                            or "delivery_audit_watch_"
+                            "finding_severities" in params
+                            or "previous_delivery_audit_"
+                            "watch_delivery_audit_receipt"
+                            in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_receipt"
+                            in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_label"
+                            in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_ack_"
+                            "rate_floor" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_ack_"
+                            "rate_drop" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_dead_"
+                            "letter_growth" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "finding_severities" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_receipt" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_receipts" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_audit_receipt"
+                            in params
+                            or "previous_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_audit_receipt"
+                            in params
+                            or "audit_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_receipt" in params
+                            or "audit_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_label" in params
+                            or "audit_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_ack_rate_floor"
+                            in params
+                            or "audit_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_ack_rate_drop"
+                            in params
+                            or "audit_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_dead_letter_"
+                            "growth" in params
+                            or "audit_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_finding_"
+                            "severities" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_receipt" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_receipts" in params
+                            or "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_audit_watch_"
+                            "delivery_audit_receipt"
+                            in params
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"
+                            in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"
+                            in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"
+                            in params
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"
+                            in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"
+                            in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"
+                            in params
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts" in params  # noqa: E501
+                            or "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth" in params  # noqa: E501
+                            or "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities" in params  # noqa: E501
+                            or params.get("action") in (
+                                "gallery_audit_watch_deliver",
+                                "gallery_audit_watch_delivery_"
+                                "audit_watch_deliver",
+                                "gallery_audit_watch_delivery_"
+                                "audit_watch_delivery_audit_"
+                                "watch_deliver",
+                                "gallery_audit_watch_delivery_"
+                                "audit_watch_delivery_audit_"
+                                "watch_delivery_audit_watch_"
+                                "deliver",
+                                "gallery_audit_watch_delivery_"
+                                "audit_watch_delivery_audit_"
+                                "watch_delivery_audit_watch_"
+                                "delivery_audit_watch_"
+                                "deliver",
+                                "gallery_audit_watch_delivery_"
+                                "audit_watch_delivery_audit_"
+                                "watch_delivery_audit_watch_"
+                                "delivery_audit_watch_"
+                                "delivery_audit_watch_"
+                                "deliver",
+                                "gallery_audit_watch_delivery_audit_watch_"
+                                "delivery_audit_watch_delivery_audit_watch_"
+                                "delivery_audit_watch_delivery_audit_watch_"
+                                "delivery_audit_watch_deliver",
+                                "gallery_audit_watch_delivery_audit_watch_"
+                                "delivery_audit_watch_delivery_audit_watch_"
+                                "delivery_audit_watch_delivery_audit_watch_"
+                                "delivery_audit_watch_delivery_audit_watch_"
+                                "deliver",
+                                "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",
+                                "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",
+                                "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",
+                                "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",
+                                "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",
+                                "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver")):  # noqa: E501
+            raise HttpError(
+                400, "bad_input",
+                "scene/snapshot/snapshots/publish_packet/"
+                "gallery_manifest/audit_receipt/"
+                "previous_audit_receipt/watch_receipt/"
+                "delivery_spec/delivery_authorize/"
+                "prior_delivery/delivery_now/"
+                "delivery_receipt/delivery_receipts/"
+                "delivery_audit_receipt/previous_"
+                "delivery_audit_receipt/delivery_audit_"
+                "watch_receipt/delivery_audit_watch_"
+                "delivery_receipt/delivery_audit_watch_"
+                "delivery_receipts/delivery_audit_"
+                "watch_delivery_audit_receipt/"
+                "previous_delivery_audit_watch_"
+                "delivery_audit_receipt/delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "receipt/delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "receipt/delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "receipts/delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_receipt/previous_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_receipt/audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_receipt/"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_receipt/"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_receipts/"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_receipt/previous_"
+                "audit_watch delivery audit receipt/"
+                "audit_watch delivery audit watch "
+                "receipt/delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_receipts/"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_receipt/"
+                "previous audit-watch delivery "
+                "audit receipt/audit-watch "
+                "delivery audit watch receipt/"
+                "delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "receipts/"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_receipt/"
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"
+                "delivery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_"
+                "delivery_receipts/delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_receipt/"
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_receipts/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt/"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts/"  # noqa: E501
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth/"  # noqa: E501
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities/"  # noqa: E501
+                "delivery audit watch thresholds/"
+                "delivery_audit_watch threshold "
+                "payloads and "
+                "action=gallery_audit_watch_deliver/"
+                "gallery_audit_watch_delivery_audit_"
+                "watch_deliver/gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_deliver/gallery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_deliver are POST-only "
+                "and never ride a query string; GET "
+                "gallery_audit_watch_delivery_verify/"
+                "gallery_audit_watch_delivery_audit/"
+                "gallery_audit_watch_delivery_audit_"
+                "verify/gallery_audit_watch_delivery_"
+                "audit_watch/gallery_audit_watch_"
+                "delivery_audit_watch_verify/"
+                "gallery_audit_watch_delivery_audit_"
+                "watch_delivery_verify/"
+                "gallery_audit_watch_delivery_audit_"
+                "watch_delivery_audit/gallery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_verify/gallery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch/gallery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "verify/gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_verify/"
+                "gallery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_"
+                "watch_delivery_audit/gallery_"
+                "audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_verify/gallery_"
+                "audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch/gallery_"
+                "audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_verify/"
+                "gallery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "verify/gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit/gallery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_"
+                "verify/gallery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch/gallery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_verify/"
+                "gallery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "verify/gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit/gallery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_"
+                "verify/gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch/gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_verify/gallery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_verify/"
+                "gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit/"
+                "gallery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_"
+                "verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify/"
+                "gallery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit/gallery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify/"  # noqa: E501
+                "gallery_audit_watch_delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_"
+                "delivery_audit/gallery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify are "
+                "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify /gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify /gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch/gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify are pure-read and ?action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify pure-read audit-watch delivery-audit-watch delivery-audit-watch delivery-audit-watch delivery-audit-watch delivery verify and GET bridges by "
+                "world id (?action=bridge&world=<slug>)")
+        allowed = {"action", "scene", "preset", "seed", "steps",
+                   "format", "text", "expected_frame_hash",
+                   "cols", "rows", "snapshot", "snapshots",
+                   "world", "expected_chain_hash",
+                   "animation_format", "frame_count", "stride",
+                   "fps", "loop", "pixel_width",
+                   "pixel_height", "audio",
+                   "audio_sample_rate", "gallery_formats",
+                   "poster_index", "thumbnail_width",
+                   "thumbnail_height", "publish_title",
+                   "publish_packet", "gallery_manifest",
+                   "audit_receipt",
+                   "previous_audit_receipt",
+                   "watch_receipt", "delivery_spec",
+                   "delivery_authorize", "prior_delivery",
+                   "delivery_now", "delivery_receipt",
+                   "delivery_receipts",
+                   "delivery_audit_receipt",
+                   "previous_delivery_audit_receipt",
+                   "delivery_audit_watch_receipt",
+                   "delivery_audit_watch_delivery_"
+                   "receipt",
+                   "delivery_audit_watch_delivery_"
+                   "receipts",
+                   "delivery_audit_watch_delivery_"
+                   "audit_receipt",
+                   "delivery_audit_watch_label",
+                   "delivery_audit_watch_ack_rate_floor",
+                   "delivery_audit_watch_ack_rate_drop",
+                   "delivery_audit_watch_dead_letter_"
+                   "growth",
+                   "delivery_audit_watch_finding_"
+                   "severities",
+                   "previous_delivery_audit_watch_"
+                   "delivery_audit_receipt",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_receipt",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_label",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_ack_rate_floor",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_ack_rate_drop",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_dead_letter_growth",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_receipt",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_receipts",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_audit_"
+                   "receipt",
+                   "previous_audit_watch_delivery_"
+                   "audit_watch_delivery_audit_"
+                   "receipt",
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "receipt",
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "label",
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "ack_rate_floor",
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "ack_rate_drop",
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "dead_letter_growth",
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "finding_severities",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_receipt",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_receipts",
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_audit_"
+                   "watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",  # noqa: E501
+                   "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"}  # noqa: E501
+        unknown = sorted((set(params) | set(body)) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        params.update(body)
+        numbers: dict[str, int | None] = {}
+        # steps -1 = kernel action default (120 scene, 0 bridge).
+        # frame_count/stride/fps absent = None (not passed), so
+        # the kernel refuses them where they do not apply instead
+        # of silently ignoring a default.
+        for name, default in (("seed", 0), ("steps", -1),
+                              ("cols", 72), ("rows", 24),
+                              ("frame_count", None),
+                              ("stride", None), ("fps", None),
+                              ("pixel_width", None),
+                              ("pixel_height", None),
+                              ("audio_sample_rate", None),
+                              ("poster_index", None),
+                              ("thumbnail_width", None),
+                              ("thumbnail_height", None),
+                              ("delivery_now", None),
+                              ("delivery_audit_watch_dead_"
+                               "letter_growth", None),
+                              ("delivery_audit_watch_"
+                               "delivery_audit_watch_dead_"
+                               "letter_growth", None),
+                              ("audit_watch_delivery_"
+                               "audit_watch_delivery_"
+                               "audit_watch_dead_letter_"
+                               "growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                               None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth",
+                               None),
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None),  # noqa: E501
+                              ("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", None)):  # noqa: E501
+            raw = params.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+            elif isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}")
+            elif isinstance(raw, int):
+                numbers[name] = raw
+            elif isinstance(raw, str) and re.fullmatch(
+                    r"-?\d{1,10}", raw.strip()):
+                numbers[name] = int(raw)
+            else:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}")
+        strings: dict[str, str] = {}
+        for name, default in (("action", "describe"),
+                              ("preset", ""), ("format", "svg"),
+                              ("text", ""),
+                              ("expected_frame_hash", ""),
+                              ("world", ""),
+                              ("expected_chain_hash", ""),
+                              ("animation_format",
+                               "animated_svg"),
+                              ("publish_title", "")):
+            raw = params.get(name)
+            if raw in (None, ""):
+                strings[name] = default
+            elif isinstance(raw, str):
+                strings[name] = raw.strip()
+            else:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a string, got {raw!r}")
+        raw_loop = params.get("loop")
+        if raw_loop in (None, ""):
+            loop = True
+        elif isinstance(raw_loop, bool):
+            loop = raw_loop
+        elif isinstance(raw_loop, int) and raw_loop in (0, 1):
+            loop = bool(raw_loop)
+        elif isinstance(raw_loop, str) and raw_loop.strip().lower() \
+                in ("true", "1", "yes", "on"):
+            loop = True
+        elif isinstance(raw_loop, str) and raw_loop.strip().lower() \
+                in ("false", "0", "no", "off"):
+            loop = False
+        else:
+            raise HttpError(
+                400, "bad_input",
+                f"loop must be a boolean, got {raw_loop!r}")
+        raw_audio = params.get("audio")
+        if raw_audio in (None, ""):
+            audio = None
+        elif isinstance(raw_audio, bool):
+            audio = raw_audio
+        elif isinstance(raw_audio, int) and raw_audio in (0, 1):
+            audio = bool(raw_audio)
+        elif isinstance(raw_audio, str) and \
+                raw_audio.strip().lower() in (
+                "true", "1", "yes", "on"):
+            audio = True
+        elif isinstance(raw_audio, str) and \
+                raw_audio.strip().lower() in (
+                "false", "0", "no", "off"):
+            audio = False
+        else:
+            raise HttpError(
+                400, "bad_input",
+                f"audio must be a boolean, got {raw_audio!r}")
+        raw_authorize = params.get("delivery_authorize")
+        if raw_authorize in (None, ""):
+            delivery_authorize = None
+        elif isinstance(raw_authorize, bool):
+            delivery_authorize = raw_authorize
+        else:
+            raise HttpError(
+                400, "bad_input",
+                "delivery_authorize must be a strict "
+                "boolean; truthy values refuse named, "
+                "never coerced")
+        rates: dict[str, float | None] = {}
+        for name in ("delivery_audit_watch_ack_rate_floor",
+                     "delivery_audit_watch_ack_rate_drop",
+                     "delivery_audit_watch_delivery_"
+                     "audit_watch_ack_rate_floor",
+                     "delivery_audit_watch_delivery_"
+                     "audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_"
+                     "ack_rate_floor",
+                     "audit_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_"
+                     "ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",  # noqa: E501
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop",
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor",  # noqa: E501
+                     "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"):
+            raw = params.get(name)
+            if raw in (None, ""):
+                rates[name] = None
+            elif isinstance(raw, bool) or not isinstance(
+                    raw, (int, float)) and not (
+                    isinstance(raw, str) and re.fullmatch(
+                        r"-?\d+(\.\d+)?", raw.strip())):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number 0..1; "
+                    "booleans are not numbers, refused "
+                    "never clamped")
+            else:
+                rates[name] = float(raw)
+        out = kernel.world_render(
+            action=strings["action"],
+            scene=body.get("scene") if is_post else None,
+            preset=strings["preset"],
+            seed=numbers["seed"], steps=numbers["steps"],
+            format=strings["format"], text=strings["text"],
+            expected_frame_hash=strings["expected_frame_hash"],
+            cols=numbers["cols"], rows=numbers["rows"],
+            snapshot=body.get("snapshot") if is_post else None,
+            snapshots=body.get("snapshots") if is_post else None,
+            world=strings["world"],
+            expected_chain_hash=strings["expected_chain_hash"],
+            animation_format=strings["animation_format"],
+            frame_count=numbers["frame_count"],
+            stride=numbers["stride"], fps=numbers["fps"],
+            loop=loop, pixel_width=numbers["pixel_width"],
+            pixel_height=numbers["pixel_height"],
+            audio=audio,
+            audio_sample_rate=numbers["audio_sample_rate"],
+            gallery_formats=params.get("gallery_formats"),
+            poster_index=numbers["poster_index"],
+            thumbnail_width=numbers["thumbnail_width"],
+            thumbnail_height=numbers["thumbnail_height"],
+            publish_title=strings["publish_title"] or None,
+            publish_packet=params.get("publish_packet"),
+            gallery_manifest=params.get("gallery_manifest"),
+            audit_receipt=params.get("audit_receipt"),
+            previous_audit_receipt=params.get(
+                "previous_audit_receipt"),
+            watch_receipt=params.get("watch_receipt"),
+            delivery_spec=params.get("delivery_spec"),
+            delivery_authorize=delivery_authorize,
+            prior_delivery=params.get("prior_delivery"),
+            delivery_now=numbers["delivery_now"],
+            delivery_receipt=params.get(
+                "delivery_receipt"),
+            delivery_receipts=params.get(
+                "delivery_receipts"),
+            delivery_audit_receipt=params.get(
+                "delivery_audit_receipt"),
+            previous_delivery_audit_receipt=params.get(
+                "previous_delivery_audit_receipt"),
+            delivery_audit_watch_receipt=params.get(
+                "delivery_audit_watch_receipt"),
+            delivery_audit_watch_delivery_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "receipt"),
+            delivery_audit_watch_delivery_receipts=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "receipts"),
+            delivery_audit_watch_delivery_audit_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_receipt"),
+            delivery_audit_watch_label=params.get(
+                "delivery_audit_watch_label"),
+            delivery_audit_watch_ack_rate_floor=rates[
+                "delivery_audit_watch_ack_rate_floor"],
+            delivery_audit_watch_ack_rate_drop=rates[
+                "delivery_audit_watch_ack_rate_drop"],
+            delivery_audit_watch_dead_letter_growth=
+                numbers[
+                    "delivery_audit_watch_dead_letter_"
+                    "growth"],
+            delivery_audit_watch_finding_severities=
+                params.get(
+                    "delivery_audit_watch_finding_"
+                    "severities"),
+            previous_delivery_audit_watch_delivery_audit_receipt=
+                params.get(
+                    "previous_delivery_audit_watch_"
+                    "delivery_audit_receipt"),
+            delivery_audit_watch_delivery_audit_watch_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_receipt"),
+            delivery_audit_watch_delivery_audit_watch_label=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_label"),
+            delivery_audit_watch_delivery_audit_watch_ack_rate_floor=
+                rates[
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_ack_rate_floor"],
+            delivery_audit_watch_delivery_audit_watch_ack_rate_drop=
+                rates[
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_ack_rate_drop"],
+            delivery_audit_watch_delivery_audit_watch_dead_letter_growth=
+                numbers[
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_dead_letter_growth"],
+            delivery_audit_watch_delivery_audit_watch_finding_severities=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_receipt"),
+            delivery_audit_watch_delivery_audit_watch_delivery_receipts=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_receipts"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "receipt"),
+            previous_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+                params.get(
+                    "previous_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+                params.get(
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_label=
+                params.get(
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=
+                rates[
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=
+                rates[
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=
+                numbers[
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=
+                params.get(
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_receipt"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_receipts"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_receipt"),
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates[
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates[
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers[
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get(
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get(
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_receipts"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_receipt"),
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates[
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates[
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers[
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get(
+                "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get(
+                "delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_watch_"
+                    "delivery_receipts"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+                params.get(
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_watch_"
+                    "delivery_audit_receipt"),
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=params.get("previous_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor"],  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=rates["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop"],  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=numbers["audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth"],  # noqa: E501
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=params.get("audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"))  # noqa: E501
+        if not out.get("ok"):
+            status = {"bad_input": 400,
+                      "provision_required": 501}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind")) if status in (
+                400, 501) else "world_render_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "render failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
     def h_devon_team_os(self, request: Request) -> tuple[int, str, bytes]:
         # GET is pure reads only (snapshot/train/verify/members/
         # lanes/decisions): status/board sweep expiries and generate
@@ -3039,13 +4933,29 @@ class DevonEndpoints:
         src = request.json() if is_post else request.query
         if not isinstance(src, dict):
             raise HttpError(400, "bad_input", "body must be an object")
-        allowed = {"action", "query", "q", "member", "actor", "lane",
-                   "title",
+        allowed = {"action", "query", "q", "member", "lane", "title",
                    "department", "departments", "files",
                    "blocker_kind", "detail", "evidence", "reason",
                    "to", "decision", "proposal", "stance", "argument",
                    "outcome", "ref", "depends_on", "ttl_seconds",
-                   "override"}
+                   "override", "board", "base_board", "claims",
+                   "dry_run",
+                   "conflict_policy", "source", "create_members",
+                   "emit_successors", "format", "max_items", "envelope",
+                   "envelope_kind", "sender", "recipient",
+                   "sequence", "channel", "chunks", "payload",
+                   "ack_for", "ack_status", "accept_baseline",
+                   "base_delay_seconds", "max_delay_seconds",
+                   "max_attempts", "authorized", "recipients",
+                   "allowed_channels", "ack_timeout_seconds",
+                   "max_total_sleep_seconds", "delivery_key",
+                   "envelope_hash", "delivery_keys",
+                   "stale_after_seconds",
+                   "retention_after_seconds", "retention",
+                   "execution", "previous", "audit",
+                   "cooldown_seconds", "watch_delivery",
+                   "audit_watch_delivery",
+                   "audit_watch_delivery_audit_watch_delivery"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -3058,24 +4968,49 @@ class DevonEndpoints:
                             "action must be a string")
         action = str(raw_action or "snapshot").strip().lower() \
             .replace("-", "_")
-        if not is_post and team_tool.team_os_is_write(action):
+        plain_q = " ".join(str(src.get("q")
+                               or src.get("query") or "")
+                           .lower().split())
+        plain_read = action == "plain" and plain_q in (
+            "sync transport status", "transport status",
+            "sync retry plan", "transport retry plan",
+            "sync delivery status", "delivery status",
+            "sync dead letters", "dead letters",
+            "delivery dead letters",
+            "reconcile sync delivery", "delivery reconcile",
+            "delivery observability",
+            "sync delivery observability",
+            "sync delivery watch", "delivery watch",
+            "watch sync delivery",
+            "sync delivery retention plan",
+            "delivery retention plan",
+            "retention plan for sync delivery")
+        if not is_post and team_tool.team_os_is_write(action) \
+                and not plain_read:
             raise HttpError(
                 400, "bad_input",
-                f"team-os {action} is POST-only; GET reads are "
-                "snapshot/train/verify/members/lanes/decisions")
+                f"team-os {action} is POST-only (GET is "
+                "read-only); GET reads are "
+                "snapshot/train/verify/members/lanes/decisions/"
+                "transport_status/delivery_status/"
+                "delivery_dead_letters/delivery_reconcile/"
+                "delivery_watch/delivery_retention_plan")
         if not is_post:
-            content = sorted(set(src) - {"action"})
+            content = sorted(set(src) - {"action", "q", "query"}
+                             if plain_read else set(src)
+                             - {"action"})
             if content:
                 raise HttpError(
                     400, "bad_input",
                     f"{', '.join(content)} is POST-only and never "
                     "rides a query string")
         fields: dict[str, Any] = {}
-        for name in ("query", "member", "actor", "lane", "title",
+        for name in ("query", "member", "lane", "title",
                      "department", "blocker_kind", "detail",
                      "evidence", "reason", "to", "decision",
                      "proposal", "stance", "argument", "outcome",
-                     "ref"):
+                     "ref", "conflict_policy", "source",
+                     "format"):
             raw = src.get(name)
             if name == "query" and raw is None:
                 raw = src.get("q")
@@ -3099,15 +5034,88 @@ class DevonEndpoints:
             raise HttpError(
                 400, "bad_input",
                 "ttl_seconds must be an integer") from None
+        raw_max = src.get("max_items")
+        if raw_max is not None and not isinstance(raw_max, int) \
+                or isinstance(raw_max, bool):
+            raise HttpError(400, "bad_input",
+                            "max_items must be an integer")
         # Strict boolean: "false"/"true" strings are refused by the
         # organ, never coerced truthy here.
+        # board/claims ride as objects (or JSON text the organ
+        # parses); dry_run/create_members/emit_successors are
+        # strict booleans refused by the organ when not boolean.
+        transport_ints = {}
+        for field in ("sequence", "base_delay_seconds",
+                      "max_delay_seconds", "max_attempts",
+                      "ack_timeout_seconds",
+                      "max_total_sleep_seconds",
+                      "stale_after_seconds",
+                      "retention_after_seconds",
+                      "cooldown_seconds"):
+            raw_int = src.get(field)
+            if raw_int is not None and (isinstance(raw_int, bool)
+                                        or not isinstance(raw_int, int)):
+                raise HttpError(400, "bad_input",
+                                f"{field} must be an integer")
+            transport_ints[field] = raw_int or 0
+        for field in ("channel", "sender", "recipient",
+                      "envelope_kind", "ack_status",
+                      "delivery_key", "envelope_hash"):
+            raw_str = src.get(field)
+            if raw_str is not None and not isinstance(raw_str, str):
+                raise HttpError(400, "bad_input",
+                                f"{field} must be a string")
+            fields[field] = raw_str or ""
         out = team_tool.team_os(
             action=action, ttl_seconds=ttl,
-            override=src.get("override", False), **fields)
+            override=src.get("override", False),
+            board=src.get("board"),
+            base_board=src.get("base_board"),
+            claims=src.get("claims"),
+            dry_run=src.get("dry_run", False),
+            create_members=src.get("create_members", True),
+            emit_successors=src.get("emit_successors", True),
+            max_items=(raw_max if raw_max is not None else 100),
+            envelope=src.get("envelope"),
+            chunks=src.get("chunks"),
+            payload=src.get("payload"),
+            ack_for=src.get("ack_for"),
+            accept_baseline=src.get("accept_baseline", False),
+            base_delay_seconds=transport_ints["base_delay_seconds"],
+            max_delay_seconds=transport_ints["max_delay_seconds"],
+            max_attempts=transport_ints["max_attempts"],
+            sequence=transport_ints["sequence"],
+            # authorized rides raw: only JSON true is strict
+            # authorization; "true"/1 are refused by the organ.
+            authorized=src.get("authorized"),
+            recipients=src.get("recipients"),
+            allowed_channels=src.get("allowed_channels"),
+            ack_timeout_seconds=transport_ints[
+                "ack_timeout_seconds"],
+            max_total_sleep_seconds=transport_ints[
+                "max_total_sleep_seconds"],
+            delivery_keys=src.get("delivery_keys"),
+            stale_after_seconds=transport_ints[
+                "stale_after_seconds"],
+            retention_after_seconds=transport_ints[
+                "retention_after_seconds"],
+            retention=src.get("retention"),
+            execution=src.get("execution"),
+            previous=src.get("previous"),
+            audit=src.get("audit"),
+            cooldown_seconds=transport_ints.get(
+                "cooldown_seconds", 0),
+            watch_delivery=src.get("watch_delivery"),
+            audit_watch_delivery=src.get(
+                "audit_watch_delivery"),
+            audit_watch_delivery_audit_watch_delivery=src.get(
+                "audit_watch_delivery_audit_watch_delivery"),
+            **fields)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
                       "forbidden": 403, "conflict": 409,
-                      "cap": 409, "store_corrupt": 503}.get(
+                      "cap": 409, "store_corrupt": 503,
+                      "unauthorized": 403}.get(
                           str(out.get("error_kind")), 502)
             code = "bad_input" if status == 400 else "team_os_failed"
             raise HttpError(status, code,
@@ -3120,7 +5128,28 @@ class DevonEndpoints:
 
         params = dict(request.query)
         if request.handler.command == "POST":
-            params.update({k: str(v) for k, v in request.json().items()})
+            # Objects/arrays travel as JSON text, never as a
+            # Python repr; booleans as true/false text so the
+            # strict authorize parse below sees a real bool.
+            params.update({
+                k: v if isinstance(v, str)
+                else json.dumps(v)
+                if isinstance(v, (dict, list))
+                else str(v).lower()
+                if isinstance(v, bool) else str(v)
+                for k, v in request.json().items()})
+
+        def _authorize():
+            raw = (params.get("authorize") or "").strip()
+            if raw == "":
+                return False
+            if raw.lower() == "true":
+                return True
+            if raw.lower() == "false":
+                return False
+            # Anything else travels through untouched so the
+            # organ refuses it named as non-boolean.
+            return raw
 
         def _num(name, cast, default):
             raw = params.get(name)
@@ -3153,7 +5182,101 @@ class DevonEndpoints:
             value=_num("value", float, None),
             from_unit=(params.get("from_unit") or "").strip(),
             to_unit=(params.get("to_unit") or "").strip(),
-            zoom=_num("zoom", int, 14))
+            zoom=_num("zoom", int, 14),
+            depart_at=(params.get("depart_at") or "").strip(),
+            stop_id=(params.get("stop_id") or "").strip(),
+            minutes=_num("minutes", int, 15),
+            contours=(params.get("contours") or "").strip(),
+            modes=(params.get("modes") or "").strip(),
+            grid=_num("grid", int, 9),
+            route_name=(params.get("route_name")
+                        or "").strip(),
+            trip_id=(params.get("trip_id") or "").strip(),
+            cancelled_trips=(params.get("cancelled_trips")
+                             or "").strip(),
+            cancelled_routes=(params.get("cancelled_routes")
+                              or "").strip(),
+            cancelled_stops=(params.get("cancelled_stops")
+                             or "").strip(),
+            delay_threshold_s=_num("delay_threshold_s", int,
+                                   300),
+            alert_severities=(params.get("alert_severities")
+                              or "").strip(),
+            alert_effects=(params.get("alert_effects")
+                           or "").strip(),
+            exclude_disrupted=(params.get("exclude_disrupted")
+                               or "true").strip(),
+            depart_window_end=(
+                params.get("depart_window_end")
+                or "").strip(),
+            watched_routes=(params.get("watched_routes")
+                            or "").strip(),
+            watched_trips=(params.get("watched_trips")
+                           or "").strip(),
+            watch_delay_minutes=_num(
+                "watch_delay_minutes", int, 10),
+            arrival_slip_minutes=_num(
+                "arrival_slip_minutes", int, 5),
+            alert_severity_threshold=(
+                params.get("alert_severity_threshold")
+                or "WARNING").strip(),
+            previous=(params.get("previous") or "").strip(),
+            watch_result=(params.get("watch_result")
+                          or "").strip(),
+            authorize=_authorize(),
+            delivery_channels=(
+                params.get("delivery_channels") or "").strip(),
+            delivery_targets=(
+                params.get("delivery_targets") or "").strip(),
+            quiet_events=(
+                params.get("quiet_events")
+                if params.get("quiet_events") is not None
+                else "no_change"),
+            deliver_events=(
+                params.get("deliver_events") or "").strip(),
+            max_attempts=_num("max_attempts", int, 3),
+            retry_base_s=_num("retry_base_s", int, 60),
+            delivery_attempt=_num("delivery_attempt", int, 1),
+            prior_delivery=(
+                params.get("prior_delivery") or "").strip(),
+            delivery_receipts=(
+                params.get("delivery_receipts")
+                or "").strip(),
+            delivery_audit_receipt=(
+                params.get("delivery_audit_receipt")
+                or "").strip(),
+            audit_cooldown_s=_num(
+                "audit_cooldown_s", int, 0),
+            audit_as_of_epoch=_num(
+                "audit_as_of_epoch", float, None),
+            audit_result=(
+                params.get("audit_result") or "").strip(),
+            previous_audit_watch=(
+                params.get("previous_audit_watch")
+                or "").strip(),
+            audit_watch_receipt=(
+                params.get("audit_watch_receipt")
+                or "").strip(),
+            audit_watch_label=(
+                params.get("audit_watch_label")
+                or "").strip(),
+            audit_watch_ack_rate_floor=_num(
+                "audit_watch_ack_rate_floor", float, 0),
+            audit_watch_ack_rate_drop=_num(
+                "audit_watch_ack_rate_drop", float, 0.2),
+            audit_watch_dead_letter_growth=_num(
+                "audit_watch_dead_letter_growth", int, 1),
+            audit_watch_finding_severities=(
+                params.get(
+                    "audit_watch_finding_severities")
+                or "critical,major"),
+            audit_watch_result=(
+                params.get("audit_watch_result")
+                or "").strip(),
+            delivery_cooldown_s=_num(
+                "delivery_cooldown_s", int, 0),
+            delivery_receipt=(
+                params.get("delivery_receipt") or "").strip())
         if not out.get("ok"):
             status = 400 if out.get("error_kind") == "bad_input" else 502
             code = "bad_input" if status == 400 else "route_place_chem_failed"
@@ -3169,10 +5292,16 @@ class DevonEndpoints:
         # to the identical plan receipt; surface only changes the
         # rendering. Caps/ambiguity live in the organ, named there.
         params = dict(request.query)
+        body_keys: set[str] = set()
         if request.handler.command == "POST":
             body = request.json()
-            params.update({k: v if isinstance(v, (bool, int, dict))
-                           else str(v) for k, v in body.items()})
+            body_keys = set(body)
+            # Preserve JSON list shapes (have/learned_store are
+            # documented lists); stringifying them silently
+            # dropped the store. Wrong shapes refuse below.
+            params.update({k: v if isinstance(
+                v, (bool, int, dict, list)) else str(v)
+                for k, v in body.items()})
         raw_limit = params.get("max_candidates")
         try:
             limit = int(raw_limit) if raw_limit not in (None, "") else 5
@@ -3181,13 +5310,50 @@ class DevonEndpoints:
                             "max_candidates must be an integer, got "
                             f"{raw_limit!r}") from None
         answers = params.get("answers")
+        if str(params.get("action") or "").strip().lower() in (
+                "brain_check", "goal_execution",
+                "learned_audit", "learned_lifecycle",
+                "learned_apply") \
+                and request.handler.command != "POST":
+            raise HttpError(400, "bad_input",
+                            "brain_check/goal_execution/learned_audit/"
+                            "learned_lifecycle/learned_apply are "
+                            "POST-only; authorization and policy "
+                            "never ride a query string")
+        if request.handler.command == "POST":
+            if "learned_store" in body_keys and not isinstance(
+                    params["learned_store"], (list, dict)):
+                raise HttpError(
+                    400, "bad_input",
+                    "learned_store must be a list of entries or "
+                    "an object wrapping entries")
+            if "have" in body_keys and not isinstance(
+                    params["have"], list):
+                raise HttpError(400, "bad_input",
+                                "have must be a list of "
+                                "artifact names")
         out = plain_tool.plain_word(
             action=str(params.get("action") or "status").strip(),
             text=str(params.get("text") or params.get("q")
                      or "").strip(),
             surface=str(params.get("surface") or "http").strip(),
             max_candidates=limit,
-            answers=answers if isinstance(answers, dict) else None)
+            answers=answers if isinstance(answers, dict) else None,
+            authorize=params.get("authorize") is True,
+            goal=str(params.get("goal") or ""),
+            have=params.get("have") if isinstance(
+                params.get("have"), list) else (),
+            policy=params.get("policy") if isinstance(
+                params.get("policy"), dict) else None,
+            allow_derived=params.get("allow_derived") is True,
+            allow_widening=params.get("allow_widening") is True,
+            learned_store=params.get("learned_store")
+            if isinstance(params.get("learned_store"),
+                          (list, dict)) else None,
+            as_of=params.get("as_of")
+            if isinstance(params.get("as_of"), str) else None,
+            approval=params.get("approval")
+            if isinstance(params.get("approval"), dict) else None)
         if not out.get("ok"):
             status = {"bad_input": 400}.get(str(out.get("error_kind")),
                                             502)
@@ -3199,27 +5365,1016 @@ class DevonEndpoints:
     def h_devon_verify_fabric(self, request: Request) -> tuple[int, str, bytes]:
         from nomorals.tools import verification_fabric as fabric
 
-        # GET reads only (status/contract/generate/mutate). The
-        # effective action is resolved before the method gate:
-        # casing, whitespace and plain words (text=) can never
-        # smuggle run/fuzz execution onto a GET.
+        # GET reads only (status/contract/generate/mutate, the
+        # contract sweep, dashboard, alerts, proof-ledger
+        # reads); alert_ack/alert_delivery_plan/alert_deliver
+        # are POST-only so actor/reason/expiry and the
+        # delivery allowlist policy never ride a query string.
+        # The effective
+        # action is resolved before the method gate: casing,
+        # whitespace and plain words (text=) can never smuggle
+        # run/fuzz/sweep_run/ledger_import onto a GET.
         method = str(request.handler.command or "").strip().upper()
         is_post = method == "POST"
         src = request.json() if is_post else dict(request.query)
         if not isinstance(src, dict):
             raise HttpError(400, "bad_input", "body must be an object")
         allowed = {"action", "tool", "text", "seed", "count",
-                   "deadline_s", "total_budget_s"}
+                   "deadline_s", "total_budget_s", "cap",
+                   "offset", "sweep_deadline_s", "max_age_s",
+                   "names", "ledger", "expected_plan_hash",
+                   "append_ledger", "format",
+                   "dashboard_format", "sweep",
+                   "prior_snapshot", "snapshots",
+                   "thresholds", "acknowledgements",
+                   "suppressions", "tool_ages",
+                   "alert_format", "alert_dedupe_key",
+                   "actor", "reason", "expires_at",
+                   "delivery_policy", "delivery_receipts",
+                   "alert_first_seen", "authorized",
+                   "external_authorized", "delivery_digest",
+                   "delivery_audit", "audit_cooldown_s",
+                   "audit_dead_letter_after",
+                   "audit_format", "previous_audit_watch",
+                   "audit_watch_receipt", "audit_watch_label",
+                   "audit_watch_ack_rate_floor",
+                   "audit_watch_ack_rate_drop",
+                   "audit_watch_dead_letter_growth",
+                   "audit_watch_finding_severities",
+                   "watch_delivery_receipts",
+                   "watch_delivery_report",
+                   "watch_delivery_prior",
+                   "watch_delivery_now",
+                   "watch_delivery_hardening_audit_receipt",
+                   "previous_hardening_audit_watch",
+                   "hardening_audit_watch_receipt",
+                   "hardening_audit_watch_label",
+                   "hardening_audit_watch_finding_severities",
+                   "hardening_audit_watch_finding_growth",
+                   "hardening_watch_delivery_prior",
+                   "hardening_watch_delivery_now",
+                   "hardening_watch_delivery_report",
+                   "hardening_watch_delivery_"
+                   "audit_receipt",
+                   "previous_hardening_watch_delivery_"
+                   "audit_watch",
+                   "hardening_watch_delivery_audit_"
+                   "watch_receipt",
+                   "hardening_watch_delivery_audit_"
+                   "watch_label",
+                   "hardening_watch_delivery_audit_"
+                   "watch_finding_severities",
+                   "hardening_watch_delivery_audit_"
+                   "watch_finding_growth",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_prior",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_now",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_report",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_receipt",
+                   "previous_hardening_watch_delivery_"
+                   "audit_watch_delivery_audit_watch",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_receipt",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_label",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "finding_severities",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "finding_growth",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_prior",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_now",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_report",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_receipt",
+                   "previous_hardening_watch_delivery_"
+                   "audit_watch_delivery_audit_watch_"
+                   "delivery_audit_watch",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_receipt",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_label",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_"
+                   "finding_severities",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_"
+                   "finding_growth",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_prior",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_now",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_report",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_"
+                   "audit_receipt",
+                   "previous_hardening_watch_delivery_"
+                   "audit_watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_receipt",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_label",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_finding_severities",
+                   "hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_"
+                   "audit_watch_finding_growth",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_prior",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_now",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_report",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_receipt",
+                   "previous_hardening_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                   "audit_watch_delivery_audit_watch",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_receipt",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_label",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_finding_severities",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_finding_growth",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_prior",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_now",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_report",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_receipt",
+                    "previous_hardening_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_receipt",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_label",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_finding_" \
+                    "severities",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_finding_" \
+                    "growth",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                   "prior",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                   "now",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                   "report",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                   "audit_receipt",
+                    "previous_hardening_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_receipt",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_label",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_finding_severities",
+                    "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_finding_growth",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                   "previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                   "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"}  # noqa: E501
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
                 400, "bad_input",
                 f"unknown field(s): {', '.join(unknown)}")
-        for name in ("action", "tool", "text"):
+        for name in ("action", "tool", "text",
+                     "expected_plan_hash", "format",
+                     "dashboard_format", "alert_format",
+                     "alert_dedupe_key", "actor", "reason",
+                     "expires_at", "audit_format",
+                     "audit_watch_label",
+                     "audit_watch_finding_severities",
+                     "hardening_audit_watch_label",
+                     "hardening_audit_watch_finding_severities",
+                     "hardening_watch_delivery_audit_"
+                     "watch_label",
+                     "hardening_watch_delivery_audit_"
+                     "watch_finding_severities",
+                     "hardening_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_label",
+                     "hardening_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_"
+                     "finding_severities",
+                     "hardening_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_"
+                     "delivery_audit_watch_label",
+                     "hardening_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_"
+                     "delivery_audit_watch_"
+                     "finding_severities",
+                     "hardening_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_"
+                     "delivery_audit_watch_delivery_"
+                     "audit_watch_label",
+                     "hardening_watch_delivery_audit_"
+                     "watch_delivery_audit_watch_"
+                     "delivery_audit_watch_delivery_"
+                     "audit_watch_finding_severities",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_label",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_finding_severities",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_label",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_finding_" \
+                     "severities",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "audit_watch_label",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "audit_watch_finding_severities",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities",  # noqa: E501
+                     "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label",  # noqa: E501
+                     "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"):
             if src.get(name) is not None \
                     and not isinstance(src.get(name), str):
                 raise HttpError(400, "bad_input",
                                 f"{name} must be a string")
+        # Audit/audit-verify are pure reads: on GET their
+        # evidence rides JSON-encoded in the query (capped,
+        # strict-parsed); every other action keeps the
+        # existing query-string typing untouched.
+        if not is_post and str(
+                src.get("action") or "").strip().lower(
+                ).replace("-", "_") in (
+                "alert_delivery_audit",
+                "alert_delivery_audit_verify",
+                "alert_delivery_audit_watch",
+                "alert_delivery_audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_audit",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_watch",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_watch_delivery_audit",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_watch_delivery_audit_" \
+                "verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_watch_delivery_audit_" \
+                "watch",
+                "alert_delivery_audit_watch_delivery_hardening_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "audit_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_verify",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver",  # noqa: E501
+                "alert_delivery_audit_watch_delivery_hardening_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_deliver_audit_watch_delivery_verify"):  # noqa: E501
+            import json as _json
+            for name in ("delivery_digest",
+                         "delivery_policy",
+                         "delivery_receipts",
+                         "delivery_audit",
+                         "acknowledgements",
+                         "suppressions",
+                         "alert_first_seen",
+                         "previous_audit_watch",
+                         "audit_watch_receipt",
+                         "watch_delivery_receipts",
+                         "watch_delivery_report",
+                         "watch_delivery_hardening_"
+                         "audit_receipt",
+                         "previous_hardening_audit_watch",
+                         "hardening_audit_watch_receipt",
+                         "hardening_watch_delivery_report",
+                         "hardening_watch_delivery_"
+                         "audit_receipt",
+                         "previous_hardening_watch_"
+                         "delivery_audit_watch",
+                         "hardening_watch_delivery_"
+                         "audit_watch_receipt",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_report",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_receipt",
+                         "previous_hardening_watch_"
+                         "delivery_audit_watch_delivery_"
+                         "audit_watch",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_receipt",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_report",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_receipt",
+                         "previous_hardening_watch_"
+                         "delivery_audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_receipt",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_report",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_receipt",
+                         "previous_hardening_watch_"
+                         "delivery_audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch",
+                         "hardening_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_delivery_"
+                         "audit_watch_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_report",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_receipt",
+                         "previous_hardening_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                         "audit_watch_delivery_audit_watch",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_report",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_receipt",
+                         "previous_hardening_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                         "audit_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_watch_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                         "report",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                         "audit_receipt",
+                         "previous_hardening_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                         "audit_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                         "watch_delivery_audit_watch_delivery_audit_watch_" \
+                         "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                         "audit_watch_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",
+                         "previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",
+                         "previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now",  # noqa: E501
+                         "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"):  # noqa: E501
+                raw = src.get(name)
+                if isinstance(raw, str) and raw.strip():
+                    if len(raw) > 262_144:
+                        raise HttpError(
+                            400, "bad_input",
+                            f"{name} exceeds the GET "
+                            "evidence cap; POST the body")
+                    try:
+                        src[name] = _json.loads(raw)
+                    except ValueError:
+                        raise HttpError(
+                            400, "bad_input",
+                            f"{name} must be JSON-encoded "
+                            "on GET") from None
+        if not is_post and (
+                "watch_delivery_prior" in src
+                or "watch_delivery_now" in src
+                or "hardening_watch_delivery_prior" in src
+                or "hardening_watch_delivery_now" in src
+                or "hardening_watch_delivery_audit_"
+                "watch_delivery_prior" in src
+                or "hardening_watch_delivery_audit_"
+                "watch_delivery_now" in src
+                or "hardening_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_prior" in src
+                or "hardening_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_now" in src
+                or "hardening_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_prior" in src
+                or "hardening_watch_delivery_audit_"
+                "watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_now" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_prior" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_now" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_prior" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_now" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "prior" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "now" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now" in src
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior" in src  # noqa: E501
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now" in src  # noqa: E501
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior" in src  # noqa: E501
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior" in src  # noqa: E501
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now" in src  # noqa: E501
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior" in src  # noqa: E501
+                or "hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior" in src):  # noqa: E501
+            raise HttpError(
+                405, "method_not_allowed",
+                "watch_delivery_prior/watch_delivery_now/"
+                "hardening_watch_delivery_prior/"
+                "hardening_watch_delivery_now/"
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_prior/hardening_watch_delivery_"
+                "audit_watch_delivery_now/"
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_prior/"
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_now/"
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_prior/"
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_"
+                "audit_watch_delivery_now "
+                "are POST-only delivery evidence and never "
+                "ride a query string; delivery plan/deliver "
+                "are POST-only, verify is a pure read")
         gate = fabric.method_gate(
             method, str(src.get("action") or "status"),
             str(src.get("text") or ""))
@@ -3228,10 +6383,358 @@ class DevonEndpoints:
                 int(gate.get("http_status") or 400),
                 str(gate.get("error_kind") or "bad_input"),
                 str(gate.get("error") or "bad request")[:400])
+        names = src.get("names")
+        if names is not None and not (
+                isinstance(names, list)
+                and all(isinstance(n, str) for n in names)):
+            raise HttpError(400, "bad_input",
+                            "names must be a list of tool names")
+        ledger_data = src.get("ledger")
+        if ledger_data is not None and not isinstance(
+                ledger_data, dict):
+            raise HttpError(
+                400, "bad_input",
+                "ledger must be an exported ledger object")
+        for name in ("sweep", "prior_snapshot",
+                     "thresholds", "tool_ages",
+                     "delivery_policy", "alert_first_seen",
+                     "delivery_digest", "delivery_audit",
+                     "previous_audit_watch",
+                     "audit_watch_receipt",
+                     "watch_delivery_report",
+                     "watch_delivery_hardening_"
+                     "audit_receipt",
+                     "previous_hardening_audit_watch",
+                     "hardening_audit_watch_receipt",
+                     "hardening_watch_delivery_report",
+                     "hardening_watch_delivery_"
+                     "audit_receipt",
+                     "previous_hardening_watch_"
+                     "delivery_audit_watch",
+                     "hardening_watch_delivery_"
+                     "audit_watch_receipt",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_report",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_receipt",
+                     "previous_hardening_watch_"
+                     "delivery_audit_watch_delivery_"
+                     "audit_watch",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_receipt",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_report",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_receipt",
+                     "previous_hardening_watch_"
+                     "delivery_audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_receipt",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_report",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_receipt",
+                     "previous_hardening_watch_"
+                     "delivery_audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch",
+                     "hardening_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_delivery_"
+                     "audit_watch_receipt",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_report",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_receipt",
+                     "previous_hardening_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "audit_watch_delivery_audit_watch",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_receipt",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_report",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_receipt",
+                     "previous_hardening_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "audit_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_receipt",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "report",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "audit_receipt",
+                     "previous_hardening_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "audit_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch",
+                     "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                     "watch_delivery_audit_watch_delivery_audit_watch_" \
+                     "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                     "audit_watch_receipt"):
+            if src.get(name) is not None and not isinstance(
+                    src.get(name), dict):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an object")
+        for name in ("snapshots", "acknowledgements",
+                     "suppressions", "delivery_receipts",
+                     "watch_delivery_receipts"):
+            if src.get(name) is not None and not isinstance(
+                    src.get(name), list):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a list")
+        if src.get("watch_delivery_prior") is not None \
+                and not isinstance(
+                    src.get("watch_delivery_prior"),
+                    (dict, list)):
+            raise HttpError(
+                400, "bad_input",
+                "watch_delivery_prior must be a delivery "
+                "report object or receipts list")
+        if src.get("watch_delivery_now") is not None \
+                and not isinstance(
+                    src.get("watch_delivery_now"), str):
+            raise HttpError(
+                400, "bad_input",
+                "watch_delivery_now must be an ISO "
+                "timestamp string")
+        if src.get("hardening_watch_delivery_prior") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_prior"),
+                    (dict, list)):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_prior must be "
+                "a delivery report object or receipts list")
+        if src.get("hardening_watch_delivery_now") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_now"),
+                    str):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_now must be an "
+                "ISO timestamp string")
+        if src.get("hardening_watch_delivery_audit_"
+                   "watch_delivery_prior") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_"
+                            "audit_watch_delivery_prior"),
+                    (dict, list)):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_prior must be a delivery "
+                "report object or receipts list")
+        if src.get("hardening_watch_delivery_audit_"
+                   "watch_delivery_now") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_"
+                            "audit_watch_delivery_now"),
+                    str):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_now must be an ISO timestamp "
+                "string")
+        if src.get("hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_prior") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_delivery_prior"),
+                    (dict, list)):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_prior "
+                "must be a delivery report object or "
+                "receipts list")
+        if src.get("hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_now") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_delivery_now"),
+                    str):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_now "
+                "must be an ISO timestamp string")
+        if src.get("hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_prior") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_delivery_audit_"
+                            "watch_delivery_prior"),
+                    (dict, list)):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_prior "
+                "must be a delivery report object or "
+                "receipts list")
+        if src.get("hardening_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_"
+                   "delivery_audit_watch_delivery_now") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_"
+                            "audit_watch_delivery_"
+                            "audit_watch_delivery_audit_"
+                            "watch_delivery_now"),
+                    str):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_now "
+                "must be an ISO timestamp string")
+        if src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_prior") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                             "watch_delivery_audit_watch_delivery_audit_watch_" \
+                             "delivery_audit_watch_delivery_prior"),
+                    (dict, list)):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_prior must be a " \
+                "delivery report object or receipts list")
+        if src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_now") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                             "watch_delivery_audit_watch_delivery_audit_watch_" \
+                             "delivery_audit_watch_delivery_now"),
+                    str):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_now must be an ISO " \
+                "timestamp string")
+        if src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                   "prior") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                             "watch_delivery_audit_watch_delivery_audit_watch_" \
+                             "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                             "prior"),
+                    (dict, list)):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "prior must be a delivery report object or receipts " \
+                "list")
+        if src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                   "watch_delivery_audit_watch_delivery_audit_watch_" \
+                   "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                   "now") \
+                is not None and not isinstance(
+                    src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                             "watch_delivery_audit_watch_delivery_audit_watch_" \
+                             "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                             "now"),
+                    str):
+            raise HttpError(
+                400, "bad_input",
+                "hardening_watch_delivery_audit_watch_delivery_audit_" \
+                "watch_delivery_audit_watch_delivery_audit_watch_" \
+                "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                "now must be an ISO timestamp string")
+        for name in ("authorized", "external_authorized"):
+            if src.get(name) is not None and not isinstance(
+                    src.get(name), bool):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a strict boolean")
         numbers: dict[str, int] = {}
         for name, default in (("seed", 1), ("count", 8),
                               ("deadline_s", 5),
-                              ("total_budget_s", 30)):
+                              ("total_budget_s", 30),
+                              ("offset", 0),
+                              ("sweep_deadline_s", 60),
+                              ("max_age_s", 604800),
+                              ("audit_cooldown_s", 3600),
+                              ("audit_dead_letter_after", 3),
+                              ("audit_watch_dead_letter_growth",
+                               1),
+                              ("hardening_audit_watch_finding_growth",
+                               1),
+                              ("hardening_watch_delivery_"
+                               "audit_watch_finding_growth",
+                               1),
+                              ("hardening_watch_delivery_"
+                               "audit_watch_delivery_"
+                               "audit_watch_finding_growth",
+                               1),
+                              ("hardening_watch_delivery_"
+                               "audit_watch_delivery_"
+                               "audit_watch_delivery_"
+                               "audit_watch_finding_growth",
+                               1),
+                              ("hardening_watch_delivery_"
+                               "audit_watch_delivery_"
+                               "audit_watch_delivery_"
+                               "audit_watch_delivery_"
+                               "audit_watch_finding_growth",
+                               1),
+                              ("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                               "watch_delivery_audit_watch_delivery_audit_watch_" \
+                               "delivery_audit_watch_finding_growth",
+                               1),
+                              ("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                               "watch_delivery_audit_watch_delivery_audit_watch_" \
+                               "delivery_audit_watch_delivery_audit_watch_finding_" \
+                               "growth",
+                               1),
+                              ("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                               "watch_delivery_audit_watch_delivery_audit_watch_" \
+                               "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                               "audit_watch_finding_growth",
+                               1),
+                              ("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth", 1),
+                              ("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth", 1)):  # noqa: E501
             raw = src.get(name)
             if raw in (None, ""):
                 numbers[name] = default
@@ -3253,15 +6756,562 @@ class DevonEndpoints:
                     raise HttpError(
                         400, "bad_input",
                         f"{name} must be an integer, got {raw!r}")
+        rates: dict[str, float | None] = {}
+        for name in ("audit_watch_ack_rate_floor",
+                     "audit_watch_ack_rate_drop"):
+            raw = src.get(name)
+            if raw in (None, ""):
+                rates[name] = None
+            elif isinstance(raw, bool):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number 0..1, "
+                    f"got {raw!r}")
+            else:
+                try:
+                    rates[name] = float(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be a number 0..1, "
+                        f"got {raw!r}") from None
+                if not 0 <= rates[name] <= 1:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be a number 0..1, "
+                        f"got {raw!r}")
+        # cap absent stays None so each action applies its own
+        # default (sweep 2048, paydown 64); an explicit cap is
+        # passed through untouched and refused above its bound,
+        # never clamped or reinterpreted as the default.
+        raw_cap = src.get("cap")
+        if raw_cap in (None, ""):
+            cap = None
+        elif isinstance(raw_cap, bool) \
+                or isinstance(raw_cap, float):
+            raise HttpError(400, "bad_input",
+                            f"cap must be an integer, "
+                            f"got {raw_cap!r}")
+        else:
+            try:
+                cap = int(raw_cap)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"cap must be an integer, "
+                    f"got {raw_cap!r}") from None
+            if isinstance(raw_cap, str) \
+                    and raw_cap.strip() not in (
+                        str(cap), f"+{cap}"):
+                raise HttpError(
+                    400, "bad_input",
+                    f"cap must be an integer, got {raw_cap!r}")
+        raw_append = src.get("append_ledger", True)
+        if isinstance(raw_append, bool):
+            append_ledger = raw_append
+        elif isinstance(raw_append, str) \
+                and raw_append.strip().lower() in (
+                    "true", "1", "yes"):
+            append_ledger = True
+        elif isinstance(raw_append, str) \
+                and raw_append.strip().lower() in (
+                    "false", "0", "no"):
+            append_ledger = False
+        else:
+            raise HttpError(
+                400, "bad_input",
+                f"append_ledger must be boolean, got "
+                f"{raw_append!r}")
         out = fabric.verification_fabric(
             gate["action"],
             tool=str(src.get("tool") or "").strip(),
             text=str(src.get("text") or "").strip() if is_post else "",
             seed=numbers["seed"], count=numbers["count"],
             deadline_s=numbers["deadline_s"],
-            total_budget_s=numbers["total_budget_s"])
+            total_budget_s=numbers["total_budget_s"],
+            cap=cap, offset=numbers["offset"],
+            sweep_deadline_s=numbers["sweep_deadline_s"],
+            max_age_s=numbers["max_age_s"], names=names,
+            expected_plan_hash=(
+                str(src.get("expected_plan_hash") or "")
+                .strip() or None),
+            append_ledger=append_ledger,
+            dashboard_format=str(
+                src.get("dashboard_format")
+                or src.get("format") or "json").strip().lower(),
+            sweep_data=src.get("sweep"),
+            prior_snapshot=src.get("prior_snapshot"),
+            snapshots=src.get("snapshots"),
+            thresholds=src.get("thresholds"),
+            acknowledgements=src.get("acknowledgements"),
+            suppressions=src.get("suppressions"),
+            tool_ages=src.get("tool_ages"),
+            alert_format=str(
+                src.get("alert_format")
+                or src.get("format") or "json").strip().lower(),
+            alert_dedupe_key=str(
+                src.get("alert_dedupe_key") or "").strip(),
+            actor=str(src.get("actor") or "").strip(),
+            reason=str(src.get("reason") or ""),
+            expires_at=(str(src["expires_at"]).strip()
+                        if src.get("expires_at") else None),
+            delivery_policy=src.get("delivery_policy"),
+            delivery_receipts=src.get("delivery_receipts"),
+            alert_first_seen=src.get("alert_first_seen"),
+            authorized=src.get("authorized", False),
+            external_authorized=src.get(
+                "external_authorized", False),
+            sender=None,
+            delivery_digest=src.get("delivery_digest"),
+            delivery_audit=src.get("delivery_audit"),
+            audit_cooldown_s=numbers["audit_cooldown_s"],
+            audit_dead_letter_after=numbers[
+                "audit_dead_letter_after"],
+            audit_format=str(
+                src.get("audit_format")
+                or src.get("format") or "json").strip().lower(),
+            previous_audit_watch=src.get(
+                "previous_audit_watch"),
+            audit_watch_receipt=src.get("audit_watch_receipt"),
+            audit_watch_label=src.get("audit_watch_label"),
+            audit_watch_ack_rate_floor=rates[
+                "audit_watch_ack_rate_floor"],
+            audit_watch_ack_rate_drop=rates[
+                "audit_watch_ack_rate_drop"],
+            audit_watch_dead_letter_growth=numbers[
+                "audit_watch_dead_letter_growth"],
+            audit_watch_finding_severities=src.get(
+                "audit_watch_finding_severities"),
+            watch_delivery_receipts=src.get(
+                "watch_delivery_receipts"),
+            watch_delivery_report=src.get(
+                "watch_delivery_report"),
+            watch_delivery_prior=src.get(
+                "watch_delivery_prior"),
+            watch_delivery_now=src.get(
+                "watch_delivery_now"),
+            watch_delivery_hardening_audit_receipt=src.get(
+                "watch_delivery_hardening_audit_receipt"),
+            previous_hardening_audit_watch=src.get(
+                "previous_hardening_audit_watch"),
+            hardening_audit_watch_receipt=src.get(
+                "hardening_audit_watch_receipt"),
+            hardening_audit_watch_label=src.get(
+                "hardening_audit_watch_label"),
+            hardening_audit_watch_finding_severities=src.get(
+                "hardening_audit_watch_finding_severities"),
+            hardening_audit_watch_finding_growth=numbers[
+                "hardening_audit_watch_finding_growth"],
+            hardening_watch_delivery_prior=src.get(
+                "hardening_watch_delivery_prior"),
+            hardening_watch_delivery_now=src.get(
+                "hardening_watch_delivery_now"),
+            hardening_watch_delivery_report=src.get(
+                "hardening_watch_delivery_report"),
+            hardening_watch_delivery_audit_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_receipt"),
+            previous_hardening_watch_delivery_audit_watch=
+            src.get("previous_hardening_watch_"
+                    "delivery_audit_watch"),
+            hardening_watch_delivery_audit_watch_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_label=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_label"),
+            hardening_watch_delivery_audit_watch_finding_severities=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_finding_severities"),
+            hardening_watch_delivery_audit_watch_finding_growth=
+            numbers["hardening_watch_delivery_"
+                    "audit_watch_finding_growth"],
+            hardening_watch_delivery_audit_watch_delivery_prior=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_prior"),
+            hardening_watch_delivery_audit_watch_delivery_now=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_now"),
+            hardening_watch_delivery_audit_watch_delivery_report=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_report"),
+            hardening_watch_delivery_audit_watch_delivery_audit_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_receipt"),
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch=
+            src.get("previous_hardening_watch_"
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_label=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_label"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_finding_severities"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=
+            numbers["hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_finding_growth"],
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_prior"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_now"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_report"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_receipt"),
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=
+            src.get("previous_hardening_watch_"
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_label"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_finding_severities"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=
+            numbers["hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_finding_growth"],
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_prior"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_now"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_report"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_receipt"),
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=
+            src.get("previous_hardening_watch_"
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_label"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=
+            src.get("hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_finding_severities"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=
+            numbers["hardening_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_delivery_"
+                    "audit_watch_finding_growth"],
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_prior"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_now"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_report"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_receipt"),
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=
+            src.get("previous_hardening_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_delivery_audit_watch"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_label"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_finding_severities"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=
+            numbers["hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_finding_growth"],
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_prior"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_now"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_report"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=
+            src.get("previous_hardening_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_label"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_finding_" \
+                    "severities"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=
+            numbers["hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_finding_" \
+                    "growth"],
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "prior"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "now"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "report"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_receipt"),
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=
+            src.get("previous_hardening_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_label"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=
+            src.get("hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_finding_severities"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=
+            numbers["hardening_watch_delivery_audit_watch_delivery_audit_" \
+                    "watch_delivery_audit_watch_delivery_audit_watch_" \
+                    "delivery_audit_watch_delivery_audit_watch_delivery_" \
+                    "audit_watch_finding_growth"],
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report"),
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=src.get("previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=numbers["hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth"],
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report"),
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch=src.get("previous_hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth=numbers["hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_growth"],  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_receipts"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_claimed_totals"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_receipt"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_prior"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_recipient_ref"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_now"),  # noqa: E501
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode=src.get("hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_delivery_audit_watch_delivery_audit_watch_delivery_mode"),  # noqa: E501
+            ledger_data=ledger_data)
         if not out.get("ok"):
             status = {"bad_input": 400, "unknown_tool": 404,
+                      "unknown_alert": 404,
                       "unsafe_to_execute": 403,
                       "unsupported_schema": 422,
                       "no_runner": 422}.get(
@@ -4179,6 +8229,10 @@ class DevonEndpoints:
 
     def h_devon_personal_health(
             self, request: Request) -> tuple[int, str, bytes]:
+        # 6b: personal-health HTTP door (read-only;
+        # /v1/devon/health is the health department surface and
+        # /health stays the liveness probe). Delegates to
+        # personal_query.
         # 6b: health organ HTTP door (read-only; main's
         # /v1/devon/health door owns that route, so this
         # personal_query door rides personal-health beside

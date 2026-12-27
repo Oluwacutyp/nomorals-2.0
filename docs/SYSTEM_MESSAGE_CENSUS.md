@@ -41,13 +41,13 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-1314 registered commands (859 public), every one answering through
+1315 registered commands (859 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors
 ("`/x` needs N argument(s) — `/help x`…") and refusals all carry
 copyable spans. Grouped by the registry's own `LIST_GROUPS`
-(the same table `/list` renders; counts sum to 1314, unlisted: none — every registered command is grouped; re-derived by
+(the same table `/list` renders; counts sum to 1314, unlisted: /plain; re-derived by
 `tests/test_stale_numbers.py`):
 
 | Group | Count | Commands |

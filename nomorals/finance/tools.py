@@ -170,8 +170,6 @@ def register(registry: Any) -> None:
         if period is None or _str_arg(category) is None:
             return _bad("period/category", (period, category))
         context = _resolve_context(context)
-        import time
-
         ledger, budgets = _ledger_budgets(context)
         if period == "week":
             return {"ok": True, "period": "week",

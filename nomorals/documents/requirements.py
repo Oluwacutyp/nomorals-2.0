@@ -38,6 +38,7 @@ shape below is still the only evidence-backed reading.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -1444,10 +1445,8 @@ def _atomic_write(path: Path, text: str) -> None:
             os.fsync(handle.fileno())
         os.replace(tmp_name, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 

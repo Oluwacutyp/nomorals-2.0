@@ -160,7 +160,7 @@ from __future__ import annotations
 #: (anu/expansion-audit-escalation c436cb97):
 #: + expansion_planner tool, declared needs_brain=False,
 #: graph dimensions author-declared.
-TOOL_CENSUS = 1210
+TOOL_CENSUS = 1220
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -227,9 +227,9 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: ceiling unchanged (1209 - 26 - 34 = 1149).
 #: Expansion planner: +1 declared-False (34 -> 35), undeclared
 #: ceiling unchanged (1210 - 26 - 35 = 1149).
-NEEDS_BRAIN_DECLARED_FALSE = 35
+NEEDS_BRAIN_DECLARED_FALSE = 43
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
-NEEDS_BRAIN_UNDECLARED_CEILING = 1149
+NEEDS_BRAIN_UNDECLARED_CEILING = 1151
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
@@ -352,7 +352,7 @@ SCHEMA_HANDLER_CEILING = {
     "unknown": 25,
 }
 
-CONTROL_COMMAND_CENSUS = 1314
+CONTROL_COMMAND_CENSUS = 1315
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).

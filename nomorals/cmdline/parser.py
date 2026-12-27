@@ -10693,6 +10693,7 @@ def _build_cmd_hijack_guard_249(sub: Any, _shared: dict[str, Any]) -> None:
                    help="guard action and flags, passed through")
 
 
+
 def _build_cmd_calendar_251(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: calendar."""
     calendar_p = sub.add_parser("calendar", aliases=CLI_ALIASES["calendar"],

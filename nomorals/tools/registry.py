@@ -44,6 +44,7 @@ from ..core.policy import CapabilitySet
 from ..core.result import Err, Ok, Outcome
 from ..storage.hashchain import append_chained
 from .lease_needs import declared_lease_needs
+from .plain_word_examples import merge_examples
 from .registry_failures import record_failure
 from .registry_incidents import FAILURE_KINDS, Incident, IncidentsLedger
 from .registry_incidents import INCIDENT_KINDS as _INCIDENT_KINDS
@@ -272,6 +273,148 @@ LISTING_GROUPS = ("available now", "requires resource/lease",
 #: one, and the ticket/listing surfaces render it as undeclared.
 CANCELLATION_MECHANISMS = ("cooperative", "native", "none")
 
+#: Delegated parameter names registration never auto-declares: private,
+#: credential, confirmation and context names stay censused for the
+#: author to declare explicitly or exempt with a reason — advertising
+#: them would invite the model to supply what only the host may.
+_DELEGATED_NEVER_DECLARE = frozenset({
+    "token", "api_key", "apikey", "secret", "password", "passwd",
+    "credential", "credentials", "auth", "authorization",
+    "confirm", "confirmation", "confirmed",
+    "context", "ctx",
+})
+
+
+def _delegated_declarable(name: str) -> bool:
+    """Whether a delegated parameter may be auto-declared (above)."""
+    lowered = name.lower()
+    if lowered.startswith("_") or lowered in _DELEGATED_NEVER_DECLARE:
+        return False
+    if "confirm" in lowered:
+        return False
+    return not lowered.endswith(
+        ("_token", "_key", "_secret", "_password", "_credential"))
+
+
+def _reconcile_required_parameters(
+        parameters: dict[str, Any], fn: Callable[..., Any],
+) -> dict[str, Any]:
+    """Mark handler-required declared parameters required in schema.
+
+    Explicit parameter declarations historically omitted ``required``
+    for parameters the handler cannot be dispatched without (the
+    string-spec form has no required marker at all), so the schema
+    advertised them optional and dispatch raised ``TypeError`` when
+    the model believed it. The handler signature is the dispatch
+    truth: a declared, keyword-capable parameter with no default is
+    required, whatever the declaration forgot to say.
+
+    Reconciliation is upward only. An explicit ``required: True`` on
+    a parameter the handler defaults is preserved — that is a
+    semantic requirement ("choose an action") the signature cannot
+    see, and the schema-handler guard keeps censusing it as a
+    required mismatch for the author to argue or exempt. Unreadable
+    signatures and undeclared parameters are left untouched: this
+    fixes the declared surface, it does not invent one.
+    """
+    if not isinstance(parameters, dict) or not parameters:
+        return parameters
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return parameters
+    out = dict(parameters)
+    for name, param in signature.parameters.items():
+        if name in {"self", "cls"} or name not in out:
+            continue
+        if param.kind not in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY):
+            continue
+        if param.default is not inspect.Parameter.empty:
+            continue
+        entry = out[name]
+        if isinstance(entry, dict):
+            if not entry.get("required"):
+                entry = dict(entry)
+                entry["required"] = True
+                out[name] = entry
+        else:
+            out[name] = {"type": "any", "required": True}
+    return out
+
+
+def _declare_delegated_parameters(
+        parameters: dict[str, Any], fn: Callable[..., Any],
+) -> dict[str, Any]:
+    """Declare the delegated surface a ``**kwargs`` handler forwards.
+
+    The sync-wrapper shape — ``def tool(action, **kwargs): return
+    impl(action, **kwargs)`` — hid the delegate's whole parameter
+    surface behind ``additionalProperties: False`` (16 tools / 171
+    parameters at the PR #67 measurement). The guard can enumerate
+    that surface when the delegate resolves, so registration
+    declares it: type and default from the delegate signature where
+    known, ``any`` for literal-only consumption. Declared parameters
+    are never marked required — a delegate parameter may be
+    required only for one action or one forwarding branch, and the
+    schema must not demand it for the others; the description says
+    when the delegate itself requires it. Explicit declarations
+    always win, handler keyword parameters are left to their own
+    declaration, and private/credential/confirmation/context names
+    are never auto-declared (see ``_DELEGATED_NEVER_DECLARE``):
+    they remain censused for the author to argue. Unresolvable
+    forwarding declares nothing and stays unknown.
+    """
+    if not isinstance(parameters, dict):
+        return parameters
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return parameters
+    handler_params = set(signature.parameters)
+    if not any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in signature.parameters.values()):
+        return parameters
+    # Lazy import: the guard is standalone (stdlib only) and must
+    # stay importable without the registry; registration is the
+    # consumer, so the dependency points this way.
+    try:
+        from .schema_handler_guard import NO_DEFAULT, delegated_parameter_specs
+    except ImportError:
+        return parameters
+
+    specs = delegated_parameter_specs(fn)
+    if not specs:
+        return parameters
+    out = dict(parameters)
+    for name in sorted(specs):
+        if name in out or name in handler_params:
+            continue
+        if not _delegated_declarable(name):
+            continue
+        meta = specs[name]
+        entry: dict[str, Any] = {
+            "type": _type_name(meta.get("annotation") or ""),
+        }
+        default = meta.get("default", NO_DEFAULT)
+        if default is not NO_DEFAULT and _jsonable(default):
+            entry["default"] = default
+        if meta.get("delegate_required"):
+            entry["description"] = (
+                "Forwarded to the delegate implementation, which "
+                "requires it when its action runs")
+        elif meta.get("literal"):
+            entry["description"] = (
+                "Forwarded to the delegate implementation "
+                "(consumed from **kwargs)")
+        else:
+            entry["description"] = (
+                "Forwarded to the delegate implementation")
+        out[name] = entry
+    return out
+
 
 @dataclass
 class ToolSpec:
@@ -381,7 +524,10 @@ class ToolSpec:
         # Accept a full JSON-Schema object as `parameters` (social.py /
         # whatsapp.py historically passed one) and normalize it to the
         # flat contract, so every consumer sees real parameter names.
-        self.parameters = _normalize_parameters(self.parameters)
+        self.parameters = _reconcile_required_parameters(
+            _declare_delegated_parameters(
+                _normalize_parameters(self.parameters), self.fn),
+            self.fn)
         _ac: dict[str, str] = {}
         for _action, _cap in dict(self.action_capabilities or {}).items():
             _a = str(_action or "").strip().lower()
@@ -3555,7 +3701,7 @@ class ToolRegistry:
                 title=title,
                 annotations=_annotations,
                 output_schema=output_schema or {},
-                examples=examples or [],
+                examples=merge_examples(name, examples),
                 max_result_chars=(max_result_chars if max_result_chars is not None else _default_max_result_chars()),
                 result_protocol=result_protocol,
                 cancellation=cancellation,
@@ -4165,6 +4311,19 @@ class ToolRegistry:
             "people_standalone",  # people spine brain tool
             "preferences_standalone",  # learned taste brain tool
             "profile_standalone",  # switchable per-person profile (Track B)
+            "agent_society",  # agent-society team OS: roster/claim/heartbeat/handover/debate/roles/vote/decision-log/escalate receipts (distinct from team_os)
+            "self_evolving_dev",  # gap discovery/experiments/proposals/evaluator/learned memory, manual merge only
+            "code_review",  # deterministic reviewer port: selection/grouping/rules/anchoring receipts, measured before gating
+            "composition",  # deterministic planner over graph declarations, receipts (Wave-1 composition MVP)
+            "parity_missing",  # pakidev missing slices: url plans/snapinfo/fdroid/shoob-native (live-list recovery)
+            "parity_probes",  # quality/reliability/speed parity probes (Wave-1)
+            "expansion_planner",  # universal expansion planner: originate departments beyond existing, waves/primitives/coverage receipts
+            "memory_recall",  # funes memory port: supersession graph, scope, recall receipts
+            "scene_kernel",  # world-rendering scene kernel: entities/lighting/camera/physics/render-plan/validate receipts
+            "space_observatory",  # ISS/launches/NEO/space-weather/exoplanets (universal expansion)
+            "universal_devon",  # Universal God Devon verification: tool-birth/coverage/ultra-light/critical-thinker receipts
+            "plain_word_census",  # declared-vs-reachable plain-word census over registry/graph
+            "world_render",  # world-rendering kernel: scene/physics/material/light/camera contracts, deterministic JSON/ASCII/SVG renders
             # the agent bridge registers last: agent modules own the real
             # implementations. Duplicate registration is first-wins, so
             # ordering alone would let a thin tools/ wrapper shadow the

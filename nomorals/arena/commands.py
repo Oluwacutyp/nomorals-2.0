@@ -366,6 +366,8 @@ def dispatch_menu_reply(arena: Any, tenant: str, member: str,
         # delegated menu_page command, no quest explore feed
         return {"ok": True, "command": None,
                 "opened_page": opened["opened_page"],
+                "menu_page": opened.get(
+                    "menu_page", opened["opened_page"]),
                 "result": opened,
                 "reply": opened.get("numbered") or "",
                 "notify": []}

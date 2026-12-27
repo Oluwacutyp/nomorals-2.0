@@ -52,6 +52,12 @@ renders byte-for-byte.  Live proof is still owed: a Telegram
 action) — nothing here is live-proven until then.  This
 module renders and parses; it moves no money and sends
 nothing.
+W1 hub wiring stores the session dict (schema v1, unknown
+schemas refused by name) in the hub's persisted menu sessions
+and intercepts nav leaves before leaf dispatch.  Until that
+stack merges and Stephanie walks it live, nothing here is
+live-proven.  This module renders and parses; it moves no
+money and sends nothing.
 """
 from __future__ import annotations
 
