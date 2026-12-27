@@ -110,6 +110,8 @@ __all__ = [
     "CARD_KINDS", "CARD_MENU_KINDS",
     # Dice table primary
     "DICE_KINDS", "DICE_MENU_KINDS",
+    # Hack-mas canary primary
+    "CANARY_KINDS", "CANARY_MENU_KINDS",
     # wave 54: Carnival + Guilds primaries
     "CARNIVAL_KINDS", "CARNIVAL_MENU_KINDS",
     "GUILD_KINDS", "GUILD_MENU_KINDS",
@@ -285,6 +287,15 @@ SEASONAL_KINDS: tuple[str, ...] = (
     'arena_seasonal_traditions',
 )
 SEASONAL_MENU_KINDS: frozenset[str] = frozenset(SEASONAL_KINDS)
+#: Hack-mas canary primary (1), pinned against
+#: departments.CANARY_KINDS by tests.  Literal here so
+#: binding stays import-light.  Every reply opens the
+#: canary_home menu (judge/verify/quarantine buttons +
+#: numbered); artifact scoped per tenant+member at dispatch.
+CANARY_KINDS: tuple[str, ...] = (
+    'arena_canary',
+)
+CANARY_MENU_KINDS: frozenset[str] = frozenset(CANARY_KINDS)
 #: Wave-33 Design/UX primaries (6: /design + the five declared
 #: design.* actions), pinned against
 #: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
@@ -328,7 +339,7 @@ ALL_ARENA_KINDS: tuple[str, ...] = \
     ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS \
     + EMPIRE_KINDS + TOURNAMENT_KINDS + CARD_KINDS + DICE_KINDS \
     + CARNIVAL_KINDS + GUILD_KINDS + MOTION_KINDS + SAGA_KINDS \
-    + SEASONAL_KINDS + FLOOR_KINDS
+    + SEASONAL_KINDS + CANARY_KINDS + FLOOR_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
     # wave 55: board replies (incl. refusals) open board_menu
@@ -339,7 +350,7 @@ ARENA_MENU_KINDS: frozenset[str] = frozenset({
     | CARD_MENU_KINDS | DICE_MENU_KINDS \
     | CARNIVAL_MENU_KINDS | GUILD_MENU_KINDS | MOTION_MENU_KINDS \
     | SAGA_MENU_KINDS | SEASONAL_MENU_KINDS \
-    | FLOOR_MENU_KINDS
+    | CANARY_MENU_KINDS | FLOOR_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -513,6 +524,12 @@ _CARD_VERBS: dict[str, str] = {
 _DICE_VERBS: dict[str, str] = {
     'dice': 'arena_dice',
     'dice_table': 'arena_dice',
+}
+#: /arena <verb> -> Canary primary (bare canary lives only
+#: in the /arena namespace; no bare kind is stolen).
+_CANARY_VERBS: dict[str, str] = {
+    'canary': 'arena_canary',
+    'judge_canary': 'arena_canary',
 }
 #: /arena <verb> -> Carnival primary (wave 54; bare
 #: carnival/fair aliases live only in the /arena namespace).
@@ -698,6 +715,11 @@ assert not (set(DICE_KINDS) & set(TOURNAMENT_KINDS)), \
     "dice primary collides with a tournament primary"
 assert not (set(DICE_KINDS) & set(CARD_KINDS)), \
     "dice primary collides with a card primary"
+assert not (set(_CANARY_VERBS) & PRESERVED_ARENA_VERBS), \
+    "canary verb collides with a preserved /arena verb"
+assert not (set(CANARY_KINDS) & set(ALL_ARENA_KINDS)
+            - set(CANARY_KINDS)), \
+    "canary primary collides with a prior primary"
 assert not (set(_CARNIVAL_VERBS) & PRESERVED_ARENA_VERBS), \
     "carnival verb collides with a preserved /arena verb"
 assert not (set(CARNIVAL_KINDS) & set(ALL_ARENA_KINDS)
@@ -756,6 +778,7 @@ def classify_arena_verb(verb: str) -> str | None:
             or _TOURNAMENT_VERBS.get(token)
             or _CARD_VERBS.get(token)
             or _DICE_VERBS.get(token)
+            or _CANARY_VERBS.get(token)
             or _CARNIVAL_VERBS.get(token)
             or _GUILD_VERBS.get(token)
             or _MOTION_VERBS.get(token)
@@ -1417,6 +1440,7 @@ def handle_arena_command(
             or command in TOURNAMENT_KINDS \
             or command in CARD_KINDS \
             or command in DICE_KINDS \
+            or command in CANARY_KINDS \
             or command in CARNIVAL_KINDS \
             or command in GUILD_KINDS \
             or command in MOTION_KINDS \

@@ -67,7 +67,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "ARENA_MENU_COMMANDS",
            "ARENA_LIFE_COMMANDS", "ARENA_EMPIRE_COMMANDS",
            "ARENA_TOURNAMENT_COMMANDS", "ARENA_CARD_COMMANDS",
-           "ARENA_DICE_COMMANDS", "ARENA_CARNIVAL_COMMANDS",
+           "ARENA_DICE_COMMANDS", "ARENA_CANARY_COMMANDS",
+           "ARENA_CARNIVAL_COMMANDS",
            "ARENA_GUILD_COMMANDS", "ARENA_MOTION_COMMANDS",
            "ARENA_SAGA_COMMANDS",
            "ARENA_SEASONAL_COMMANDS",
@@ -339,6 +340,15 @@ ARENA_CARD_COMMANDS: tuple[str, ...] = (
 ARENA_DICE_COMMANDS: tuple[str, ...] = (
     'arena_dice',
 )
+#: Hack-mas canary primary (1) — judge-sabotage demo door:
+#: public-first, per tenant+member scoped artifact, every
+#: reply opens canary_home buttons + numbered.  Bare canary
+#: is NOT registered; the ``/arena canary`` namespace routes
+#: through arena.binding + DepartmentHub.  Pinned against
+#: arena.departments.CANARY_KINDS by tests.
+ARENA_CANARY_COMMANDS: tuple[str, ...] = (
+    'arena_canary',
+)
 #: Wave-54 Carnival (8) + Guilds (9) + Motion Cards (2):
 #: public-first multi-tenant, menu-opening, in-room authority.
 ARENA_CARNIVAL_COMMANDS: tuple[str, ...] = ('arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance')
@@ -434,7 +444,8 @@ ARENA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
     + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS \
     + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS \
-    + ARENA_DICE_COMMANDS + ARENA_CARNIVAL_COMMANDS \
+    + ARENA_DICE_COMMANDS + ARENA_CANARY_COMMANDS \
+    + ARENA_CARNIVAL_COMMANDS \
     + ARENA_GUILD_COMMANDS + ARENA_MOTION_COMMANDS \
     + ARENA_SAGA_COMMANDS + ARENA_SEASONAL_COMMANDS \
     + ARENA_FLOOR_COMMANDS
@@ -455,7 +466,8 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     # wave 51: every Card Atelier reply opens its card menu
     *ARENA_CARD_COMMANDS,
     # dice table: every reply opens its stake-button menu
-    *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
+    *ARENA_DICE_COMMANDS, *ARENA_CANARY_COMMANDS,
+    *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
     *ARENA_FLOOR_COMMANDS,
@@ -566,7 +578,8 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     # wave 51: Card Atelier primaries, public-first
     *ARENA_CARD_COMMANDS,
     # dice table primary, public-first
-    *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
+    *ARENA_DICE_COMMANDS, *ARENA_CANARY_COMMANDS,
+    *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
     *ARENA_FLOOR_COMMANDS,
@@ -972,6 +985,12 @@ def callback_may_run(data: str, is_owner: bool = False) -> bool:
             # ids minted per quote): leaf is the public land
             # card surface; session + quote enforce at dispatch
             return caller_may_run("arena_land_card", is_owner)
+        if action.startswith("canary_"):
+            # canary judge/verify tap: leaf is the public
+            # canary surface; tenant+member menu session +
+            # scoped artifact enforce at dispatch, expired
+            # taps land on the leaf (status) and judge nothing
+            return caller_may_run("arena_canary", is_owner)
         if action.startswith("dice_"):
             # dice stake/rules/audit tap (stake ids minted per
             # session): leaf is the public dice table; session
@@ -1424,6 +1443,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_land_card': (0, None),  # /arena_land_card [district] [count] [neon|royal|lagos_pop] · /arena land_card
     'arena_rich_list_card': (0, None),  # /arena_rich_list_card [neon|royal|lagos_pop] · /arena rich_list_card
     'arena_tournament_card': (0, None),  # /arena_tournament_card [neon|royal|lagos_pop] · /arena tournament_card
+    'arena_canary': (0, None),  # /arena_canary [judge [mode]|seal|verify|sabotage <mode>|repair|receipts|verify_chain|latency|quarantine|status] · /arena canary
     'arena_dice': (0, None),  # /arena_dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit] · /arena dice
     'arena_carnival': (0, None),  # wave54
     'arena_carnival_pass': (0, None),  # wave54
@@ -3383,7 +3403,8 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_EMPIRE_COMMANDS,
     *ARENA_TOURNAMENT_COMMANDS,
     *ARENA_CARD_COMMANDS,
-    *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
+    *ARENA_DICE_COMMANDS, *ARENA_CANARY_COMMANDS,
+    *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
     *ARENA_FLOOR_COMMANDS,
@@ -6015,6 +6036,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_tournament_card [neon|royal|lagos_pop]· /arena tournament_card [neon|royal|lagos_pop]',
                 "example": '/arena tournament_card',
                 "related": "/arena_land_card · /arena_rich_list_card · /arena_tournament_card"},
+    'arena_canary': {"what": "Canary judge demo: seal an artifact, sabotage it (flip/swap/truncate/delete/forge/replay/vault), Devon catches it by hash, repairs from the sealed vault and reexecutes byte-identical — verdict named, never fake green. Hack-mas department, artifact scoped per tenant+member; buttons + numbered text always ride.",
+                "usage": '/arena_canary [judge [flip_byte|truncate|swap|delete|forge_manifest|replay_receipt|tamper_vault]|verify|quarantine|latency|receipts|status]· /arena canary [judge [mode]|verify|quarantine|latency|receipts|status]',
+                "example": '/arena canary judge flip_byte',
+                "related": "/arena_canary · /arena_home"},
     'arena_dice': {"what": "Dice table: two-dice picks (high/low/seven/doubles/exact total) at disclosed-edge prices, fair-RNG audit, stake buttons. Casino department, per-tenant (your group's own world); sparks on the canonical group ledger, house edge disclosed, fair-RNG commit-reveal audit, buttons + numbered text always ride.",
                 "usage": '/arena_dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit]· /arena dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit]',
                 "example": '/arena dice high 50',
@@ -9023,7 +9048,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_tournament_tactic', 'arena_tournament_bracket',
       'arena_tournament_honours', 'arena_tournament_advance',
       'arena_land_card', 'arena_rich_list_card',
-      'arena_tournament_card', 'arena_dice',
+      'arena_tournament_card', 'arena_dice', 'arena_canary',
       'arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance', 'arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board', 'festival_card', 'arena_moment_card',
       'arena_saga', 'arena_saga_choose', 'arena_saga_rep',
       'arena_saga_npc', 'arena_saga_history',
@@ -9376,6 +9401,7 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_land_card': "Land card: district plot map, scarcity, your price — /arena_land_card",
     'arena_rich_list_card': "Rich List card: podium leaderboard — /arena_rich_list_card",
     'arena_tournament_card': "Tournament bracket card — /arena_tournament_card",
+    'arena_canary': "Canary judge demo: sabotage, catch, repair — /arena_canary",
     'arena_dice': "Dice table: two-dice picks, disclosed edge — /arena_dice",
     'arena_carnival': "Arena Carnival — /arena_carnival",
     'arena_carnival_pass': "Arena Carnival Pass — /arena_carnival_pass",

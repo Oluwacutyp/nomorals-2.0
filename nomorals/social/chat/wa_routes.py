@@ -121,6 +121,8 @@ __all__ = [
     "arena_wa_card_cells",
     "ARENA_WA_DICE_COMMANDS",
     "arena_wa_dice_cells",
+    "ARENA_WA_CANARY_COMMANDS",
+    "arena_wa_canary_cells",
     "arena_wa_route", "arena_wa_cells",
     "arena_wa_department_cells", "arena_wa_all_cells",
     # wave 28 native interactive buttons
@@ -1557,6 +1559,13 @@ ARENA_WA_CARD_COMMANDS: tuple[str, ...] = (
 ARENA_WA_DICE_COMMANDS: tuple[str, ...] = (
     'arena_dice',
 )
+#: Hack-mas canary primary on WhatsApp (pinned against
+#: arena.departments CANARY_KINDS + control
+#: ARENA_CANARY_COMMANDS).  Every reply renders WA
+#: buttons/list + numbered fallback; live tap not probed.
+ARENA_WA_CANARY_COMMANDS: tuple[str, ...] = (
+    'arena_canary',
+)
 ARENA_WA_CARNIVAL_COMMANDS: tuple[str, ...] = ('arena_carnival', 'arena_carnival_pass', 'arena_carnival_stalls', 'arena_carnival_games', 'arena_carnival_shows', 'arena_carnival_quest', 'arena_carnival_board', 'arena_carnival_advance')
 ARENA_WA_GUILD_COMMANDS: tuple[str, ...] = ('arena_guild', 'arena_guild_found', 'arena_guild_join', 'arena_guild_leave', 'arena_guild_treasury', 'arena_guild_quests', 'arena_guild_war', 'arena_guild_diplomacy', 'arena_guild_board')
 ARENA_WA_MOTION_COMMANDS: tuple[str, ...] = ('festival_card', 'arena_moment_card')
@@ -1604,7 +1613,8 @@ ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
     + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS \
     + ARENA_WA_TOURNAMENT_COMMANDS + ARENA_WA_CARD_COMMANDS \
-    + ARENA_WA_DICE_COMMANDS + ARENA_WA_CARNIVAL_COMMANDS \
+    + ARENA_WA_DICE_COMMANDS + ARENA_WA_CANARY_COMMANDS \
+    + ARENA_WA_CARNIVAL_COMMANDS \
     + ARENA_WA_GUILD_COMMANDS + ARENA_WA_MOTION_COMMANDS \
     + ARENA_WA_SAGA_COMMANDS + ARENA_WA_SEASONAL_COMMANDS \
     + ARENA_WA_FLOOR_COMMANDS
@@ -1633,7 +1643,7 @@ ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     # wave 51: every Card Atelier reply opens its card menu
     *ARENA_WA_CARD_COMMANDS,
     # dice table: every reply opens its stake-button menu
-    *ARENA_WA_DICE_COMMANDS,
+    *ARENA_WA_DICE_COMMANDS, *ARENA_WA_CANARY_COMMANDS,
     # wave 55: carnival/guild/motion/saga replies open menus
     # (missing here, their WA route rendered as plain text);
     # board replies open board_menu incl. refusals
@@ -1818,6 +1828,11 @@ def arena_wa_card_cells() -> tuple[dict[str, Any], ...]:
 def arena_wa_dice_cells() -> tuple[dict[str, Any], ...]:
     """1 Dice table command x WA routes, same cell law."""
     return _arena_wa_cells_for(ARENA_WA_DICE_COMMANDS)
+
+
+def arena_wa_canary_cells() -> tuple[dict[str, Any], ...]:
+    """1 Canary command x WA routes, same cell law."""
+    return _arena_wa_cells_for(ARENA_WA_CANARY_COMMANDS)
 
 
 def design_wa_cells() -> tuple[dict[str, Any], ...]:

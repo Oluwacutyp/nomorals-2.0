@@ -18191,6 +18191,8 @@ class PartnerRuntime(
                     "arena_tournament_card",
                     # dice table primary
                     "arena_dice",
+                    # Hack-mas canary primary
+                    "arena_canary",
                     "arena_carnival",
                     "arena_carnival_pass",
                     "arena_carnival_stalls",

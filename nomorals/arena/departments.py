@@ -133,6 +133,10 @@ __all__ = [
     # integrated)
     "SEASONAL_INTENTS", "SEASONAL_KINDS", "SEASONAL_VERBS",
     "SEASONAL_MENU_KINDS", "seasonal_catalog_entries",
+    # Hack-mas canary primary (separate tuple; prior surfaces
+    # stay pinned as their own)
+    "CANARY_INTENTS", "CANARY_KINDS", "CANARY_VERBS",
+    "CANARY_MENU_KINDS", "canary_catalog_entries",
 ]
 
 # ── catalog ─────────────────────────────────────────────────────
@@ -731,6 +735,58 @@ for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
         "seasonal primary collides with a prior primary"
 
 
+# ── Canary catalog (Hack-mas) ────────────────────────────────
+# The one canary primary: the judge-sabotage demo organ
+# (tools.devon_canary, already wired as registry tool + HTTP)
+# finally gets its tappable departments door.  Menu-opening:
+# every reply carries judge/verify/quarantine/latency buttons
+# + numbered text.  The artifact is scoped per tenant+member
+# at dispatch, so a group tap can never sabotage another
+# member's demo.  Bare "canary" resolves only in the /arena
+# namespace (binding._CANARY_VERBS).
+CANARY_INTENTS: tuple[dict[str, Any], ...] = (
+    _intent("arena_canary", ["canary", "judge_canary"],
+            "[judge [flip_byte|truncate|swap|delete|"
+            "forge_manifest|replay_receipt|tamper_vault]|"
+            "seal|verify|sabotage <mode>|repair|receipts|"
+            "verify_chain|latency|quarantine|status]",
+            "Canary judge demo: seal, sabotage, catch, repair, "
+            "reexecute identical — tappable",
+            "arena-canary", menu="canary_home",
+            mutating=True, menu_opening=True),
+)
+CANARY_KINDS: tuple[str, ...] = tuple(
+    e["name"] for e in CANARY_INTENTS)
+CANARY_VERBS: tuple[str, ...] = tuple(
+    e["verb"] for e in CANARY_INTENTS)
+CANARY_MENU_KINDS: frozenset[str] = frozenset(
+    e["name"] for e in CANARY_INTENTS if e["menu_opening"])
+assert CANARY_KINDS == ("arena_canary",)
+for _prior in (DEPARTMENT_KINDS, LIFE_KINDS, EMPIRE_KINDS,
+               TOURNAMENT_KINDS, CARD_KINDS, DICE_KINDS,
+               CARNIVAL_KINDS, GUILD_KINDS, MOTION_KINDS,
+               SAGA_KINDS, SEASONAL_KINDS):
+    assert not (set(CANARY_KINDS) & set(_prior)), \
+        "canary primary collides with a prior primary"
+
+
+def canary_catalog_entries() -> list[dict[str, Any]]:
+    """Canary intent as integrator catalog data, same shape
+    as ``department_catalog_entries``."""
+    entries = []
+    for e in CANARY_INTENTS:
+        entries.append({
+            **e, "aliases": list(e["aliases"]),
+            "usage": f"/{e['name']} {e['args']}".strip(),
+            "verb_usage": f"/arena {e['verb']} {e['args']}".strip(),
+            "example": f"/arena {e['verb']}",
+            "handler": "nomorals.arena.departments."
+                       "DepartmentHub.dispatch",
+            "scope": "group",
+        })
+    return entries
+
+
 def saga_catalog_entries() -> list[dict[str, Any]]:
     """Saga intents as integrator catalog data, same shape
     as ``department_catalog_entries``."""
@@ -913,7 +969,7 @@ def all_catalog_entries() -> list[dict[str, Any]]:
     """Core + department 58 + Life Sim 13 + Empire 19 +
     Championship 8 + Card Atelier 3 + Dice table 1 +
     Carnival 8 + Guilds 9 + Motion Cards 2 + Saga 5 +
-    Living Seasonal 16, one catalog."""
+    Living Seasonal 16 + Canary 1, one catalog."""
     from .commands import catalog_entries
     return (catalog_entries() + department_catalog_entries()
             + life_catalog_entries()
@@ -925,7 +981,8 @@ def all_catalog_entries() -> list[dict[str, Any]]:
             + guild_catalog_entries()
             + motion_catalog_entries()
             + saga_catalog_entries()
-            + seasonal_catalog_entries())
+            + seasonal_catalog_entries()
+            + canary_catalog_entries())
 
 
 _BY_TOKEN: dict[str, str] = {}
@@ -982,6 +1039,11 @@ for _e in SEASONAL_INTENTS:
     _BY_TOKEN.setdefault(_e["verb"], _e["name"])
     for _alias in _e["aliases"]:
         _BY_TOKEN.setdefault(_alias, _e["name"])
+for _e in CANARY_INTENTS:
+    _BY_TOKEN.setdefault(_e["name"], _e["name"])
+    _BY_TOKEN.setdefault(_e["verb"], _e["name"])
+    for _alias in _e["aliases"]:
+        _BY_TOKEN.setdefault(_alias, _e["name"])
 # Wave-49 naming: pre-rename command names stay resolvable as
 # hidden aliases to the same leaf — never catalogued, never in
 # help/menus (git history).
@@ -1000,7 +1062,7 @@ _BY_NAME = {e["name"]: e
             + EMPIRE_INTENTS + TOURNAMENT_INTENTS
             + CARD_INTENTS + DICE_INTENTS
             + CARNIVAL_INTENTS + GUILD_INTENTS + MOTION_INTENTS
-            + SAGA_INTENTS + SEASONAL_INTENTS}
+            + SAGA_INTENTS + SEASONAL_INTENTS + CANARY_INTENTS}
 
 
 def resolve_department_command(token: Any) -> dict[str, Any] | None:
@@ -1238,6 +1300,28 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("seasonal_home", "🎉 Today", "arena_seasonal", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
+    # Hack-mas canary home — judge taps run the full
+    # seal→sabotage→catch→repair→identical loop on the
+    # tapper's own scoped artifact; reads never mutate.
+    "canary_home": ("🐤 Canary judge demo", (
+        ("canary_judge_flip", "🐤 Judge: flip a byte",
+         "arena_canary", "judge flip_byte"),
+        ("canary_judge_swap", "🔀 Judge: swap artifact",
+         "arena_canary", "judge swap"),
+        ("canary_judge_vault", "🔐 Judge: tamper vault",
+         "arena_canary", "judge tamper_vault"),
+        ("canary_verify", "🔎 Verify canary",
+         "arena_canary", "verify"),
+        ("canary_quarantine", "🧾 Quarantine evidence",
+         "arena_canary", "quarantine"),
+        ("canary_latency", "⏱ Stage latency",
+         "arena_canary", "latency"),
+        ("canary_receipts", "🧾 Receipt chain",
+         "arena_canary", "receipts"),
+        ("canary_status", "🐤 Canary status",
+         "arena_canary", "status"),
+        ("dept_home", "⬅ Arena home", "arena_home", ""),
+    )),
 }
 _MENU_FOR = {
     "arena_quest": "quest_menu", "arena_quickstart": "quest_menu",
@@ -1268,6 +1352,7 @@ _MENU_FOR = {
     **{kind: "guild_home" for kind in GUILD_KINDS},
     **{kind: "saga_home" for kind in SAGA_KINDS},
     **{kind: "seasonal_home" for kind in SEASONAL_KINDS},
+    **{kind: "canary_home" for kind in CANARY_KINDS},
 }
 #: every department menu action id -> (command, preset args)
 DEPARTMENT_ACTIONS: dict[str, tuple[str, str]] = {}
@@ -3100,6 +3185,9 @@ class DepartmentHub:
     def _dispatch_inner(self, name, tenant, member, argv, *,
                         role, op_id, now, display_name=""):
         dept = _BY_NAME[name]["department"]
+        if dept == "arena-canary":
+            return self._canary(name, tenant, member, argv,
+                                role=role, op_id=op_id, now=now)
         if dept == "arena-saga":
             return self._saga(name, tenant, member, argv,
                               role=role, op_id=op_id, now=now)
@@ -3147,6 +3235,69 @@ class DepartmentHub:
             raise RuntimeError(f"no handler for {name}")
         return handler(tenant, member, argv, role=role,
                        op_id=op_id, now=now)
+
+    def _canary(self, name, tenant, member, argv, *, role,
+                op_id, now):
+        """Hack-mas canary leaf: tappable judge demo over the
+        existing devon_canary organ (not rebuilt).  Artifact
+        name + store are scoped per tenant+member under the
+        arena data dir, so one member's sabotage tap can
+        never touch another member's (or the HTTP/registry
+        judge-artifact's) evidence.  Garbage subverbs/modes
+        refuse by name and seal nothing; every reply reopens
+        canary_home so the next tap is always there."""
+        from ..tools.devon_canary import (
+            SABOTAGE_MODES, devon_canary,
+            format_devon_canary_query)
+        argv = [str(a).strip().lower() for a in (argv or [])]
+        sub = argv[0] if argv else "status"
+        reads = {"status", "verify", "receipts", "verify_chain",
+                 "latency", "quarantine"}
+        if sub in reads:
+            if len(argv) > 1:
+                return self._usage(name)
+            action, mode = sub, "flip_byte"
+        elif sub == "seal":
+            if len(argv) > 1:
+                return self._usage(name)
+            action, mode = "seal", "flip_byte"
+        elif sub in ("judge", "sabotage"):
+            if len(argv) > 2:
+                return self._usage(name)
+            mode = argv[1] if len(argv) == 2 else "flip_byte"
+            if mode not in SABOTAGE_MODES:
+                result = {"ok": False, "action": sub,
+                          "error_kind": "bad_input",
+                          "error": f"unknown sabotage mode "
+                                   f"{mode!r}; modes: "
+                                   f"{', '.join(SABOTAGE_MODES)}; "
+                                   "nothing sealed"}
+                return self._wrap(
+                    "🐤 Canary", result, tenant=tenant,
+                    member=member, now=now,
+                    menu_id="canary_home",
+                    reply=f"🐤 {result['error']}")
+            action = sub
+        elif sub in ("repair", "reexecute"):
+            if len(argv) > 1:
+                return self._usage(name)
+            action, mode = sub, "flip_byte"
+        else:
+            return self._usage(name)
+        scope = hashlib.sha256(
+            f"{tenant}\x00{canonical_member_key(member)}"
+            .encode()).hexdigest()[:16]
+        store = str(self.data_dir / "_canary")
+        result = dict(devon_canary(
+            action, name=f"canary-{scope}", mode=mode,
+            op_id=op_id or "", store_path=store))
+        result["scoped"] = "tenant+member"
+        body = format_devon_canary_query(result)
+        if not str(body or "").strip():
+            body = _humanize("🐤 Canary", result)
+        return self._wrap("🐤 Canary", result, tenant=tenant,
+                          member=member, now=now,
+                          menu_id="canary_home", reply=body)
 
     def _saga(self, name, tenant, member, argv, *, role,
               op_id, now):

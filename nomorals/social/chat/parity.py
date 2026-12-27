@@ -104,7 +104,7 @@ __all__ = [
     "ARENA_DEPARTMENT_KINDS", "ARENA_ALL_KINDS",
     "ARENA_LIFE_KINDS", "ARENA_EMPIRE_KINDS",
     "ARENA_TOURNAMENT_KINDS", "ARENA_CARD_KINDS",
-    "ARENA_DICE_KINDS",
+    "ARENA_DICE_KINDS", "ARENA_CANARY_KINDS",
     "DESIGN_KINDS", "DESIGN_MENU_KINDS",
     "FLEET_KINDS",
     "cell_for",
@@ -396,6 +396,10 @@ ARENA_CARD_KINDS: frozenset[str] = frozenset(
 #: not yet probed, numbered text works).
 ARENA_DICE_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_DICE_COMMANDS", ()))
+#: Hack-mas canary primary (every reply menu-opening; live
+#: tap not yet probed, numbered text works).
+ARENA_CANARY_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_CANARY_COMMANDS", ()))
 ARENA_CARNIVAL_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_CARNIVAL_COMMANDS", ()))
 ARENA_GUILD_KINDS: frozenset[str] = frozenset(
@@ -424,7 +428,7 @@ FLEET_KINDS: frozenset[str] = frozenset(
 ARENA_ALL_KINDS: frozenset[str] = \
     ARENA_KINDS | ARENA_DEPARTMENT_KINDS | ARENA_LIFE_KINDS \
     | ARENA_EMPIRE_KINDS | ARENA_TOURNAMENT_KINDS \
-    | ARENA_CARD_KINDS | ARENA_DICE_KINDS \
+    | ARENA_CARD_KINDS | ARENA_DICE_KINDS | ARENA_CANARY_KINDS \
     | ARENA_CARNIVAL_KINDS | ARENA_GUILD_KINDS \
     | ARENA_MOTION_KINDS | ARENA_SAGA_KINDS \
     | ARENA_SEASONAL_KINDS | ARENA_FLOOR_KINDS
@@ -468,6 +472,8 @@ def _tags_for(kind: str) -> frozenset[str]:
         tags.add("visual")
     if kind in ARENA_DICE_KINDS:
         tags.add("arena_dice")
+    if kind in ARENA_CANARY_KINDS:
+        tags.add("arena_canary")
     if kind in ARENA_CARNIVAL_KINDS:
         tags.add("arena_carnival")
     if kind in ARENA_GUILD_KINDS:
@@ -1109,6 +1115,11 @@ REQUIRED_CELLS: tuple[tuple[str, str, Verdict], ...] = (
     ("arena_dice", "telegram-public", Verdict.WORKS),
     ("arena_dice", "whatsapp-group", Verdict.DEGRADED),
     ("arena_dice", "whatsapp-self", Verdict.WORKS),
+    # canary judge demo reaches the public surfaces
+    # (degraded floor on WA group: live tap not yet probed)
+    ("arena_canary", "telegram-public", Verdict.WORKS),
+    ("arena_canary", "whatsapp-group", Verdict.DEGRADED),
+    ("arena_canary", "whatsapp-self", Verdict.WORKS),
     ("arena_carnival", "telegram-public", Verdict.WORKS),
     ("arena_carnival", "whatsapp-group", Verdict.DEGRADED),
     ("arena_guild", "telegram-public", Verdict.WORKS),
