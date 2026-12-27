@@ -41,10 +41,10 @@ import shutil
 import sys
 import time
 import urllib.request
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ...core.inflight import run_inflight
 from .fontlib import MANIFEST_NAME, estate_library_dir
 

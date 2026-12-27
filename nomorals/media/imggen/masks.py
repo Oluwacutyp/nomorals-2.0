@@ -423,8 +423,7 @@ def _sam_mask(image: Image.Image, point=None,
 
         ckpt = st["checkpoint"]
         if _sam_pkg is not None:
-            from segment_anything import (SamPredictor,
-                                          sam_model_registry)
+            from segment_anything import SamPredictor, sam_model_registry
             kind = ("vit_h" if "vit_h" in ckpt else
                     "vit_l" if "vit_l" in ckpt else "vit_b")
             sam = sam_model_registry[kind](checkpoint=ckpt)

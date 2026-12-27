@@ -7,7 +7,7 @@ observed outcomes (success/failure, quality) — never assumed.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 TASKS = ("photoreal", "anime", "text", "video", "upscale", "inpaint", "audio")

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -49,17 +49,16 @@ def _require_pil() -> None:
             "(pip install Pillow)")
 
 
+from ...core.logging_setup import get_logger
+from ..contentops.beats import detect_beats_full
 from ._core import (
     MotionStudioError,
     decode_audio_mono,
     new_render_path,
     profile_defaults,
-    probe_duration,
     record_ledger,
     render_sequence,
 )
-from ..contentops.beats import detect_beats_full
-from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

@@ -49,7 +49,7 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .model_license import can_ship, licence_audit
-from .tonal_g2p import profile_for, syllabify, tone_fix_melody
+from .tonal_g2p import syllabify, tone_fix_melody
 
 _log = get_logger(__name__)
 

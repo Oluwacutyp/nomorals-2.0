@@ -43,9 +43,9 @@ from __future__ import annotations
 import contextlib
 import struct
 import zlib
-from ..caps import (max_psd_channels, max_psd_decoded_bytes,
-                    max_psd_dimension)
 from typing import Any
+
+from ..caps import max_psd_channels, max_psd_decoded_bytes, max_psd_dimension
 
 __all__ = [
     "ADJUSTMENT_KEYS",

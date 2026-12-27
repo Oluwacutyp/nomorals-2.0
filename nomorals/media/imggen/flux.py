@@ -70,8 +70,8 @@ import math
 import os
 from dataclasses import dataclass
 
-from . import TORCH_AVAILABLE, ImgGenError, checkpoint_dir
 from ..caps import max_t5_tokens
+from . import TORCH_AVAILABLE, ImgGenError, checkpoint_dir
 
 if not TORCH_AVAILABLE:  # pragma: no cover - torch missing
     raise ImgGenError(

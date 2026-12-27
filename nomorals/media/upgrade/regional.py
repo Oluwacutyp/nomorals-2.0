@@ -12,7 +12,7 @@ in a fixed order, so the same stack + same pixels = same pixels.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .masks import Mask

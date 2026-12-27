@@ -22,31 +22,31 @@ Below the VRAM floor everything routes to
 silent, never fake.
 """
 
+from .autotune import AUTOTUNE, autotune_request
 from .capabilities import (
     VideogenError,
-    neural_capability,
     cuda_vram_gb,
     diffusers_available,
+    neural_capability,
 )
-from .pipeline import generate, request_hero_clip, capability_report, VideoResult
-from .codegen import render_code_scene
-from .formats import build_format, build_html_format, list_formats, render_format
-from .presets import build_preset, list_presets, render_preset
-from .narration import scene_narration, synthesize_narration
 from .captions import (
     caption_narration,
+    captions_srt,
     check_caption_timing,
     draw_captions,
-    captions_srt,
 )
-from .qc import matrix_message, plan_variants, qc_existing, render_matrix
-from .chaining import chain_scenes, ChainReport
-from .autotune import autotune_request, AUTOTUNE
+from .chaining import ChainReport, chain_scenes
+from .codegen import render_code_scene
 from .consistency import (
-    consistency_pass,
     boundary_metric,
+    consistency_pass,
     reinhard_match,
 )
+from .formats import build_format, build_html_format, list_formats, render_format
+from .narration import scene_narration, synthesize_narration
+from .pipeline import VideoResult, capability_report, generate, request_hero_clip
+from .presets import build_preset, list_presets, render_preset
+from .qc import matrix_message, plan_variants, qc_existing, render_matrix
 
 __all__ = [
     "VideogenError",

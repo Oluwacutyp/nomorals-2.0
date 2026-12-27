@@ -36,9 +36,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from ..caps import max_textures_dimension, max_textures_layers, max_textures_sets
 from .blend import BlendMode
-from ..caps import (max_textures_dimension, max_textures_layers,
-                    max_textures_sets)
 from .errors import TextureError, TextureErrorKind
 from .patterns import Procedural
 from .tiles import TILE_AREA, TileImage

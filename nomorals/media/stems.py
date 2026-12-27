@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import wave
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -143,9 +143,9 @@ def _write_wav_mono(path: str, samples: "object", sample_rate: int) -> bool:
     frames would exceed :data:`.caps.MAX_AUDIO_WRITE_BYTES` — nothing is
     written on refusal.
     """
-    from . import caps
-
     import numpy as np
+
+    from . import caps
     arr = np.asarray(samples, dtype=np.float64).reshape(-1)
     if arr.size == 0:
         raise DemucsUnavailable("separator returned an empty stem")

@@ -23,17 +23,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from .capabilities import VideogenError, neural_capability
+from ...core.logging_setup import get_logger
 from ..motion_studio._core import (
-    new_render_path,
-    profile_defaults,
     record_ledger,
 )
 from ..motion_studio.grading import export, grade
 from ..motion_studio.kenburns import kenburns
 from ..motion_studio.montage import Segment, assemble
 from ..motion_studio.typography import render_quote_card
-from ...core.logging_setup import get_logger
+from .capabilities import VideogenError, neural_capability
 
 _log = get_logger(__name__)
 
@@ -270,6 +268,7 @@ def chain_scenes(scenes: Sequence[dict[str, Any] | str],
                     and results and i > 0):
                 try:
                     import tempfile
+
                     from ...media_edit.videos import extract_frames
                     from ..motion_studio._core import probe_duration as _pd
                     prev_dur = _pd(results[-1].path)
@@ -308,6 +307,7 @@ def chain_scenes(scenes: Sequence[dict[str, Any] | str],
         elif use_neural and mode == "extend" and results:
             # LTX extension: seed from the previous clip's last frame
             import tempfile
+
             from ...media_edit.videos import extract_frames
             from ..motion_studio._core import probe_duration as _pd
             prev_dur = _pd(results[-1].path)

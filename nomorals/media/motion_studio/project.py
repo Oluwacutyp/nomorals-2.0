@@ -85,7 +85,7 @@ import tempfile
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 try:
     import numpy as np
@@ -98,25 +98,25 @@ except ImportError:  # pragma: no cover - environment without Pillow
     Image = None  # type: ignore[assignment]
     ImageFilter = None  # type: ignore[assignment]
 
+from ...core.logging_setup import get_logger
+from ...media_edit.videos import MediaEditError
+from ..directed.motion_score import EASE_FUNCS, ease_value
+from ..edit_engine.audio import AudioLayer, AudioMix
+from ..edit_engine.document import DocTrack, Document
+from ..edit_engine.frametime import FrameGrid
+from ..edit_engine.keyframes import list_easings as engine_easings
+from ..edit_engine.render import render_document
+from ..edit_engine.timeline import Clip, Effect
 from ._core import (
     MotionStudioError,
     encode_frames,
-    profile_defaults,
     probe_duration,
+    profile_defaults,
     record_ledger,
 )
 from .explainers import is_explainer_engine, render_explainer
 from .kenburns import MOVES, _crop_view, _load_cover, _pick_move
 from .typography import timing_sources, to_words
-from ..directed.motion_score import EASE_FUNCS, ease_value
-from ..edit_engine.audio import AudioLayer, AudioMix
-from ..edit_engine.document import Document, DocTrack
-from ..edit_engine.frametime import FrameGrid
-from ..edit_engine.keyframes import list_easings as engine_easings
-from ..edit_engine.render import render_document
-from ..edit_engine.timeline import Clip, Effect
-from ...core.logging_setup import get_logger
-from ...media_edit.videos import MediaEditError
 
 _log = get_logger(__name__)
 

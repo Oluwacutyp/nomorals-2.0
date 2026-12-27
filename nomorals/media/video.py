@@ -26,10 +26,10 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, urlparse
+from urllib.parse import quote_plus, urlparse
 
-from ..core.http import HttpClient
 from ..core.errors import ToolError
+from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 
@@ -233,8 +233,7 @@ class VideoFinder:
 def web_search_impl(query: str, *, max_results: int = 8, site: str = "",
                     freshness: str = "") -> list[dict[str, str]]:
     """Keyless multi-engine search without a registry (direct HttpClient)."""
-    from ..tools.web import (_parse_bing, _parse_ddg, _parse_lite,
-                             _parse_mojeek)
+    from ..tools.web import _parse_bing, _parse_ddg, _parse_lite, _parse_mojeek
 
     needle = f"{query} site:{site}" if site else query
     encoded = quote_plus(needle)

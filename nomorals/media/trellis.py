@@ -41,12 +41,12 @@ import os
 import shutil
 import string
 import subprocess
-
-from .caps import trellis_simplify_limit
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from .caps import trellis_simplify_limit
 
 #: Upstream repo (MIT) — cloned with --recursive (o-voxel is a submodule).
 TRELLIS_REPO = "https://github.com/microsoft/TRELLIS.2.git"

@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from ..caps import max_trendclip_picks
 from typing import Any
+
+from ..caps import max_trendclip_picks
 
 __all__ = [
     "brain_pick_moments",

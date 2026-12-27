@@ -23,7 +23,6 @@ import tempfile
 
 from ...core.limits import tail
 from ..caps import max_timing_samples
-
 from . import checkpoint_dir
 from .failures import record_failure
 

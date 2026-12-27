@@ -30,10 +30,9 @@ import hashlib
 import os
 import shutil
 import subprocess
-import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.paths import nm_path

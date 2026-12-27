@@ -11,9 +11,7 @@ chord symbols above the staff.  Enough to read and play the tune.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-
 
 # ── minimal PDF builder ───────────────────────────────────────────────────
 

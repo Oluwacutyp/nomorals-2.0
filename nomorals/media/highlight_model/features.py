@@ -10,8 +10,12 @@ from __future__ import annotations
 def extract_features(src: str) -> list[list[float]]:
     """Per-second 8-dim features. Zeros for unavailable signals (honest)."""
     from ..scene_intel.score import (
-        _audio_energy_curve, _motion_curve, _face_curve, _dialogue_curve,
-        _resample)
+        _audio_energy_curve,
+        _dialogue_curve,
+        _face_curve,
+        _motion_curve,
+        _resample,
+    )
 
     src = str(src)
     audio = _audio_energy_curve(src)      # 10Hz

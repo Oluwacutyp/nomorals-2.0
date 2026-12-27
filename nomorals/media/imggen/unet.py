@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 
-from . import ImgGenError, TORCH_AVAILABLE
+from . import TORCH_AVAILABLE, ImgGenError
 
 if not TORCH_AVAILABLE:  # pragma: no cover - torch missing
     raise ImgGenError(

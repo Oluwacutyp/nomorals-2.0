@@ -41,9 +41,9 @@ from typing import Any
 
 from ...core.errors import NoMoralsError
 from ...core.gpu import detect_gpu, gpu_up, gpu_up_reason
-from ..caps import max_remote_image_bytes
 from ...core.http import HttpClient
 from ...core.logging_setup import get_logger
+from ..caps import max_remote_image_bytes
 from . import ImgGenError
 
 _log = get_logger(__name__)

@@ -14,7 +14,6 @@ Three mask families, all deterministic and serialisable to dict:
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 

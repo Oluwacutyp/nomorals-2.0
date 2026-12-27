@@ -1774,8 +1774,8 @@ def _run_t3(out_dir: Path, fixtures: Path, *, runs: int,
     """
     from ...media_edit.videos import loudnorm
     from ..edit_engine.beat_cut import cut_to_beats
-    from ..edit_engine.timeline import Clip
     from ..edit_engine.text import TextLayer, burn_text_layers
+    from ..edit_engine.timeline import Clip
 
     clips = [Clip(path=str(fixtures / f"t3-clip-{c}.mp4"), duration=2.0)
              for c in ("a", "b", "c")]

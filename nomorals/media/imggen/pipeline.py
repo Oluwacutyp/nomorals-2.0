@@ -36,7 +36,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from . import ImgGenError, TORCH_AVAILABLE, checkpoint_dir
+from . import TORCH_AVAILABLE, ImgGenError, checkpoint_dir
 
 __all__ = [
     "TextEncoder",
@@ -410,7 +410,7 @@ class NativePipeline:
                  device: str = "") -> None:
         if not TORCH_AVAILABLE:
             raise ImgGenError("NativePipeline needs torch")
-        from .diffusion import DDPMScheduler, DDIMScheduler  # noqa: F401
+        from .diffusion import DDIMScheduler, DDPMScheduler  # noqa: F401
 
         self.unet = unet.eval()
         self.text_encoder = text_encoder.eval()
@@ -528,7 +528,7 @@ class NativePipeline:
         return conds
 
     def _scheduler(self, sampler: str):
-        from .diffusion import DDPMScheduler, DDIMScheduler
+        from .diffusion import DDIMScheduler, DDPMScheduler
 
         if sampler == "ddim":
             return DDIMScheduler(timesteps=self.timesteps,
@@ -551,7 +551,6 @@ class NativePipeline:
         """
         if not TORCH_AVAILABLE:
             raise ImgGenError("generation needs torch")
-        from PIL import Image
 
         with torch.no_grad():
             return self._generate_inner(prompt, cfg,
@@ -644,7 +643,7 @@ class NativePipeline:
         """Scale the active adapter's influence (0.0 = effectively off)."""
         if not TORCH_AVAILABLE:
             raise ImgGenError("adapters need torch")
-        from .lora import LoRALinear, LoRAConv2d
+        from .lora import LoRAConv2d, LoRALinear
         if not hasattr(self, "_adapters") or name not in self._adapters:
             raise ImgGenError(f"no adapter {name!r} loaded")
         base_scaling = self._adapters[name]["alpha"] / max(
@@ -685,8 +684,8 @@ class NativePipeline:
         """
         if not TORCH_AVAILABLE:
             raise ImgGenError("refine needs torch")
-        from PIL import Image
         import numpy as np
+        from PIL import Image
         cfg = cfg or PipelineConfig()
         strength = max(0.05, min(0.95, float(strength)))
         sched = self._scheduler(cfg.sampler)
@@ -772,7 +771,6 @@ class NativePipeline:
     def _generate_inner(self, prompt: str | list[str],
                         cfg: "PipelineConfig | None" = None,
                         conditioning=None) -> list:
-        from PIL import Image
 
         cfg = cfg or PipelineConfig()
         prompts = [prompt] if isinstance(prompt, str) else list(prompt)
@@ -883,7 +881,6 @@ def load_native_checkpoint(path: str, device: str = "") -> "NativePipeline":
         raise ImgGenError("loading checkpoints needs torch")
     import torch
 
-    from .train import load_checkpoint
     from .unet import UNet
 
     if not os.path.exists(path):

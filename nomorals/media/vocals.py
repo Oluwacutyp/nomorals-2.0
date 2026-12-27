@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import wave
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -288,9 +288,9 @@ def _write_wav_stereo(path: str, left: Any, right: Any,
     frames would exceed :data:`.caps.MAX_AUDIO_WRITE_BYTES` — nothing is
     written on refusal.
     """
-    from . import caps
-
     import numpy as np
+
+    from . import caps
     l = np.asarray(left, dtype=np.float64).reshape(-1)
     r = np.asarray(right, dtype=np.float64).reshape(-1)
     n = max(l.size, r.size)
@@ -661,7 +661,7 @@ def make_full_song(topic: str, *, style: str = "pop", voice_id: str = "",
     Never fails closed with "no voice registered" — always produces a
     song. Raises VocalModelUnavailable only when nothing at all can run.
     """
-    from .ace_step import make_bed, ACEModelUnavailable
+    from .ace_step import make_bed
     if not (topic or "").strip():
         raise VocalModelUnavailable("topic is required")
     bed = make_bed(topic, style=style, duration_s=duration_s, seed=seed,
@@ -744,7 +744,7 @@ def register(registry: Any) -> None:
                 "diffsinger": {"available": pf.available, "reason": pf.reason},
             }
         if action == "separate":
-            from .stems import separate, DemucsUnavailable
+            from .stems import DemucsUnavailable, separate
             try:
                 s = separate(audio_path)
             except DemucsUnavailable as exc:
