@@ -218,7 +218,7 @@ def test_empire_rob_loots_pocket_vault_untouched():
 
 def test_empire_catalog_args_text_amount_all():
     # 19 vault-era doors + 4 hub doors landed on main
-    assert len(catalog_entries()) == len(control_entries()) == 23
+    assert len(catalog_entries()) == len(control_entries()) == 24
     by_cmd = {e["command"]: e for e in catalog_entries()}
     assert "amount|all|half|percent" in \
         by_cmd["arena_empire_deposit"]["usage"]

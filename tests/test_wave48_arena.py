@@ -302,7 +302,7 @@ def test_tenant_isolation_privacy_dispatch(world):
 
 
 def test_integrator_surface(world):
-    assert len(catalog_entries()) == len(control_entries()) == 23
+    assert len(catalog_entries()) == len(control_entries()) == 24
     cells = parity_cells()
     assert {c["surface"] for c in cells} == {
         "wa-whatsmeow", "wa-cloud", "telegram", "numbered"}

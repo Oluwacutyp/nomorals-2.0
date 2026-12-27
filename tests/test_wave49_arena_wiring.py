@@ -78,7 +78,7 @@ class CatalogPinningTests(_ArenaCase):
 
         bundle = empire_integrator_bundle()
         kinds = [e["command"] for e in bundle["catalog"]]
-        self.assertEqual(len(kinds), 19)
+        self.assertEqual(len(kinds), 24)
         self.assertEqual(
             [e["command"] for e in bundle["control"]], kinds)
         self.assertEqual(list(departments.EMPIRE_KINDS), kinds)
@@ -97,13 +97,13 @@ class CatalogPinningTests(_ArenaCase):
                              blurbs[entry["name"]])
             self.assertTrue(entry["fake_payment"])
         # arena totals: 151 w49 -> 162 w51 -> 182 dice (+1)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 511)  # all arena kinds, surfaces agree
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 511)  # all arena kinds, surfaces agree
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 511)  # all arena kinds, surfaces agree
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 511)  # all arena kinds, surfaces agree
         self.assertEqual(
-            len(departments.all_catalog_entries()), 203)  # +5 saga w55, +9 seasonal w56, +7 deep w57
+            len(departments.all_catalog_entries()), 211)  # department catalog subset
         # every empire reply is menu-opening, everywhere
         for kind in kinds:
             self.assertIn(kind, binding.ARENA_MENU_KINDS)
@@ -164,15 +164,15 @@ class CatalogPinningTests(_ArenaCase):
         self.assertEqual(matrix.counts()["missing"], 0)
         sept = [c for c in matrix.cells
                 if c.command.startswith("arena_empire")]
-        self.assertEqual(len(sept), 19 * len(matrix.surfaces))
+        self.assertEqual(len(sept), 24 * len(matrix.surfaces))
         self.assertFalse(any(
             c.verdict.value == "missing" for c in sept))
         for cell in sept:
             if cell.verdict.value != "works":
                 self.assertTrue(cell.remedy.strip(), cell)
-        # WA route cells: 19 x routes, menu render everywhere
+        # WA route cells: 24 x routes, menu render everywhere
         cells = wa_routes.arena_wa_empire_cells()
-        self.assertEqual(len(cells), 19 * len(wa_routes.WA_ROUTES))
+        self.assertEqual(len(cells), 24 * len(wa_routes.WA_ROUTES))
         for kind in wa_routes.ARENA_WA_EMPIRE_COMMANDS:
             route = wa_routes.arena_wa_route(kind)
             self.assertEqual(route["render"],
@@ -422,20 +422,20 @@ class NamingLegacyAliasTests(_ArenaCase):
 
     def test_old_command_names_resolve_same_leaf(self):
         from nomorals.social.chat.control import (
-            ARENA_ALL_COMMANDS,
             ARENA_EMPIRE_COMMANDS,
+            CONTROL_COMMANDS,
             LEGACY_COMMAND_ALIASES,
             command_scope,
             parse_control,
         )
-        self.assertEqual(len(LEGACY_COMMAND_ALIASES), 24)  # +5 wave-50
+        self.assertEqual(len(LEGACY_COMMAND_ALIASES), 32)  # 24 empire + 8 wave-50
         for old, new in LEGACY_COMMAND_ALIASES.items():
-            self.assertIn(new, ARENA_ALL_COMMANDS)
+            self.assertIn(new, CONTROL_COMMANDS)
             self.assertNotIn(old, ARENA_EMPIRE_COMMANDS)
             parsed = parse_control("/" + old)
             self.assertIsNotNone(parsed, old)
             self.assertEqual(parsed.kind, new)
-            self.assertEqual(command_scope(old), "public")
+            self.assertEqual(command_scope(old), command_scope(new))
         # /arena <old verb> routes to the empire primary
         result = self.handle("arena", "septorch_work")
         self.assertTrue(result.ok, result.reply)

@@ -18166,8 +18166,9 @@ class PartnerRuntime(
                     "arena_life_transport", "arena_life_bank",
                     "arena_life_missions", "arena_life_gems",
                     "arena_life_politics",
-                    # wave 49: 19 Empire primaries (fake
-                    # Paystack labelled in-reply)
+                    # wave 49+: 24 Empire primaries (fake
+                    # Paystack labelled in-reply; hub/mercenary/
+                    # vest/mine/index wired to the same door)
                     "arena_empire", "arena_empire_work",
                     "arena_empire_paytax", "arena_empire_transport",
                     "arena_empire_garage", "arena_empire_promotion",
@@ -18177,7 +18178,9 @@ class PartnerRuntime(
                     "arena_empire_pass", "arena_empire_checkout",
                     "arena_empire_bunker", "arena_empire_safe",
                     "arena_empire_council", "arena_empire_decree",
-                    "arena_empire_bail",
+                    "arena_empire_bail", "arena_empire_hub",
+                    "arena_empire_mercenary", "arena_empire_vest",
+                    "arena_empire_mine", "arena_empire_index",
                     # wave 51: 8 Championship primaries
                     "arena_tournament", "arena_tournament_enter",
                     "arena_tournament_withdraw",

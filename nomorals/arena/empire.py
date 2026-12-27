@@ -4042,7 +4042,7 @@ _COMMANDS = [
     ("arena_empire_transport", "Ride transport / fares"),
     ("arena_empire_garage",
      "Garage: buy/upgrade vehicle, renew licence "
-     "(fare share)"),
+     "(transport fare share)"),
     ("arena_empire_promotion", "Promotion exam"),
     ("arena_empire_quest", "Generated quest"),
     ("arena_empire_collect", "Collect pending + rent"),
@@ -4054,24 +4054,23 @@ _COMMANDS = [
     ("arena_empire_rentinfo", "Rent breakdown"),
     ("arena_empire_pass", "Pass tiers"),
     ("arena_empire_checkout", "Pass checkout (fake Paystack)"),
-    ("arena_empire_bunker", "Diamond Strongroom"),
+    ("arena_empire_bunker",
+     "Diamond Strongroom: stash/retrieve diamonds"),
     ("arena_empire_safe",
      "Personal Vault (bank) vs Àpò Purse pocket; "
      "safe is a plain alias, upgrade retired"),
     ("arena_empire_council", "Council of Six"),
     ("arena_empire_decree", "Decrees"),
-    ("arena_empire_bail", "Bail / pardon"),
     ("arena_empire_hub",
      "Contracts, mine & arms board [gun|ammo|rob|shoot|"
      "defence]"),
-    ("arena_empire_mercenary", "Hire mercenary [tier] [days]"),
-    ("arena_empire_vest", "Buy vest [tier]"),
+    ("arena_empire_mercenary", "Hire mercenary from Empire wallet"),
+    ("arena_empire_vest", "Buy vest from Empire wallet"),
     ("arena_empire_mine",
      "Mine ore + diamonds; sell ore [sell <ore|all> "
      "<qty|all>|board]"),
     ("arena_empire_index",
-     "Devon Index paper leverage [long|short <margin> "
-     "<leverage>|close <id>|check]"),
+     "Devon Index paper leverage (live oracle, stale refusal)"),    ("arena_empire_bail", "Bail / pardon"),
 ]
 
 
