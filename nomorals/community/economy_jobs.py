@@ -824,8 +824,8 @@ def _tick_group(surface: Any, key: str, platform: str,
 
     def _deliver(chat: Any, text: str,
                  button_rows: list,
-                 event_id: str = "") -> tuple[bool, str, bool]:
-        """``(ok, error, in_flight)`` — ``in_flight`` (wave 81)
+                 event_id: str = "") -> tuple[bool, str, bool, str]:
+        """``(ok, error, in_flight, verdict)`` — ``in_flight`` (wave 81)
         is a delivery-unknown or adapter-queued outcome: the
         card may already be live or sits in the adapter outbox
         for its one delivery, so claims stay in flight (never
@@ -864,15 +864,32 @@ def _tick_group(surface: Any, key: str, platform: str,
                                   buttons=button_rows,
                                   parse_mode=mode)
         except Exception as exc:  # noqa: BLE001 - one bad DM
-            return False, str(exc), bool(
+            _unknown = bool(
                 getattr(exc, "delivery_unknown", False)
                 or getattr(exc, "queued", False))
+            return False, str(exc), _unknown, (
+                "delivery_unknown" if _unknown else "failed_unknown")
         if isinstance(result, bool):
-            return result, "" if result else "send failed", False
-        ok = bool(getattr(result, "ok", False))
+            return (result, "" if result else "send failed", False,
+                    "delivered" if result else "failed_unknown")
+        verdict = str(getattr(result, "verdict", "") or "").lower()
+        _known = {
+            "delivered", "already_delivered", "in_flight",
+            "delivery_unknown", "delivery_unknown_escalated",
+            "queued", "queued_escalated", "exhausted",
+            "failed_terminal", "failed_transient", "failed_unknown",
+            "skipped", "dry_run", "refused", "partial"}
+        if verdict and verdict not in _known:
+            verdict = "delivery_unknown"  # garbage fails closed
+        ok = bool(getattr(result, "ok", False)) and verdict in (
+            "", "delivered")
         return ok, str(getattr(result, "error", "") or ""), bool(
             not ok and (getattr(result, "delivery_unknown", False)
-                        or getattr(result, "queued", False)))
+                        or getattr(result, "queued", False)
+                        or verdict in (
+                            "in_flight", "delivery_unknown",
+                            "delivery_unknown_escalated", "queued",
+                            "queued_escalated"))), verdict
 
     delivered_stamps: dict[str, Any] = {}
     dm_delivered = 0
@@ -1179,7 +1196,7 @@ def _tick_group(surface: Any, key: str, platform: str,
             chat = chat_ref(
                 platform=platform, chat_id=person["dm_id"],
                 kind="dm", peer=person["dm_id"])
-            ok, error, in_flight = _deliver(
+            ok, error, in_flight, verdict = _deliver(
                 chat, text, button_rows,
                 event_id="sparks-card:{}:{}:{}".format(
                     _group_scope(key), _claim_person(person),
@@ -1188,6 +1205,30 @@ def _tick_group(surface: Any, key: str, platform: str,
                     ).hexdigest()[:16]))
             if ok:
                 _delivered(platform)
+            elif verdict == "already_delivered":
+                # Covered by the winner: stamps commit, claims
+                # retire suppressed, never uncovered/aggregate,
+                # never counted as a fresh DM.
+                summary["dm_suppressed"] += 1
+                delivered_stamps.update(out["pending"])
+                from ..social.chat.notification_ledger import destination_scope as _ds
+
+                personal_destinations.add(_ds(
+                    platform, person["dm_id"]))
+                for claim in claims:
+                    _ms = getattr(ledger, "mark_suppressed", None)
+                    if callable(_ms):
+                        _ms(claim, surface=platform, now=now)
+                    elif ledger is not None:
+                        ledger.mark_delivered(
+                            claim, surface="already-delivered",
+                            now=now)
+            elif verdict in ("skipped", "dry_run", "refused",
+                             "partial"):
+                summary["dm_suppressed"] += 1
+                for claim in claims:
+                    if ledger is not None:
+                        ledger.release_claim(claim)
             elif in_flight:
                 # Wave 81: leave every claim in flight — no
                 # mark_failed (failover copy), no release
@@ -1338,7 +1379,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                             delivered_stamps.update(
                                 out["pending"])
             if summary_claim is None or summary_claim.claimed:
-                summary_sent, _serr, _in_flight = _deliver(
+                summary_sent, _serr, _in_flight, _sverdict = _deliver(
                     chat_ref.parse(key, kind="group"), text,
                     _dedupe_buttons(
                         group_buttons,
@@ -1349,6 +1390,21 @@ def _tick_group(surface: Any, key: str, platform: str,
                         ledger.mark_delivered(
                             summary_claim, surface=platform,
                             now=now)
+                    elif _sverdict == "already_delivered":
+                        summary["summary_suppressed"] += 1
+                        _ms = getattr(
+                            ledger, "mark_suppressed", None)
+                        if callable(_ms):
+                            _ms(summary_claim, surface=platform,
+                                now=now)
+                        if not want_dm:
+                            for out in people_out:
+                                delivered_stamps.update(
+                                    out["pending"])
+                    elif _sverdict in ("skipped", "dry_run",
+                                       "refused", "partial"):
+                        summary["summary_suppressed"] += 1
+                        ledger.release_claim(summary_claim)
                     elif _in_flight:
                         # Wave 81: unknown/queued summary leaves
                         # its claim in flight — mark_failed would

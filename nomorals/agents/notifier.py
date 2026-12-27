@@ -2221,8 +2221,47 @@ class Notifier:
                 _ledger.mark_delivered(
                     _claim, message_id=attempt["message_id"],
                     surface=outcome.delivered_surface)
+            elif str(getattr(result, "verdict", "") or "").lower() \
+                    == "already_delivered":
+                # Gateway stand-down: winner already delivered.
+                # Never a failure, never failover, never fresh.
+                outcome.suppressed_already_delivered = True
+                outcome.delivered_surface = str(
+                    target.platform or "").lower()
+                attempt["state"] = ATTEMPT_SKIPPED
+                attempt["message_id"] = str(
+                    getattr(result, "message_id", "") or "")
+                attempt["error"] = "already_delivered — stand-down"
+                _mark_suppressed = getattr(
+                    _ledger, "mark_suppressed", None)
+                if callable(_mark_suppressed):
+                    _mark_suppressed(
+                        _claim, message_id=attempt["message_id"],
+                        surface=outcome.delivered_surface)
+            elif str(getattr(result, "verdict", "") or "").lower() \
+                    in ("skipped", "dry_run", "refused", "partial"):
+                # Named suppression: not sent, not failed, no
+                # failover copy and no actual-failure budget spent.
+                attempt["state"] = ATTEMPT_SKIPPED
+                attempt["error"] = str(
+                    getattr(result, "verdict", "") or "suppressed")
+                _release = getattr(_ledger, "release_claim", None)
+                if callable(_release):
+                    _release(_claim)
             elif getattr(result, "delivery_unknown", False) \
-                    or getattr(result, "queued", False):
+                    or getattr(result, "queued", False) \
+                    or str(getattr(result, "verdict", "")
+                           or "").lower() in (
+                        "in_flight", "delivery_unknown",
+                        "delivery_unknown_escalated", "queued",
+                        "queued_escalated") \
+                    or (str(getattr(result, "verdict", "") or "")
+                        and str(getattr(result, "verdict", ""))
+                        .lower() not in (
+                            "delivered", "exhausted",
+                            "failed_terminal", "failed_transient",
+                            "failed_unknown")):
+                # Garbage verdicts fail closed to unknown above.
                 # Wave 81/82: may already be live / queued for
                 # its one delivery — mark UNKNOWN with a
                 # reconciliation deadline, no failover copy on

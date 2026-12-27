@@ -94,6 +94,46 @@ _log = get_logger(__name__)
 
 _KNOWN_SEND_VERDICTS = frozenset(v.value for v in SendVerdict)
 
+#: Verdict buckets for aggregates (gateway residuals): only a fresh
+#: delivered send is "sent"; stand-down/suppressed/unresolved are
+#: never failures and never mintable. Garbage verdicts fail closed
+#: to unresolved.
+_UNRESOLVED_SEND_VERDICTS = frozenset({
+    "in_flight", "delivery_unknown", "delivery_unknown_escalated",
+    "queued", "queued_escalated"})
+_SUPPRESSED_SEND_VERDICTS = frozenset({
+    "already_delivered", "skipped", "dry_run", "refused", "partial"})
+
+
+def _send_verdict_bucket(result: Any) -> str:
+    verdict = str(getattr(result, "verdict", "") or "").strip().lower()
+    suppressed = str(
+        getattr(result, "suppressed_reason", "") or "").strip().lower()
+    if verdict and verdict not in _KNOWN_SEND_VERDICTS:
+        return "unresolved"
+    if suppressed and suppressed not in _KNOWN_SEND_VERDICTS:
+        return "unresolved"
+    verdict = verdict or suppressed
+    if getattr(result, "delivery_unknown", False) \
+            or getattr(result, "queued", False) \
+            or verdict in _UNRESOLVED_SEND_VERDICTS:
+        return "unresolved"
+    if verdict in _SUPPRESSED_SEND_VERDICTS:
+        return "suppressed"
+    if getattr(result, "ok", False) and verdict in ("", "delivered"):
+        return "sent"
+    return "failed"
+
+
+def _no_adapter_result(platform: Any) -> SendResult:
+    """No-adapter refusal: platform value never echoed (garbage /
+    secret-shaped platform strings stay out of errors/logs)."""
+    return SendResult(
+        ok=False, platform=str(platform or ""),
+        error="bad_input: platform",
+        verdict=SendVerdict.REFUSED.value,
+        suppressed_reason=SendVerdict.REFUSED.value)
+
 
 def _finite_nonnegative(value: Any) -> float | None:
     try:
@@ -689,7 +729,8 @@ class ChatGateway:
         self._outbox_seen: dict[tuple[str, str], Any] = {}
         self._outbox_seen_order: list[tuple[str, str]] = []
         self._outbox_lane_stats = {"submitted": 0, "sent": 0,
-                                   "failed": 0, "deduped": 0,
+                                   "failed": 0, "suppressed": 0,
+                                   "unresolved": 0, "deduped": 0,
                                    "retries": 0, "fallbacks": 0}
         #: Last-use stamp per chat lock (hang-fix 2026-12-13): the
         #: prune below needs to know which locks are idle, and the
@@ -2705,12 +2746,14 @@ class ChatGateway:
                 thread_id=str(payload.get("thread_id") or ""),
             )
         except Exception as exc:  # noqa: BLE001 - bad row fails loudly, not silently
-            return SendResult(ok=False, platform=platform,
-                              error=f"bad outbox row for {chat_key}: {exc}"), 1
+            return SendResult(
+                ok=False, platform=platform,
+                error="bad_input: outbox_row",
+                verdict=SendVerdict.REFUSED.value,
+                suppressed_reason=SendVerdict.REFUSED.value), 1
         adapter = self._adapter_for(platform)
         if adapter is None:
-            return SendResult(ok=False, platform=platform,
-                              error=f"no adapter for {platform!r}"), 1
+            return _no_adapter_result(platform), 1
         if str(payload.get("kind") or "") == "chat_send_file":
             media = payload.get("media") or {}
             ref = MediaRef(
@@ -2879,8 +2922,7 @@ class ChatGateway:
         a failed earlier one (ordering survives retry)."""
         adapter = self._adapter_for(chat.platform)
         if adapter is None:
-            return SendResult(ok=False, platform=platform,
-                              error=f"no adapter for {platform!r}")
+            return _no_adapter_result(platform)
         chunks = self._chunked(chat, text, formatted=bool(parse_mode))
         total = len(chunks)
 
@@ -3540,8 +3582,7 @@ class ChatGateway:
                                 continue
                     with self._outbox_lane_lock:
                         self._outbox_lane_stats[
-                            "sent" if getattr(result, "ok", False)
-                            else "failed"] += 1
+                            _send_verdict_bucket(result)] += 1
                     return result
                 with self._outbox_lane_lock:
                     self._outbox_lane_stats["failed"] += 1
@@ -3901,14 +3942,24 @@ class ChatGateway:
             text = scrubbed
         adapter = self._adapter_for(chat.platform)
         if adapter is None:
-            return SendResult(ok=False, platform=platform, error=f"no adapter for {platform!r}")
+            _result = _no_adapter_result(platform)
+            self._notify_outbound_observers(
+                platform, chat, text, buttons=buttons, result=_result,
+                system_notification=system_notification,
+                notification_class=notification_class)
+            return _result
         if not text.strip():
-            return SendResult(
+            _result = SendResult(
                 ok=False, platform=platform,
                 message_id=new_short_id("skip"),
                 error="skipped: empty text",
                 verdict=SendVerdict.SKIPPED.value,
                 suppressed_reason=SendVerdict.SKIPPED.value)
+            self._notify_outbound_observers(
+                platform, chat, text, buttons=buttons, result=_result,
+                system_notification=system_notification,
+                notification_class=notification_class)
+            return _result
         if self.dry_run:
             self._bump("dry_run_sends")
             _log.info("DRY-RUN send %s: %s", chat.key, text[:120])
@@ -4042,13 +4093,18 @@ class ChatGateway:
                 "gateway.send: start-gate refused personal %s DM "
                 "to %s on own-account surface (no opt-in)",
                 notification_class, chat.key)
-            return SendResult(
+            _result = SendResult(
                 ok=False, platform=platform,
                 error="start-gate: personal notification DM on "
                       "own-account surface without opt-in "
                       "(queue pending for bot start instead)",
                 verdict=SendVerdict.REFUSED.value,
                 suppressed_reason=SendVerdict.REFUSED.value)
+            self._notify_outbound_observers(
+                platform, chat, text, buttons=buttons, result=_result,
+                system_notification=_is_notification_send,
+                notification_class=notification_class)
+            return _result
         if _is_notification_send and text.strip():
             # Phone redaction at the system-send boundary: a
             # quoted/labelled number never rides a system card
@@ -4095,7 +4151,7 @@ class ChatGateway:
                     # already_delivered stand-down, stuck states
                     # unresolved, exhausted clean failure.  ok is
                     # fresh-delivered only; unknown never mints.
-                    return SendResult(
+                    _result = SendResult(
                         ok=False, platform=platform,
                         message_id=_mid,
                         error=(f"deduped:{_verdict} — "
@@ -4118,6 +4174,12 @@ class ChatGateway:
                         escalate_at=float(getattr(
                             _notif_claim, "escalate_at", 0.0)
                             or 0.0))
+                    self._notify_outbound_observers(
+                        platform, chat, text, buttons=buttons,
+                        result=_result,
+                        system_notification=_is_notification_send,
+                        notification_class=notification_class)
+                    return _result
         use_durable = durable if durable is not None else self.durable_outbox
         if use_durable and self.outbox is not None:
             result = self._send_durable(
@@ -4364,7 +4426,7 @@ class ChatGateway:
                       "to the actor (file not posted publicly)")
         adapter = self._adapter_for(chat.platform)
         if adapter is None:
-            return SendResult(ok=False, platform=platform, error=f"no adapter for {platform!r}")
+            return _no_adapter_result(platform)
         target = path
         if max_send_mb > 0:
             try:
@@ -4547,7 +4609,7 @@ class ChatGateway:
             _unique_chats.append(_chat)
         chats = _unique_chats
         results: list[dict[str, object]] = []
-        sent = failed = 0
+        sent = failed = suppressed = unresolved = 0
         aborted = False
         consecutive_failures = 0
         # stop_on is an abort contract: a parallel fan-out has
@@ -4576,14 +4638,25 @@ class ChatGateway:
                     result = SendResult(
                         ok=False, platform=platform,
                         error=f"{type(exc).__name__}: {exc}")
-                results.append({"chat": ref.key, "ok": result.ok,
-                                "error": result.error or ""})
-                if result.ok:
+                _bucket = _send_verdict_bucket(result)
+                results.append({
+                    "chat": ref.key, "ok": result.ok,
+                    "verdict": str(getattr(result, "verdict", "")
+                                   or ""),
+                    "bucket": _bucket,
+                    "error": result.error or ""})
+                if _bucket == "sent":
                     sent += 1
+                elif _bucket == "suppressed":
+                    suppressed += 1
+                elif _bucket == "unresolved":
+                    unresolved += 1
                 else:
                     failed += 1
             self._bump("broadcast_sends", sent)
             return {"sent": sent, "failed": failed,
+                    "suppressed": suppressed,
+                    "unresolved": unresolved,
                     "aborted": False, "results": results}
         for chat in chats or []:
             if consecutive_failures >= stop_on:
@@ -4602,10 +4675,20 @@ class ChatGateway:
                 result = SendResult(ok=False, platform=platform,
                                     error=f"{type(exc).__name__}: {exc}")
             ref = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
-            results.append({"chat": ref.key, "ok": result.ok,
-                            "error": result.error or ""})
-            if result.ok:
+            _bucket = _send_verdict_bucket(result)
+            results.append({
+                "chat": ref.key, "ok": result.ok,
+                "verdict": str(getattr(result, "verdict", "") or ""),
+                "bucket": _bucket,
+                "error": result.error or ""})
+            if _bucket == "sent":
                 sent += 1
+                consecutive_failures = 0
+            elif _bucket == "suppressed":
+                suppressed += 1
+                consecutive_failures = 0
+            elif _bucket == "unresolved":
+                unresolved += 1
                 consecutive_failures = 0
             else:
                 failed += 1
@@ -4613,8 +4696,9 @@ class ChatGateway:
             if pace_seconds > 0:
                 time.sleep(pace_seconds)
         self._bump("broadcast_sends", sent)
-        return {"sent": sent, "failed": failed, "aborted": aborted,
-                "results": results}
+        return {"sent": sent, "failed": failed,
+                "suppressed": suppressed, "unresolved": unresolved,
+                "aborted": aborted, "results": results}
 
     def typing(self, platform: str, chat: ChatRef | str, seconds: float = 3.0,
              action: str = "typing") -> bool:

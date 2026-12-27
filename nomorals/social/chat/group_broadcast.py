@@ -177,7 +177,7 @@ def run_owner_broadcast(*, surface: Any, gateway: Any, text: str,
     for row in targets:
         by_platform.setdefault(row["platform"], []).append(row)
     results: list[dict[str, Any]] = []
-    sent = failed = 0
+    sent = failed = suppressed = unresolved = 0
     aborted = False
     for platform in sorted(by_platform):
         rows = by_platform[platform]
@@ -188,16 +188,44 @@ def run_owner_broadcast(*, surface: Any, gateway: Any, text: str,
         outcome = gateway.broadcast(
             platform, chats, body, pace_seconds=float(pace_seconds))
         for item in outcome.get("results") or []:
+            _verdict = str(item.get("verdict") or "").lower()
+            _bucket = str(item.get("bucket") or "")
+            if _bucket not in ("sent", "failed", "suppressed",
+                               "unresolved"):
+                # Older/garbage aggregate: derive fail-closed.
+                _bucket = (
+                    "sent" if item.get("ok") and _verdict in (
+                        "", "delivered")
+                    else "suppressed" if _verdict in (
+                        "already_delivered", "skipped", "dry_run",
+                        "refused", "partial")
+                    else "unresolved" if _verdict in (
+                        "in_flight", "delivery_unknown",
+                        "delivery_unknown_escalated", "queued",
+                        "queued_escalated") or _verdict
+                    else "failed")
             results.append({"chat": str(item.get("chat") or ""),
-                            "ok": bool(item.get("ok")),
+                            "ok": bool(item.get("ok"))
+                            and _bucket == "sent",
+                            "verdict": _verdict,
+                            "bucket": _bucket,
                             "error": str(item.get("error") or "")})
-        sent += int(outcome.get("sent") or 0)
-        failed += int(outcome.get("failed") or 0)
+        def _count(name: str) -> int:
+            try:
+                return max(0, int(outcome.get(name) or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        sent += _count("sent")
+        failed += _count("failed")
+        suppressed += _count("suppressed")
+        unresolved += _count("unresolved")
         aborted = bool(aborted or outcome.get("aborted"))
     return {"tool": "obroadcast", "live": True, "text": body,
             "scope": scope, "targets": targets,
-            "sent": sent, "failed": failed, "aborted": aborted,
-            "results": results}
+            "sent": sent, "failed": failed,
+            "suppressed": suppressed, "unresolved": unresolved,
+            "aborted": aborted, "results": results}
 
 
 def _has_prior_state(surface: Any, group_key: str, bot_id: str) -> bool:

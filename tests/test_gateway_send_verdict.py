@@ -587,6 +587,97 @@ class GatewayProducerPrBTests(unittest.TestCase):
         self.assertNotIn(
             "ok=True, platform=platform, message_id=job_id", src)
 
+class ResidualVerdictMigrationTests(unittest.TestCase):
+    """Gateway residuals: aggregates/callers read verdict first."""
+
+    def test_bucket_suppressed_unresolved_never_failed_or_sent(self):
+        from nomorals.social.chat.gateway import _send_verdict_bucket
+        cases = [
+            (_result(ok=True, message_id="m"), "sent"),
+            (_result(ok=False, verdict="already_delivered",
+                     message_id="winner"), "suppressed"),
+            (_result(ok=False, verdict="skipped"), "suppressed"),
+            (_result(ok=False, verdict="refused"), "suppressed"),
+            (_result(ok=False, verdict="queued"), "unresolved"),
+            (_result(ok=False, verdict="delivery_unknown"),
+             "unresolved"),
+            (_result(ok=False, verdict="sekrit-garbage"),
+             "unresolved"),
+            (_result(ok=False, verdict="exhausted"), "failed"),
+            (_result(ok=False, error="boom"), "failed"),
+        ]
+        for result, want in cases:
+            self.assertEqual(_send_verdict_bucket(result), want,
+                             result.verdict)
+            if want != "sent":
+                self.assertFalse(result.ok)
+                self.assertFalse(result.mintable)
+
+    def test_no_adapter_bad_input_no_echo(self):
+        from nomorals.social.chat.gateway import _no_adapter_result
+        result = _no_adapter_result("sekrit-platform-value")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "bad_input: platform")
+        self.assertNotIn("sekrit", result.error)
+        self.assertEqual(result.verdict, "refused")
+        self.assertFalse(result.mintable)
+
+    def test_broadcast_aggregate_verdicts_wired(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        gateway = (root / "nomorals/social/chat/gateway.py").read_text()
+        notifier = (root / "nomorals/agents/notifier.py").read_text()
+        economy = (root / "nomorals/community/economy_jobs.py").read_text()
+        broadcast = (root / "nomorals/social/chat/group_broadcast.py").read_text()
+        for marker in ("_send_verdict_bucket", '"suppressed": suppressed',
+                       '"unresolved": unresolved',
+                       "_no_adapter_result"):
+            self.assertIn(marker, gateway)
+        self.assertNotIn("no adapter for {platform", gateway)
+        self.assertIn('== "already_delivered"', notifier)
+        self.assertIn("mark_suppressed", notifier)
+        self.assertIn('verdict == "already_delivered"', economy)
+        self.assertIn("_sverdict", economy)
+        self.assertIn('"suppressed": suppressed', broadcast)
+        self.assertIn('"unresolved": unresolved', broadcast)
+
+    def test_group_broadcast_aggregate_counts_buckets(self):
+        from nomorals.social.chat.group_broadcast import (
+            run_owner_broadcast)
+
+        class _Store:
+            data = {"telegram:-1": {"title": "Room"}}
+
+        class _Surface:
+            store = _Store()
+
+            def system_output_allowed(self, key):
+                return True
+
+            def is_channel(self, key):
+                return False
+
+        class _Gateway:
+            def broadcast(self, platform, chats, text, pace_seconds=0):
+                return {"sent": 0, "failed": 0, "suppressed": 1,
+                        "unresolved": 1, "aborted": False,
+                        "results": [
+                            {"chat": "telegram:-1", "ok": False,
+                             "verdict": "already_delivered",
+                             "bucket": "suppressed", "error": ""},
+                            {"chat": "telegram:-2", "ok": False,
+                             "verdict": "queued",
+                             "bucket": "unresolved", "error": ""}]}
+
+        out = run_owner_broadcast(
+            surface=_Surface(), gateway=_Gateway(), text="hi",
+            pace_seconds=3.0)
+        self.assertEqual(out["sent"], 0)
+        self.assertEqual(out["failed"], 0)
+        self.assertEqual(out["suppressed"], 1)
+        self.assertEqual(out["unresolved"], 1)
+        self.assertFalse(any(r["ok"] for r in out["results"]))
+
 
 if __name__ == "__main__":
     unittest.main()
