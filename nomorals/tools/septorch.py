@@ -30,6 +30,7 @@ Honesty rules, load-bearing:
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import tempfile
 import hashlib
 import json
@@ -108,6 +109,18 @@ __all__ = ["register", "septorch", "septorch_query",
            "ux_host_plan"]
 
 _LOCK = threading.RLock()
+#: Hung-holder bound: every thread-lock and flock acquisition
+#: waits at most this long, then refuses by name (retryable,
+#: nothing charged) instead of queueing unboundedly behind a
+#: hung holder. Per acquisition: a tap-host execution takes
+#: ~7 flock acquisitions, each bounded, and the first timeout
+#: aborts the door, so a hung holder costs one budget, not
+#: seven. Legitimate holds include price fetches inside the
+#: main flock (fetcher timeout 12s), hence 45s default (two 12s fetches + queue).
+#: Operator override NM_SEPTORCH_LOCK_TIMEOUT_S, finite
+#: (0, 600]; invalid values fail closed by name, never
+#: silently fall back to unbounded or to the default.
+_LOCK_TIMEOUT_S = 45.0
 _UA = "nomorals-devon-septorch/1.0"
 _TIMEOUT = 12
 
@@ -1221,6 +1234,116 @@ class _StorePathError(OSError):
     """Named store-path/lock refusal; mapped at dispatch doors."""
 
 
+_DOOR_DEADLINE = contextvars.ContextVar(
+    "septorch_door_deadline", default=None)
+_DOOR_TIMEOUT = contextvars.ContextVar(
+    "septorch_door_timeout", default=None)
+
+
+def _lock_timeout_s() -> float:
+    pinned = _DOOR_TIMEOUT.get()
+    if pinned is not None:
+        return pinned
+    raw = os.environ.get("NM_SEPTORCH_LOCK_TIMEOUT_S")
+    if raw is None:
+        return _LOCK_TIMEOUT_S
+    if not re.fullmatch(r"\d+(\.\d+)?", raw):
+        raise _StorePathError(
+            "store_lock_timeout_invalid: "
+            "NM_SEPTORCH_LOCK_TIMEOUT_S must be decimal "
+            "seconds in [0.05, 600]")
+    value = float(raw)
+    if not (0.05 <= value <= 600):
+        raise _StorePathError(
+            "store_lock_timeout_invalid: "
+            "NM_SEPTORCH_LOCK_TIMEOUT_S must be decimal "
+            "seconds in [0.05, 600]")
+    return value
+
+
+@contextlib.contextmanager
+def _door_deadline():
+    """One budget per door, not per acquisition.
+
+    Nested septorch() (tap execute) inherits the outer
+    deadline; each acquisition gets only the remaining
+    budget. Validated timeout pinned for the door: env
+    changes mid-door cannot turn a committed step into a
+    config error. Outside a door each acquisition gets a
+    fresh budget.
+    """
+    if _DOOR_DEADLINE.get() is not None:
+        yield
+        return
+    timeout = _lock_timeout_s()
+    tok_t = _DOOR_TIMEOUT.set(timeout)
+    tok_d = _DOOR_DEADLINE.set(time.monotonic() + timeout)
+    try:
+        yield
+    finally:
+        _DOOR_DEADLINE.reset(tok_d)
+        _DOOR_TIMEOUT.reset(tok_t)
+
+
+def _remaining_s() -> float:
+    deadline = _DOOR_DEADLINE.get()
+    if deadline is None:
+        return _lock_timeout_s()
+    return max(0.0, deadline - time.monotonic())
+
+
+@contextlib.contextmanager
+def _thread_lock():
+    """_LOCK with the hung-holder bound.
+
+    Writers queue on the thread lock before ever reaching the
+    flock, so bounding only flock left in-process queueing
+    unbounded behind one hung holder. RLock reentry by the
+    holding thread is immediate; other threads refuse by name
+    after the budget instead of wedging every door.
+    """
+    if _LOCK.acquire(blocking=False):
+        try:
+            yield
+        finally:
+            _LOCK.release()
+        return
+    if not _LOCK.acquire(timeout=_remaining_s()):
+        raise _StorePathError(
+            "store_lock_timeout: economy lock held too long "
+            "(hung holder?) — retry, nothing charged")
+    try:
+        yield
+    finally:
+        _LOCK.release()
+
+
+def _flock_bounded(fh, deadline):
+    """LOCK_EX with a monotonic deadline, poll nonblocking.
+
+    Blocking flock has no timeout. Polling can starve under a
+    stream of short holders (no fairness queue) — named: the
+    bound guarantees refusal, not eventual acquisition.
+    """
+    import fcntl
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _StorePathError(
+                    "store_lock_timeout: store lock held too "
+                    "long (hung holder?) — retry, nothing "
+                    "charged")
+            time.sleep(min(0.008 + (os.getpid() % 5) / 1000.0, remaining))
+        except OSError as exc:
+            raise _StorePathError(
+                "store_lock_refused: flock failed "
+                f"(errno {exc.errno})") from exc
+
+
 _HELD_LOCKS = threading.local()
 
 
@@ -1287,9 +1410,11 @@ def _store_lock(path):
     then refuse by name. _save re-verifies before replace.
     Unlinking .lock after that still breaks exclusion;
     operators must not unlink it (named residual). No fcntl =
-    refuse by name, never silently thread-lock only. Blocking
-    flock has no timeout: a hung holder queues unboundedly
-    (named residual).
+    refuse by name, never silently thread-lock only.
+    Acquisition is bounded (see _LOCK_TIMEOUT_S): one
+    monotonic deadline covers queueing AND lock-replacement
+    retries, then store_lock_timeout refuses retryable —
+    a hung holder can no longer queue callers unboundedly.
     """
     try:
         import fcntl
@@ -1298,9 +1423,25 @@ def _store_lock(path):
             "store_lock_unavailable: fcntl absent, refusing "
             "to run without interprocess exclusion") from exc
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = Path(str(path) + ".lock")
+    _held_live = False
+    for _lp, _d, _i in getattr(_HELD_LOCKS, "stack", []):
+        if _lp == str(lock_path):
+            try:
+                _lst = lock_path.stat()
+            except OSError:
+                _lst = None
+            _held_live = _lst is not None and (
+                _lst.st_dev, _lst.st_ino) == (_d, _i)
+    if _held_live:
+        # Nested writer on the held store would self-deadlock
+        # on a second fd for the full budget; refuse at once.
+        # Reads use _locked_snapshot held-lock shortcut.
+        raise _StorePathError(
+            "store_lock_refused: nested writer on held store")
+    path.parent.mkdir(parents=True, exist_ok=True)
     fh = None
+    _deadline = time.monotonic() + _remaining_s()
     for _attempt in range(100):
         try:
             fd = os.open(lock_path,
@@ -1325,7 +1466,7 @@ def _store_lock(path):
             if sst is not None and (sst.st_dev, sst.st_ino) ==                     (fst.st_dev, fst.st_ino):
                 raise _StorePathError(
                     "store_lock_refused: lock is the store")
-            fcntl.flock(fh, fcntl.LOCK_EX)
+            _flock_bounded(fh, _deadline)
             try:
                 st = lock_path.stat()
             except OSError:
@@ -1340,6 +1481,11 @@ def _store_lock(path):
             fh.close()
             raise
     if fh is None:
+        if time.monotonic() >= _deadline:
+            raise _StorePathError(
+                "store_lock_timeout: store lock kept being "
+                "replaced past the wait budget — retry, "
+                "nothing charged")
         raise _StorePathError(
             "store_lock_refused: lock file keeps being "
             "replaced; refusing to run unlocked")
@@ -2619,7 +2765,7 @@ def _ux_fresh_tapping_for(state, keys):
 
 
 def _ux_tap_heartbeat(store_path, bid, nonce, stop,
-                      interval=30.0):
+                      interval=10.0):
     """Extend a live tap claim so stale means crashed.
 
     Runs beside execution (which holds neither lock); each
@@ -2630,7 +2776,7 @@ def _ux_tap_heartbeat(store_path, bid, nonce, stop,
     path = _store_path(store_path)
     while not stop.wait(interval):
         try:
-            with _LOCK, _store_lock(path):
+            with _thread_lock(), _store_lock(path):
                 state = _load(path)
                 entry = _ux_reg(state).get(bid)
                 if not isinstance(entry, dict) or entry.get(
@@ -2662,7 +2808,7 @@ def _ux_tap_claim(store_path, bid, payload, *, bound="",
     path = _store_path(store_path)
     nonce = _secrets.token_hex(8)
     now = _now()
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return None, "corrupt"
@@ -2717,13 +2863,14 @@ def _ux_tap_release(store_path, bid, nonce):
     reclaimed/deactivated after the TTL (named)."""
     try:
         _ux_tap_release_inner(store_path, bid, nonce)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _ux_tap_release_inner(store_path, bid, nonce):
     path = _store_path(store_path)
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return
@@ -2934,8 +3081,21 @@ def _ux_tap_execute(player, actor, payload, action, params,
                        fetcher=fetcher, **call)
     finally:
         _stop.set()
-        _ux_tap_release(store_path, _bid, _nonce)
+    # Release with reserved budget when the door budget is
+    # spent (execute timeout): a wedged tapping claim must
+    # not be the price of a bounded door. Failure is named
+    # in the result, never swallowed.
+    _tok = _DOOR_DEADLINE.set(
+        time.monotonic() + min(_lock_timeout_s(), 5.0))
+    try:
+        _released = _ux_tap_release(store_path, _bid, _nonce)
+    finally:
+        _DOOR_DEADLINE.reset(_tok)
     return {"ok": bool(out.get("ok")), "action": "tap",
+            **({} if _released else
+               {"release_failed": True,
+                "release_note": "claim wedged until TTL; "
+                                "host ux_deactivate escape"}),
             "state": ("already_done" if out.get("deduped")
                       else "confirmed" if out.get("ok")
                       else "failed"),
@@ -2987,7 +3147,7 @@ def _resolve_alias(state, name):
 
 
 def _locked_snapshot(store_path):
-    """State read under _LOCK + the interprocess flock.
+    """State read under the interprocess flock only.
 
     Pre-checks (tap registry gate, tap-host entry, plan bound
     names, stateless alias resolution) must not read torn
@@ -3040,9 +3200,14 @@ def _store_err(exc):
     if kind not in ("store_path_unresolvable",
                     "store_lock_unavailable",
                     "store_lock_refused", "store_lock_lost",
+                    "store_lock_timeout",
+                    "store_lock_timeout_invalid",
                     "store_hardlinked", "store_refused"):
         kind = "store_refused"
-    return {**_err(kind, msg), "live": False}
+    out = {**_err(kind, msg), "live": False}
+    if kind == "store_lock_timeout":
+        out["retryable"] = True
+    return out
 
 
 def _alias_resolved(store_path, name, state=None):
@@ -3065,6 +3230,8 @@ def _alias_resolved(store_path, name, state=None):
             return _canon(str(name))
         try:
             state = _locked_snapshot(store_path)
+        except _StorePathError:
+            raise  # timeout is a named refusal, not "unlinked"
         except Exception:
             return _canon(str(name))
     if state.get("_corrupt"):
@@ -3105,7 +3272,7 @@ def _link_begin(player, actor, target, scope, op_id, store_path):
     if lk == hk:
         return _err("bad_input", "legacy and host are the same key")
     path = _store_path(store_path)
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
@@ -3174,7 +3341,7 @@ def _link_redeem(player, actor, target, query, scope, op_id,
     lk, hk = _canon(legacy), _canon(host)
     raw = re.sub(r"[^A-Z0-9]", "", str(query or "").upper())
     path = _store_path(store_path)
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
@@ -3312,7 +3479,7 @@ def _link_restamp(player, actor, scope, op_id, store_path):
                     "actor itself — proof of control")
     hk = _canon(host)
     path = _store_path(store_path)
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
@@ -3383,10 +3550,16 @@ def _link_status(player, store_path):
     name = _player(player)
     if isinstance(name, dict):
         return name
-    state = _load(_store_path(store_path))
+    state = _locked_snapshot(store_path)
     if state.get("_corrupt"):
         return _err("store_corrupt", "septorch store corrupt")
     links = state.get("identity_links", {}) or {}
+    if not isinstance(links, dict):
+        return _err("store_corrupt",
+                    "septorch identity links malformed — named")
+    links = {k: v for k, v in links.items()
+             if isinstance(v, dict)
+             and isinstance(v.get("canonical"), str)}
     key = _canon(name)
     if key in links:
         return {"ok": True, "action": "link_status",
@@ -3423,7 +3596,7 @@ def _link_unlink(player, actor, target, scope, op_id, store_path):
     if actor and _canon(actor) != _canon(name):
         return _err("refused", "actor does not match player")
     path = _store_path(store_path)
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
@@ -3605,7 +3778,7 @@ def _ux_plan(player, actor, query, surface, scope,
                         "to bind buttons to their chat — "
                         "nothing registered, tap a fresh card")
         path = _store_path(store_path)
-        with _LOCK, _store_lock(path):
+        with _thread_lock(), _store_lock(path):
             state = _load(path)
             if state.get("_corrupt"):
                 return _err("store_corrupt", "septorch store corrupt")
@@ -3952,7 +4125,7 @@ def _ux_activation(player, actor, query, store_path,
     who = actor or player
     path = _store_path(store_path)
     flipped, refused = [], []
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
@@ -4144,6 +4317,11 @@ def _store_preflight(store_path):
     if store_path and not isinstance(store_path, str):
         return None, _err("bad_input",
                           "store_path must be text")
+    try:
+        _lock_timeout_s()
+    except _StorePathError as exc:
+        return None, _err("store_lock_timeout_invalid",
+                          str(exc))
     try:
         import fcntl  # noqa: F401
     except ImportError:
@@ -5985,13 +6163,18 @@ def _septorch_dispatch(action: str = "status", *,
             return {**_pre_err, "live": False}
         store_path = _pinned_store
     if action == "next_actions":
-        with _LOCK:
-            state = _load(_store_path(store_path))
+        # Read door: flock snapshot (was _LOCK-only, torn vs
+        # another process's flock writer), compute unlocked
+        # on the private copy — holding _LOCK while queued
+        # on flock wedged every in-process door.
+        state = _locked_snapshot(store_path)
+        if True:
             if state.get("_corrupt"):
                 return _err("store_corrupt",
                             "Devon economy store corrupt — named")
             rows = []
-            pk = _canon(str(player or actor or ""))
+            pk = _resolve_alias(
+                state, str(player or actor or ""))
             rec = (state.get("players", {}) or {}).get(pk)
             if rec is None:
                 rows = [
@@ -6059,8 +6242,8 @@ def _septorch_dispatch(action: str = "status", *,
                 target = _alias_resolved(
                     store_path, target, _asnap)
     if action in ("shops", "browse"):
-        with _LOCK:
-            state = _load(_store_path(store_path))
+        state = _locked_snapshot(store_path)
+        if True:
             if state.get("_corrupt"):
                 return _err("store_corrupt",
                             "septorch store corrupt — "
@@ -6131,9 +6314,11 @@ def _septorch_dispatch(action: str = "status", *,
         return {**out, "action": action} if out.get("ok") else out
     if action == "inflation":
         cpi = nigeria_cpi(fetcher=fetcher)
-        with _LOCK:
-            state = _load(_store_path(store_path))
-            index = state.get("inflation_index", 1.0)
+        state = _locked_snapshot(store_path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt",
+                        "septorch store corrupt — named")
+        index = state.get("inflation_index", 1.0)
         return {"ok": True, "action": action,
                 "shop_inflation_index": index,
                 "cpi": cpi if cpi.get("ok") else
@@ -6151,7 +6336,7 @@ def _septorch_dispatch(action: str = "status", *,
         # second process's transfer/claim is lost-updated by
         # this board read.
         _pinned = _store_path(store_path)
-        with _LOCK, _store_lock(_pinned):
+        with _thread_lock(), _store_lock(_pinned):
             state = _load(_pinned)
             if state.get("_corrupt"):
                 return _err("store_corrupt",
@@ -6353,8 +6538,11 @@ def _septorch_dispatch(action: str = "status", *,
             return {"ok": True, "action": action, "rows": rows,
                     **meta, "real_money": False}
     if action in ("shop", "land", "leaderboard") and not player:
-        with _LOCK:
-            state = _load(_store_path(store_path))
+        state = _locked_snapshot(store_path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt",
+                        "septorch store corrupt — named")
+        if True:
             if action == "leaderboard":
                 rows = sorted(
                     ({"player": p["name"], "equity_ngn": _ngn(
@@ -6416,7 +6604,7 @@ def _septorch_dispatch(action: str = "status", *,
                         f"{slug} is not quantity-repeatable "
                         "(state effect, one at a time) — "
                         "refused, not clamped")
-        with _LOCK, _store_lock(_store_path(store_path)):
+        with _thread_lock(), _store_lock(_store_path(store_path)):
             state = _load(_store_path(store_path))
             if state.get("_corrupt"):
                 return _err("store_corrupt",
@@ -6438,7 +6626,7 @@ def _septorch_dispatch(action: str = "status", *,
                 "(amount binds the quoted total; a moved "
                 "price refuses stale, charges nothing)"}
     if action in ("units", "unit_quote"):
-        with _LOCK, _store_lock(_store_path(store_path)):
+        with _thread_lock(), _store_lock(_store_path(store_path)):
             state = _load(_store_path(store_path))
             if state.get("_corrupt"):
                 return _err("store_corrupt",
@@ -6574,7 +6762,7 @@ def _septorch_dispatch(action: str = "status", *,
         return _err("bad_input", "op_id must be canonical: no "
                     "whitespace, control or zero-width chars")
     path = _store_path(store_path)
-    with _LOCK, _store_lock(path):
+    with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt",
@@ -10185,20 +10373,31 @@ def septorch(action: str = "status", *, player: str = "",
     Only that named class maps; real bugs still raise.
     """
     try:
-        return _septorch_dispatch(
-            action, player=player, target=target,
-            symbol=symbol, amount=amount, qty=qty,
-            leverage=leverage, item=item, country=country,
-            op_id=op_id, actor=actor, query=query, page=page,
-            limit=limit, kind=kind, symbols=symbols, clan=clan,
-            hours=hours, setting=setting,
-            fill_slots=fill_slots, value=value, sort=sort,
-            store_path=store_path, fetcher=fetcher, **_kw)
+        with _door_deadline():
+                return _septorch_dispatch(
+                action, player=player, target=target,
+                symbol=symbol, amount=amount, qty=qty,
+                leverage=leverage, item=item, country=country,
+                op_id=op_id, actor=actor, query=query, page=page,
+                limit=limit, kind=kind, symbols=symbols, clan=clan,
+                hours=hours, setting=setting,
+                fill_slots=fill_slots, value=value, sort=sort,
+                store_path=store_path, fetcher=fetcher, **_kw)
     except _StorePathError as exc:
         return _store_err(exc)
 
 
 def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
+    # One door budget across dispatch + prefs snapshot.
+    try:
+        with _door_deadline():
+            return _septorch_query_inner(action, **kw)
+    except _StorePathError as exc:
+        return _store_err(exc)
+
+
+def _septorch_query_inner(action: str = "status",
+                          **kw: Any) -> dict[str, Any]:
     surface = str(kw.pop("surface", "whatsapp") or "whatsapp")
     scope = str(kw.pop("scope", "dm") or "dm")
     quote_ctx = kw.pop("quote", None)
@@ -10211,18 +10410,25 @@ def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
         # buttons/feedback/quote off means off, commands stay.
         prefs = out.get("settings") if isinstance(
             out.get("settings"), dict) else None
-        if prefs is None:
+        if prefs is None and str(
+                out.get("error_kind") or "").startswith(
+                    "store_lock"):
+            prefs = None  # no second wait after lock refusal
+        elif prefs is None:
             who = str(kw.get("actor") or kw.get("player") or "")
             if who:
                 try:
-                    _st = _load(_store_path(
-                        str(kw.get("store_path") or "")))
+                    _st = _locked_snapshot(
+                        str(kw.get("store_path") or ""))
                     _rec = (_st.get("players", {}) or {}).get(
                         _canon(who))
                     if isinstance(_rec, dict):
                         prefs = _settings_of(_rec)
                 except Exception:
+                    # Named degradation, never silent: card
+                    # renders with default settings.
                     prefs = None
+                    out = {**out, "prefs_degraded": True}
         out = {**out, "ux": ux_card(
             out, surface=surface,
             actor=str(kw.get("actor") or kw.get("player") or ""),
@@ -10250,7 +10456,9 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                "conflict": "That already went through once — "
                            "check history for the receipt.",
                "not_found": "Search the catalog for the right "
-                            "name."}.get(
+                            "name.",
+               "store_lock_timeout": "Busy lock — retry in a "
+                                     "moment, nothing charged."}.get(
                    str(out.get("error_kind") or ""),
                    "Say 'devon help' for what works.")
         return (f"❌ {out.get('error') or 'that did not work'}"
