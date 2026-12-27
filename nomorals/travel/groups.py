@@ -1798,6 +1798,13 @@ def register(registry: Any) -> None:
                      " without a group the tool says so instead of"
                      " touching the wrong room."),
         capability="community.miniapp",
+        parameters={
+            "ctx": "any — dispatch context",
+            "action": "str — gtrip sub-verb",
+            "group": "str — platform:chat_id",
+            "tail": "str — sub-verb tail",
+            "sender": "str — sender label",
+        },
     )
     def _gtrip_tool(ctx: Any, action: str = "help",
                     **kwargs: Any) -> str:

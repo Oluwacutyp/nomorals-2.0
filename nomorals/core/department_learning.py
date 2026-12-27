@@ -1223,7 +1223,11 @@ def register_tool(registry: Any) -> Any:
     def department_learning(action: str = "stats",
                             department: str = "",
                             limit: int = 15,
-                            **kwargs: Any) -> dict[str, Any]:
+                            action_name: str = "unknown",
+                            success: bool = False,
+                            detail: str = "",
+                            latency_ms: Any = None,
+                            status: Any = None) -> dict[str, Any]:
         if action == "stats":
             if department:
                 return {"ok": True,
@@ -1238,12 +1242,12 @@ def register_tool(registry: Any) -> Any:
                         limit, department or None)}
         if action == "record":
             return {"ok": True, "result": record_outcome(
-                department or kwargs.get("department", "unknown"),
-                kwargs.get("action_name", "unknown"),
-                bool(kwargs.get("success", False)),
-                detail=kwargs.get("detail", "") or "",
-                latency_ms=kwargs.get("latency_ms"),
-                status=kwargs.get("status"))}
+                department or "unknown",
+                action_name or "unknown",
+                bool(success),
+                detail=detail or "",
+                latency_ms=latency_ms,
+                status=status)}
         if action == "health":
             return {"ok": True, "health": health()}
         if action == "qa":

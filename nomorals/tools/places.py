@@ -790,7 +790,8 @@ def register(registry: Any) -> None:
             "latency": ["network", "local"],
             "idempotency": "true",
             "surfaces": ["brain"],
-        }},
+        },
+                  "schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
         parameters={
             "action": "str — status|home|search|food|cafe|hotel|"
                       "grocery|pharmacy|place (default status); "

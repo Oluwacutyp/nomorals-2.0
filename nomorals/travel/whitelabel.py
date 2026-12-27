@@ -871,6 +871,17 @@ def register(registry: Any) -> None:
                      "templates | template <kind> [name] | "
                      "escalate <text> | list | viki [airline]."),
         capability="travel.whitelabel",
+        parameters={
+            "ctx": "any — dispatch context",
+            "action": "str — create|list|viki|templates|template|stats|knowledge|ask|spend|onboard|escalate",
+            "name": "str — client/template name",
+            "airline": "str — airline (viki/template)",
+            "kind": "str — template kind",
+            "client_id": "str — client id",
+            "title": "str — knowledge title",
+            "text": "str — knowledge/escalate text",
+            "question": "str — ask question",
+        },
     )
     def _travelclient_tool(ctx: Any, action: str = "list",
                            **kw: Any) -> str:

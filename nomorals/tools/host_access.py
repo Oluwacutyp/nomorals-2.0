@@ -32,7 +32,15 @@ _ACTIONS = ("status", "processes", "services", "service", "clipboard",
             "camera", "mic")
 
 
-def host_access(action: str = "status", **kwargs: Any) -> dict[str, Any]:
+def host_access(action: str = "status", name: Any = None,
+                limit: Any = None, sort: Any = None,
+                verb: Any = None, service_action: Any = None,
+                text: Any = None, title: Any = None,
+                body: Any = None, level: Any = None,
+                target: Any = None, path: Any = None,
+                device: Any = None, width: Any = None,
+                height: Any = None, seconds: Any = None,
+                **kwargs: Any) -> dict[str, Any]:
     """The host-access family, as a plain function (sync)."""
     action = (action or "status").lower()
     if action not in _ACTIONS:
@@ -42,28 +50,28 @@ def host_access(action: str = "status", **kwargs: Any) -> dict[str, Any]:
         return _host.capabilities()
     if action == "processes":
         return _host.list_processes(
-            name=kwargs.get("name") or None,
-            limit=int(kwargs.get("limit") or 0),
-            sort=str(kwargs.get("sort") or "cpu"))
+            name=name or None,
+            limit=int(limit or 0),
+            sort=str(sort or "cpu"))
     if action == "services":
-        return _host.list_host_services(name=kwargs.get("name") or None)
+        return _host.list_host_services(name=name or None)
     if action == "service":
-        return _host.host_service(str(kwargs.get("name") or ""),
-                                  str(kwargs.get("verb")
-                                      or kwargs.get("service_action")
+        return _host.host_service(str(name or ""),
+                                  str(verb
+                                      or service_action
                                       or "status"))
     if action == "clipboard":
-        verb = str(kwargs.get("verb") or "read").lower()
+        verb = str(verb or "read").lower()
         if verb == "write":
-            return _host.clipboard_write(str(kwargs.get("text") or ""))
+            return _host.clipboard_write(str(text or ""))
         if verb == "read":
             return _host.clipboard_read()
         raise ValueError("clipboard needs verb=read|write")
     if action == "notify":
-        return _host.notify(str(kwargs.get("title") or "Devon"),
-                            str(kwargs.get("body") or ""))
+        return _host.notify(str(title or "Devon"),
+                            str(body or ""))
     if action == "volume":
-        verb = str(kwargs.get("verb") or "get").lower()
+        verb = str(verb or "get").lower()
         if verb == "get":
             return _host.volume_get()
         if verb == "set":
@@ -72,7 +80,7 @@ def host_access(action: str = "status", **kwargs: Any) -> dict[str, Any]:
             return _host.volume_mute(verb == "mute")
         raise ValueError("volume needs verb=get|set|mute|unmute")
     if action == "brightness":
-        verb = str(kwargs.get("verb") or "get").lower()
+        verb = str(verb or "get").lower()
         if verb == "get":
             return _host.brightness_get()
         if verb == "set":
@@ -81,19 +89,19 @@ def host_access(action: str = "status", **kwargs: Any) -> dict[str, Any]:
     if action == "display":
         return _host.display_info()
     if action == "settings":
-        return _host.open_settings(str(kwargs.get("target") or ""))
+        return _host.open_settings(str(target or ""))
     if action == "camera":
-        out = str(kwargs.get("path") or "") or str(
+        out = str(path or "") or str(
             Path.home() / ".nomorals" / "camera-frame.jpg")
         return _host.capture_camera_image(
-            out, device=int(kwargs.get("device") or 0),
-            width=int(kwargs.get("width") or 1280),
-            height=int(kwargs.get("height") or 720))
+            out, device=int(device or 0),
+            width=int(width or 1280),
+            height=int(height or 720))
     # mic
-    out = str(kwargs.get("path") or "") or str(
+    out = str(path or "") or str(
         Path.home() / ".nomorals" / "mic-recording.wav")
     return _host.record_microphone(
-        out, seconds=float(kwargs.get("seconds") or 5.0))
+        out, seconds=float(seconds or 5.0))
 
 
 def host_access_sync(action: str = "status", **kwargs: Any) -> dict[str, Any]:
@@ -131,6 +139,19 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.EXEC_SHELL,
     )
-    def host_access_tool(action: str = "status",
-                         **kwargs: Any) -> dict[str, Any]:
-        return host_access(action, **kwargs)
+    def host_access_tool(action: str = "status", name: Any = None,
+                         limit: Any = None, sort: Any = None,
+                         verb: Any = None,
+                         service_action: Any = None,
+                         text: Any = None, title: Any = None,
+                         body: Any = None, level: Any = None,
+                         target: Any = None, path: Any = None,
+                         device: Any = None, width: Any = None,
+                         height: Any = None,
+                         seconds: Any = None) -> dict[str, Any]:
+        return host_access(
+            action, name=name, limit=limit, sort=sort, verb=verb,
+            service_action=service_action, text=text, title=title,
+            body=body, level=level, target=target, path=path,
+            device=device, width=width, height=height,
+            seconds=seconds)

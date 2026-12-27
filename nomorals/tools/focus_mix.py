@@ -199,6 +199,7 @@ def register(registry: Any) -> None:
             "session and its mix, if any."
         ),
         capability=Capability.MEM_WRITE,
+        parameters={"action": "str — list|show|play|assemble|refresh|create|remove|status"},
         result_protocol="dict_ok",
     )
     def _focus_mix_tool(**kwargs: Any) -> dict[str, Any]:

@@ -90,6 +90,7 @@ def register(registry: Any) -> None:
             "days=<n> and sets how long snapshots are kept."
         ),
         capability=Capability.NET_BROWSER,
+        parameters={"action": "str — capture|seed|show|cite|list|verify|prune|status|retention"},
         result_protocol="dict_ok",
     )
     def _snapshot_tool(**kwargs: Any) -> dict[str, Any]:

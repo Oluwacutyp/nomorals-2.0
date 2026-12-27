@@ -862,6 +862,7 @@ def register(registry: Any) -> None:
         ),
         capability="finance",
         parameters={},
+        metadata={"schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
     )
     def finance_digest(context: Any = None, **extra: Any) -> dict[str, Any]:
         if extra:
@@ -973,6 +974,7 @@ def register(registry: Any) -> None:
         ),
         capability="finance",
         parameters={},
+        metadata={"schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
     )
     def finance_status(context: Any = None, **extra: Any) -> dict[str, Any]:
         if extra:

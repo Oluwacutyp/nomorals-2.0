@@ -470,6 +470,7 @@ def register(registry: Any) -> None:
             "take limit/offset and label stream health honestly."
         ),
         capability=Capability.NET_OUT,
+        parameters={"action": "str — stations|play|status|health|grow|globe|list|search|genres|places|top|station"},
         result_protocol="dict_ok",
     )
     def _radio_tool(**kwargs: Any) -> dict[str, Any]:

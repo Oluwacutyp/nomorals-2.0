@@ -297,7 +297,8 @@ def register(registry: Any) -> None:
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {"outputs": "health.record",
                             "cost": "local",
-                            "latency": "local"}},
+                            "latency": "local"},
+                  "schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
         parameters={
             "action": "str — " + "|".join(HEALTH_READS)
                       + " (default status); log|meal|form|route "
@@ -346,7 +347,8 @@ def register(registry: Any) -> None:
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {"outputs": "finance.record",
                             "cost": "local",
-                            "latency": "local"}},
+                            "latency": "local"},
+                  "schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
         parameters={
             "action": "str — " + "|".join(FINANCE_READS)
                       + " (default status); log|set|digest "

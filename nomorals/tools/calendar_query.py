@@ -405,7 +405,8 @@ def register(registry: Any) -> None:
         annotations={"idempotent": True, "open_world": True},
         metadata={"graph": {"outputs": "calendar.event",
                             "cost": "external",
-                            "latency": "network"}},
+                            "latency": "network"},
+                  "schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
         parameters={
             "action": "str — status|home|agenda|search|"
                       "calendars|get (default status); "

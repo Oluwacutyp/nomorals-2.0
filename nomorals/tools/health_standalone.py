@@ -40,6 +40,7 @@ def register(registry: Any) -> None:
             "NM_HEALTH_* limit knob (0 = unlimited)."
         ),
         capability=Capability.DB_WRITE,
+        metadata={"schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
         parameters={
             "action": "str — " + " | ".join(ACTIONS),
             "text": ("str — log text, search query, ask question, route "

@@ -315,6 +315,7 @@ def register(registry: Any) -> None:
             "name a place — there is no silent default city."
         ),
         capability=Capability.NET_OUT,
+        metadata={"schema_handler": {"opaque_reason": "unknown-argument rejection only: extra keys are refused by name, never consumed or forwarded"}},
         parameters={
             "action": "str — now|forecast|alerts|usa|feed|tz|convert|status",
             "place": "str — city name (default: owner's weather location)",

@@ -221,7 +221,7 @@ def _crit_note(sides: Any, kept: list[int]) -> str:
     return ""
 
 
-def roll(spec: str = "1d6", **kwargs: Any) -> str:
+def roll(spec: str = "1d6", _rng_inject: Any = None) -> str:
     """Roll dice, Avrae-style.
 
     ``2d6`` · ``1d20+3`` · ``2d8+1d6 # damage`` (composite) ·
@@ -229,7 +229,7 @@ def roll(spec: str = "1d6", **kwargs: Any) -> str:
     ``4d6!`` (exploding) · ``d20 adv`` / ``d20 dis`` ·
     ``4dF`` (Fate). Pure randomness, no state.
     """
-    rng = _rng(kwargs.get(_RNG_INJECT))
+    rng = _rng(_rng_inject)
     raw = (spec or "").strip() or "1d6"
     desc = ""
     if "#" in raw:
@@ -282,8 +282,8 @@ def roll(spec: str = "1d6", **kwargs: Any) -> str:
     if (adv or dis):
         # advantage/disadvantage: roll the whole expression twice, keep
         # the better (adv) or worse (dis) total — Avrae's behaviour.
-        r1 = roll(raw, **{_RNG_INJECT: rng})
-        r2 = roll(raw, **{_RNG_INJECT: rng})
+        r1 = roll(raw, _rng_inject=rng)
+        r2 = roll(raw, _rng_inject=rng)
         t1, t2 = _last_total(r1), _last_total(r2)
         if t1 is not None and t2 is not None:
             best = max(t1, t2) if adv else min(t1, t2)
@@ -302,9 +302,9 @@ def _last_total(rendered: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def coin(n: int = 1, **kwargs: Any) -> str:
+def coin(n: int = 1, _rng_inject: Any = None) -> str:
     """Flip a coin — or N coins, with streaks called out."""
-    rng = _rng(kwargs.get(_RNG_INJECT))
+    rng = _rng(_rng_inject)
     try:
         n = max(1, min(50, int(n)))
     except (TypeError, ValueError):
@@ -324,9 +324,9 @@ def coin(n: int = 1, **kwargs: Any) -> str:
             f"   {' '.join('H' if f == 'Heads' else 'T' for f in flips)}")
 
 
-def pick(choices: str, **kwargs: Any) -> str:
+def pick(choices: str, _rng_inject: Any = None) -> str:
     """Pick one at random from a comma-separated list."""
-    rng = _rng(kwargs.get(_RNG_INJECT))
+    rng = _rng(_rng_inject)
     items = [c.strip() for c in (choices or "").split(",") if c.strip()]
     if not items:
         return 'Give me options: pick "pizza, sushi, tacos"'
@@ -335,9 +335,9 @@ def pick(choices: str, **kwargs: Any) -> str:
     return f"🎯 {rng.choice(items)}"
 
 
-def shuffle(items: str, **kwargs: Any) -> str:
+def shuffle(items: str, _rng_inject: Any = None) -> str:
     """Random order for a comma-separated list (turn order, playlists…)."""
-    rng = _rng(kwargs.get(_RNG_INJECT))
+    rng = _rng(_rng_inject)
     lst = [c.strip() for c in (items or "").split(",") if c.strip()]
     if len(lst) < 2:
         return 'Give me at least 2 items: shuffle "a, b, c"'

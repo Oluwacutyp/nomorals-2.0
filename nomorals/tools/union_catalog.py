@@ -584,6 +584,20 @@ def register(registry: Any) -> None:
             "a source without a legal basis is refused."
         ),
         capability=Capability.NET_OUT,
+        parameters={
+            "action": "str — find|show|list|refresh|export|unmerge|status|add_source",
+            "query": "str — title search (find)",
+            "id": "str — canonical/source id",
+            "limit": "int — page size",
+            "offset": "int — page offset",
+            "path": "str — export file path",
+            "merged": "str — merged id (unmerge)",
+            "label": "str — source label (add_source)",
+            "licence": "str — source licence (add_source)",
+            "legal_basis": "str — lawful basis (add_source)",
+            "health_url": "str — source health URL",
+            "live": "bool — live-source check",
+        },
         result_protocol="dict_ok",
     )
     def _union_catalog_tool(**kwargs: Any) -> dict[str, Any]:
