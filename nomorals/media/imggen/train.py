@@ -24,7 +24,7 @@ import os
 import time
 from dataclasses import dataclass, field
 
-from . import ImgGenError, TORCH_AVAILABLE, checkpoint_dir
+from . import TORCH_AVAILABLE, ImgGenError, checkpoint_dir
 from .failures import record_failure
 
 if not TORCH_AVAILABLE:  # pragma: no cover - torch missing

@@ -34,8 +34,8 @@ from typing import Any
 
 from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
-from . import shaping
 from ..caps import font_cache_cap_bytes
+from . import shaping
 from .cache import RENDERER_VERSION, RenderCache
 from .catalogue import FontCatalogue, build_catalogue, default_roots
 from .fontlib import FontLibrary, FontNotStocked

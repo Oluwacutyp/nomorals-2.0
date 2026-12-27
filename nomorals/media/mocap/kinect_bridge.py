@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import tail
 from ...hardware.kinect import (
     Calibration,
     Capture,
@@ -50,6 +51,7 @@ from ...hardware.kinect.frames import (
     decode_depth16,
     depth_stats,
 )
+from ..caps import max_mocap_frames
 from .bvh import (
     Skeleton,
     SkeletonFrame,
@@ -59,8 +61,6 @@ from .bvh import (
     skeleton_to_dict,
     write_bvh,
 )
-from ...core.limits import tail
-from ..caps import max_mocap_frames
 from .errors import MocapError
 from .state import MocapStateStore
 

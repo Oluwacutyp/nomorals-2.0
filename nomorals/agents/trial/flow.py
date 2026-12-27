@@ -19,7 +19,6 @@ Two paths:
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from typing import Any, Callable
@@ -213,8 +212,7 @@ class TrialFlow:
         # persisted kv record, then env, then unlimited defaults.
         # ``max_accounts_per_service=None`` here means "resolve" —
         # pass owner_options with a None cap to force unlimited.
-        from ...accounts.creator import (
-            UNSET, resolve_account_owner_options)
+        from ...accounts.creator import UNSET, resolve_account_owner_options
 
         self.owner_options = resolve_account_owner_options(
             self.db, owner_options=owner_options,
@@ -380,8 +378,7 @@ class TrialFlow:
             use_persona = True
         try:
             from ...accounts.creator import AccountCreator  # noqa: F401
-            from ...accounts.identity_bank import (  # noqa: F401
-                IdentityBank, render_persona_card)
+            from ...accounts.identity_bank import IdentityBank, render_persona_card  # noqa: F401
         except Exception as exc:  # noqa: BLE001
             return f"account automation unavailable: {exc}"
         # Owner-configured cap only — unlimited by default.
@@ -748,9 +745,7 @@ class TrialFlow:
                 persona_id = ""
                 if attempt_id and self.db is not None:
                     try:
-                        from ...accounts.signup_driver import (
-                            SignupAttemptStore)
-                        from ...accounts.identity_bank import IdentityBank
+                        from ...accounts.signup_driver import SignupAttemptStore
 
                         prev = SignupAttemptStore(self.db).get(attempt_id)
                         persona_id = prev.persona_id
@@ -1141,8 +1136,8 @@ class TrialFlow:
                     if gw is None:
                         gw = getattr(context, "gateway", None)
                     notifier = Notifier(context, gateway=gw)
-                from ..alert_templates import trial_notice_doc
                 from ...social.chat.present import body_text
+                from ..alert_templates import trial_notice_doc
 
                 _title = f"trial assist interrupted — {platform}"
                 _doc = trial_notice_doc(_title, note)
@@ -1500,8 +1495,8 @@ class TrialFlow:
                          f"{len(resumed)} resumed, {len(expired)} expired")
                 note = "\n".join(lines)
             try:
-                from ..alert_templates import trial_notice_doc
                 from ...social.chat.present import body_text
+                from ..alert_templates import trial_notice_doc
 
                 _doc = trial_notice_doc(title, note)
                 notify().publish("trial", title, body_text(_doc),
@@ -1607,8 +1602,8 @@ class TrialFlow:
                 # report fails (the try below never raises), so
                 # the row still records the outcome either way.
                 try:
-                    from ..alert_templates import trial_notice_doc
                     from ...social.chat.present import body_text
+                    from ..alert_templates import trial_notice_doc
 
                     _title = f"sms code watch — {number}"
                     _doc = trial_notice_doc(_title, result)
@@ -1694,9 +1689,9 @@ class TrialFlow:
         its reports stay un-tiered rather than classified by guessing
         at the title text."""
         try:
-            from ..notifier import Notifier
-            from ..alert_templates import trial_notice_doc
             from ...social.chat.present import body_text
+            from ..alert_templates import trial_notice_doc
+            from ..notifier import Notifier
 
             gateway = self.gateway
             if gateway is None:

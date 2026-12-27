@@ -35,14 +35,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import random
 import re
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -665,9 +664,9 @@ class Producer:
 
     def _render(self, profile: ReferenceProfile, parts: dict[str, list],
                 seed: int, workdir: str) -> str:
+        from ..core.midi import MidiBuilder
         from ..tools.filesystem import safe_path
         from .synth_backend import render_wav
-        from ..core.midi import MidiBuilder
 
         base = safe_path(self.context, (workdir or "produced").strip("/"))
         base.mkdir(parents=True, exist_ok=True)
@@ -753,7 +752,6 @@ class Producer:
 
         Never raises.
         """
-        from .songspec import SongSpec  # noqa: F811
         try:
             if seed is None:
                 seed = int(hashlib.sha256(
@@ -781,7 +779,7 @@ class Producer:
                            rng: random.Random, seed: int) -> dict[str, list]:
         """SongSpec → parts.  The rhythm engine drives drums + bass."""
         from ..core.midi import NoteEvent, chord_progression
-        from .rhythm import generate_drums, generate_bass
+        from .rhythm import generate_bass, generate_drums
 
         parts: dict[str, list] = {"melody": [], "counter": [],
                                  "chords": [], "bass": [], "drums": []}
@@ -942,9 +940,9 @@ class Producer:
 
     def _render_spec(self, spec: "SongSpec", parts: dict[str, list],
                      seed: int, workdir: str) -> str:
+        from ..core.midi import MidiBuilder
         from ..tools.filesystem import safe_path
         from .synth_backend import render_wav
-        from ..core.midi import MidiBuilder
 
         base = safe_path(self.context, (workdir or "produced").strip("/"))
         base.mkdir(parents=True, exist_ok=True)

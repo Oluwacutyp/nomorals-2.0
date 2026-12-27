@@ -56,10 +56,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.errors import ToolError
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
+from ..llm.brain import brain_for
 from ..storage.kv import KVStore
 from .failures import record_failure
 

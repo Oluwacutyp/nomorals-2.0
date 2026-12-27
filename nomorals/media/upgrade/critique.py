@@ -13,7 +13,6 @@ features (exposure, sharpness, saturation) computed in
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any

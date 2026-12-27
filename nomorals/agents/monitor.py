@@ -124,7 +124,7 @@ def fetch_page_bytes(target: str, *, volatile: str = "",
     timestamps, CSRF tokens in visible text); bad patterns are skipped, never
     fatal.
     """
-    from ..tools.browser import BrowserSession, parse_html, node_to_markdown
+    from ..tools.browser import BrowserSession, node_to_markdown, parse_html
 
     session = BrowserSession()
     try:
@@ -243,8 +243,8 @@ class MonitorAgent:
             # would fail every tick forever. Validate now so the owner
             # gets a clear error instead of a "watch down" alert after
             # 3 silent failures.
-            from ..tools.filesystem import safe_path
             from ..core.errors import NotFound, ValidationError
+            from ..tools.filesystem import safe_path
             try:
                 safe_path(self.context, target, must_exist=True)
             except (NotFound, ValidationError):

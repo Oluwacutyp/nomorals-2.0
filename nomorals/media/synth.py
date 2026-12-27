@@ -22,7 +22,6 @@ from __future__ import annotations
 import logging
 import math
 import random
-import struct
 import wave
 from array import array
 from io import BytesIO
@@ -538,7 +537,7 @@ def write_wav(path: str, parts: dict[str, list], tempo: float,
 # polyphonic manager — voices → one-pole lowpass → feedback delay send
 # → master. Pure stdlib (array), Termux-safe.
 
-from dataclasses import dataclass, field as _dc_field
+from dataclasses import dataclass
 
 
 @dataclass

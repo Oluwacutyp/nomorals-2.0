@@ -36,11 +36,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .caps import max_blender_iterations
 from ..tools.mcp_client import (
     MCPClientError,
     MCPClientManager,
 )
+from .caps import max_blender_iterations
 
 #: The MCP server name in Devon's registry (``DEFAULT_MCP_SERVERS``).
 BLENDER_MCP_SERVER = "blender"

@@ -34,10 +34,10 @@ already; this keeps the template layer to the same standard).
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..core.limits import register_cap, take
-from ..social.chat.present import Doc, KV, Section, from_dict
+from ..social.chat.present import KV, Doc, Section, from_dict
 
 _log = logging.getLogger(__name__)
 

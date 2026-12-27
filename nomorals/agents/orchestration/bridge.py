@@ -19,7 +19,7 @@ import os
 from typing import Any
 
 from .context import LoopMemory
-from .loop import AgenticLoop, LoopResult, run_agentic
+from .loop import LoopResult, run_agentic
 from .tools import ToolAdapter
 
 _log = logging.getLogger(__name__)

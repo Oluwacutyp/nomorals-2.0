@@ -242,8 +242,7 @@ class _TelethonRosterClient:
     async def fetch_participants_page(self, group_key, *,
                                       offset=0, limit=200,
                                       filter="recent"):  # type: ignore[no-untyped-def]
-        from telethon.tl.functions.channels import (
-            GetParticipantsRequest)
+        from telethon.tl.functions.channels import GetParticipantsRequest
         from telethon.tl.types import ChannelParticipantsRecent
 
         entity = await self._entity(group_key)
@@ -358,8 +357,7 @@ class RuntimeGroupMixin:
         edit the owner made through /owner."""
         registry = getattr(self, "_owner_registry_obj", None)
         if registry is None:
-            from ...social.chat.owner_system import \
-                default_registry
+            from ...social.chat.owner_system import default_registry
 
             context = getattr(self, "context", None)
             settings = getattr(context, "settings", None)
@@ -1155,8 +1153,7 @@ class RuntimeGroupMixin:
         the posted message's id is written back to the record so
         an undo can edit the notice in place where the platform
         supports it."""
-        from ...social.chat.group_notices import (
-            notice_keyboard, notice_text)
+        from ...social.chat.group_notices import notice_keyboard, notice_text
 
         if not self._system_send_ok(surface, key, message,
                                     "notice"):
@@ -1794,11 +1791,17 @@ class RuntimeGroupMixin:
         if stack is not None:
             return stack
         from ...community.companion_sync import (
-            BotMtprotoProvisioning, BotMtprotoSyncEngine,
-            CompanionSyncConfig, CompanionSyncEngine,
-            ConsentStore, GroupSyncPolicyStore, IdentityLedger,
-            MtprotoSessionSource, RegistrySyncRuntime,
-            RosterSyncRouter)
+            BotMtprotoProvisioning,
+            BotMtprotoSyncEngine,
+            CompanionSyncConfig,
+            CompanionSyncEngine,
+            ConsentStore,
+            GroupSyncPolicyStore,
+            IdentityLedger,
+            MtprotoSessionSource,
+            RegistrySyncRuntime,
+            RosterSyncRouter,
+        )
         from ...community.member_registry import MemberRegistry
 
         registry = getattr(self, "_member_registry", None)
@@ -2038,8 +2041,7 @@ class RuntimeGroupMixin:
             "provisioning": stack["provisioning"].to_dict(),
             "health": stack["runtime"].health()}
         if group_key:
-            from ...community.companion_sync import (
-                render_coverage)
+            from ...community.companion_sync import render_coverage
             from ...community.tenancy import checklist_text
 
             coverage = stack["router"].coverage_report(
@@ -2112,10 +2114,10 @@ class RuntimeGroupMixin:
                 deliver=_deliver_lookup_dossier)
         except Exception as exc:  # noqa: BLE001 - join hook must not break
             _log.debug("lookup watch join hook skipped: %s", exc)
+        from ...social.chat.expression import buttons_from_spec
         from ...social.chat.group_notices import (
             reputation_warning_lines,
         )
-        from ...social.chat.expression import buttons_from_spec
         from ...social.chat.typography import Card
 
         check = surface.reputation_join_check(
@@ -2295,8 +2297,7 @@ class RuntimeGroupMixin:
         try:
             _obs = getattr(self, "_registry_observe", None)
             if _obs is None:
-                from ...community.member_registry import (
-                    MemberRegistry, MemberRegistryRuntime)
+                from ...community.member_registry import MemberRegistry, MemberRegistryRuntime
                 _reg = getattr(self, "_member_registry", None)
                 if _reg is None:
                     _reg = self._member_registry = MemberRegistry()
@@ -3394,8 +3395,7 @@ class RuntimeGroupMixin:
         `briefing hour N` · `reminders on|off` ·
         `reminder add HH:MM <text>` · `reminder rules HH:MM` ·
         `reminder remove N` · `reminder list` · `quorum N`."""
-        from ...social.chat.group_rhythm import (
-            format_offset, parse_hhmm, parse_offset)
+        from ...social.chat.group_rhythm import format_offset, parse_hhmm, parse_offset
 
         w = [str(x) for x in words or []]
         low = [x.lower() for x in w]
@@ -5523,9 +5523,11 @@ class RuntimeGroupMixin:
         ``/phone stop <number>`` stops tracking.  A bare ``/phone``
         answers with usage, never a guess.  Never raises.
         """
-        from ...agents.phone_osint import WhatsAppPresenceRecorder
-        from ...agents.phone_osint import phone_dossier
-        from ...agents.phone_osint import render_phone_dossier
+        from ...agents.phone_osint import (
+            WhatsAppPresenceRecorder,
+            phone_dossier,
+            render_phone_dossier,
+        )
         from ...social.chat.design import name as _design_name
         from ...social.chat.typography import Card, render_card
 
@@ -7847,8 +7849,7 @@ class RuntimeGroupMixin:
         admin gate already ran). Every limit defaults to
         unlimited/off — a limit only exists when the admins set
         one. ``off`` clears it back to unlimited."""
-        from ...community.group_economy import (
-            LIMIT_DEFAULTS, LIMIT_KEYS)
+        from ...community.group_economy import LIMIT_DEFAULTS, LIMIT_KEYS
         econ = surface.economy
         parts = str(rest or "").split()
         if not parts or parts[0].lower() in ("show", "list"):
@@ -7907,8 +7908,7 @@ class RuntimeGroupMixin:
         """``/gsettings growth [key value]`` — welcome quests,
         referrals, directory visibility, MOTW, add-the-bot
         preset. Caps accept ``unlimited`` (= None, the default)."""
-        from ...community.group_growth import (
-            GROWTH_SETTING_DEFAULTS, merge_growth_settings)
+        from ...community.group_growth import GROWTH_SETTING_DEFAULTS, merge_growth_settings
         cfg = surface.growth_settings(key)
         text = str(rest or "").strip()
         if not text:
@@ -8010,9 +8010,8 @@ class RuntimeGroupMixin:
             # Defense block (DESIGN §17): sensor states from the
             # same settings the pipeline reads + the platform-
             # honesty notes + what has degraded on THIS surface.
-            from ...social.chat.group_defense import (
-                defense_availability, describe_media_locks as
-                _describe_media_locks)
+            from ...social.chat.group_defense import defense_availability
+            from ...social.chat.group_defense import describe_media_locks as _describe_media_locks
             d = s.get("defense") or {}
             d_ac = d.get("anticrash") or {}
             d_ch = d.get("antichannel") or {}
@@ -8054,8 +8053,7 @@ class RuntimeGroupMixin:
             # Typography (§27): the settings panel is a Card —
             # state blocks, then the change grammar as code
             # lines, each rendered per platform by the organ.
-            from ...social.chat.typography import (
-                DEFAULT_STAMP_TEXT, Card, resolve_style)
+            from ...social.chat.typography import DEFAULT_STAMP_TEXT, Card, resolve_style
 
             card = Card("settings", title="Group settings",
                         icon="⚙️")
@@ -8296,8 +8294,7 @@ class RuntimeGroupMixin:
             # hours, the nightshield, the briefing, reminders,
             # poll quorum and the §26 review mode, read from
             # the same settings the cycle reads.
-            from ...social.chat.group_rhythm import (
-                format_offset as _fmt_offset)
+            from ...social.chat.group_rhythm import format_offset as _fmt_offset
 
             rhy = s.get("rhythm") or {}
             rhy_review = (rhy.get("review") or {}).get(
@@ -9383,8 +9380,7 @@ class RuntimeGroupMixin:
         ``at N fine AMOUNT`` · ``at N restrict|kick`` ·
         ``clear N`` · ``reset``.  Returns the reply line, or
         None when the words don't parse."""
-        from ...social.chat.group_defense import (
-            ESCALATION_DEFAULTS, EscalationConfig)
+        from ...social.chat.group_defense import ESCALATION_DEFAULTS
 
         words = [str(w) for w in words]
         if not words:
@@ -9524,8 +9520,7 @@ class RuntimeGroupMixin:
         """A publish spec is a bare group metric (sparks, gems,
         messages, contributions, gangs) or a full board id the
         §14 organ can parse."""
-        from ...social.chat.group_boards import (
-            GROUP_METRICS, parse_board_id)
+        from ...social.chat.group_boards import GROUP_METRICS, parse_board_id
 
         spec = str(spec or "").strip().lower()
         if not spec:
@@ -9591,8 +9586,7 @@ class RuntimeGroupMixin:
             return None
         db = getattr(engine, "db", None)
         if db is not None:
-            from ...games.mastery import (
-                get_one_game_stats, mastery_points)
+            from ...games.mastery import get_one_game_stats, mastery_points
             from ...games.matchmaking import get_glicko
         from ...games.progression import level_for_xp
 
@@ -10662,8 +10656,7 @@ class RuntimeGroupMixin:
             pass
         last_briefing = None
         try:
-            from ...agents.morning_briefing import \
-                _last_briefing_at
+            from ...agents.morning_briefing import _last_briefing_at
 
             last_briefing = _last_briefing_at(self.context)
         except Exception:  # noqa: BLE001
@@ -10682,8 +10675,7 @@ class RuntimeGroupMixin:
         editable from a group.  Sudo is recognition, never
         ownership — a sudo member's /owner meets the same
         refusal as anyone else's."""
-        from ...social.chat.owner_system import (
-            OwnerAuthorityError, verification_card)
+        from ...social.chat.owner_system import OwnerAuthorityError, verification_card
 
         if not self._operator_or_false(message):
             return ("that's the owner's surface — it answers "
@@ -10898,7 +10890,6 @@ class RuntimeGroupMixin:
         sampled on the sample cadence, a platform that exposes
         none is sampled never — absence stays absence, never
         a fabricated 0."""
-        from types import SimpleNamespace
 
         from ...social.chat.base import ChatKind, ChatRef
 
@@ -13316,8 +13307,7 @@ class RuntimeGroupMixin:
 
     def _console_section(self, surface, key, message, token,  # type: ignore[no-untyped-def]
                          section, lead: str = ""):
-        from ...social.chat.typography import (
-            DEFAULT_STAMP_TEXT, Card)
+        from ...social.chat.typography import DEFAULT_STAMP_TEXT, Card
 
         s = surface.store.settings(key)
         card = Card("settings",
@@ -13326,8 +13316,7 @@ class RuntimeGroupMixin:
             card.line(lead)
         buttons: list = []
 
-        from ...social.chat.expression import (
-            button_label, buttons_from_spec)
+        from ...social.chat.expression import button_label, buttons_from_spec
 
         def _toggle(action: str, label: str, grammar: str,
                     on_now: bool):
@@ -13785,8 +13774,7 @@ class RuntimeGroupMixin:
                 "`police on|off` · `escrow N`",
             ], title="Grammar")
         elif section == "rhythm":
-            from ...social.chat.group_rhythm import (
-                format_offset as _fmt_offset)
+            from ...social.chat.group_rhythm import format_offset as _fmt_offset
 
             rhy = s.get("rhythm") or {}
             queue = surface.contribution_queue(key)
@@ -14378,8 +14366,7 @@ class RuntimeGroupMixin:
                     self._presentation_update(surface, key,
                                               stamp_classes=[])
                     return "stamp classes back to the defaults."
-                from ...social.chat.typography import \
-                    SURFACE_CLASSES
+                from ...social.chat.typography import SURFACE_CLASSES
 
                 wanted = [c.strip().lower() for c in
                           text.replace(" ", ",").split(",")
@@ -15074,8 +15061,7 @@ class RuntimeGroupMixin:
                 return (f"designation {'on' if on else 'off'} — "
                         "the claim follows it.")
             if head == "digest":
-                from ...social.chat.group_rhythm import \
-                    parse_hhmm
+                from ...social.chat.group_rhythm import parse_hhmm
 
                 dcfg = dict(surface.channel_cfg(key).get(
                     "digest") or {})
@@ -15238,8 +15224,7 @@ class RuntimeGroupMixin:
         days = {"mon": 0, "tue": 1, "wed": 2, "thu": 3,
                 "fri": 4, "sat": 5, "sun": 6}
         if head == "new":
-            from ...social.chat.group_rhythm import \
-                parse_hhmm
+            from ...social.chat.group_rhythm import parse_hhmm
 
             # The cadence is the LAST daily/weekly token whose
             # tail parses — a series may itself be named
@@ -16349,8 +16334,7 @@ class RuntimeGroupMixin:
                 return (f"discarded — no record for {who}. "
                         "Proposals brand nobody until confirmed.")
             record = out.get("record") or {}
-            from ...social.chat.group_reputation import \
-                CATEGORIES
+            from ...social.chat.group_reputation import CATEGORIES
 
             cat_label = (CATEGORIES.get(
                 record.get("category") or "") or {}).get(
@@ -16943,8 +16927,7 @@ class RuntimeGroupMixin:
                         "surface has no bot menu to scope.")
             chat = getattr(message, "chat", None)
             if chat is None:
-                from ...social.chat.base import (
-                    ChatKind, ChatRef)
+                from ...social.chat.base import ChatKind, ChatRef
                 chat = ChatRef.parse(key, kind=ChatKind.GROUP)
             ok, total, note = self._p5_scope_sync(
                 surface, key, chat=chat, platform=platform,
@@ -17484,8 +17467,7 @@ class RuntimeGroupMixin:
         key, err = self._cleanup_gate(message)
         if err:
             return err
-        from ...social.chat.group_cleanup import (
-            DEFAULT_INACTIVE_DAYS)
+        from ...social.chat.group_cleanup import DEFAULT_INACTIVE_DAYS
         from ...social.chat.typography import Card
 
         surface = self._group_surface()
@@ -17790,8 +17772,7 @@ class RuntimeGroupMixin:
         # platform again.
         if self._cleanup_owner_stopped():
             return self._cleanup_stop_refusal()
-        from ...social.chat.group_cleanup import (
-            DEFAULT_INACTIVE_DAYS)
+        from ...social.chat.group_cleanup import DEFAULT_INACTIVE_DAYS
 
         surface = self._group_surface()
         cfg = surface.cleanup_cfg(key)
@@ -18462,8 +18443,7 @@ class RuntimeGroupMixin:
                 return
             from types import SimpleNamespace
 
-            from ...social.chat.group_cleanup import (
-                DEFAULT_INACTIVE_DAYS)
+            from ...social.chat.group_cleanup import DEFAULT_INACTIVE_DAYS
 
             # The acting identity for the journal: the upkeep
             # itself, never whichever member's message happened
@@ -18772,16 +18752,18 @@ class RuntimeGroupMixin:
             if digits.isdigit():
                 days = max(1, min(3650, int(digits)))
             else:
-                from ...social.chat.group_cleanup import (
-                    DEFAULT_INACTIVE_DAYS)
+                from ...social.chat.group_cleanup import DEFAULT_INACTIVE_DAYS
                 return ("usage: " + cmd("/rminactive [days]") +
                         f" — dry-run scan (default "
                         f"{DEFAULT_INACTIVE_DAYS} days, or the "
                         "group's setting); removal only via the "
                         "confirm button it shows.")
         from ...community.member_registry import (
-            MemberRegistry, PlatformRosterAdapter, declared_actions,
-            render_rminactive)
+            MemberRegistry,
+            PlatformRosterAdapter,
+            declared_actions,
+            render_rminactive,
+        )
         surface = self._group_surface()
         cfg = surface.cleanup_cfg(key)
         if days is None:
@@ -20869,8 +20851,7 @@ class RuntimeGroupMixin:
         the notice id, so the warn reply's own Undo can target
         the same notice (the step's undo) instead of a fresh
         one."""
-        from ...social.chat.group_defense import (
-            consequence_text, render_warning)
+        from ...social.chat.group_defense import consequence_text, render_warning
 
         esc = surface.escalation_config(key)
         info = surface.strikes_for(key, user_id)
@@ -21891,8 +21872,7 @@ class RuntimeGroupMixin:
 
     @staticmethod
     def _scoped_action(action, key):  # type: ignore[no-untyped-def]
-        from ...social.chat.notification_ledger import (
-            group_scope_token)
+        from ...social.chat.notification_ledger import group_scope_token
 
         return f"{action} {group_scope_token(key)}"
 
@@ -21908,8 +21888,7 @@ class RuntimeGroupMixin:
             # Resolve the scope token against stored rooms the
             # tapper belongs to (membership check below is the
             # authority; the token alone grants nothing).
-            from ...social.chat.notification_ledger import (
-                group_scope_token)
+            from ...social.chat.notification_ledger import group_scope_token
 
             surface_t = self._group_surface()
             user_t = str(message.sender_id
@@ -22935,8 +22914,7 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         user_id = str(message.sender_id or message.sender or "")
         text = str(tail or "").strip()
-        from ...community.group_growth import (
-            make_referral_code, referral_summary)
+        from ...community.group_growth import make_referral_code, referral_summary
         if text.lower().startswith("code "):
             code = text[5:].strip()
             record = surface.claim_referral_code(key, user_id, code)
@@ -23063,8 +23041,7 @@ class RuntimeGroupMixin:
                            [("🏠 Home", "menu")]])
 
     def _control_addbot(self, tail, message) -> str:  # type: ignore[no-untyped-def]
-        from ...community.group_growth import (
-            ADMIN_RIGHTS_PRESETS, addbot_links)
+        from ...community.group_growth import ADMIN_RIGHTS_PRESETS, addbot_links
         preset = str(tail or "").strip().lower() or "recommended"
         if preset not in ADMIN_RIGHTS_PRESETS:
             preset = "recommended"
@@ -24095,7 +24072,7 @@ class RuntimeGroupMixin:
         # bare /gear: the loadout card
         from ...community.group_conflict import ARSENAL
         from ...social.chat.expression import buttons_from_spec
-        from ...social.chat.typography import Card, sparks
+        from ...social.chat.typography import Card
 
         view = surface.loadout_view(key, user_id)
         card = Card("economy", title="Your gear", icon="🧰")
@@ -24391,8 +24368,7 @@ class RuntimeGroupMixin:
                         "take any crew of 2–5.",
                         [[("🏴 All gangs", "gang list")]])
                 if out.get("reason") == "district":
-                    from ...community.group_real_estate import \
-                        DISTRICTS
+                    from ...community.group_real_estate import DISTRICTS
                     return ("which bank? districts: "
                             + ", ".join(
                                 f"{d} ({v['name']})"
@@ -25005,8 +24981,7 @@ class RuntimeGroupMixin:
             lines = []
             for row in rows:
                 gang = row["gang"]
-                from ...community.group_conflict import (
-                    LIFESTYLES, gang_tier)
+                from ...community.group_conflict import LIFESTYLES, gang_tier
                 life = LIFESTYLES.get(gang["lifestyle"]) or {}
                 lines.append(
                     f"{life.get('icon', '🏴')} **{gang['name']}** "
@@ -26716,10 +26691,8 @@ class RuntimeGroupMixin:
         if str(tail or "").strip().lower() == "manager":
             return self._estate_manager(message, key, surface,
                                         user_id)
-        from ...community.group_real_estate import (
-            MANAGER_LEVELS, TIERS)
-        from ...social.chat.typography import (
-            Card, fmt_amount, sparks)
+        from ...community.group_real_estate import MANAGER_LEVELS, TIERS
+        from ...social.chat.typography import Card, fmt_amount, sparks
 
         summary = surface.estate_summary(key, user_id)
         card = Card("economy", title="Property", icon="🏘️")
@@ -27543,8 +27516,7 @@ class RuntimeGroupMixin:
         # bare: my cover
         import time as _time
 
-        from ...community.group_real_estate import (
-            INSURANCE_PREMIUM_PCT, TIERS)
+        from ...community.group_real_estate import INSURANCE_PREMIUM_PCT, TIERS
         from ...social.chat.typography import Card, fmt_amount
 
         summary = surface.estate_summary(key, user_id)

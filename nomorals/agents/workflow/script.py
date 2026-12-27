@@ -36,11 +36,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .errors import WorkflowError
 from .failures import record_failure
 from .schema import validate_result
 from .store import WorkflowStore
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = ["ScriptRuntime", "WorkflowHandle", "validate_script"]
 

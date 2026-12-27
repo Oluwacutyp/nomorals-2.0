@@ -17,13 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ...core.logging_setup import get_logger
 from ...media_edit.videos import (
     MediaEditError,
     ffmpeg_path,
     run_ffmpeg,
     video_probe,
 )
-from ...core.logging_setup import get_logger
 from .failures import record_failure
 
 _log = get_logger(__name__)

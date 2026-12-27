@@ -67,7 +67,7 @@ import os
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -348,12 +348,15 @@ class WiseBootWiring:
             return None     # refused at construction, by name
         if self._device_factory is not None:
             return self._device_factory()
-        from ..device_takeover.browser_host import (
-            FakeBrowserHostDriver)
+        from ..device_takeover.browser_host import FakeBrowserHostDriver
         from ..device_takeover.devices import DeviceKind
         from ..device_takeover.drivers import make_fake_device
         from ..device_takeover.play_browse import (
-            DeepTakeover, FakeDeepGameWorld, FakePageLeg, GameSpec)
+            DeepTakeover,
+            FakeDeepGameWorld,
+            FakePageLeg,
+            GameSpec,
+        )
         from ..device_takeover.sovereignty import OwnerGate
 
         device, driver = make_fake_device(

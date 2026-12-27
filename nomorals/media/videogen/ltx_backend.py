@@ -23,19 +23,18 @@ Model IDs (verified 2026-10-09):
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ...core.logging_setup import get_logger
 from .capabilities import (
     LTX_MIN_VRAM_GB,
     VideogenError,
-    cuda_vram_gb,
     diffusers_available,
     neural_capability,
     torch_cuda_available,
 )
-from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
@@ -205,8 +204,8 @@ class LTXBackend:
                 "the `diffusers` package is not installed — "
                 "`pip install diffusers accelerate` then retry")
         try:
-            from diffusers import LTXImageToVideoPipeline  # newer diffusers
             import torch
+            from diffusers import LTXImageToVideoPipeline  # newer diffusers
             if self._i2v_pipe is None:
                 pipe = LTXImageToVideoPipeline.from_pretrained(
                     self.model_id, torch_dtype=torch.bfloat16)
@@ -222,11 +221,10 @@ class LTXBackend:
                 "to the conditioning strategy", type(exc).__name__, exc)
             _log.info("LTXImageToVideoPipeline unavailable, "
                       "using LTXConditionPipeline strategy")
-            from diffusers import LTXConditionPipeline
-            from diffusers.pipelines.ltx.pipeline_ltx_condition import (
-                LTXVideoCondition)
-            from diffusers.utils import export_to_video, load_image, load_video
             import torch
+            from diffusers import LTXConditionPipeline
+            from diffusers.pipelines.ltx.pipeline_ltx_condition import LTXVideoCondition
+            from diffusers.utils import export_to_video, load_image, load_video
             pipe = LTXConditionPipeline.from_pretrained(
                 self.model_id, torch_dtype=torch.bfloat16)
             try:

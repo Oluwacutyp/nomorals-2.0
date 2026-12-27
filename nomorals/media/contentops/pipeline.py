@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import re
 import shutil
@@ -67,10 +66,16 @@ _FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 def _load_edit_contract() -> SimpleNamespace:
     """Real ``edit.py`` first, marked shim fallback until it lands."""
     try:
-        from .edit import (  # type: ignore[import-not-found]
-            EditSpec as _ES, detect_beats as _db, render as _rn,
-        )
         from . import edit as _mod  # type: ignore[import-not-found]
+        from .edit import (  # type: ignore[import-not-found]
+            EditSpec as _ES,
+        )
+        from .edit import (
+            detect_beats as _db,
+        )
+        from .edit import (
+            render as _rn,
+        )
         ns = SimpleNamespace(
             EditSpec=_ES, render=_rn, detect_beats=_db,
             build_captions=getattr(_mod, "build_captions", None),

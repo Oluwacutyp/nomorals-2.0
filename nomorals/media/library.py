@@ -1148,8 +1148,8 @@ class ClipIndex:
         failures leave that signal at 0.0 (honest) — the entry still
         indexes with its transcript + characters.
         """
-        from .scene_intel.segment import segment_movie
         from .highlight_model.features import extract_features
+        from .scene_intel.segment import segment_movie
         indexed: list[dict[str, Any]] = []
         try:
             bounds = segments or [(s.start, s.end) for s in

@@ -139,8 +139,7 @@ def classify_command_lane(kind: str, *, registry: Any = None) -> str:
             return cached
     lane = BRAIN
     try:
-        from .brain_dispatch import (
-            classify_command, dispatch_kind_handlers, resolve_handler)
+        from .brain_dispatch import classify_command, dispatch_kind_handlers, resolve_handler
         handler_name = dispatch_kind_handlers().get(kind, "")
         if handler_name:
             handler = resolve_handler(handler_name)

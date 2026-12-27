@@ -27,7 +27,7 @@ from typing import Any
 
 import numpy as np
 
-from ..caps import (max_package_bytes_sound, max_part_bytes_sound)
+from ..caps import max_package_bytes_sound, max_part_bytes_sound
 from .errors import SoundError, SoundErrorKind
 
 __all__ = [

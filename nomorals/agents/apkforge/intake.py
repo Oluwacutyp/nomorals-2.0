@@ -10,7 +10,6 @@ bundletool work, and the inventory says so honestly).
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import json
 import os
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .dissect import light_identity
+from .failures import record_failure
 from .project import Project, create_project, list_projects, sha256_file
 
 __all__ = ["IntakeError", "detect_container", "land_file", "land_url",

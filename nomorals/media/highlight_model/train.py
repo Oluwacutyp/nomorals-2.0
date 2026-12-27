@@ -21,7 +21,7 @@ import argparse
 import json
 import os
 
-from .model import HighlightMLP, N_FEATURES, HIDDEN, default_weights_path
+from .model import HIDDEN, N_FEATURES, HighlightMLP, default_weights_path
 
 
 def log_owner_label(features: list[float], label: float,

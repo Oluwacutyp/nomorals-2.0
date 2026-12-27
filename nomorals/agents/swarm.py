@@ -30,15 +30,15 @@ from __future__ import annotations
 import json
 import re
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..llm.brain import brain_for
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_short_id
-from ..core.tool_render import describe_exc, emit_progress
+from ..core.lanes import work_kind
 from ..core.logging_setup import get_logger
+from ..core.tool_render import describe_exc, emit_progress
+from ..llm.brain import brain_for
 from .devon import DevonAgent, DevonResult
 from .swarm_board import (
     SwarmBoard,

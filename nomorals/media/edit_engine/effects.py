@@ -460,7 +460,6 @@ def _fx_drop_flash(params: dict[str, Any], ctx: dict[str, Any]) -> str:
 
 def _caption_ass_cache_dir() -> Path:
     """Content-addressed .ass cache (the .cube cache's pattern)."""
-    import os
     import tempfile
 
     d = Path(tempfile.gettempdir()) / "devon-caption-ass"
@@ -483,8 +482,7 @@ def _fx_caption_pop(params: dict[str, Any], ctx: dict[str, Any]) -> str:
     """
     import hashlib
 
-    from ...media_edit.captions import (
-        Word, caption_animations, caption_styles, words_to_ass)
+    from ...media_edit.captions import Word, caption_animations, caption_styles, words_to_ass
 
     raw = params.get("words") or []
     if not isinstance(raw, (list, tuple)) or not raw:

@@ -113,8 +113,8 @@ class RuntimeCognitionMixin:
         thinking [id]|abstention|lessons|proposals [approve <n>]|
         weakness approve <id>]`` — thin shell over
         cognition.surfaces.cognition_action."""
-        from ...cognition.surfaces import (
-            cognition_action, render_cognition_reply)
+        from ...cognition.surfaces import cognition_action, render_cognition_reply
+
         # Slice 112: the framer is injected, not imported by the L3
         # cognition engine — this L5 runtime owns the style layer,
         # so it passes frame_panel down (render_cognition_reply
@@ -161,8 +161,7 @@ class RuntimeCognitionMixin:
                     "/agency views", "/agency shift"]
         try:
             from ...agency.initiatives import InitiativeStore
-            from ...agency.views import (
-                now_view, reconciled_agenda, since_view)
+            from ...agency.views import now_view, reconciled_agenda, since_view
 
             store = InitiativeStore(self.context.db)
             if verb == "initiatives":
@@ -278,8 +277,7 @@ class RuntimeCognitionMixin:
         commands = ["/autonomy status", "/autonomy tick",
                     "/autonomy on", "/autonomy off", "/cognition"]
         try:
-            from ..cognition import (
-                CognitiveLoop, autonomy_enabled, set_autonomy_enabled)
+            from ..cognition import CognitiveLoop, autonomy_enabled, set_autonomy_enabled
 
             if verb in ("on", "enable"):
                 set_autonomy_enabled(self.context, True)
@@ -407,8 +405,7 @@ class RuntimeCognitionMixin:
                       "organ-bus drain wiring deferred to its chunk")
             out["organ_bus_drain"] = None
         try:
-            from ...missions.golden import (
-                ensure_golden_job, ensure_mission_health_job)
+            from ...missions.golden import ensure_golden_job, ensure_mission_health_job
             out["golden"] = ensure_golden_job(scheduler,
                                               settings=settings)
             out["mission_health"] = ensure_mission_health_job(

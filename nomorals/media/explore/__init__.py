@@ -47,14 +47,6 @@ from .beats import (
                     load_beats,
                     load_news_profile,
 )
-from .engine import (
-                    SweepEngine,
-                    default_explore_store,
-                    explore_for_context,
-                    explore_status,
-                    note_owner_activity,
-                    run_exploration,
-)
 from .board import (
                     PROXY_DEPENDENCY_LINE,
                     proxy_line,
@@ -64,6 +56,24 @@ from .board import (
                     render_explore_trends,
                     render_niche_act,
                     render_sweep_cycle,
+)
+from .engine import (
+                    SweepEngine,
+                    default_explore_store,
+                    explore_for_context,
+                    explore_status,
+                    note_owner_activity,
+                    run_exploration,
+)
+from .feed import (
+                    claim_exemplars,
+                    claim_to_finding,
+                    claims_as_findings,
+                    drafting_niches,
+                    drafting_plugin_resolver,
+                    feed_claim_outcome,
+                    make_claims_feed,
+                    niche_drafting_context,
 )
 from .instruments import (
                     InstrumentError,
@@ -89,16 +99,6 @@ from .niches import (
                     floor_niches,
                     overlay_plugin,
                     proposal_board_order,
-)
-from .feed import (
-                    claim_exemplars,
-                    claim_to_finding,
-                    claims_as_findings,
-                    drafting_niches,
-                    drafting_plugin_resolver,
-                    feed_claim_outcome,
-                    make_claims_feed,
-                    niche_drafting_context,
 )
 from .store import (
                     NICHE_ADOPTED,

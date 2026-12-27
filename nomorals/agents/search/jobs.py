@@ -25,11 +25,11 @@ import json
 import threading
 import time
 import traceback
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ...core.lanes import work_kind
 from typing import Any
 
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ...core.ids import new_short_id
+from ...core.lanes import work_kind
 from ...core.logging_setup import get_logger
 
 __all__ = ["start", "status", "result", "cancel", "list_jobs", "STATES"]
@@ -321,9 +321,9 @@ def _deliver(context: Any, job: dict[str, Any]) -> None:
     """Completion delivery through the Notifier (durable first, then live
     channels).  Best-effort — a dead notifier must not lose the row."""
     try:
-        from ..notifier import notify
         from ...agents.alert_templates import research_job_doc
         from ...social.chat.present import body_text
+        from ..notifier import notify
 
         # Formatting F5: completion publishes as a presentation Doc
         # (report summary leads, sources as link rows — all of them,

@@ -53,11 +53,10 @@ except ImportError:  # pragma: no cover - environment without Pillow
     Image = None  # type: ignore[assignment]
     ImageDraw = None  # type: ignore[assignment]
 
-from ._core import MotionStudioError, ease, find_font, render_sequence
-from ._core import profile_defaults, text_size
-from .typography import Word, timing_sources, to_words
-from ..edit_engine.frametime import FrameGrid
 from ...core.logging_setup import get_logger
+from ..edit_engine.frametime import FrameGrid
+from ._core import MotionStudioError, ease, find_font, profile_defaults, render_sequence, text_size
+from .typography import Word, timing_sources, to_words
 
 _log = get_logger(__name__)
 

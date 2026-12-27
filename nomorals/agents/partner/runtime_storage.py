@@ -20,7 +20,6 @@ class RuntimeStorageMixin:
 
     def _control_storage(self, tail: str) -> str:
         from ...storage.health import (
-            format_storage_reply,
             run_housekeeping,
             storage_health,
         )
@@ -159,7 +158,6 @@ class RuntimeStorageMixin:
         Protected state/credentials/owner files are never listed
         as cleanup entries."""
         from ...core import disk_resilience, diskspace
-        from ...storage.health import format_storage_reply
 
         settings = getattr(self.context, "settings", None)
         home = getattr(settings, "home_path", None)

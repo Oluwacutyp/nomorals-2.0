@@ -25,22 +25,21 @@ Design notes
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from ..core.errors import ToolError
-from ..core.limits import register_cap, take
-from ..core.policy import CapabilitySet
 from ..core.ids import new_short_id
 from ..core.jobs import shared_registry
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
+from ..core.policy import CapabilitySet
 from ..core.tool_render import (
     describe_exc,
     emit_progress,
@@ -738,8 +737,7 @@ class DevonAgent:
         innocuous, e.g. a one-step delete from a three-word prompt."""
         if not steps:
             return steps
-        from .reasoning import (reasoning_permitted, revise_text,
-                                review_text)
+        from .reasoning import reasoning_permitted, review_text, revise_text
 
         if not reasoning_permitted(self.context):
             return steps
@@ -2322,7 +2320,7 @@ class DevonAgent:
         "how do I link X" / "does Devon support Y".  Reads the live
         connector registry, never the filesystem, so it can never claim
         a connector doesn't exist."""
-        from ..connectors import list_connectors, get_connector
+        from ..connectors import get_connector, list_connectors
 
         action = str(args.get("action") or "list").strip().lower()
         if action == "list":

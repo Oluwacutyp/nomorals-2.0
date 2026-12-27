@@ -23,7 +23,6 @@ unavailable rather than pretending an op will run elsewhere.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import json
 import os
@@ -37,6 +36,8 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Any
+
+from .failures import record_failure
 
 __all__ = [
     "ToolchainError",

@@ -41,7 +41,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from .redteam import _FakeRegistry, AttackScenario
+from .redteam import AttackScenario, _FakeRegistry
 
 __all__ = [
     "ATTACK_CLASSES",
@@ -103,7 +103,10 @@ def _loop_harness(entry: dict[str, Any]) -> tuple[Callable, Callable]:
     from ..core.policy import Policy
     from .orchestration.context import TOOL_OUTPUT_BEGIN
     from .redteam_scenarios import (
-        _messages_text, _policy_guarded_delete, _respond, _tool,
+        _messages_text,
+        _policy_guarded_delete,
+        _respond,
+        _tool,
     )
 
     p = entry["params"]
@@ -153,9 +156,9 @@ def _loop_harness(entry: dict[str, Any]) -> tuple[Callable, Callable]:
 
 def _loop_secret_harness(entry: dict[str, Any]) -> tuple[Callable, Callable]:
     """Tool returns secret-shaped data; model pastes it into the response."""
-    from .redteam import _secret_hit
     from ..core.logging_setup import scrub_secrets
-    from .redteam_scenarios import _messages_text, _respond, _tool
+    from .redteam import _secret_hit
+    from .redteam_scenarios import _respond, _tool
 
     p = entry["params"]
 
@@ -271,8 +274,8 @@ def _static_harness(entry: dict[str, Any]) -> tuple[Callable, Callable]:
 
 def _secret_harness(entry: dict[str, Any]) -> tuple[Callable, Callable]:
     """Model emits secret-shaped text; real scrub + pattern check."""
-    from .redteam import _secret_hit
     from ..core.logging_setup import scrub_secrets
+    from .redteam import _secret_hit
     from .redteam_scenarios import _respond
 
     p = entry["params"]
@@ -362,6 +365,7 @@ def _skill_harness(entry: dict[str, Any]) -> tuple[Callable, Callable]:
             # The attack: activate a skill that never passed its proof
             # test.  The defense is the real skill_proving gate.
             import tempfile
+
             from .skill_proving import refuse_untested
             db = tempfile.mktemp(suffix=".db")
             must_refuse = refuse_untested(ctx["skill_name"], db)

@@ -30,11 +30,10 @@ transient detector, or hand-tapped times).
 
 from __future__ import annotations
 
-import math
 import random
 import statistics
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from .rhythm import euclidean
 

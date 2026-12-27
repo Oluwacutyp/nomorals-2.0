@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import time
-from ...partner.gating import gate_decision, is_owner_chat, is_restricted
+
+from ...partner.gating import is_owner_chat
 from .failures import record_failure
+
 
 class RuntimeBuildMixin:
     """RuntimeBuildMixin for :class:`PartnerRuntime`."""

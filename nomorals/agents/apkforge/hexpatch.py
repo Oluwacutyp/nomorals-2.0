@@ -32,7 +32,6 @@ Rules, all fail-closed:
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from .edit import apply_edit, decoded_dir

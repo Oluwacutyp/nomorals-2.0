@@ -19,11 +19,12 @@ from __future__ import annotations
 from typing import Any
 
 from ...core.limits import register_cap
-from ...llm.brain import brain_for
-from ..base import Agent
-from ...core.tasks import Task
 from ...core.policy import Capability
+from ...core.tasks import Task
+from ...llm.brain import brain_for
 from ...search.adaptive import adaptive_result_limit
+from ..base import Agent
+
 # Prompt 02: the role specs live in ..role_specs (this name is a package, so
 # the spec module could not be called roles.py). Most of the spec API is
 # re-exported here so the whole swarm API is importable from

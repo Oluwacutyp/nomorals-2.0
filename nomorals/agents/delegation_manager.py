@@ -98,13 +98,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .delegation import DelegationError, DelegationStore, WorkContract
 from .failures import record_failure
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 
 _log = get_logger(__name__)
 

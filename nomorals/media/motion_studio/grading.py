@@ -21,14 +21,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from ...core.logging_setup import get_logger
+from ...media_edit.videos import run_ffmpeg, video_probe
 from ._core import (
     MotionStudioError,
     new_render_path,
     profile_defaults,
     record_ledger,
 )
-from ...media_edit.videos import run_ffmpeg, video_probe
-from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

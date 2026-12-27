@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+
 from .failures import record_failure
 
 __all__ = [
@@ -123,8 +124,7 @@ _SEED_EXTRAS: dict[str, dict[str, Any]] = {
 
 def _seed_descriptor(nation: str, domain: str, name: str, auth: bool,
                      notes: str) -> Any:
-    from ...media.source_registry import (
-        Licence, SourceDescriptor, TrustTier)
+    from ...media.source_registry import Licence, SourceDescriptor, TrustTier
     extras = _SEED_EXTRAS.get(domain, {})
     return SourceDescriptor(
         nation=nation, language="en", domain=domain, name=name,
@@ -396,8 +396,7 @@ def ensure_provisioning() -> list[str]:
     framework's answer for it is an honest ``inconclusive``, never
     a fabricated ok; the key's truth is proven by the socket's
     subscription acks on first use."""
-    from ...accounts.provisioning import (
-        ProvisionService, _VALIDATORS, register_provision_service)
+    from ...accounts.provisioning import _VALIDATORS, ProvisionService, register_provision_service
     _VALIDATORS.setdefault("helius_key", _validate_helius)
     register_provision_service(ProvisionService(
         id=HELIUS_SERVICE,

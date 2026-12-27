@@ -19,11 +19,11 @@ import os
 from pathlib import Path
 from typing import Callable, Sequence
 
+from ...core.logging_setup import get_logger
 from ._core import (
     MotionStudioError,
-    new_render_path,
-    profile_defaults,
     probe_duration,
+    profile_defaults,
     record_ledger,
 )
 from .grading import export, grade
@@ -31,7 +31,6 @@ from .kenburns import kenburns
 from .montage import Segment, assemble
 from .typography import render_lyrics
 from .visualizer import VISUAL_PRESETS, render_visualizer
-from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

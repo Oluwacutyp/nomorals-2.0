@@ -34,9 +34,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .capabilities import VideogenError, neural_capability
-from ..motion_studio._core import record_ledger
 from ...core.logging_setup import get_logger
+from ..motion_studio._core import record_ledger
+from .capabilities import VideogenError, neural_capability
 
 _log = get_logger(__name__)
 
@@ -217,8 +217,8 @@ def _motion_fallback(prompt: str, **kw) -> tuple[str, str]:
     Returns (path, note). A prompt-only request becomes a quote-card
     style kinetic title — clearly labeled as motion, never as neural.
     """
-    from ..motion_studio.typography import render_quote_card
     from ..motion_studio.kenburns import kenburns
+    from ..motion_studio.typography import render_quote_card
     image = kw.get("image")
     duration = float(kw.get("duration_s", 5.0))
     size = kw.get("size")

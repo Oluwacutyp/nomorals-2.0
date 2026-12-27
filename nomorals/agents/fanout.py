@@ -22,11 +22,10 @@ import re
 import threading
 import time
 from concurrent.futures import as_completed
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .base import Budget

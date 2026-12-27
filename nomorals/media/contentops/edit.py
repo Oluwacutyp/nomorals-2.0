@@ -17,32 +17,32 @@ the ``phonk`` preset; pass ``style=`` to pick another preset.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
+from ...media_edit import captions as _captions
+from ...media_edit.videos import MediaEditError
 from ..edit_engine import (
-    WIDTH,
+    EFFECTS,
     HEIGHT,
+    WIDTH,
     Clip,
     Effect,
-    EditSpec as _EngineEditSpec,
-    EFFECTS,
     TextLayer,
     _effect_filter,
     apply_effect,
     assemble_segments,
     render_vertical,
 )
+from ..edit_engine import (
+    EditSpec as _EngineEditSpec,
+)
 from ..edit_engine import render_report as _engine_render_report
+from ..edit_engine.audio import make_music_bed
 from ..edit_engine.text import (
-    as_words as _as_words,
     build_captions,
     estimate_word_timings,
 )
-from ..edit_engine.audio import make_music_bed
-from ...media_edit import captions as _captions
-from ...media_edit.videos import MediaEditError
 from . import styles
 from .styles import phonk as _phonk
 

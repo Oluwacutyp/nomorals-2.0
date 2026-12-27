@@ -36,7 +36,6 @@ import random
 import re
 import threading
 import time
-from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable

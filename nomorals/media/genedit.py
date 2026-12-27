@@ -299,7 +299,8 @@ def shot_to_timeline(shot: GenShot, timeline_path: str, *,
     saves back. The shot is graded/cut/transitioned like any footage.
     """
     import json
-    from .edit_engine.timeline import Timeline, Clip
+
+    from .edit_engine.timeline import Clip, Timeline
     with open(timeline_path) as f:
         tl = Timeline.from_dict(json.load(f))
     clip = Clip(path=shot.path)

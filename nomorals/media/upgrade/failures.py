@@ -11,7 +11,7 @@ names the failure, the evidence, and the remedy.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from ...core.logging_setup import get_logger

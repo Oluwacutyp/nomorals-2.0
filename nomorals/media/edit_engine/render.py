@@ -17,21 +17,22 @@ from pathlib import Path
 from typing import Any
 
 from ...core.profile import detect_profile
-from ..caps import max_per_frame_frames, max_track_frames
 from ...media_edit.videos import (
     MediaEditError,
     run_ffmpeg,
     video_probe,
 )
+from ..caps import max_per_frame_frames, max_track_frames
 from .audio import AudioLayer, AudioMix, mix_layers
 from .effects import (
+    EFFECTS,
     _ctx,
     _effect_filter,
-    EFFECTS,
     deferred_effect_reason,
     effect_rung,
     validate_effect_params,
 )
+from .failures import record_failure
 from .frametime import FrameGrid
 from .keyframes import (
     KeyframeTrack,
@@ -47,19 +48,14 @@ from .timeline import (
     Effect,
     OverlayTrack,
     Timeline,
-    Track,
     Transition,
-    canonical_effect,
 )
 from .transitions import (
     edge_fade_filters,
     glitch_burst_params,
     is_overlap,
-    validate_transition,
     xfade_args,
 )
-
-from .failures import record_failure
 
 WIDTH = 1080
 HEIGHT = 1920
@@ -644,6 +640,7 @@ def _chain_rgb_animated(parts: list[str], cur: str, fx: Effect,
     seed, visually a smooth wobble at ≥8 steps/period.
     """
     import math
+
     from .effects import _seed_phases
     params = fx.params or {}
     shift = float(params.get("shift", 10.0))

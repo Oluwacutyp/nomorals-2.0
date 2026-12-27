@@ -41,15 +41,16 @@ instead of re-dissecting versions it already judged.
 """
 
 from __future__ import annotations
-from ..bisect import BisectError  # noqa: F401  (canonical: nomorals.agents.bisect)
-from ...core.limits import register_cap
-from .failures import record_failure
 
 import hashlib
 import json
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+from ...core.limits import register_cap
+from ..bisect import BisectError  # noqa: F401  (canonical: nomorals.agents.bisect)
+from .failures import record_failure
 
 __all__ = [
     "BisectError",

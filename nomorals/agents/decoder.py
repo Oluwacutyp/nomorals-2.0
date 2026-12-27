@@ -37,13 +37,20 @@ import logging
 import time
 from typing import Any
 
-from ..llm.brain import brain_for
-from ..core.decoder import (DECODERS, MAGIC_EXTENSIONS, StagedOutput,
-                            analyze, analyze_path,
-                            decompression_run, identify_hash,
-                            known_hash_lookup, quarantine_budget_bytes)
+from ..core.decoder import (
+    DECODERS,
+    MAGIC_EXTENSIONS,
+    StagedOutput,
+    analyze,
+    analyze_path,
+    decompression_run,
+    identify_hash,
+    known_hash_lookup,
+    quarantine_budget_bytes,
+)
 from ..core.errors import ToolError
 from ..core.policy import Capability
+from ..llm.brain import brain_for
 from .base import Agent, AgentResult
 
 __all__ = ["DecoderAgent", "register"]

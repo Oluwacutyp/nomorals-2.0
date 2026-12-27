@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 import time
+
 from .failures import record_failure
+
 
 class RuntimeMemoryMixin:
     """RuntimeMemoryMixin for :class:`PartnerRuntime`."""
@@ -182,7 +184,11 @@ class RuntimeMemoryMixin:
         /tutor stop                end the session
         """
         from ...learn.tutor import (
-            TutorSession, end_session, get_notebook, get_session, set_session,
+            TutorSession,
+            end_session,
+            get_notebook,
+            get_session,
+            set_session,
         )
         raw = (tail or "").strip()
         if not raw:
@@ -369,9 +375,17 @@ class RuntimeMemoryMixin:
         /course status           pending scoping state
         """
         from ...learn.curriculum import (
-            Course, CourseScope, build_course, clear_pending_scope,
-            courses_dir, find_topic, pending_scope, scoping_prompt,
-            set_pending_scope, subject_topics, syllabus_code,
+            Course,
+            CourseScope,
+            build_course,
+            clear_pending_scope,
+            courses_dir,
+            find_topic,
+            pending_scope,
+            scoping_prompt,
+            set_pending_scope,
+            subject_topics,
+            syllabus_code,
         )
         raw = (tail or "").strip()
         if not raw:
@@ -782,8 +796,7 @@ class RuntimeMemoryMixin:
         /film list [game] — past breakdowns
         /film export <id> — shareable summary
         """
-        from ...games.film import (FingerprintStore, FilmStore,
-                                   control_film)
+        from ...games.film import FilmStore, FingerprintStore, control_film
         store = getattr(self, "_film_store", None)
         if store is None:
             store = FilmStore()
@@ -812,6 +825,7 @@ class RuntimeMemoryMixin:
         /audio enhance <file> — denoise before transcribing
         """
         from ...audio.edit import control_audio
+
         # (slice 37) edit/fillers/enhance run as background chat jobs;
         # the job sees the stage and stops before the work on cancel.
         from ...core.jobs import job_hooks
@@ -833,6 +847,7 @@ class RuntimeMemoryMixin:
         /overview voices — the two hosts
         """
         from ...audio.overview import control_overview
+
         # (slice 37) make runs as a background chat job; the job sees
         # the stage and stops before the build on cancel.
         from ...core.jobs import job_hooks
@@ -904,8 +919,8 @@ class RuntimeMemoryMixin:
         /llmguard — status · /llmguard status — rail switches + counts
         · /llmguard recent [n] — the latest rail findings.
         """
-        from ...llm.guardrails import control_llmguard
         from ...llm.brain import brain_for
+        from ...llm.guardrails import control_llmguard
         return control_llmguard(
             tail or "", self.settings, brain=brain_for(self.context))
 
@@ -942,6 +957,7 @@ class RuntimeMemoryMixin:
         /audiobook status — produced audiobooks
         """
         from ...audio.audiobook import control_audiobook
+
         # (slice 37) make renders a whole EPUB as a background chat
         # job; the job sees the stage and stops before the build.
         from ...core.jobs import job_hooks
@@ -1052,7 +1068,9 @@ class RuntimeMemoryMixin:
         """
         from ...integrations import expose as _expose
         from ...integrations.routines import (
-            describe, load_aliases, pending_draft,
+            describe,
+            load_aliases,
+            pending_draft,
         )
         rest = (tail or "").strip()
         if not rest:
@@ -1091,8 +1109,7 @@ class RuntimeMemoryMixin:
             # activate via Home Assistant (best-effort wiring)
             try:
                 import asyncio
-                from ...integrations.smarthome_integration import (
-                    SmartHomeIntegration)
+
                 integration = getattr(self, "_smarthome", None)
                 if integration is None:
                     return (f"✅ routine validated: {describe(draft)}\n"
@@ -1357,9 +1374,7 @@ class RuntimeMemoryMixin:
                                airport the data does not know stays
                                unknown, never guessed.
         """
-        from ...travel.itinerary import (ItineraryBuilder,
-                                         ItineraryStoreError,
-                                         added_message)
+        from ...travel.itinerary import ItineraryBuilder, ItineraryStoreError, added_message
         builder = getattr(self, "_trip_builder", None)
         if builder is None:
             builder = ItineraryBuilder()

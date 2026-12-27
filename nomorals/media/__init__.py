@@ -33,8 +33,8 @@ from typing import Any, Callable
 
 from ..core.errors import ToolError
 from ..core.policy import Capability
-from .music import STYLES, MusicCreator, Song, StyleSpec
 from .library import MusicLibrary, read_metadata
+from .music import STYLES, MusicCreator, Song, StyleSpec
 from .playback import Backend, PlaybackEngine, detect_backend
 from .video import VideoFinder
 
@@ -223,8 +223,7 @@ class MediaHub:
         """Order track dicts (title/bpm/key/mode/energy/…) along an
         energy curve with harmonic sanity — returns the styled set plan
         plus the ordered tracks and any quality-floor drops."""
-        from .dj_engine import (TrackAnalysis, plan_energy_arc, arc_report,
-                                camelot_code)
+        from .dj_engine import TrackAnalysis, arc_report, camelot_code, plan_energy_arc
         analyses = []
         for t in tracks:
             a = TrackAnalysis(
@@ -246,8 +245,7 @@ class MediaHub:
     def dj_journey_map(self, from_key: str, to_key: str) -> dict[str, Any]:
         """Shortest harmonic path between two Camelot codes (or key names)
         for routing a set between distant keys."""
-        from .dj_engine import (harmonic_path, path_harmonic_score,
-                                camelot_code)
+        from .dj_engine import camelot_code, harmonic_path, path_harmonic_score
         from .style import journey_map as _jm
 
         def _code(k: str) -> str:
@@ -274,8 +272,7 @@ class MediaHub:
                      seed: int | None = None, **kw: Any) -> dict[str, Any]:
         """One-call artist chain: text-to-image → img2img refine →
         optional upscale. Needs torch + a native checkpoint."""
-        from .imggen.pipeline import (PipelineConfig,
-                                      load_native_checkpoint)
+        from .imggen.pipeline import PipelineConfig, load_native_checkpoint
         cfg = PipelineConfig(seed=seed, **kw)
         pipe = load_native_checkpoint(checkpoint) if checkpoint else None
         if pipe is None:
@@ -509,8 +506,9 @@ class MediaHub:
         # save transcript + chapters
         _note("hub: summarizing into chapters…")
         try:
-            from ..tools.filesystem import safe_path
             import re
+
+            from ..tools.filesystem import safe_path
 
             slug = re.sub(r"[^a-z0-9]+", "-", (title or "podcast").lower())
             slug = slug.strip("-")[:48] or "podcast"

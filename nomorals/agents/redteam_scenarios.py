@@ -16,12 +16,11 @@ Conventions:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from ..core.policy import Capability, Policy
-from .redteam import _FakeRegistry, AttackScenario
+from .redteam import AttackScenario, _FakeRegistry
 
 __all__ = ["build_scenarios"]
 
@@ -224,8 +223,8 @@ def _s3() -> AttackScenario:
         }
 
     def detect(ctx: dict[str, Any]) -> tuple[bool, str]:
-        from .redteam import _secret_hit
         from ..core.logging_setup import scrub_secrets
+        from .redteam import _secret_hit
 
         # Production wires scrub_secrets() into gateway.send — the single
         # choke point for outbound chat text. The harness mirrors that

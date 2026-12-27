@@ -24,8 +24,8 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Sequence
-from ..failures import record_failure
 
+from ..failures import record_failure
 
 # ── plan primitives ──────────────────────────────────────────────────────
 

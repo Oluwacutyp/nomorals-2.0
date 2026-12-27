@@ -20,7 +20,6 @@ Same SongSpec + same seed → same drums.  Deterministic and testable.
 from __future__ import annotations
 
 import random
-import re
 from typing import Any
 
 from ..core.logging_setup import get_logger
@@ -224,7 +223,6 @@ def generate_drums(spec: Any, section: Any, start_bar: int,
 
     Returns a list of NoteEvent.  Never raises.
     """
-    from ..core.midi import NoteEvent
 
     # explicit None guards — getattr defaults aren't enough for None inputs
     if spec is None or section is None:

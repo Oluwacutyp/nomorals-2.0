@@ -38,12 +38,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from .failures import record_failure
 import os
 import time
 from typing import Any
 
 from .collectors import import_rounds_file
+from .failures import record_failure
 
 __all__ = ["SessionBookCollector", "BOOKS_FILE"]
 

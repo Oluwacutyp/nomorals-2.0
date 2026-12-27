@@ -1035,8 +1035,7 @@ def _rule3_recheck(handler: Any, registry: Any,
     if registry is None or base.mode != "standalone":
         return base
     try:
-        from ...tools.registry import (
-            _cached_ast, _tool_call_names_in_tree)
+        from ...tools.registry import _cached_ast, _tool_call_names_in_tree
         tree = _cached_ast(handler)
         if tree is None:
             return BrainGateDecision(

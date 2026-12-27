@@ -45,17 +45,16 @@ from __future__ import annotations
 import copy
 import json
 import re
-import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ..core.lanes import work_kind
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..llm.brain import brain_for
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
+from ..core.lanes import work_kind
 from ..core.logging_setup import get_logger
 from ..core.trust import SourceTrust
+from ..llm.brain import brain_for
 from ..storage.kv import KVStore
 from .search.engine import SearchEngine
 
@@ -529,7 +528,7 @@ class ResearchSwarm:
 
     def _read_page(self, url: str, worker_index: int) -> str:
         try:
-            from ..tools.browser import get_session, drop_session
+            from ..tools.browser import drop_session, get_session
 
             tune = (getattr(self.context, "extras", None) or {}).get("tune")
             max_chars = 8000 if str(getattr(getattr(tune, "profile", None), "kind", "")) \

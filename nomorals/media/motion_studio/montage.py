@@ -19,19 +19,11 @@ from __future__ import annotations
 
 import os
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ._core import (
-    MotionStudioError,
-    new_render_path,
-    profile_defaults,
-    record_ledger,
-    workdir,
-)
-from .kenburns import kenburns
-from .typography import render_quote_card
+from ...core.logging_setup import get_logger
 from ...media_edit.videos import (
     concat,
     mix_audio,
@@ -39,7 +31,14 @@ from ...media_edit.videos import (
     transition,
     video_probe,
 )
-from ...core.logging_setup import get_logger
+from ._core import (
+    MotionStudioError,
+    new_render_path,
+    profile_defaults,
+    record_ledger,
+)
+from .kenburns import kenburns
+from .typography import render_quote_card
 
 _log = get_logger(__name__)
 

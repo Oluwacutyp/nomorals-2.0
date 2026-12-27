@@ -35,7 +35,6 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from ..core.profile import (
-    ENVELOPES,
     EnvironmentProfile,
     detect_profile,
     resolve_profile,
