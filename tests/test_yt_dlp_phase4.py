@@ -165,16 +165,23 @@ class GuardedPlaylistTests(unittest.TestCase):
         self.assertEqual(out["fetch_route"], "ytdlp_internal")
         self.assertEqual(out["residual_reason"], "extract_failed")
 
-    def test_audio_playlist_internal_audio_residual(self):
+    def test_audio_playlist_ffmpeg_missing_residual(self):
+        # Slice 6: audio playlists ride the guarded per-entry
+        # route; only ffmpeg missing (pre-fetch) keeps the
+        # internal route, residual named ffmpeg_missing.
         with mock.patch.object(
-                media, "_download_python_api",
-                return_value={"path": "/x", "bytes": 1}):
+                media, "which",
+                lambda name: None if name == "ffmpeg"
+                else "/usr/bin/" + name), \
+                mock.patch.object(
+                    media, "_download_python_api",
+                    return_value={"path": "/x", "bytes": 1}):
             out = media.download("https://example.com/playlist",
                                  self.tmp.name, playlist="all",
                                  audio_only=True)
         self.assertEqual(out["fetch_route"], "ytdlp_internal")
         self.assertEqual(out["residual_reason"],
-                         "audio_postprocess")
+                         "ffmpeg_missing")
 
     def test_garbage_cap_through_download_refused(self):
         with self.assertRaises(MediaError) as ctx:

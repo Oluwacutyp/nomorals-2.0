@@ -353,6 +353,8 @@ def _stream_from_format(info: dict[str, Any],
     return {
         "url": file_url,
         "title": str(info.get("title") or ""),
+        "uploader": str(info.get("uploader")
+                        or info.get("channel") or ""),
         "ext": str(chosen.get("ext") or ("" if role
                                          else info.get("ext") or "")),
         "extractor": str(info.get("extractor_key")
@@ -1538,11 +1540,148 @@ def _download_guarded_segmented(
     raise MediaError("guarded_extract_failed: unreachable")  # pragma: no cover
 
 
+class _AudioUnsupported(MediaError):
+    """Audio shape named but not fetched guarded (pre-fetch only).
+
+    Raised before any byte is fetched, so the caller may keep
+    yt-dlp's internal route with this residual named — the same
+    pre-fetch exception class as ``ffmpeg_missing`` and segmented
+    unsupported shapes.  Guarded refusals and conversion failures
+    are plain MediaError and stay terminal.
+    """
+
+
+def _metadata_value(value: Any) -> str:
+    """One ffmpeg metadata value: single line, bounded, no controls."""
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
+    return " ".join(text.split())[:200]
+
+
+def _run_ffmpeg_audio(
+    ffmpeg: str, source: Path, dest: Path, *, timeout: float,
+    title: str, artist: str,
+) -> None:
+    """Convert a local guarded file to mp3; no network involved.
+
+    Mirrors the internal route's postprocessor (mp3, 192k, embed
+    metadata) without letting yt-dlp fetch bytes: ``-vn`` drops
+    any video stream from a combined ``best`` fallback, the first
+    audio stream is transcoded, title/artist ride argv metadata
+    (never header/cookie values).  Failure keeps the source part
+    named and is terminal — no unguarded fallback.
+    """
+    tmp = dest.with_name(dest.stem + ".audio-part.mp3")
+    argv = [ffmpeg, "-nostdin", "-y", "-v", "error",
+            "-i", str(source), "-vn", "-map", "0:a:0",
+            "-codec:a", "libmp3lame", "-b:a", "192k"]
+    if title:
+        argv += ["-metadata", f"title={title}"]
+    if artist:
+        argv += ["-metadata", f"artist={artist}"]
+    argv += ["-id3v2_version", "3", str(tmp)]
+    try:
+        completed = subprocess.run(
+            argv, capture_output=True, text=True, encoding="utf-8",
+            errors="replace",
+            timeout=timeout if timeout and timeout > 0 else 1800.0,
+            check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        tmp.unlink(missing_ok=True)
+        raise MediaError(
+            f"audio_postprocess_failed: ffmpeg did not complete "
+            f"({exc}); source kept: {source}") from exc
+    if completed.returncode != 0 or not tmp.is_file() \
+            or not tmp.stat().st_size:
+        detail = " ".join(
+            (completed.stderr or "").strip().splitlines())[:300]
+        tmp.unlink(missing_ok=True)
+        raise MediaError(
+            "audio_postprocess_failed: ffmpeg audio conversion "
+            "failed" + (f" ({detail})" if detail else "")
+            + f"; source kept: {source}")
+    tmp.replace(dest)
+
+
+def _download_guarded_audio(
+    url: str, target_dir: Path, plan: dict[str, Any], *,
+    cap: int | None, proxy: str, started: float, timeout: float,
+    progress_event: Callable[[int, int | None], None] | None,
+    progress_segments: Callable[[int, int], None] | None = None,
+    reresolve: Callable[[], dict[str, Any]],
+    label: str = "",
+) -> dict[str, Any]:
+    """Guarded fetch, then local ffmpeg audio postprocess (slice 6).
+
+    ``audio_only`` used to ride yt-dlp's internal downloader with
+    residual ``audio_postprocess``.  Now the single/segmented plan
+    fetches through the same guarded routes as video (SSRF-guarded
+    resolved URLs, cap, extractor headers/proxy threaded, values
+    never logged or returned) and ffmpeg converts the local part
+    to mp3.  ``ffmpeg_missing`` and a merged-stream plan raise
+    before any byte is fetched, so the caller may keep the
+    internal route residual-named; guarded refusals, cap breaches
+    (fetched or converted bytes) and conversion failure are
+    terminal.  The source part is deleted only after a converted
+    file lands within cap.
+    """
+    if plan.get("kind") == "merged":
+        raise _AudioUnsupported(
+            "audio_postprocess_merged: separate video and audio "
+            "streams under an audio request keep the internal "
+            "route — refused before guarded fetch")
+    ffmpeg = which("ffmpeg")
+    if not ffmpeg:
+        raise MediaError(
+            "ffmpeg_missing: audio postprocess needs ffmpeg to "
+            "convert locally — refused before guarded fetch")
+    source_label = f"{label} audio-source" if label \
+        else "audio-source"
+    if plan.get("kind") == "segmented":
+        result = _download_guarded_segmented(
+            url, target_dir, plan, cap=cap, proxy=proxy,
+            started=started, progress_event=progress_event,
+            progress_segments=progress_segments,
+            reresolve=reresolve, label=source_label)
+    else:
+        result = _download_guarded_extract(
+            url, target_dir, plan, cap=cap, proxy=proxy,
+            started=started, progress_event=progress_event,
+            reresolve=reresolve, label=source_label)
+    source = Path(str(result["path"]))
+    stem = str(result.get("title") or plan.get("title")
+               or "media")
+    if label:
+        stem = f"{stem} - {label}"
+    dest = target_dir / (_clean(stem) + ".mp3")
+    _run_ffmpeg_audio(
+        ffmpeg, source, dest, timeout=timeout,
+        title=_metadata_value(result.get("title")
+                              or plan.get("title")),
+        artist=_metadata_value(plan.get("uploader")))
+    size = dest.stat().st_size
+    if cap and size > cap:
+        dest.unlink(missing_ok=True)
+        raise MediaError(
+            f"size_cap: converted audio is {size} bytes, over "
+            f"the named cap {cap} — source kept: {source}")
+    if source != dest:
+        source.unlink(missing_ok=True)
+    result.update({
+        "path": str(dest), "paths": [str(dest)], "bytes": size,
+        "source_route": str(result.get("fetch_route") or ""),
+        "fetch_route": "guarded_extract_audio",
+        "audio_format": "mp3",
+        "seconds": round(time.perf_counter() - started, 2),
+    })
+    return result
+
+
 def _download_guarded_playlist(
     url: str, target_dir: Path, *, format_spec: str,
     cap: int | None, proxy: str, started: float, timeout: float,
     cookies_file: str, playlist_cap: int | None,
     progress_event: Callable[[int, int | None], None] | None,
+    audio_only: bool = False,
 ) -> dict[str, Any]:
     """Playlist slice 4: per-entry guarded loop, no internal bytes.
 
@@ -1561,6 +1700,10 @@ def _download_guarded_playlist(
     extraction failure before any entry is known keeps the prior
     internal route, with the residual named by the caller.
     """
+    if audio_only and not which("ffmpeg"):
+        raise MediaError(
+            "ffmpeg_missing: audio postprocess needs ffmpeg to "
+            "convert locally — refused before guarded fetch")
     title, rows = _resolve_playlist_entries(
         url, format_spec=format_spec, cookies_file=cookies_file,
         proxy=proxy, playlist_cap=playlist_cap)
@@ -1600,7 +1743,16 @@ def _download_guarded_playlist(
             plan = resolve_download_plan(
                 entry_url, format_spec=format_spec,
                 cookies_file=cookies_file, proxy=proxy)
-            if plan.get("kind") == "segmented":
+            if audio_only:
+                result = _download_guarded_audio(
+                    entry_url, target_dir, plan, cap=cap,
+                    proxy=proxy, started=started, timeout=timeout,
+                    progress_event=_progress if progress_event
+                    else None,
+                    reresolve=lambda: _reresolve(
+                        str(plan.get("kind") or "single")),
+                    label=label)
+            elif plan.get("kind") == "segmented":
                 result = _download_guarded_segmented(
                     entry_url, target_dir, plan, cap=cap, proxy=proxy,
                     started=started,
@@ -1648,6 +1800,7 @@ def _download_guarded_playlist(
         "entries_failed": len(failures),
         "failures": failures,
         "partial": bool(failures),
+        **({"audio_format": "mp3"} if audio_only else {}),
     }
 
 
@@ -1698,6 +1851,13 @@ def download(
     shipped default resolution untouched (yt-dlp's ambient-env
     behaviour; the direct fallback's resolver → owner-default chain).
     """
+    if not isinstance(audio_only, bool):
+        raise MediaError(
+            "bad_input: audio_only must be a boolean")
+    if playlist not in ("single", "all"):
+        raise MediaError(
+            "bad_input: playlist must be 'single' or 'all'")
+    _valid_playlist_cap(playlist_cap)
     _guard_fetch_url(url)
     cap = _positive_cap(max_bytes)
     target_dir = Path(destination).expanduser()
@@ -1709,7 +1869,7 @@ def download(
 
     module = load_optional("yt_dlp")
     residual = ""
-    if playlist == "all" and not audio_only and (module is not None
+    if playlist == "all" and (module is not None
                                                   or which("yt-dlp")):
         # Slice 4: playlist entries resolve extract-only, then each
         # entry fetches guarded.  Extraction failure before any
@@ -1722,17 +1882,20 @@ def download(
                 proxy=proxy, started=started, timeout=timeout,
                 cookies_file=cookies_file,
                 playlist_cap=_valid_playlist_cap(playlist_cap),
-                progress_event=progress_event)
+                progress_event=progress_event,
+                audio_only=audio_only)
         except MediaError as exc:
             if str(exc).startswith(("bad_input", "playlist_failed",
                                      "ssrf_block")) \
                     or str(exc) == CANCELLED_MESSAGE:
                 raise
-            residual = _shape_code(exc) or "extract_failed"
+            residual = ("ffmpeg_missing" if str(exc).startswith(
+                "ffmpeg_missing") else _shape_code(exc)
+                or "extract_failed")
             _log.info("yt-dlp playlist extract-first unavailable "
                       "(%s) — internal route, residual named",
                       residual)
-    elif playlist != "all" and not audio_only and (module is not None
+    elif playlist != "all" and (module is not None
                                                   or which("yt-dlp")):
         # Phase 2/3: extract-only first, one plan per extraction.
         # Single files and exactly-one-video+audio merged streams
@@ -1765,7 +1928,30 @@ def download(
                         "unguarded fallback")
                 return fresh
 
-            if plan.get("kind") == "segmented":
+            if audio_only:
+                try:
+                    return _download_guarded_audio(
+                        url, target_dir, plan, cap=cap,
+                        proxy=proxy, started=started,
+                        timeout=timeout,
+                        progress_event=progress_event,
+                        progress_segments=progress_segments,
+                        reresolve=lambda: _reresolve(
+                            str(plan.get("kind") or "single")))
+                except (_AudioUnsupported,
+                        _SegmentedUnsupported) as exc:
+                    residual = _failure_code(exc)
+                    _log.info("yt-dlp audio guarded route "
+                              "unavailable (%s) — internal "
+                              "route, residual named", residual)
+                except MediaError as exc:
+                    if not str(exc).startswith("ffmpeg_missing"):
+                        raise
+                    residual = "ffmpeg_missing"
+                    _log.info("yt-dlp audio guarded route "
+                              "unavailable (%s) — internal "
+                              "route, residual named", residual)
+            elif plan.get("kind") == "segmented":
                 try:
                     return _download_guarded_segmented(
                         url, target_dir, plan, cap=cap, proxy=proxy,
@@ -1798,8 +1984,8 @@ def download(
                     started=started, progress_event=progress_event,
                     reresolve=lambda: _reresolve("single"))
     elif audio_only:
-        # Audio postprocess (and audio playlists) still ride the
-        # internal route; the residual names why, playlist or not.
+        # No yt-dlp backend to extract with: the internal/direct
+        # route below keeps the residual named, never silent.
         residual = "audio_postprocess"
     elif playlist == "all":
         residual = "shape_playlist"
