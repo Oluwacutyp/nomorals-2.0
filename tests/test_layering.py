@@ -665,6 +665,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.verification_fabric": 5,  # proof harness over registry tools; lazy registry/policy imports downward
     "nomorals.tools.team_os": 5,       # agent-society claims/roles/debate/merge-train over local store
     "nomorals.tools.card_arena": 5,    # card-game surface over AniList catalog rung + local store
+    "nomorals.tools.composition": 5,   # planner surface over graph declarations + live registry
     "nomorals.tools.planetary_observatory": 5,  # Earth-systems surface over USGS/Open-Meteo/GBIF rungs
     "nomorals.tools.septorch": 5,      # Septorch game surface over market rungs + local store
     "nomorals.tools.devon_canary": 5,  # judge-sabotage canary surface over local sealed-artifact store

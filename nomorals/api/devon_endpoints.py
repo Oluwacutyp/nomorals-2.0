@@ -367,6 +367,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/composition", "devon_composition"),
     ("GET", "/v1/devon/planetary-observatory", "devon_planetary_observatory"),
     ("POST", "/v1/devon/planetary-observatory", "devon_planetary_observatory"),
     ("GET", "/v1/devon/plain-word", "devon_plain_word"),
@@ -825,6 +826,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/onboard/learn/connector_set/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded, field, connector, account, present}; each user learned never hardcoded, per-user namespace+connectors, credential never accepted; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+connector or refused named, secrets refused no echo)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact | ?action=goal_plan&goal=social.post&brain_chain=fetch_text->summarize->publish; receipt/caller_inputs/learned JSON query params; execute/execute_goal are never endpoint actions)",
     "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
     "POST /v1/devon/planetary-observatory": "Earth-systems observatory earthquakes/air_quality/climate/species/sky/place_brief/ask (JSON {action, q, text, latitude, longitude, radius_km, days, min_magnitude, limit, offset, start, end, baseline_start, baseline_end, on}; coordinates in body, strict numeric casting refuses bool/non-integral, schema-drift rungs fail named)",
     "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
@@ -16810,6 +16812,59 @@ class DevonEndpoints:
 
     def h_devon_format_studio(self, request: Request) -> tuple[int, str, bytes]:
         return self._partial_parity(request, "format_studio")
+
+    def h_devon_composition(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import composition as composition_tool
+
+        raw_steps = request.query.get("max_steps")
+        try:
+            max_steps = int(raw_steps) if raw_steps else 6
+        except ValueError:
+            raise HttpError(
+                400, "bad_input",
+                f"max_steps must be an integer, got {raw_steps!r}"
+            ) from None
+        out = composition_tool.composition(
+            action=(request.query.get("action") or "plan").strip(),
+            goal=(request.query.get("goal") or "").strip(),
+            have=(request.query.get("have") or "").strip(),
+            tool=(request.query.get("tool") or "").strip(),
+            max_steps=max_steps,
+            allow_derived=(request.query.get("allow_derived")
+                           or "true").strip(),
+            allow_widening=(request.query.get("allow_widening")
+                            or "false").strip(),
+            receipt=(request.query.get("receipt") or "").strip()
+            or None,
+            caller_inputs=(request.query.get("caller_inputs")
+                           or "").strip() or None,
+            brain_chain=(request.query.get("brain_chain")
+                         or "").strip() or None,
+            learned=(request.query.get("learned")
+                     or "").strip() or None,
+            allow_unknown_inputs=(
+                request.query.get("allow_unknown_inputs")
+                or "false").strip(),
+            allow_non_idempotent=(
+                request.query.get("allow_non_idempotent")
+                or "false").strip(),
+            allow_unknown_idempotency=(
+                request.query.get("allow_unknown_idempotency")
+                or "false").strip(),
+            allow_money_cost=(
+                request.query.get("allow_money_cost")
+                or "false").strip(),
+            allow_missing_caller_inputs=(
+                request.query.get("allow_missing_caller_inputs")
+                or "false").strip())
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "composition_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "composition failed")[:400])
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 99: compose the translation ladder organ instead of a

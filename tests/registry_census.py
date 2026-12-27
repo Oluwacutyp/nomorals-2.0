@@ -149,7 +149,10 @@ from __future__ import annotations
 #: 1207 after land-branches direct batch 422/407/503/509/504
 #: (+ personal_calendar, personal_health, personal_finance,
 #: all declared needs_brain=False; places already registered).
-TOOL_CENSUS = 1207
+#: 1208 after composition graft 2026-12-27 (anu/composition-goal
+#: 9da92abc): + composition tool, declared needs_brain=False,
+#: graph dimensions author-declared.
+TOOL_CENSUS = 1208
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -210,7 +213,9 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: undeclared 1166 under ceiling 1167.
 #: Drain batch4 union: +5 declared-False (23 -> 28),
 #: undeclared 1166 under ceiling 1167 (1203 - 9 - 28 = 1166).
-NEEDS_BRAIN_DECLARED_FALSE = 32
+#: Composition: +1 declared-False (32 -> 33), undeclared
+#: ceiling unchanged (1208 - 26 - 33 = 1149).
+NEEDS_BRAIN_DECLARED_FALSE = 33
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
 NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
@@ -286,13 +291,16 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 #: Land-branches batch: personal_calendar/personal_health/
 #: personal_finance author-declare outputs/cost/latency +
 #: idempotency annotation (+3 each); inputs/surfaces derive.
+#: Composition (1208 tools): author-declares every graph
+#: dimension, each declared count +1 (idempotency 34 -> 35),
+#: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 18,
-    "outputs": 21,
-    "cost": 21,
-    "latency": 21,
-    "idempotency": 34,
-    "surfaces": 18,
+    "inputs": 19,
+    "outputs": 22,
+    "cost": 22,
+    "latency": 22,
+    "idempotency": 35,
+    "surfaces": 19,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

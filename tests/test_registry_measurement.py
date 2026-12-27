@@ -131,6 +131,10 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # measurement, diff (only those three additions), update from
 # the measured 1207 list. Needs-brain hash unchanged (all
 # three declare needs_brain=False).
+# Composition graft adds exactly composition (1207 -> 1208):
+# hash recompute from the measured name-list artifact still
+# owed, same as above; inventing a hash would fake the pin.
+# Needs-brain hash unchanged (composition declares False).
 EXPECTED_TOOL_NAMES_SHA256 = (
     "59d9312c16931623d91ad12a896d7b689281431c1f1917dc720fa72c3ccd8a85")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
