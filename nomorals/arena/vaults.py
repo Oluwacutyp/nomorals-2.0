@@ -69,7 +69,7 @@ from .justice import (
     normalize_role, parse_button, render_buttons)
 
 __all__ = ["Vaults", "VAULT_MENUS", "DEFAULT_VAULT_CONFIG",
-           "fee_for"]
+           "fee_for", "SAFE_SHARES", "normalize_safe_share"]
 
 _MEMBER_ROLES = ("group_owner", "group_admin", "moderator",
                  "member")
@@ -154,6 +154,41 @@ def fee_for(amount: int, pct: float, flat: int) -> int:
     schedule never silently rounds to free on small amounts."""
     return int(flat) + int(math.ceil(int(amount) *
                                      float(pct) / 100))
+
+
+#: Ìpamọ Safe share specs: a plain word moves a share of the
+#: Àpò Purse pocket (deposit) or of the locked balance
+#: (withdraw) without the member doing arithmetic.
+SAFE_SHARES: dict[str, float] = {
+    "all": 1.0, "half": 0.5,
+    "25%": 0.25, "50%": 0.5, "75%": 0.75,
+}
+
+
+def normalize_safe_share(spec: Any) -> str:
+    """Canonical share spec or ``""`` when not a share word."""
+    text = str(spec or "").strip().lower()
+    if text == "100%":
+        text = "all"
+    return text if text in SAFE_SHARES else ""
+
+
+def _max_affordable_deposit(wallet: int, pct: float,
+                            flat: int) -> int:
+    """Largest deposit whose amount + fee fits the pocket —
+    ``deposit all`` locks the maximum, never a guess that the
+    fee then refuses."""
+    wallet = int(wallet)
+    if wallet <= 0:
+        return 0
+    lo, hi = 0, wallet
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if mid + fee_for(mid, pct, flat) <= wallet:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
 
 
 def _account() -> dict[str, Any]:
@@ -371,12 +406,14 @@ class Vaults(_TenantStore):
         def fn(state, cfg, moment):
             _require_key(key)
             acct = self._acct(state, key)
+            pocket = self.economy.balance(tenant, key)
             return {"member": key, "safe": int(acct["safe"]),
+                    "locked": int(acct["safe"]),
                     "offshore": dict(acct["offshore"]),
                     "offshore_total": self._offshore_total(acct),
                     "yield_owed": int(acct["yield_owed"]),
                     "frozen": copy.deepcopy(acct["frozen"]),
-                    "wallet": self.economy.balance(tenant, key),
+                    "wallet": pocket, "pocket": pocket,
                     "bunker": copy.deepcopy(acct["bunker"]),
                     "jurisdictions": cfg["offshore"]
                     ["jurisdictions"]}
@@ -404,8 +441,11 @@ class Vaults(_TenantStore):
                               authority=auth or "none")
             acct = self._acct(state, scope)
             rows = acct["ledger"][-max(1, int(limit)):]
+            pocket = self.economy.balance(tenant, scope)
             return {"member": scope, "entries": copy.deepcopy(rows),
                     "safe": int(acct["safe"]),
+                    "locked": int(acct["safe"]),
+                    "wallet": pocket, "pocket": pocket,
                     "offshore_total": self._offshore_total(acct)}
         return self._read(tenant, now, fn)
 
@@ -422,17 +462,39 @@ class Vaults(_TenantStore):
 
     def _deposit(self, tenant: str, member: str, role: str,
                  amount: int, rail: str, jurisdiction: str,
-                 now: float | None, op_id: str) -> dict[str, Any]:
+                 now: float | None, op_id: str,
+                 spec: str = "") -> dict[str, Any]:
         member_key = _member_key(member)
         op = f"{rail}_deposit"
+        share = normalize_safe_share(spec) if spec else ""
 
         def fn(state, cfg, moment, base_op):
             _require_key(member_key)
             _require_role(role, _MEMBER_ROLES, "depositing")
-            amount_i = int(amount)
-            if amount_i <= 0:
-                raise _Refuse("bad_amount", amount=amount_i)
             conf = cfg[rail]
+            pocket_before = self.economy.balance(
+                tenant, member_key)
+            if share:
+                # Resolve INSIDE the vault transaction, after
+                # the op_id receipt check in _run: a redelivery
+                # replays the stored receipt (fingerprint is
+                # the share word), it never re-resolves "all"
+                # against the already-emptied pocket.
+                cap = _max_affordable_deposit(
+                    pocket_before, conf["deposit_fee_pct"],
+                    conf["deposit_flat"])
+                amount_i = cap if share == "all" else min(
+                    int(pocket_before * SAFE_SHARES[share]), cap)
+                if amount_i <= 0:
+                    raise _Refuse(
+                        "funds", spec=share, amount=0,
+                        wallet=pocket_before, pocket=pocket_before,
+                        detail="nothing in the Àpò pocket to "
+                               "lock away yet")
+            else:
+                amount_i = int(amount)
+                if amount_i <= 0:
+                    raise _Refuse("bad_amount", amount=amount_i)
             fee = fee_for(amount_i, conf["deposit_fee_pct"],
                           conf["deposit_flat"])
             jur = None
@@ -455,22 +517,45 @@ class Vaults(_TenantStore):
                     acct["yield_at"] = moment
             self._book(acct, op, amount_i, fee, moment,
                        jurisdiction)
+            pocket_left = pocket_before - amount_i - fee
             return {"member": member_key, "rail": rail,
                     "jurisdiction": jurisdiction or None,
+                    "spec": share or None,
                     "deposited": amount_i, "fee": fee,
                     "safe": int(acct["safe"]),
+                    "locked": int(acct["safe"]),
+                    "pocket_before": pocket_before,
+                    "pocket": pocket_left,
+                    "pocket_left": pocket_left,
+                    "wallet": pocket_left,
                     "offshore_total": self._offshore_total(acct),
                     "_audit": (op, f"member={member_key} "
                                    f"amount={amount_i} fee={fee}")}
-        return self._run(tenant, op, member_key, op_id, now,
-                         _fp(op, member_key, amount, jurisdiction),
-                         fn)
+        return self._run(
+            tenant, op, member_key, op_id, now,
+            _fp(op, member_key,
+                f"share:{share}" if share else amount,
+                jurisdiction),
+            fn)
 
     def safe_deposit(self, tenant: str, member: str, role: str,
                      amount: int, *, now: float | None = None,
                      op_id: str = "") -> dict[str, Any]:
         return self._deposit(tenant, member, role, amount, "safe",
                              "", now, op_id)
+
+    def safe_deposit_share(self, tenant: str, member: str,
+                           role: str, spec: str, *,
+                           now: float | None = None,
+                           op_id: str = "") -> dict[str, Any]:
+        """Deposit ``all|half|25%|50%|75%`` of the Àpò pocket.
+        ``all`` locks the maximum left after the deposit fee."""
+        share = normalize_safe_share(spec)
+        if not share:
+            return {"ok": False, "reason": "bad_amount",
+                    "spec": str(spec or "")}
+        return self._deposit(tenant, member, role, 0, "safe",
+                             "", now, op_id, spec=share)
 
     def offshore_deposit(self, tenant: str, member: str,
                          role: str, amount: int,
@@ -482,16 +567,15 @@ class Vaults(_TenantStore):
 
     def _withdraw(self, tenant: str, member: str, role: str,
                   amount: int, rail: str, jurisdiction: str,
-                  now: float | None, op_id: str) -> dict[str, Any]:
+                  now: float | None, op_id: str,
+                  spec: str = "") -> dict[str, Any]:
         member_key = _member_key(member)
         op = f"{rail}_withdraw"
+        share = normalize_safe_share(spec) if spec else ""
 
         def fn(state, cfg, moment, base_op):
             _require_key(member_key)
             _require_role(role, _MEMBER_ROLES, "withdrawing")
-            amount_i = int(amount)
-            if amount_i <= 0:
-                raise _Refuse("bad_amount", amount=amount_i)
             acct = self._acct(state, member_key)
             if acct["frozen"].get(rail):
                 raise _Refuse("account_frozen", rail=rail,
@@ -512,6 +596,22 @@ class Vaults(_TenantStore):
                                   available=0)
                 available = int(acct["offshore"].get(jur["id"])
                                 or 0)
+            if share:
+                # Resolved inside the transaction (see
+                # _deposit): replay dedupes on the share word,
+                # ``all`` is the exact locked balance.
+                amount_i = available if share == "all" else int(
+                    available * SAFE_SHARES[share])
+                if amount_i <= 0:
+                    raise _Refuse(
+                        "insufficient_vault", spec=share,
+                        available=available, rail=rail,
+                        detail="nothing locked in Ìpamọ Safe "
+                               "to withdraw yet")
+            else:
+                amount_i = int(amount)
+                if amount_i <= 0:
+                    raise _Refuse("bad_amount", amount=amount_i)
             if amount_i > available:
                 raise _Refuse("insufficient_vault",
                               available=available, rail=rail)
@@ -540,22 +640,42 @@ class Vaults(_TenantStore):
                 acct["offshore"][jur["id"]] = available - amount_i
             self._book(acct, op, -amount_i, fee, moment,
                        jurisdiction)
+            pocket = self.economy.balance(tenant, member_key)
             return {"member": member_key, "rail": rail,
                     "jurisdiction": (jur or {}).get("id"),
+                    "spec": share or None,
                     "withdrawn": amount_i, "fee": fee, "net": net,
                     "safe": int(acct["safe"]),
+                    "locked": int(acct["safe"]),
+                    "pocket": pocket, "wallet": pocket,
                     "offshore_total": self._offshore_total(acct),
                     "_audit": (op, f"member={member_key} "
                                    f"amount={amount_i} fee={fee}")}
-        return self._run(tenant, op, member_key, op_id, now,
-                         _fp(op, member_key, amount, jurisdiction),
-                         fn)
+        return self._run(
+            tenant, op, member_key, op_id, now,
+            _fp(op, member_key,
+                f"share:{share}" if share else amount,
+                jurisdiction),
+            fn)
 
     def safe_withdraw(self, tenant: str, member: str, role: str,
                       amount: int, *, now: float | None = None,
                       op_id: str = "") -> dict[str, Any]:
         return self._withdraw(tenant, member, role, amount, "safe",
                               "", now, op_id)
+
+    def safe_withdraw_share(self, tenant: str, member: str,
+                            role: str, spec: str, *,
+                            now: float | None = None,
+                            op_id: str = "") -> dict[str, Any]:
+        """Withdraw ``all|half|25%|50%|75%`` of the locked
+        balance; ``all`` is exact, fee disclosed in the reply."""
+        share = normalize_safe_share(spec)
+        if not share:
+            return {"ok": False, "reason": "bad_amount",
+                    "spec": str(spec or "")}
+        return self._withdraw(tenant, member, role, 0, "safe",
+                              "", now, op_id, spec=share)
 
     def offshore_withdraw(self, tenant: str, member: str,
                           role: str, amount: int,

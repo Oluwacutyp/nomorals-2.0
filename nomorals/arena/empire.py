@@ -25,9 +25,16 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
 * **Bulk buy/build shortfall math** — tiered unit pricing, total,
   affordable quantity, exact money/material shortfall, and
   all-or-nothing or partial execution that never overdraws.
-* **Collect / paytax / deposit** — pending earnings collect to
-  wallet, accrued tax pays to treasury (partial allowed, exact
-  remainder), deposits move wallet -> bank/safe.
+* **Collect / paytax / deposit / safe withdraw** — pending
+  earnings collect to the Àpò Purse pocket (wallet), accrued tax
+  pays to treasury (partial allowed, exact remainder), deposits
+  move pocket -> bank/Ìpamọ Safe and safe withdrawals move
+  locked Ìpamọ money back to the pocket, each
+  ``amount|all|half|percent``, exactly-once by ``op_id``.
+  Ordinary rob, inflation surges and accidental pocket spend
+  cannot touch locked Ìpamọ money; only the owner's withdraw
+  (or a disclosed safecracker counterplay on surfaces that have
+  one) moves it.
 * **Hidden objective, world-first** — a generated secret objective
   per tenant-season; progress is tracked silently, the first
   completer claims the world-first title exactly once, and only
@@ -75,6 +82,8 @@ __all__ = [
     "EmpireError", "EmpireWorld", "PASS_TIERS", "VEHICLES",
     "GUNS", "DISTRICTS", "DECREE_KINDS", "bulk_quote",
     "format_big", "redact_phones", "safe_name", "day_phase",
+    "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION",
+    "resolve_safe_amount",
     "catalog_entries", "control_entries", "parity_cells",
     "empire_integrator_bundle", "audit_empire",
 ]
@@ -129,6 +138,53 @@ _HIDDEN = ("work_shifts", "collects", "deposits", "auctions_won",
 _SAFE_TIERS = ((0, 1_000_000), (1, 100_000_000),
                (2, 10_000_000_000), (3, 10**15))
 DAY_START, DAY_END = 6, 18
+#: Devon names for the benchmark pair: locked vs pocket money.
+SAFE_LABEL = "Ìpamọ Safe"
+PURSE_LABEL = "Àpò Purse"
+#: Honest protection line (Empire has no safecracker leg; the
+#: floor discloses its safecracker counterplay separately).
+SAFE_PROTECTION = (
+    "Ordinary rob, inflation surges and accidental pocket "
+    "spend cannot touch locked Ìpamọ money — only your own "
+    "withdraw moves it back to your Àpò Purse.")
+
+
+def resolve_safe_amount(raw: Any, available: int) -> int | None:
+    """``amount|all|half|percent`` against ``available``.
+
+    Returns the exact integer to move, or ``None`` for an
+    unparseable/out-of-range spec.  Zero/negative results are
+    returned as-is so callers refuse them loudly (never a
+    silent no-op success).  Percent floors (``25%``/``25
+    percent`` of 101 is 25); ``half`` floors too."""
+    available = int(available)
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    text = str(raw if raw is not None else "").strip().lower()
+    text = text.replace(",", "").replace("₦", "").strip()
+    if text == "all":
+        return available
+    if text == "half":
+        return available // 2
+    pct = None
+    if text.endswith("%"):
+        pct = text[:-1].strip()
+    elif text.endswith("percent"):
+        pct = text[:-len("percent")].strip()
+    if pct is not None:
+        try:
+            value = float(pct)
+        except ValueError:
+            return None
+        if value <= 0 or value > 100:
+            return None
+        return int(available * value // 100)
+    try:
+        return int(text)
+    except ValueError:
+        return None
 
 
 class EmpireError(ValueError):
@@ -279,14 +335,34 @@ class EmpireWorld:
         self.state["minted"] += int(amount)
 
     def _menu(self, menu_id: str, title: str, body: str,
-              actions: list[tuple[str, str, str]]) -> dict[str, Any]:
+              actions: list[tuple]) -> dict[str, Any]:
+        # Actions are (id, label, command[, args]) — args ride
+        # the tap itself so Deposit All really deposits all.
         menu = Menu(id=menu_id, title=title, body=redact_phones(body),
-                    actions=[MenuAction(a, label, cmd)
-                             for a, label, cmd in actions])
+                    actions=[MenuAction(
+                        a[0], a[1], a[2],
+                        args=tuple(a[3]) if len(a) > 3 else ())
+                        for a in actions])
         return {"whatsapp": render_whatsapp(menu),
                 "telegram": render_telegram(menu),
                 "numbered": render_numbered(menu),
-                "actions": [a.id for a in menu.actions]}
+                "actions": [a.id for a in menu.actions],
+                "action_args": {a.id: list(a.args)
+                                for a in menu.actions if a.args}}
+
+    def _safe_menu(self) -> dict[str, Any]:
+        return self._menu(
+            "empire_safe", f"🔐 {SAFE_LABEL}", SAFE_PROTECTION, [
+                ("empire_safe_deposit_all", "Deposit All",
+                 "arena_empire_safe", ("deposit", "all")),
+                ("empire_safe_deposit_half", "Deposit Half",
+                 "arena_empire_safe", ("deposit", "half")),
+                ("empire_safe_withdraw_all", "Withdraw All",
+                 "arena_empire_safe", ("withdraw", "all")),
+                ("empire_safe_withdraw_half", "Withdraw Half",
+                 "arena_empire_safe", ("withdraw", "half")),
+                ("empire_safe_statement", "Statement",
+                 "arena_empire_safe", ("statement",))])
 
     def _result(self, t: dict, op_id: str, ok: bool, reply: str,
                 menu: dict | None = None,
@@ -314,10 +390,12 @@ class EmpireWorld:
                 ("empire_land", "Districts", "arena_empire_land"),
                 ("empire_auction", "Auctions", "arena_empire_auction"),
                 ("empire_rentinfo", "Rent info", "arena_empire_rentinfo")]),
-            "vault": ("🔐 Safe & Bunker", [
-                ("empire_safe", "Safe", "arena_empire_safe"),
+            "vault": (f"🔐 {SAFE_LABEL} & Bunker", [
+                ("empire_safe", SAFE_LABEL, "arena_empire_safe",
+                 ("statement",)),
                 ("empire_bunker", "Bunker", "arena_empire_bunker"),
-                ("empire_deposit", "Deposit", "arena_empire_deposit")]),
+                ("empire_deposit", "Deposit amount|all",
+                 "arena_empire_deposit")]),
             "gov": ("🏛 Council & Justice", [
                 ("empire_council", "Council", "arena_empire_council"),
                 ("empire_decree", "Decrees", "arena_empire_decree"),
@@ -403,7 +481,9 @@ class EmpireWorld:
         t = self._tenant(tenant)
         m = self._member(t, member)
         return {"name": m["name"], "wallet": m["wallet"],
+                "pocket": m["wallet"], "purse": m["wallet"],
                 "bank": m["bank"], "safe": m["safe"],
+                "locked": m["safe"],
                 "safe_fmt": format_big(m["safe"]),
                 "pending": m["pending"], "diamonds": m["diamonds"],
                 "bunker_diamonds": m["bunker_diamonds"],
@@ -690,40 +770,154 @@ class EmpireWorld:
                             collected=amount, rent=rent,
                             wallet=m["wallet"], world_first=wf)
 
-    def deposit(self, tenant: str, member: str, amount: int, *,
+    def deposit(self, tenant: str, member: str,
+                amount: int | str, *,
                 to: str = "bank", op_id: str = "",
                 now: float | None = None) -> dict[str, Any]:
+        """Pocket -> bank/Ìpamọ Safe, ``amount|all|half|percent``
+        of the Àpò Purse pocket.  Exactly-once by ``op_id``;
+        zero/unparseable amounts refuse loudly, shortfall and
+        safe-cap refusals move nothing."""
         now = time.time() if now is None else now
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
-        if to not in ("bank", "safe") or int(amount) <= 0:
-            raise EmpireError("deposit amount>0 to bank|safe")
+        dest = {"locked": "safe", "ipamo": "safe"}.get(
+            str(to).strip().lower(), str(to).strip().lower())
+        if dest not in ("bank", "safe"):
+            raise EmpireError(
+                "deposit <amount|all|half|percent> to bank|safe")
         m = self._member(t, member)
-        amount = int(amount)
+        resolved = resolve_safe_amount(amount, m["wallet"])
+        if resolved is None or resolved <= 0:
+            raise EmpireError(
+                "deposit <amount|all|half|percent> to bank|safe "
+                f"(pocket {format_big(m['wallet'])}; zero or "
+                "unknown amounts move nothing)")
+        amount = resolved
+        menu = self._safe_menu() if dest == "safe" \
+            else self._hub_menu("vault")
         if m["wallet"] < amount:
-            return self._result(t, op_id, False,
-                                f"Shortfall {format_big(amount - m['wallet'])}.",
-                                self._hub_menu("vault"),
-                                shortfall=amount - m["wallet"])
-        if to == "safe":
+            return self._result(
+                t, op_id, False,
+                f"Shortfall {format_big(amount - m['wallet'])} "
+                f"— {PURSE_LABEL} pocket holds "
+                f"{format_big(m['wallet'])}.",
+                menu, shortfall=amount - m["wallet"],
+                pocket=m["wallet"], wallet=m["wallet"],
+                locked=m["safe"], safe=m["safe"])
+        if dest == "safe":
             cap = dict(_SAFE_TIERS)[m["safe_tier"]]
             if m["safe"] + amount > cap:
                 return self._result(
                     t, op_id, False,
-                    f"Safe tier {m['safe_tier']} caps at "
-                    f"{format_big(cap)}; upgrade the safe.",
-                    self._hub_menu("vault"), cap=cap,
-                    shortfall=m["safe"] + amount - cap)
+                    f"{SAFE_LABEL} tier {m['safe_tier']} caps at "
+                    f"{format_big(cap)}; upgrade the safe. "
+                    f"Locked {format_big(m['safe'])} · pocket "
+                    f"{format_big(m['wallet'])} — nothing moved.",
+                    menu, cap=cap,
+                    shortfall=m["safe"] + amount - cap,
+                    pocket=m["wallet"], wallet=m["wallet"],
+                    locked=m["safe"], safe=m["safe"])
         m["wallet"] -= amount
-        m[to] += amount
+        m[dest] += amount
         wf = self._bump(t, m, "deposits", now, tenant)
         self._quest_progress(m, "deposits")
-        return self._result(t, op_id, True,
-                            f"Deposited {format_big(amount)} to {to}. "
-                            f"{to}: {format_big(m[to])}.",
-                            self._hub_menu("vault"), to=to,
-                            balance=m[to], world_first=wf)
+        if dest == "safe":
+            reply = (f"🔐 Locked {format_big(amount)} in "
+                     f"{SAFE_LABEL}. {PURSE_LABEL} pocket: "
+                     f"{format_big(m['wallet'])} · locked: "
+                     f"{format_big(m['safe'])}.\n"
+                     f"{SAFE_PROTECTION}")
+        else:
+            reply = (f"Deposited {format_big(amount)} to bank. "
+                     f"{PURSE_LABEL} pocket: "
+                     f"{format_big(m['wallet'])} · bank: "
+                     f"{format_big(m['bank'])} · locked "
+                     f"{SAFE_LABEL}: {format_big(m['safe'])}.")
+        return self._result(t, op_id, True, reply, menu,
+                            to=dest, amount=amount,
+                            balance=m[dest],
+                            pocket=m["wallet"],
+                            wallet=m["wallet"], bank=m["bank"],
+                            locked=m["safe"], safe=m["safe"],
+                            world_first=wf)
+
+    def safe_withdraw(self, tenant: str, member: str,
+                      amount: int | str, *,
+                      op_id: str = "",
+                      now: float | None = None,
+                      ) -> dict[str, Any]:
+        """Locked Ìpamọ Safe -> Àpò Purse pocket,
+        ``amount|all|half|percent`` of the locked balance.
+        Exactly-once by ``op_id`` (a replayed tap returns the
+        recorded receipt, money moves once); conservation is
+        structural — sparks only change pocket.  Zero/unknown
+        amounts raise, overdraw refuses and moves nothing."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        resolved = resolve_safe_amount(amount, m["safe"])
+        if resolved is None or resolved <= 0:
+            raise EmpireError(
+                "safe withdraw <amount|all|half|percent> "
+                f"(locked {format_big(m['safe'])}; zero or "
+                "unknown amounts move nothing)")
+        if resolved > m["safe"]:
+            return self._result(
+                t, op_id, False,
+                f"Shortfall {format_big(resolved - m['safe'])} "
+                f"— {SAFE_LABEL} locked holds "
+                f"{format_big(m['safe'])}; {PURSE_LABEL} "
+                f"pocket {format_big(m['wallet'])}. "
+                "Nothing moved.",
+                self._safe_menu(),
+                shortfall=resolved - m["safe"],
+                pocket=m["wallet"], wallet=m["wallet"],
+                locked=m["safe"], safe=m["safe"])
+        m["safe"] -= resolved
+        m["wallet"] += resolved
+        wf = self._bump(t, m, "safe_withdraws", now, tenant)
+        return self._result(
+            t, op_id, True,
+            f"🔓 Withdrew {format_big(resolved)} from "
+            f"{SAFE_LABEL} to your {PURSE_LABEL} pocket. "
+            f"Pocket: {format_big(m['wallet'])} · locked: "
+            f"{format_big(m['safe'])}.",
+            self._safe_menu(), amount=resolved,
+            withdrawn=resolved, balance=m["wallet"],
+            pocket=m["wallet"], wallet=m["wallet"],
+            bank=m["bank"], locked=m["safe"], safe=m["safe"],
+            world_first=wf)
+
+    def safe_statement(self, tenant: str, member: str,
+                       ) -> dict[str, Any]:
+        """Read-only Ìpamọ statement: pocket vs locked, tier
+        cap, honest protection line, tappable deposit/withdraw
+        menu (Deposit All/Half, Withdraw All/Half, Statement)."""
+        t = self._tenant(tenant)
+        m = self._member(t, member)
+        cap = dict(_SAFE_TIERS)[m["safe_tier"]]
+        reply = (
+            f"🔐 {SAFE_LABEL} statement\n"
+            f"👛 {PURSE_LABEL} pocket: "
+            f"{format_big(m['wallet'])}\n"
+            f"🔐 Locked in {SAFE_LABEL}: "
+            f"{format_big(m['safe'])} "
+            f"(tier {m['safe_tier']}, cap {format_big(cap)})\n"
+            f"🏦 Bank: {format_big(m['bank'])}\n"
+            f"🛡️ {SAFE_PROTECTION}\n"
+            "Move money: safe deposit <amount|all|half|percent>"
+            " · safe withdraw <amount|all|half|percent>")
+        return self._result(
+            t, "", True, reply, self._safe_menu(),
+            pocket=m["wallet"], wallet=m["wallet"],
+            purse=m["wallet"], bank=m["bank"],
+            locked=m["safe"], safe=m["safe"],
+            safe_tier=m["safe_tier"], cap=cap,
+            protection=SAFE_PROTECTION)
 
     def safe_upgrade(self, tenant: str, member: str, *,
                      op_id: str = "") -> dict[str, Any]:
@@ -1436,6 +1630,44 @@ class EmpireWorld:
                 "hint": "A hidden objective is live this season. "
                         "First to complete it takes world-first."}
 
+    def _safe_dispatch(self, tenant: str, member: str,
+                       args: dict[str, Any], *,
+                       op_id: str = "",
+                       now: float | None = None,
+                       ) -> dict[str, Any]:
+        """``arena_empire_safe`` verbs for direct/button callers:
+        statement | deposit <amount|all|half|percent> |
+        withdraw <amount|all|half|percent> | upgrade.  Unknown
+        verbs refuse by name with the usage — never silent.
+        (The departments hub still owns its own tail parsing;
+        this is the exposed method surface it can call.)"""
+        tail = [str(a) for a in (args.get("args") or [])]
+        verb = str(args.get("verb") or (tail[0] if tail else "")
+                   ).strip().lower() or "statement"
+        amount = args.get("amount")
+        if amount is None and len(tail) > 1:
+            amount = tail[1]
+        if verb in ("statement", "status", "balance"):
+            return self.safe_statement(tenant, member)
+        if verb == "deposit":
+            return self.deposit(tenant, member,
+                                amount if amount is not None else 0,
+                                to="safe", op_id=op_id, now=now)
+        if verb == "withdraw":
+            return self.safe_withdraw(
+                tenant, member,
+                amount if amount is not None else 0,
+                op_id=op_id, now=now)
+        if verb == "upgrade":
+            return self.safe_upgrade(tenant, member, op_id=op_id)
+        t = self._tenant(tenant)
+        return self._result(
+            t, "", False,
+            f"Unknown {SAFE_LABEL} verb {verb!r}. Usage: safe "
+            "[statement|deposit <amount|all|half|percent>|"
+            "withdraw <amount|all|half|percent>|upgrade].",
+            self._safe_menu())
+
     # -- dispatch (buttons + numbered) ----------------------------
     def dispatch(self, tenant: str, member: str, action: str,
                  args: dict[str, Any] | None = None, *,
@@ -1470,8 +1702,28 @@ class EmpireWorld:
             "collect": lambda: self.collect(tenant, member,
                                             op_id=op_id, now=now),
             "deposit": lambda: self.deposit(
-                tenant, member, int(args.get("amount", 0)),
+                tenant, member, args.get("amount", 0),
                 to=args.get("to", "bank"), op_id=op_id, now=now),
+            "safe": lambda: self._safe_dispatch(
+                tenant, member, args, op_id=op_id, now=now),
+            "safe_statement": lambda: self.safe_statement(
+                tenant, member),
+            "safe_deposit": lambda: self.deposit(
+                tenant, member, args.get("amount", 0),
+                to="safe", op_id=op_id, now=now),
+            "safe_withdraw": lambda: self.safe_withdraw(
+                tenant, member, args.get("amount", 0),
+                op_id=op_id, now=now),
+            "safe_deposit_all": lambda: self.deposit(
+                tenant, member, "all", to="safe",
+                op_id=op_id, now=now),
+            "safe_deposit_half": lambda: self.deposit(
+                tenant, member, "half", to="safe",
+                op_id=op_id, now=now),
+            "safe_withdraw_all": lambda: self.safe_withdraw(
+                tenant, member, "all", op_id=op_id, now=now),
+            "safe_withdraw_half": lambda: self.safe_withdraw(
+                tenant, member, "half", op_id=op_id, now=now),
             "land": lambda: self.land_board(tenant, now=now),
             "rentinfo": lambda: self.rentinfo(tenant, member,
                                               now=now),
@@ -1509,30 +1761,48 @@ _COMMANDS = [
     ("arena_empire_promotion", "Promotion exam"),
     ("arena_empire_quest", "Generated quest"),
     ("arena_empire_collect", "Collect pending + rent"),
-    ("arena_empire_deposit", "Deposit to bank/safe"),
+    ("arena_empire_deposit", "Deposit pocket to bank/Ìpamọ Safe"),
     ("arena_empire_land", "Global land board / sold-out"),
     ("arena_empire_auction", "Land auctions (escrow)"),
     ("arena_empire_rentinfo", "Rent breakdown"),
     ("arena_empire_pass", "Pass tiers"),
     ("arena_empire_checkout", "Pass checkout (fake Paystack)"),
     ("arena_empire_bunker", "Bunker diamonds"),
-    ("arena_empire_safe", "Safe (billions)"),
+    ("arena_empire_safe", "Ìpamọ Safe locked vs Àpò Purse pocket"),
     ("arena_empire_council", "Council of Six"),
     ("arena_empire_decree", "Decrees"),
     ("arena_empire_bail", "Bail / pardon"),
 ]
 
 
+#: Argument text for the money-moving primaries (the generic
+#: ``/<command>`` usage hid amount|all from every catalog).
+_USAGE = {
+    "arena_empire_deposit":
+        "/arena_empire_deposit "
+        "<amount|all|half|percent> [bank|safe] "
+        "(Àpò Purse pocket -> bank/Ìpamọ Safe locked)",
+    "arena_empire_safe":
+        "/arena_empire_safe [statement|deposit "
+        "<amount|all|half|percent>|withdraw "
+        "<amount|all|half|percent>|upgrade] "
+        "(Ìpamọ Safe locked vs Àpò Purse pocket)",
+}
+
+
 def catalog_entries() -> list[dict[str, Any]]:
-    return [{"command": c, "what": w, "usage": f"/{c}",
-             "example": f"/{c}", "group": "empire"}
+    return [{"command": c, "what": w,
+             "usage": _USAGE.get(c, f"/{c}"),
+             "example": _USAGE.get(c, f"/{c}"),
+             "group": "empire"}
             for c, w in _COMMANDS]
 
 
 def control_entries() -> list[dict[str, Any]]:
     return [{"command": c, "arity": (0, None), "admin": False,
-             "help": {"what": w, "usage": f"/{c}",
-                      "example": f"/{c}",
+             "help": {"what": w,
+                      "usage": _USAGE.get(c, f"/{c}"),
+                      "example": _USAGE.get(c, f"/{c}"),
                       "related": ["arena_empire"]}}
             for c, w in _COMMANDS]
 
@@ -1575,7 +1845,7 @@ def audit_empire(world: EmpireWorld | None = None,
                          "bulk", "collect", "paytax", "deposit",
                          "hidden", "pass", "bunker", "rob", "gun",
                          "diamonds", "council", "jail", "decree",
-                         "bail", "pardon", "safe", "rentinfo",
+                         "bail", "pardon", "safe", "safe_withdraw", "rentinfo",
                          "district_hold", "daytime"]}
 
 

@@ -1347,7 +1347,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_decree': (0, None),  # /arena_decree <kind> <member> [value]|propose <kind> [title]|vote <id> yes/no|repeal <id>|list · /arena decree
     'arena_ticket': (0, None),  # /arena_ticket [open <subject>|mine|queue|reply <id> <text>|resolve <id> <text>|rate <id> <1-5>|reopen <id>] · /arena ticket
     'arena_bunker': (0, None),  # /arena_bunker [enter|confirm|exit|waitlist|leave|lockdown on/off] · /arena bunker
-    'arena_safe': (0, None),  # /arena_safe [deposit <amount>|withdraw <amount>|statement] · /arena safe
+    'arena_safe': (0, None),  # /arena_safe [deposit|withdraw <amount|all|half|percent>|statement] · /arena safe
     'arena_offshore': (0, None),  # /arena_offshore [deposit <amount> <jurisdiction>|withdraw <amount> [jurisdiction]|yield] · /arena offshore
     'arena_wire': (0, None),  # /arena_wire [quote <member> <amount> [rail]|<member> <amount> [rail]|list|cancel <id>] · /arena wire
     'arena_casino': (0, None),  # /arena_casino [slots|odds|crash|stats|rules|limits|exclude] · /arena casino
@@ -1389,14 +1389,14 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_empire_promotion': (0, None),  # /arena_empire_promotion · /arena empire_promotion
     'arena_empire_quest': (0, None),  # /arena_empire_quest [claim] · /arena empire_quest [claim]
     'arena_empire_collect': (0, None),  # /arena_empire_collect · /arena empire_collect
-    'arena_empire_deposit': (0, None),  # /arena_empire_deposit <amount> [bank|safe] · /arena empire_deposit <amount> [bank|safe]
+    'arena_empire_deposit': (0, None),  # /arena_empire_deposit <amount|all|half|percent> [bank|safe] · /arena empire_deposit <amount|all|half|percent> [bank|safe]
     'arena_empire_land': (0, None),  # /arena_empire_land [buy <district> [qty] [bulk]] · /arena empire_land [buy <district> [qty] [bulk]]
     'arena_empire_auction': (0, None),  # /arena_empire_auction [open <district>|bid <id> <amount>|settle <id>] · /arena empire_auction [open <district>|bid <id> <amount>|settle <id>]
     'arena_empire_rentinfo': (0, None),  # /arena_empire_rentinfo · /arena empire_rentinfo
     'arena_empire_pass': (0, None),  # /arena_empire_pass [silver|gold|diamond] · /arena empire_pass [silver|gold|diamond]
     'arena_empire_checkout': (0, None),  # /arena_empire_checkout <silver|gold|diamond>|confirm <ref> [1|2] · /arena empire_checkout <silver|gold|diamond>|confirm <ref> [1|2]
     'arena_empire_bunker': (0, None),  # /arena_empire_bunker [stash|retrieve <diamonds>] · /arena empire_bunker [stash|retrieve <diamonds>]
-    'arena_empire_safe': (0, None),  # /arena_empire_safe [upgrade|deposit <amount>] · /arena empire_safe [upgrade|deposit <amount>]
+    'arena_empire_safe': (0, None),  # /arena_empire_safe [deposit|withdraw <amount|all|half|percent>|statement|upgrade] · /arena empire_safe [deposit|withdraw <amount|all|half|percent>|statement|upgrade]
     'arena_empire_council': (0, None),  # /arena_empire_council [appoint [member]] · /arena empire_council [appoint [member]]
     'arena_empire_decree': (0, None),  # /arena_empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>] · /arena empire_decree [propose <tax_rate|rent_cap|amnesty|restock> [value]|vote <id>]
     'arena_empire_bail': (0, None),  # /arena_empire_bail [<member>|pardon <member>|jail <member> [hours]] · /arena empire_bail [<member>|pardon <member>|jail <member> [hours]]
@@ -5740,8 +5740,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_bunker [enter|confirm|exit|waitlist|leave|lockdown on/off]· /arena bunker [enter|confirm|exit|waitlist|leave|lockdown on/off]',
                 "example": '/arena bunker',
                 "related": "/arena_home · /arena"},
-    'arena_safe': {"what": "Safe deposit/withdraw (fees, insured cap). Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
-                "usage": '/arena_safe [deposit <amount>|withdraw <amount>|statement]· /arena safe [deposit <amount>|withdraw <amount>|statement]',
+    'arena_safe': {"what": "Ìpamọ Safe locked vs Àpò Purse pocket: deposit/withdraw amount|all|half|percent, protected from rob/inflation/accidental spend. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_safe [deposit|withdraw <amount|all|half|percent>|statement]· /arena safe [deposit|withdraw <amount|all|half|percent>|statement]',
                 "example": '/arena safe',
                 "related": "/arena_home · /arena"},
     'arena_offshore': {"what": "Offshore accounts: jurisdictions, yield, caps. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
@@ -5897,7 +5897,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "example": '/arena empire_collect',
                 "related": "/arena_empire · /arena"},
     'arena_empire_deposit': {"what": "Deposit to bank/safe. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
-                "usage": '/arena_empire_deposit <amount> [bank|safe]· /arena empire_deposit <amount> [bank|safe]',
+                "usage": '/arena_empire_deposit <amount|all|half|percent> [bank|safe]· /arena empire_deposit <amount|all|half|percent> [bank|safe]',
                 "example": '/arena empire_deposit',
                 "related": "/arena_empire · /arena"},
     'arena_empire_land': {"what": "Global land board / sold-out. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
@@ -5924,8 +5924,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_empire_bunker [stash|retrieve <diamonds>]· /arena empire_bunker [stash|retrieve <diamonds>]',
                 "example": '/arena empire_bunker',
                 "related": "/arena_empire · /arena"},
-    'arena_empire_safe': {"what": "Safe (billions). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
-                "usage": '/arena_empire_safe [upgrade|deposit <amount>]· /arena empire_safe [upgrade|deposit <amount>]',
+    'arena_empire_safe': {"what": "Ìpamọ Safe locked vs Àpò Purse pocket (billions, protected). Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
+                "usage": '/arena_empire_safe [deposit|withdraw <amount|all|half|percent>|statement|upgrade]· /arena empire_safe [deposit|withdraw <amount|all|half|percent>|statement|upgrade]',
                 "example": '/arena empire_safe',
                 "related": "/arena_empire · /arena"},
     'arena_empire_council': {"what": "Council of Six. Empire living-world department, per-tenant (your group's own world); council/admin/checkout-owner law enforced in-room, Paystack leg fake/sandbox.",
@@ -9281,7 +9281,7 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_decree': 'Council decree (Six Flames) or justice decree proposal/vote — /arena_decree',
     'arena_ticket': 'Support tickets: AI triage, queue, SLA, CSAT — /arena_ticket',
     'arena_bunker': 'Fallout bunker: airlock, shelter, waitlist — /arena_bunker',
-    'arena_safe': 'Safe deposit/withdraw (fees, insured cap) — /arena_safe',
+    'arena_safe': 'Ìpamọ Safe locked vs Àpò Purse pocket: deposit/withdraw amount|all|half|percent, protected from rob/inflation/accidental spend — /arena_safe',
     'arena_offshore': 'Offshore accounts: jurisdictions, yield, caps — /arena_offshore',
     'arena_wire': 'Wires: quote-pinned fees, offshore settlement — /arena_wire',
     'arena_casino': 'Casino floor menu: slots, crash, odds books — /arena_casino',
@@ -9327,7 +9327,7 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_empire_pass': "Pass tiers — /arena_empire_pass",
     'arena_empire_checkout': "Pass checkout (fake Paystack) — /arena_empire_checkout",
     'arena_empire_bunker': "Bunker diamonds — /arena_empire_bunker",
-    'arena_empire_safe': "Safe (billions) — /arena_empire_safe",
+    'arena_empire_safe': "Ìpamọ Safe locked/pocket — /arena_empire_safe",
     'arena_empire_council': "Council of Six — /arena_empire_council",
     'arena_empire_decree': "Decrees — /arena_empire_decree",
     'arena_empire_bail': "Bail / pardon — /arena_empire_bail",

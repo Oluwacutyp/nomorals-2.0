@@ -49,7 +49,8 @@ __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
            "FLOOR_ALIASES", "WAVE6_COMMANDS", "WAVE7_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
            "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
-           "catalog_rows", "dynamic_help"]
+           "catalog_rows", "dynamic_help",
+           "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION"]
 
 ASSETS: dict[str, dict[str, Any]] = {
     "BTC": {"name": "Bitcoin", "market": "crypto", "icon": "₿"},
@@ -86,6 +87,20 @@ _ALIASES = {"bitcoin": "BTC", "ethereum": "ETH", "ether": "ETH",
             "amazon": "AMZN", "mtn": "MTNN", "zenith": "ZENITH",
             "dangote": "DANGCEM"}
 
+#: Devon names for the benchmark pair: locked vs pocket money.
+SAFE_LABEL = "Ìpamọ Safe"
+PURSE_LABEL = "Àpò Purse"
+#: Honest protection line.  Locked money is proof against
+#: ordinary rob, inflation surges and accidental pocket spend;
+#: hired safecrackers (rob vault / clash) are the disclosed
+#: military counterplay — never claim absolute immunity.
+SAFE_PROTECTION = (
+    "Ordinary rob, inflation surges and accidental Àpò Purse "
+    "pocket spend cannot touch locked Ìpamọ money. "
+    "Counterplay, disclosed: hired safecrackers can attempt "
+    "a vault crack (rob vault / clash) — that, or your own "
+    "withdraw, is the only way in.")
+
 # base prices in coins; inflation surge multiplies live
 SHOP: dict[str, dict[str, Any]] = {
     "gun": {"name": "Heist Pistol", "icon": "🔫", "price": 15000,
@@ -108,9 +123,12 @@ SHOP: dict[str, dict[str, Any]] = {
     "insurance": {"name": "Vault Fallout Insurance", "icon": "📑",
                   "price": 35000,
                   "blurb": "80% nuke reimbursement, 3 claims."},
-    "safe": {"name": "Personal Security Safe", "icon": "🔐",
+    "safe": {"name": "Ìpamọ Safe", "icon": "🔐",
              "price": 75000,
-             "blurb": "Safe from rob + inflation."},
+             "blurb": "Locks Àpò Purse pocket money away from "
+                      "ordinary rob, inflation surges + "
+                      "accidental spend. Safecrackers are "
+                      "the disclosed counterplay."},
     "penthouse": {"name": "Syndicate Penthouse", "icon": "🏙️",
                   "price": 450000, "rent_day": 18000,
                   "blurb": "+₦18,000/day rent."},
@@ -597,6 +615,11 @@ _HELP_DESC = {
     "hangar": "Jets/yachts/islands", "crate": "Mystery crates",
     "lore": "Six Flames storyline", "map": "City map",
     "shards": "Torch shards",
+    "safe": "Ìpamọ Safe: locked vs Àpò Purse pocket, "
+            "statement/deposit/withdraw amount|all|half|percent",
+    "deposit": "Àpò Purse pocket -> bank, amount|all|half|percent",
+    "withdraw": "Bank -> Àpò Purse pocket, amount|all|half|percent",
+    "wallet": "Àpò Purse pocket, bank + Ìpamọ Safe locked",
 }
 
 _HELP_CATS["fun"] = ("🎭 Fun & Reactions", tuple(
@@ -694,6 +717,10 @@ _HELP_USAGE = {
     "visa": ".visa uk", "fly": ".fly uk", "vote": ".vote @user",
     "postwork": ".postwork build 50000 details",
     "nightshield": ".nightshield on 22:00 06:00",
+    "safe": ".safe [statement|deposit <amount|all|half|percent>"
+            "|withdraw <amount|all|half|percent>]",
+    "deposit": ".deposit <amount|all|half|percent>",
+    "withdraw": ".withdraw <amount|all|half|percent>",
 }
 _HELP_PAGE = 8
 
@@ -973,6 +1000,9 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return None
     if raw.lower() in ("help", ".help", "catalog", ".catalog"):
         return "support", ["help"]
+    if raw.lower().startswith("floor:safe"):
+        parts = raw.split(":")[2:]
+        return "safe", [p for p in parts if p]
     if raw.startswith("."):
         parts = raw[1:].split()
         if parts:
@@ -1086,10 +1116,30 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
 
 
 def _amount(raw: Any, all_value: int | None = None) -> int | None:
+    """Amount spec: number (k/m ok), or against ``all_value``
+    ``all|half|percent`` (``25%`` / ``25 percent``, floored).
+    Zero/negative results return as-is so callers refuse them
+    loudly instead of silently succeeding."""
     text = str(raw or "").strip().lower().replace(",", "") \
         .replace("₦", "")
-    if text == "all" and all_value is not None:
-        return int(all_value)
+    if all_value is not None:
+        if text == "all":
+            return int(all_value)
+        if text == "half":
+            return int(all_value) // 2
+        pct = None
+        if text.endswith("%"):
+            pct = text[:-1].strip()
+        elif text.endswith("percent"):
+            pct = text[:-len("percent")].strip()
+        if pct is not None:
+            try:
+                value = float(pct)
+            except ValueError:
+                return None
+            if value <= 0 or value > 100:
+                return None
+            return int(int(all_value) * value // 100)
     mult = 1
     if text.endswith("k"):
         mult, text = 1_000, text[:-1]
@@ -1305,9 +1355,48 @@ class Floor:
         return out
 
     @staticmethod
-    def _no(command: str, reply: str) -> dict[str, Any]:
-        return {"ok": False, "command": command, "reply": reply,
-                "result": {}}
+    def _no(command: str, reply: str,
+            menu: dict | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = {"ok": False, "command": command,
+                               "reply": reply, "result": {}}
+        if menu:
+            out["menu"] = menu
+        return out
+
+    @staticmethod
+    def _safe_menu() -> dict[str, Any]:
+        """Ìpamọ tap menu; ids dispatch back into _cmd_safe."""
+        return _menu(f"🔐 {SAFE_LABEL}", [
+            {"id": "floor:safe:deposit:all",
+             "label": "Deposit All"},
+            {"id": "floor:safe:deposit:half",
+             "label": "Deposit Half"},
+            {"id": "floor:safe:withdraw:all",
+             "label": "Withdraw All"},
+            {"id": "floor:safe:withdraw:half",
+             "label": "Withdraw Half"},
+            {"id": "floor:safe:statement",
+             "label": "Statement"}])
+
+    @staticmethod
+    def _safe_reply(player, moved: int = 0,
+                    verb: str = "statement") -> str:
+        head = (f"🔐 {SAFE_LABEL} statement"
+                if verb == "statement" else
+                f"🔐 {'Locked' if verb == 'deposit' else 'Withdrew'}"
+                f" ₦{moved:,}"
+                + (" in " + SAFE_LABEL if verb == "deposit"
+                   else f" from {SAFE_LABEL} to your "
+                        f"{PURSE_LABEL} pocket"))
+        return ("\n".join([
+            head,
+            f"👛 {PURSE_LABEL} pocket: ₦{player['wallet']:,}",
+            f"🔐 Locked in {SAFE_LABEL}: ₦{player['safe']:,}",
+            f"🏦 Bank: ₦{player['bank']:,}",
+            f"🛡️ {SAFE_PROTECTION}",
+            "Move money: .safe deposit "
+            "<amount|all|half|percent> · .safe withdraw "
+            "<amount|all|half|percent>"]))
 
     # ── dispatch ─────────────────────────────────────────────
     def dispatch(self, tenant: str, member: str, command: str,
@@ -1317,6 +1406,13 @@ class Floor:
         now = time.time() if now is None else float(now)
         args = list(args or [])
         command = str(command or "").strip().lower().lstrip(".")
+        if command == "floor:safe" or \
+                command.startswith("floor:safe:"):
+            # Ìpamọ button taps dispatch into _cmd_safe with
+            # the verb/spec carried by the id itself.
+            if not args:
+                args = [p for p in command.split(":")[2:] if p]
+            command = "safe"
         if command == "mod":
             command, args = "apk", args + ["mod"]
         command = FLOOR_ALIASES.get(command, command)
@@ -1409,71 +1505,143 @@ class Floor:
     def _cmd_wallet(self, state, player, member, args, *, role,
                     now):
         result = {"wallet": player["wallet"],
+                  "pocket": player["wallet"],
+                  "purse": player["wallet"],
                   "bank": player["bank"], "safe": player["safe"],
+                  "locked": player["safe"],
                   "land_plots": sum(player["land"].values()),
                   "insurance_claims":
                       player["insurance_claims"],
                   "icu_until": player["icu_until"]}
         return self._ok(
             "wallet",
-            f"💼 Wallet ₦{player['wallet']:,} · 🏦 Bank "
-            f"₦{player['bank']:,} · 🔐 Safe ₦{player['safe']:,} · "
+            f"👛 {PURSE_LABEL} pocket (wallet) "
+            f"₦{player['wallet']:,} · 🏦 Bank "
+            f"₦{player['bank']:,} · 🔐 {SAFE_LABEL} locked "
+            f"₦{player['safe']:,} · "
             f"🌍 Land {result['land_plots']} plots",
             result, menu=_menu("Wallet", [
                 {"id": "floor:deposit", "label": "🏦 Deposit"},
                 {"id": "floor:withdraw", "label": "💸 Withdraw"},
+                {"id": "floor:safe:statement",
+                 "label": f"🔐 {SAFE_LABEL}"},
                 {"id": "floor:shop", "label": "🛒 Shop"},
                 {"id": "floor:crypto", "label": "🪙 Crypto"}]))
 
     def _cmd_deposit(self, state, player, member, args, *, role,
                      now):
-        amount = _amount(args[0], player["wallet"]) if args \
-            else None
+        amount = _amount(" ".join(args), player["wallet"]) \
+            if args else None
         if not amount or amount <= 0 \
                 or amount > player["wallet"]:
-            return self._no("deposit",
-                            "deposit <amount|all> within wallet")
+            return self._no(
+                "deposit",
+                "deposit <amount|all|half|percent> within "
+                f"{PURSE_LABEL} pocket ₦{player['wallet']:,} "
+                "(zero/unknown amounts move nothing)")
         player["wallet"] -= amount
         player["bank"] += amount
-        return self._ok("deposit", f"🏦 Deposited ₦{amount:,}",
-                        {"bank": player["bank"],
-                         "wallet": player["wallet"]})
+        return self._ok(
+            "deposit",
+            f"🏦 Deposited ₦{amount:,} · {PURSE_LABEL} pocket "
+            f"₦{player['wallet']:,} · bank ₦{player['bank']:,} "
+            f"· 🔐 locked ₦{player['safe']:,}",
+            {"bank": player["bank"], "amount": amount,
+             "wallet": player["wallet"],
+             "pocket": player["wallet"],
+             "safe": player["safe"], "locked": player["safe"]})
 
     def _cmd_withdraw(self, state, player, member, args, *,
                       role, now):
-        amount = _amount(args[0], player["bank"]) if args else None
-        if amount is None or amount < 0 \
+        amount = _amount(" ".join(args), player["bank"]) \
+            if args else None
+        if amount is None or amount <= 0 \
                 or amount > player["bank"]:
-            return self._no("withdraw",
-                            "withdraw <amount|all> within bank")
+            return self._no(
+                "withdraw",
+                "withdraw <amount|all|half|percent> within "
+                f"bank ₦{player['bank']:,} "
+                "(zero/unknown amounts move nothing)")
         player["bank"] -= amount
         player["wallet"] += amount
-        return self._ok("withdraw", f"💸 Withdrew ₦{amount:,}",
-                        {"bank": player["bank"],
-                         "wallet": player["wallet"]})
+        return self._ok(
+            "withdraw",
+            f"💸 Withdrew ₦{amount:,} · {PURSE_LABEL} pocket "
+            f"₦{player['wallet']:,} · bank ₦{player['bank']:,} "
+            f"· 🔐 locked ₦{player['safe']:,}",
+            {"bank": player["bank"], "amount": amount,
+             "wallet": player["wallet"],
+             "pocket": player["wallet"],
+             "safe": player["safe"], "locked": player["safe"]})
 
     def _cmd_safe(self, state, player, member, args, *, role,
                   now):
+        """Ìpamọ Safe vs Àpò Purse pocket: statement (default),
+        deposit/withdraw <amount|all|half|percent>.  Unknown
+        verbs and zero/unknown/overdraw amounts refuse by name
+        and move nothing; every reply carries pocket + locked,
+        the honest protection line and the tap menu.  Exactly-
+        once rides dispatch op_id receipts."""
+        menu = self._safe_menu()
         if not player["items"].get("safe"):
-            return self._no("safe", "buy a safe first (.buy safe)")
+            return self._no(
+                "safe",
+                f"🔐 Buy {SAFE_LABEL} first (.buy safe) — "
+                f"{SHOP['safe']['blurb']} "
+                f"{PURSE_LABEL} pocket ₦{player['wallet']:,}.",
+                menu=menu)
         verb = args[0].lower() if args else "statement"
+        result = {"safe": player["safe"],
+                  "locked": player["safe"],
+                  "wallet": player["wallet"],
+                  "pocket": player["wallet"],
+                  "purse": player["wallet"],
+                  "bank": player["bank"], "verb": verb,
+                  "protection": SAFE_PROTECTION}
+        if verb in ("statement", "status", "balance"):
+            return self._ok("safe",
+                            self._safe_reply(player), result,
+                            menu=menu)
+        if verb not in ("deposit", "withdraw"):
+            return self._no(
+                "safe",
+                f"🔐 Unknown {SAFE_LABEL} verb {verb!r}. "
+                "Usage: .safe [statement|deposit "
+                "<amount|all|half|percent>|withdraw "
+                "<amount|all|half|percent>] · "
+                f"{PURSE_LABEL} pocket ₦{player['wallet']:,} "
+                f"· locked ₦{player['safe']:,} — nothing moved.",
+                menu=menu)
+        available = player["wallet"] if verb == "deposit" \
+            else player["safe"]
+        amount = _amount(" ".join(args[1:]), available) \
+            if len(args) > 1 else None
+        if amount is None or amount <= 0 or amount > available:
+            where = (f"{PURSE_LABEL} pocket" if verb == "deposit"
+                     else f"{SAFE_LABEL} locked")
+            return self._no(
+                "safe",
+                f"🔐 .safe {verb} <amount|all|half|percent> "
+                f"within {where} ₦{available:,} "
+                "(zero/unknown/overdraw amounts move nothing) "
+                f"· pocket ₦{player['wallet']:,} · locked "
+                f"₦{player['safe']:,}.",
+                menu=menu)
         if verb == "deposit":
-            amount = _amount(args[1], player["wallet"]) \
-                if len(args) > 1 else None
-            if not amount or amount > player["wallet"]:
-                return self._no("safe", "safe deposit <amount>")
             player["wallet"] -= amount
             player["safe"] += amount
-        elif verb == "withdraw":
-            amount = _amount(args[1], player["safe"]) \
-                if len(args) > 1 else None
-            if amount is None or amount > player["safe"]:
-                return self._no("safe", "safe withdraw <amount>")
+        else:
             player["safe"] -= amount
             player["wallet"] += amount
-        return self._ok("safe", f"🔐 Safe ₦{player['safe']:,}",
-                        {"safe": player["safe"],
-                         "wallet": player["wallet"]})
+        result.update({"safe": player["safe"],
+                       "locked": player["safe"],
+                       "wallet": player["wallet"],
+                       "pocket": player["wallet"],
+                       "purse": player["wallet"],
+                       "amount": amount, "moved": amount})
+        return self._ok(
+            "safe", self._safe_reply(player, amount, verb),
+            result, menu=menu)
 
     # ── exchange ─────────────────────────────────────────────
     def _board(self, market: str, now: float):
@@ -1700,7 +1868,11 @@ class Floor:
                  "catalog_counts": CATALOG_COUNTS})
         surge = self._inflation(state, now)
         lines = ["🛒 DEVON ARENA SHOP",
-                 f"💼 Wallet ₦{player['wallet']:,}",
+                 f"👛 {PURSE_LABEL} pocket (wallet) "
+                 f"₦{player['wallet']:,}",
+                 f"🔐 {SAFE_LABEL} locked ₦{player['safe']:,} "
+                 "— surges raise prices, they never debit "
+                 "locked money",
                  f"🔥 INFLATION SURGE +{surge * 100:.0f}% prices"]
         rows = []
         for item, meta in SHOP.items():
@@ -1714,7 +1886,10 @@ class Floor:
                          "blurb": f"₦{price:,} · {meta['blurb']}"})
         return self._ok("shop", "\n".join(lines),
                         {"inflation": surge,
-                         "wallet": player["wallet"]},
+                         "wallet": player["wallet"],
+                         "pocket": player["wallet"],
+                         "safe": player["safe"],
+                         "locked": player["safe"]},
                         menu=_menu("Quick Buy Gear", rows))
 
     def _cmd_buy(self, state, player, member, args, *, role,
@@ -1730,9 +1905,14 @@ class Floor:
             ["shop_discount_pct"] / 100)
         price = list_price - benefit_discount
         if price > player["wallet"]:
+            locked_note = (
+                f" 🔐 {SAFE_LABEL} locked ₦{player['safe']:,} "
+                "is never spent for you — .safe withdraw "
+                "<amount|all> first if you mean it."
+                if player["safe"] > 0 else "")
             return self._no(
-                "buy", f"₦{price:,} needed, wallet "
-                f"₦{player['wallet']:,}")
+                "buy", f"₦{price:,} needed, {PURSE_LABEL} "
+                f"pocket ₦{player['wallet']:,}.{locked_note}")
         player["wallet"] -= price
         state["demand"][f"{member}:{item}:{now}"] = now
         player["items"][item] = \
@@ -1759,7 +1939,10 @@ class Floor:
             {"item": item, "price": price,
              "list_price": list_price,
              "benefit_discount": benefit_discount,
-             "wallet": player["wallet"]})
+             "wallet": player["wallet"],
+             "pocket": player["wallet"],
+             "safe": player["safe"],
+             "locked": player["safe"]})
 
     # ── land / build / rent / tax ────────────────────────────
     def _mint_plot(self, state, player, country, now):
@@ -2256,11 +2439,22 @@ class Floor:
                 vault = {"attempted": True, "chance": chance,
                          "cracked": cracked, "taken": taken}
         player["wallet"] += loot
-        return self._ok("rob", f"💸 Robbed @{name} ₦{loot:,} "
-                        "(bank untouched"
-                        + (f", vault +₦{vault.get('taken', 0):,})"
-                           if vault.get("cracked") else ")"),
-                        {"loot": loot, "vault": vault})
+        taken = int(vault.get("taken") or 0)
+        if vault.get("cracked"):
+            reply = (f"💸 Robbed @{name} ₦{loot:,} — "
+                     f"{PURSE_LABEL} pocket loot plus a "
+                     f"safecracker vault crack of ₦{taken:,} "
+                     f"from {SAFE_LABEL} (disclosed "
+                     "counterplay); bank untouched.")
+        else:
+            reply = (f"💸 Robbed @{name} ₦{loot:,} from "
+                     f"{PURSE_LABEL} pocket (bank + 🔐 "
+                     f"{SAFE_LABEL} locked untouched).")
+        return self._ok("rob", reply,
+                        {"loot": loot, "vault": vault,
+                         "pocket_loot": loot - taken,
+                         "safe_taken": taken,
+                         "locked_untouched": not taken})
 
     def _gather(self, player, item, base, now, command):
         if not player["items"].get(item):
@@ -2623,7 +2817,9 @@ class Floor:
                  f"₦{loot:,} (cap ₦{loot_cap:,})"
                  + (f" · insurance reimbursed ₦{reimbursed:,}"
                     if reimbursed else "")
-                 + (f" · safe cracked +₦{safecrack.get('taken', 0):,}"
+                 + (f" · safecracker cracked {SAFE_LABEL} "
+                    f"+₦{safecrack.get('taken', 0):,} "
+                    "(disclosed counterplay)"
                     if safecrack.get("cracked") else ""))
         return self._ok("clash", reply, {
             "won": won, "win_probability": prob, "roll": roll,
