@@ -366,6 +366,17 @@ class DownloadResult:
     offered_formats: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     seconds: float = 0.0
+    #: yt-dlp fetch provenance carried from the landing stage
+    #: (guarded_extract / ytdlp_internal + residual …).  "" when
+    #: the strategy stamped none — never invented.
+    fetch_route: str = ""
+    source_route: str = ""
+    extraction_route: str = ""
+    extraction_proxy: str = ""
+    extraction_residual: str = ""
+    residual_reason: str = ""
+    ssrf_residual: str = ""
+    provenance: str = ""       # plain one-line rendering, or ""
 
     @property
     def bytes(self) -> int:  # raw-seam spelling compat
@@ -463,6 +474,15 @@ def _kind_of(path: str, fallback: str = "") -> str:
     return fallback or "file"
 
 
+def _stamp_provenance(result: DownloadResult, source: Any) -> None:
+    """Carry sanitized fetch provenance onto the service result."""
+    from .downloader import clean_provenance, provenance_line
+
+    for name, value in clean_provenance(source).items():
+        setattr(result, name, value)
+    result.provenance = provenance_line(result)
+
+
 def _fill_file_facts(result: DownloadResult, path: str) -> None:
     result.path = path or ""
     if path and path not in result.paths:
@@ -512,6 +532,7 @@ def _run_fetch(req: DownloadRequest, result: DownloadResult,
     _fill_file_facts(result, str(getattr(out, "path", "") or ""))
     if getattr(out, "gif_source", ""):
         result.metadata["gif_source"] = out.gif_source
+    _stamp_provenance(result, out)
     return result
 
 
@@ -564,6 +585,7 @@ def _run_chain(req: DownloadRequest, result: DownloadResult,
         attempts.append(
             f"{label} — {strip_ansi(str(detail))[:160]}")
     result.attempts = attempts
+    _stamp_provenance(result, report)
     _fill_file_facts(result, str(getattr(report, "path", "") or ""))
     return result
 
@@ -724,6 +746,7 @@ def _run_raw(req: DownloadRequest, result: DownloadResult,
         result.failure = "raw_download_failed"
         result.likely_cause = str(out.get("error") or
                                   "the download produced no file")
+    _stamp_provenance(result, out)
     _fill_file_facts(result, str(out.get("path") or ""))
     return result
 

@@ -426,6 +426,45 @@ def classify_http_status(status: int, body_hint: str = "") -> FailureKind:
 # ── report types ──────────────────────────────────────────────────────
 
 
+#: Provenance tokens tools.media.download stamps (fetch_route &
+#: friends).  Only plain snake_case tokens may ride downstream:
+#: a URL, credential, or garbage-shaped value is dropped, never
+#: echoed into a summary, tool result, or chat reply.
+_PROVENANCE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+PROVENANCE_FIELDS = ("fetch_route", "source_route",
+                     "extraction_route", "extraction_proxy",
+                     "extraction_residual", "residual_reason",
+                     "ssrf_residual")
+
+
+def clean_provenance(source: Any) -> dict[str, str]:
+    """Sanitized provenance dict from a result dict or object."""
+    out: dict[str, str] = {}
+    for name in PROVENANCE_FIELDS:
+        value = (source.get(name) if isinstance(source, dict)
+                 else getattr(source, name, ""))
+        if isinstance(value, str) and _PROVENANCE_TOKEN.match(value):
+            out[name] = value
+    return out
+
+
+def provenance_line(source: Any) -> str:
+    """One plain line naming route + residual, or "" when none.
+
+    Never carries a URL or secret: only sanitized tokens above.
+    """
+    prov = clean_provenance(source)
+    if not prov.get("fetch_route"):
+        return ""
+    bits = [f"fetch_route={prov['fetch_route']}"]
+    for name in ("source_route", "extraction_route",
+                 "residual_reason", "extraction_residual",
+                 "ssrf_residual"):
+        if prov.get(name):
+            bits.append(f"{name}={prov[name]}")
+    return "provenance: " + ", ".join(bits)
+
+
 @dataclass
 class StageLog:
     """One attempt inside one stage of the chain."""
@@ -501,6 +540,17 @@ class DownloadReport:
     #: when no resolver existed at all.  ``_LOGIN_BLOCK_NONE``
     #: when no login block was recorded.
     login_block: Any = _LOGIN_BLOCK_NONE
+    #: yt-dlp fetch provenance (tools.media.download stamps):
+    #: which route fetched the bytes and any named residual
+    #: (e.g. ytdlp_internal + ffmpeg_missing).  "" when the
+    #: landing stage stamped none — never invented.
+    fetch_route: str = ""
+    source_route: str = ""
+    extraction_route: str = ""
+    extraction_proxy: str = ""
+    extraction_residual: str = ""
+    residual_reason: str = ""
+    ssrf_residual: str = ""
 
     def tried(self) -> list[str]:
         """Stage names attempted, in order, deduped."""
@@ -516,6 +566,9 @@ class DownloadReport:
             head = (f"downloaded {self.title or self.url} "
                     f"({self.size_bytes} bytes) via "
                     f"{' → '.join(self.tried()) or 'direct'}")
+            line = provenance_line(self)
+            if line:
+                head += f"\n  {line}"
             if self.archive is not None:
                 if self.archive.get("blocked"):
                     head += (f"\n  archive: NOT extracted — "
@@ -4152,6 +4205,8 @@ class MediaDownloader:
             else (result.get("bytes") or 0))
         report.title = str(result.get("title", "") or "")
         report.extractor = str(result.get("extractor", "") or "")
+        for name, value in clean_provenance(result).items():
+            setattr(report, name, value)
         report.failure = FailureKind.OK
 
     @staticmethod
@@ -4426,6 +4481,13 @@ class FetchMediaResult:
     gif_source: str = ""       # want=gif: the source video the GIF came from
     format_spec: str = ""      # yt-dlp spec actually applied (quality_map)
     platform: str = ""         # detected platform route, when known
+    fetch_route: str = ""      # yt-dlp provenance, "" when unstamped
+    source_route: str = ""
+    extraction_route: str = ""
+    extraction_proxy: str = ""
+    extraction_residual: str = ""
+    residual_reason: str = ""
+    ssrf_residual: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe view for the brain tool and the chat reply."""
@@ -4864,6 +4926,8 @@ def _fetch_media_inner(url: str, want: str = "video",
                                or "the download produced nothing")
         result.hint = getattr(report, "hint", "") or ""
         return result
+    for name, value in clean_provenance(report).items():
+        setattr(result, name, value)
     result = _fetch_finish(result, getattr(report, "path", ""),
                            _fetch_kind_of_path(
                                getattr(report, "path", ""))

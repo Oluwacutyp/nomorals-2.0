@@ -2716,6 +2716,14 @@ def register(registry: Any) -> None:
             "format_spec": svc.format_spec, "route": svc.route,
             "platform": svc.platform, "size_policy": svc.size_policy,
             "over_cap": svc.over_cap, "delivery_hint": svc.delivery_hint,
+            "fetch_route": svc.fetch_route,
+            "source_route": svc.source_route,
+            "extraction_route": svc.extraction_route,
+            "extraction_proxy": svc.extraction_proxy,
+            "extraction_residual": svc.extraction_residual,
+            "residual_reason": svc.residual_reason,
+            "ssrf_residual": svc.ssrf_residual,
+            "provenance": svc.provenance,
         }
         db = getattr(context, "db", None) if context is not None else None
         if db is not None:
