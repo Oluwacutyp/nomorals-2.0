@@ -37,12 +37,12 @@ from ..core.logging_setup import get_logger
 from ..core.proof_grade import ClaimGrade, EvidenceRef
 from .kg import KnowledgeGraph
 from .research_swarm import (
+    _NEGATION,
     ResearchSwarm,
     SwarmFinding,
     SwarmReport,
     _content_words,
     _stem,
-    _NEGATION,
 )
 
 _log = get_logger(__name__)

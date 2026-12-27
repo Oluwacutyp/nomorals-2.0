@@ -20,7 +20,6 @@ Tampering with the file fails the MAC and the entry is reported unreadable.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
@@ -29,6 +28,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Any
+
 from .failures import record_failure
 
 __all__ = ["TrialVault", "TrialVaultCapError"]

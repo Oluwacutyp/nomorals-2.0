@@ -17,17 +17,18 @@ import time
 import urllib.parse
 from typing import Any
 
-from ...llm.brain import brain_for
 from ...core.errors import ToolError
 from ...core.http import HttpClient
 from ...core.ids import new_short_id
 from ...core.logging_setup import get_logger
 from ...core.policy import Capability
-from ...storage.kv import KVStore
+from ...llm.brain import brain_for
 from ...search.adaptive import adaptive_result_limit
+from ...storage.kv import KVStore
 from ...tools.web import RobotsCache, html_to_text
 from ..power import power_mode_for
-from . import curate, summarize as summarize_mod
+from . import curate
+from . import summarize as summarize_mod
 from .trust import SourceTrust
 
 __all__ = ["SearchEngine"]

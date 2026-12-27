@@ -44,8 +44,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 
 _log = get_logger(__name__)
 
@@ -649,7 +649,7 @@ class NaijaSungVocals:
     def _chain_or_default(self) -> Any:
         if self._chain is not None:
             return self._chain
-        from .vocals import VocalChain, RVCVoiceRegistry
+        from .vocals import RVCVoiceRegistry, VocalChain
         return VocalChain(voices=RVCVoiceRegistry().all())
 
     def align(self, lyrics: str, melody: list,
@@ -820,8 +820,8 @@ def make_naija_song(topic: str, *, style: str = "afrobeats",
     when a stage can't run — never fake audio.
     """
     from .ace_step import ACEStepBackend, make_bed
-    from .vocals import VocalChain, RVCVoiceRegistry, FullSongResult
     from .music import MusicCreator, resolve_style
+    from .vocals import FullSongResult, RVCVoiceRegistry, VocalChain
     if not (topic or "").strip():
         raise LoRAUnavailable("topic is required")
     if not (voice_id or "").strip():

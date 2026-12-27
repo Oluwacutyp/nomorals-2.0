@@ -40,13 +40,13 @@ from __future__ import annotations
 
 import re
 import time
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-from ...core.lanes import work_kind
 from typing import Any, Sequence
 
-from ...llm.brain import brain_for
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ...core.ids import new_short_id
+from ...core.lanes import work_kind
 from ...core.logging_setup import get_logger
+from ...llm.brain import brain_for
 from . import curate
 from .engine import SearchEngine
 from .summarize import extractive_summarize

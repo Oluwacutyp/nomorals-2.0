@@ -20,12 +20,12 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from ..llm.brain import brain_for
 from ..core.errors import ToolDenied, ToolNotFound, redact_secrets
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability, CapabilitySet
-from ..core.result import Err, Ok, Outcome
+from ..core.result import Err, Outcome
+from ..llm.brain import brain_for
 from ..tools.registry import _format_params
 from .base import Budget
 

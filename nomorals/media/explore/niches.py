@@ -362,8 +362,7 @@ def discover_niches(store: ExploreStore, *,
                 claims, members, member_keys, member_beats)
             promoted = [m for m in members
                         if m.get("status") == CANDIDATE_PROMOTED]
-            from ..caps import (min_explore_members, min_explore_sightings,
-                                min_explore_sweeps)
+            from ..caps import min_explore_members, min_explore_sightings, min_explore_sweeps
 
             _min_members = min_explore_members()
             _min_sightings = min_explore_sightings()

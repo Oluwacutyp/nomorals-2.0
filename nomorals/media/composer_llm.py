@@ -23,8 +23,8 @@ import time
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from .songspec import GrooveSpec, SectionSpec, SongSpec, SONGSPEC_JSON_SCHEMA
 from .failures import record_failure
+from .songspec import SONGSPEC_JSON_SCHEMA, GrooveSpec, SectionSpec, SongSpec
 
 _log = get_logger(__name__)
 
@@ -237,9 +237,11 @@ def algorithmic_spec(prompt: str, *, style_hint: str = "",
                      seed: int | None = None) -> SongSpec:
     """Compose a SongSpec without the LLM.  Deterministic given seed."""
     from .producer import (
-        ReferenceProfile, describe_to_profile, energy_score,
-        plan_arrangement, _progression_for, write_motif, realize_motif,
-        _scale_degrees,
+        ReferenceProfile,
+        _progression_for,
+        describe_to_profile,
+        energy_score,
+        plan_arrangement,
     )
 
     if seed is None:

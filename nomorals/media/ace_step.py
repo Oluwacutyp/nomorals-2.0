@@ -34,11 +34,10 @@ from __future__ import annotations
 import gc
 import os
 import re
-import time
 import wave
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
@@ -382,8 +381,8 @@ class _DiffusersAdapter(_BaseAdapter):
 
     def render(self, caption: str, lyrics: str, duration_s: int,
                seed: int) -> tuple[int, bytes]:
-        import torch
         import numpy as np
+        import torch
         assert self._pipe is not None, "adapter not loaded"
         kwargs: dict[str, Any] = {}
         if self.lora_path:
@@ -437,8 +436,7 @@ class _OfficialAdapter(_BaseAdapter):
     def render(self, caption: str, lyrics: str, duration_s: int,
                seed: int) -> tuple[int, bytes]:
         import numpy as np
-        from acestep.inference import (  # type: ignore
-            GenerationParams, generate_music)
+        from acestep.inference import GenerationParams, generate_music  # type: ignore
         assert self._dit is not None, "adapter not loaded"
         params = GenerationParams(
             caption=caption,

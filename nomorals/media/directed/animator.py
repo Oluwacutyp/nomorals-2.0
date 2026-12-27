@@ -20,13 +20,14 @@ frames itself, so neither backend extracts poses to render.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from .failures import record_failure
 
 try:
     import numpy as np
@@ -57,10 +58,8 @@ def _require_pil() -> None:
             "(pip install Pillow)")
 
 
-from .pose_rig import PoseTrack, render_pose_video
-
-
 from ..errors import ModelUnavailable  # noqa: F401  (canonical: nomorals.media.errors)
+from .pose_rig import PoseTrack, render_pose_video
 
 
 @dataclass

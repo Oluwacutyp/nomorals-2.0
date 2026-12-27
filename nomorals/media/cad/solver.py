@@ -33,9 +33,15 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from ..caps import (max_cad_constraints, max_cad_eval_work,
-                    max_cad_iter, max_cad_null_cols, max_cad_params,
-                    max_cad_rank_work, max_cad_rows)
+from ..caps import (
+    max_cad_constraints,
+    max_cad_eval_work,
+    max_cad_iter,
+    max_cad_null_cols,
+    max_cad_params,
+    max_cad_rank_work,
+    max_cad_rows,
+)
 from .errors import CadError
 from .geom import (
     TAU,

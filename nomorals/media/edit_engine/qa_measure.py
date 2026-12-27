@@ -458,7 +458,6 @@ def check_lighting_palette(path: str | Path,
     have no palette to assert against — callers must not call
     this for them.
     """
-    import numpy as np
 
     c0 = _hex_rgb(palette[0])
     c1 = _hex_rgb(palette[1])

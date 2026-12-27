@@ -45,10 +45,10 @@ from typing import Any
 
 from ...media_edit.videos import MediaEditError
 from .audio import AudioLayer, AudioMix
+from .failures import record_failure
 from .spec import EditSpec
 from .text import TextLayer
-from .timeline import Clip, Effect, Timeline, Track
-from .failures import record_failure
+from .timeline import Clip, Timeline
 
 __all__ = [
     "TRACK_KINDS",

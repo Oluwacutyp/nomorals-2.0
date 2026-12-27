@@ -53,8 +53,8 @@ from pathlib import Path
 from typing import Any
 
 from ...core.logging_setup import get_logger
-from ..caps import sample_fps_cap
 from ...media_edit.videos import MediaEditError, extract_frames, video_probe
+from ..caps import sample_fps_cap
 
 _log = get_logger(__name__)
 
