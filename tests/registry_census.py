@@ -152,7 +152,11 @@ from __future__ import annotations
 #: 1208 after composition graft 2026-12-27 (anu/composition-goal
 #: 9da92abc): + composition tool, declared needs_brain=False,
 #: graph dimensions author-declared.
-TOOL_CENSUS = 1208
+#: 1209 after scene-kernel graft 2026-12-27
+#: (anu/scene-kernel-audit-watch-delivery e058bc00):
+#: + scene_kernel tool, declared needs_brain=False,
+#: graph dimensions author-declared.
+TOOL_CENSUS = 1209
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -215,7 +219,9 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: undeclared 1166 under ceiling 1167 (1203 - 9 - 28 = 1166).
 #: Composition: +1 declared-False (32 -> 33), undeclared
 #: ceiling unchanged (1208 - 26 - 33 = 1149).
-NEEDS_BRAIN_DECLARED_FALSE = 33
+#: Scene kernel: +1 declared-False (33 -> 34), undeclared
+#: ceiling unchanged (1209 - 26 - 34 = 1149).
+NEEDS_BRAIN_DECLARED_FALSE = 34
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
 NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
@@ -295,12 +301,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 #: dimension, each declared count +1 (idempotency 34 -> 35),
 #: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 19,
-    "outputs": 22,
-    "cost": 22,
-    "latency": 22,
-    "idempotency": 35,
-    "surfaces": 19,
+    "inputs": 20,
+    "outputs": 23,
+    "cost": 23,
+    "latency": 23,
+    "idempotency": 36,
+    "surfaces": 20,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

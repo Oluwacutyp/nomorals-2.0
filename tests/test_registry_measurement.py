@@ -135,8 +135,14 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # else. Needs-brain hash unchanged (all four declare
 # needs_brain=False; braindispatch declarations were already
 # derived-True, so the needs-brain name set did not move).
+# Scene kernel graft adds exactly scene_kernel (1208 -> 1209):
+# hash measured 2026-12-27 register_builtins() over grafted
+# tree, 1209 tools, 0 failed modules; measured list minus
+# scene_kernel re-hashes to the previous 1208 pin c0a02e4a...,
+# proving the diff is exactly that one name. Needs-brain hash
+# unchanged (declared needs_brain=False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "c0a02e4a6c0765e95b086590ed5a6ce74c7c34b08e27bd570dca8e27edc2a335")
+    "9e00e58c038af1eb58ed73437d1078e0599a5ab7070aaf7c51697bc6518364df")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 

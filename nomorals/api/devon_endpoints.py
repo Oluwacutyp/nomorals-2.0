@@ -378,6 +378,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/route-place-chem", "devon_route_place_chem"),
     ("GET", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
+    ("GET", "/v1/devon/scene-kernel", "devon_scene_kernel"),
+    ("POST", "/v1/devon/scene-kernel", "devon_scene_kernel"),
     ("GET", "/v1/devon/septorch", "devon_septorch"),
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
@@ -825,6 +827,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/measure/connectors/github_issues (?action=recall&owner=<user>&include_superseded=true for history; recall current-only default, measure fixture canary P/R gating never authorized, owner memory scope-aware, GitHub public/connector labelled)",
     "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/onboard/learn/connector_set/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded, field, connector, account, present}; each user learned never hardcoded, per-user namespace+connectors, credential never accepted; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+connector or refused named, secrets refused no echo)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
+    "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify/audit_watch_delivery/audit_watch_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick/watch/watch_delivery_policy/previous_watch_delivery POST-only, never in query; no sender over HTTP, deliveries sealed, watch sends nothing)",
+    "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact | ?action=goal_plan&goal=social.post&brain_chain=fetch_text->summarize->publish; receipt/caller_inputs/learned JSON query params; execute/execute_goal are never endpoint actions)",
     "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
@@ -16866,6 +16870,59 @@ class DevonEndpoints:
                             str(out.get("error")
                                 or "composition failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_scene_kernel(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import scene_kernel as scene_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        for _key in ("delivery", "watch_policy",
+                     "previous_watch", "tick", "watch",
+                     "watch_delivery_policy",
+                     "previous_watch_delivery"):
+            if _key in request.query:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{_key} is POST-body only, never query")
+        if "sender" in body or "sender" in request.query:
+            raise HttpError(
+                400, "bad_input",
+                "sender is host-injected only and is never "
+                "accepted over HTTP; delivery here is sealed")
+        out = scene_tool.scene_kernel(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            scene=body.get("scene") or "",
+            steps=params.get("steps") or None,
+            triangle_budget=params.get("triangle_budget") or None,
+            receipt=body.get("receipt") or "",
+            policy=body.get("policy"),
+            previous=body.get("previous"),
+            envelope=body.get("envelope"),
+            previous_delivery=body.get("previous_delivery"),
+            delivery=body.get("delivery"),
+            watch_policy=body.get("watch_policy"),
+            previous_watch=body.get("previous_watch"),
+            tick=body.get("tick"),
+            watch=body.get("watch"),
+            watch_delivery_policy=body.get(
+                "watch_delivery_policy"),
+            previous_watch_delivery=body.get(
+                "previous_watch_delivery"))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "scene_kernel_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "scene kernel failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 99: compose the translation ladder organ instead of a
