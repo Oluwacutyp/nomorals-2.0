@@ -44,6 +44,13 @@ writes files, posts, or authorizes a gate):
   whose names become registered/trusted/ok organs.
 * ``capability_ledger`` — ``check_ledger`` tighten-only ratchet
   over baseline/current verdict maps; regression named.
+* ``capability_baseline_check`` — ratchet ``current`` against a
+  persisted baseline document (``agents/capability_ledger``,
+  slice 4): schema/provenance/digest validated, tampering named.
+* ``capability_baseline_propose`` — tighten-only baseline update
+  proposal (improvements/new named, missing retained, regression
+  refused with no proposal).  Read-only: persisting stays the
+  library door (``save_baseline``/``update_baseline_file``).
 * ``review_repo_plan`` — repo door (OCR slice 3): build the
   change set from a GitHub compare payload, a PR object + files
   list, or a unified git diff (``agents/review_changeset``),
@@ -68,6 +75,7 @@ MERGE_GATE_ACTIONS = (
     "status", "verdict", "packet", "semantic_merge",
     "debt", "debt_ratchet", "review_plan", "review_anchor",
     "capability_solve", "capability_ledger",
+    "capability_baseline_check", "capability_baseline_propose",
     "review_repo_plan",
 )
 _MAX_JSON_CHARS = 1_000_000
@@ -173,6 +181,8 @@ def merge_gate(action: str = "status", ballots: str = "",
                 "deterministic_review":
                     "agents.deterministic_review (PR676)",
                 "capability_gap": "agents.capability_gap (PR736)",
+                "capability_ledger":
+                    "agents.capability_ledger (slice 4)",
                 "review_changeset":
                     "agents.review_changeset (OCR slice 3)",
             },
@@ -288,6 +298,26 @@ def merge_gate(action: str = "status", ballots: str = "",
             parsed_req, organs, parsed_constraints or None)
         return {"ok": result.get("verdict") != "bad_input",
                 "action": action, "result": result}
+    if action in ("capability_baseline_check",
+                  "capability_baseline_propose"):
+        parsed_base, err = _parse_json(baseline, "baseline", dict)
+        if err:
+            return err
+        parsed_current, err = _parse_json(current, "current", dict)
+        if err:
+            return err
+        from ..agents.capability_ledger import (
+            check_baseline, propose_baseline_update)
+        if action == "capability_baseline_check":
+            result = check_baseline(parsed_base, parsed_current)
+            ok = result.get("verdict") == "ledger_ok"
+        else:
+            result = propose_baseline_update(
+                parsed_base, parsed_current, head_sha=head_sha)
+            ok = result.get("verdict") in (
+                "baseline_update_ready", "baseline_unchanged")
+        return {"ok": ok, "action": action, "result": result,
+                "written": None}
     if action == "capability_ledger":
         parsed_base, err = _parse_json(baseline, "baseline", dict)
         if err:
@@ -339,7 +369,9 @@ def register(registry: Any) -> None:
             "debt markers', 'plan this review "
             "deterministically', 'anchor these review comments', "
             "'can we compose this capability', 'check the "
-            "capability ledger', 'plan this repo change "
+            "capability ledger', 'check the capability baseline', "
+            "'propose a capability baseline update', "
+            "'plan this repo change "
             "deterministically'. Actions: "
             + ", ".join(MERGE_GATE_ACTIONS)),
         capability=Capability.VERIFY_RUN,
@@ -354,10 +386,12 @@ def register(registry: Any) -> None:
                        "code.module", "code.sources",
                        "review.changeset", "review.repo_payload",
                        "capability.request",
-                       "capability.inventory"],
+                       "capability.inventory",
+                       "capability.baseline"],
             "outputs": ["verdict.synthesis", "merge.decision",
                         "code.merged", "debt.scan",
-                        "review.packets", "capability.verdict"],
+                        "review.packets", "capability.verdict",
+                        "capability.ledger"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -376,7 +410,8 @@ def register(registry: Any) -> None:
                       "(semantic_merge)",
             "sources": "str — path->text JSON object (debt)",
             "baseline": "str — debt baseline JSON object "
-                        "(debt_ratchet)",
+                        "(debt_ratchet) or capability baseline "
+                        "document (capability_baseline_*)",
             "today": "str — YYYY-MM-DD override (debt)",
             "request": "str — change-set, repo payload (compare/"
                        "pull_request+files/diff) or capability "
@@ -392,9 +427,11 @@ def register(registry: Any) -> None:
             "comments": "str — comments JSON list "
                         "(review_anchor)",
             "head_sha": "str — exact current head SHA "
-                        "(review_anchor)",
+                        "(review_anchor) or proposed baseline "
+                        "head (capability_baseline_propose)",
             "current": "str — current ledger JSON object "
-                       "(capability_ledger)",
+                       "(capability_ledger/"
+                       "capability_baseline_*)",
         },
         examples=["synthesize these seat verdicts",
                   "judge this merge packet",
@@ -404,6 +441,8 @@ def register(registry: Any) -> None:
                   "anchor these review comments",
                   "can we compose this capability",
                   "check the capability ledger",
+                  "check the capability baseline",
+                  "propose a capability baseline update",
                   "plan this repo change deterministically"],
     )
     def merge_gate_tool(action: str = "status", ballots: str = "",
