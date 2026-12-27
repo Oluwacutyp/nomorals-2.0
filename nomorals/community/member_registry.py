@@ -122,6 +122,7 @@ __all__ = [
     "scrub_phone_text",
     "normalize_name",
     "normalize_phone",
+    "strong_phone_digits",
     "phone_provenance_label",
     "PHONE_SOURCES",
     "render_rminactive",
@@ -267,6 +268,53 @@ def normalize_phone(value: Any) -> str:
         raw = raw.split("@", 1)[0]
     digits = re.sub(r"\D", "", raw)
     return digits if 7 <= len(digits) <= 15 else ""
+
+
+def strong_phone_digits(value: Any, *,
+                        platform_jid: bool = False,
+                        lookup: bool = False) -> str:
+    """Digits usable as a phone STRONG KEY, or ``""``.
+
+    A short/local number is not an identity: ``555-0102``,
+    a 10-digit national number, or a trunk-0 form
+    (``0803…``) collides across countries and area codes, so
+    hashing it as a strong key would join strangers.  Policy:
+
+    * WhatsApp phone JIDs are platform-authenticated and
+      already full international — 10-15 digits accepted
+      (shorter JIDs register as surfaces, no phone key;
+      small-country loss named, never guessed).
+    * Caller-supplied numbers are stored only when
+      unambiguously international: explicit ``+``/``00``
+      prefix, 10-15 digits, phone charset only (letters,
+      extensions, ``++`` refuse).  Bare country-coded digits
+      are accepted for LOOKUP against labelled owners only,
+      never stored — bare 11-digit national forms collide
+      with country-coded ones.
+    * Everything else — short, national-length, trunk-0 —
+      returns ``""``: never stored, never looked up, never
+      joins two surfaces.  The surface registers as itself.
+    """
+    raw = str(value or "").strip()
+    if "@" in raw:
+        raw = raw.split("@", 1)[0]
+    if not re.fullmatch(r"\+?[\d\s().-]+", raw):
+        return ""
+    digits = re.sub(r"\D", "", raw)
+    if platform_jid:
+        return digits if 10 <= len(digits) <= 15 \
+            and not digits.startswith("0") else ""
+    if raw.startswith("+"):
+        return digits if 10 <= len(digits) <= 15 \
+            and not digits.startswith("0") else ""
+    if raw.startswith("00"):
+        rest = digits[2:]
+        return rest if 10 <= len(rest) <= 15 \
+            and not rest.startswith("0") else ""
+    if lookup:
+        return digits if 11 <= len(digits) <= 15 \
+            and not digits.startswith("0") else ""
+    return ""
 
 
 def normalize_name(value: Any) -> str:
@@ -745,8 +793,11 @@ class MemberRegistry:
     def _now(self, at: float | None = None) -> float:
         return float(at) if at is not None else float(self._clock())
 
-    def _phone_hmac(self, phone: Any) -> str:
-        digits = normalize_phone(phone)
+    def _phone_hmac(self, phone: Any, *,
+                    platform_jid: bool = False,
+                    lookup: bool = False) -> str:
+        digits = strong_phone_digits(
+            phone, platform_jid=platform_jid, lookup=lookup)
         if not digits:
             return ""
         return hmac.new(self._salt.encode(), digits.encode(),
@@ -782,15 +833,18 @@ class MemberRegistry:
         # derived, not caller-supplied.  Bare digit ids are NOT
         # phones here — a bare LID is indistinguishable from a
         # number and must never hash into the phone keyspace.
-        jid_h = self._phone_hmac(user_id) if user_id.endswith(
-            "@s.whatsapp.net") else ""
-        phone_text = str(phone or "").strip()
-        if phone_text.endswith("@s.whatsapp.net"):
-            phone_h, phone_source = self._phone_hmac(phone_text), \
-                "whatsapp_jid"
-        else:
-            phone_h = self._phone_hmac(phone)
-            phone_source = "explicit" if phone_h else ""
+        # Provenance comes from the authenticated channel,
+        # never string shape: whatsapp_jid only when this
+        # surface IS the WhatsApp phone JID.  A phone= param
+        # is always caller-supplied (explicit), even when
+        # JID-shaped — otherwise knowing a number would mint
+        # platform trust on any platform.
+        jid_h = self._phone_hmac(
+            user_id, platform_jid=True) if (
+            platform == "whatsapp" and user_id.endswith(
+                "@s.whatsapp.net")) else ""
+        phone_h = self._phone_hmac(phone)
+        phone_source = "explicit" if phone_h else ""
         if jid_h:
             # The surface's own JID number wins; a conflicting
             # caller-supplied number is discarded, never stored
@@ -805,30 +859,51 @@ class MemberRegistry:
             if row is not None:
                 canonical = self._follow_merged(
                     str(row["canonical_id"]))
-        phone_owner = ""
-        if phone_h:
-            row = self._db.execute(
-                "SELECT canonical_id FROM identity_surfaces"
-                " WHERE phone_hmac=? ORDER BY canonical_id"
-                " LIMIT 1", (phone_h,)).fetchone()
-            if row is None:
-                row = self._db.execute(
-                    "SELECT canonical_id FROM identities"
-                    " WHERE phone_hmac=? AND merged_into=''"
-                    " ORDER BY canonical_id LIMIT 1",
-                    (phone_h,)).fetchone()
-            if row is not None:
-                phone_owner = self._follow_merged(
-                    str(row["canonical_id"]))
-        if phone_owner and canonical and phone_owner != canonical:
-            # Phone already bound to another live person: never
-            # duplicate the HMAC onto this identity/surface.
+        phone_owner, phone_owner_tier, phone_ambiguous = \
+            self._phone_owner(phone_h)
+        if phone_ambiguous and not canonical:
+            # Ambiguous owners never absorb; a WhatsApp
+            # surface still registers with its own key, a
+            # caller-supplied claim is discarded.
+            if phone_source != "whatsapp_jid":
+                phone_h, phone_source = "", ""
+        elif phone_ambiguous and canonical \
+                and phone_source != "whatsapp_jid":
             phone_h, phone_source = "", ""
+        if phone_owner and canonical \
+                and phone_owner != canonical:
+            if phone_owner_tier >= 1 \
+                    or phone_source != "whatsapp_jid":
+                # Phone already bound to another live person:
+                # never duplicate the HMAC onto this
+                # identity/surface.  A legacy-unlabelled owner
+                # also blocks a caller-supplied claim (two
+                # untrusted claims never shadow each other).
+                phone_h, phone_source = "", ""
+            # else: platform-authenticated JID number beats a
+            # legacy-unlabelled claim on another identity —
+            # a pre-provenance pre-claim cannot veto or
+            # absorb the real WhatsApp account.  The trusted
+            # HMAC is stored here; lookups prefer labelled
+            # sources.
         elif phone_owner and not canonical:
-            if phone_source == "whatsapp_jid":
-                # Platform-authenticated number: same WhatsApp
-                # account, linking is the strong-key design.
+            if phone_source == "whatsapp_jid" \
+                    and phone_owner_tier >= 1:
+                # Labelled claim (JID-derived, or explicit
+                # integrator-asserted at registration):
+                # phone dedupe across surfaces is the design.
+                # Integrators must only pass phone= they
+                # verified (platform contact share), never a
+                # member-typed claim — see report residual.
                 canonical = phone_owner
+            elif phone_source == "whatsapp_jid":
+                # Legacy-unlabelled match only: never absorb
+                # the new WhatsApp surface into that identity
+                # (unknown who asserted that number).  It
+                # registers as itself WITH its trusted phone
+                # key; joining that record needs the
+                # confirmed merge path.
+                pass
             else:
                 # Caller-supplied phone must not pre-claim /
                 # absorb another person's identity.  The new
@@ -871,7 +946,8 @@ class MemberRegistry:
                 " updated_at=? WHERE canonical_id=?",
                 (name, name, username, username, int(is_bot),
                  int(deleted), phone_h, phone_source, phone_h,
-                 phone_source, phone_source, json.dumps(aliases),
+                 phone_source, phone_source,
+                 json.dumps(aliases),
                  now, now, now, canonical))
         if user_id:
             self._db.execute(
@@ -913,6 +989,42 @@ class MemberRegistry:
             canonical = str(row["merged_into"])
         return ""  # cycle: no live person at the end
 
+    def _phone_owner(self, phone_h: str) -> tuple[str, int, bool]:
+        """(live canonical owning this phone HMAC, trust tier).
+
+        Tier 2 = a ``whatsapp_jid``-labelled row (platform-
+        authenticated), tier 1 = ``explicit`` (integrator-
+        asserted at registration), tier 0 = legacy-unlabelled
+        (pre-provenance, weak evidence only).  Labelled tiers
+        dedupe a new WhatsApp surface; tier 0 never absorbs
+        or solely resolves a person.  Highest tier wins.
+        Caller holds the lock.
+        """
+        if not phone_h:
+            return "", 0, False
+        rows = self._db.execute(
+            "SELECT canonical_id, phone_source"
+            " FROM identity_surfaces WHERE phone_hmac=?"
+            " UNION ALL SELECT canonical_id, phone_source"
+            " FROM identities WHERE phone_hmac=?"
+            " AND merged_into=''", (phone_h, phone_h)).fetchall()
+        owners: dict[int, set[str]] = {}
+        for row in rows:
+            live = self._follow_merged(str(row["canonical_id"]))
+            if not live:
+                continue
+            tier = {"whatsapp_jid": 2, "explicit": 1}.get(
+                str(row["phone_source"] or ""), 0)
+            owners.setdefault(tier, set()).add(live)
+        if not owners:
+            return "", 0, False
+        tier = max(owners)
+        if len(owners[tier]) > 1:
+            # Duplicate top-tier owners: ambiguous, never
+            # silently smallest-id.  Explicit merge resolves.
+            return "", tier, True
+        return next(iter(owners[tier])), tier, False
+
     def canonical_for(self, platform: str, user_id: str, *,
                       phone: Any = "") -> str:
         """Canonical id for a surface identity, READ-ONLY: never
@@ -924,9 +1036,11 @@ class MemberRegistry:
         canonical id, across platforms."""
         platform = _canon_platform(platform)
         user_id = str(user_id or "").strip()
-        phone_h = self._phone_hmac(phone)
-        if not phone_h and user_id.endswith("@s.whatsapp.net"):
-            phone_h = self._phone_hmac(user_id)
+        phone_h = self._phone_hmac(phone, lookup=True)
+        if not phone_h and platform == "whatsapp" \
+                and user_id.endswith("@s.whatsapp.net"):
+            phone_h = self._phone_hmac(
+                user_id, platform_jid=True)
         with self._lock:
             canonical = ""
             if user_id:
@@ -937,17 +1051,14 @@ class MemberRegistry:
                 if row is not None:
                     canonical = str(row["canonical_id"])
             if not canonical and phone_h:
-                row = self._db.execute(
-                    "SELECT canonical_id FROM identity_surfaces"
-                    " WHERE phone_hmac=? ORDER BY canonical_id"
-                    " LIMIT 1", (phone_h,)).fetchone()
-                if row is None:
-                    row = self._db.execute(
-                        "SELECT canonical_id FROM identities"
-                        " WHERE phone_hmac=? AND merged_into=''"
-                        " LIMIT 1", (phone_h,)).fetchone()
-                if row is not None:
-                    canonical = str(row["canonical_id"])
+                # Phone-only resolution requires a labelled
+                # (trusted) claim.  A legacy-unlabelled HMAC
+                # alone never resolves a person — it may be a
+                # pre-provenance caller-supplied pre-claim.
+                owner, tier, ambiguous = \
+                    self._phone_owner(phone_h)
+                if tier >= 1 and not ambiguous:
+                    canonical = owner
             return self._follow_merged(canonical)
 
     def identity_join(self, platform: str, user_id: str, *,
@@ -1014,13 +1125,28 @@ class MemberRegistry:
             "memberships": memberships,
         }
 
+    def _surface_canonical(self, platform: str,
+                           user_id: str) -> str:
+        """Canonical for an actually-registered surface row
+        only — phone derivation never satisfies proof/join
+        doors (knowing a number is not owning a surface)."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT canonical_id FROM identity_surfaces"
+                " WHERE platform=? AND surface_user_id=?",
+                (_canon_platform(platform),
+                 str(user_id or "").strip())).fetchone()
+            if row is None:
+                return ""
+            return self._follow_merged(str(row["canonical_id"]))
+
     def proof_for(self, platform: str, user_id: str) -> str:
         """Registry proof string for a surface identity:
         ``registry:m_…`` naming its canonical id, or ``""``
         when unknown (never minted for a guess).  A proof
         string alone proves nothing — consumers verify it
         with :meth:`verify_canonical_proof`."""
-        canonical = self.canonical_for(platform, user_id)
+        canonical = self._surface_canonical(platform, user_id)
         return f"registry:{canonical}" if canonical else ""
 
     def verify_canonical_proof(self, proof: str,
@@ -1051,7 +1177,7 @@ class MemberRegistry:
         except (TypeError, ValueError):
             return {"ok": False, "reason": "proof_malformed"}
         for platform, user_id in pairs:
-            got = self.canonical_for(platform, user_id)
+            got = self._surface_canonical(platform, user_id)
             checked.append({"platform": _canon_platform(platform),
                             "found": bool(got),
                             "matches": got == canonical})
@@ -1075,8 +1201,10 @@ class MemberRegistry:
         by name and creates nothing.  Delegates the merge to
         :meth:`merge_identities` (surfaces + memberships move,
         dropped id keeps a merged_into pointer)."""
-        keep = self.canonical_for(keep_platform, keep_user_id)
-        drop = self.canonical_for(drop_platform, drop_user_id)
+        keep = self._surface_canonical(
+            keep_platform, keep_user_id)
+        drop = self._surface_canonical(
+            drop_platform, drop_user_id)
         if not keep or not drop:
             return {"ok": False,
                     "error": "unknown surface identity — "
@@ -1139,6 +1267,27 @@ class MemberRegistry:
                 self._db.execute("RELEASE merge_identities")
                 return {"ok": True, "canonical_id": keep,
                         "merged": False}
+            # An executing removal plan holds an in-memory
+            # candidate snapshot; merging under it breaks
+            # exactly-once (skipped person / lost outcome).
+            # Refuse by name; resume/finish the plan first.
+            for plan in self._db.execute(
+                    "SELECT candidates_json FROM removal_plans"
+                    " WHERE status='executing'").fetchall():
+                try:
+                    cands = json.loads(
+                        plan["candidates_json"] or "[]")
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(cands, list) and (
+                        keep in cands or drop in cands):
+                    self._db.execute(
+                        "RELEASE merge_identities")
+                    return {"ok": False,
+                            "error": "identity_in_executing_"
+                                     "removal_plan — resume/"
+                                     "finish the plan, then "
+                                     "merge"}
             self._db.execute(
                 "UPDATE identity_surfaces SET canonical_id=?"
                 " WHERE canonical_id=?", (keep, drop))
@@ -1276,15 +1425,79 @@ class MemberRegistry:
                 (keep, keep))
             # Removal audit is the person's record too; same-plan
             # rows for both ids collapse to the kept one.
-            self._db.execute(
-                "INSERT OR IGNORE INTO removal_audit(plan_id,"
-                " group_key, canonical_id, outcome, reason, actor,"
-                " at) SELECT plan_id, group_key, ?, outcome,"
-                " reason, actor, at FROM removal_audit"
-                " WHERE canonical_id=?", (keep, drop))
-            self._db.execute(
-                "DELETE FROM removal_audit WHERE canonical_id=?",
-                (drop,))
+            # Outcome precedence: a real removal must never
+            # vanish behind a skipped row for the same plan.
+            _prec = {"removed": 4, "failed": 3, "unknown": 2,
+                     "removing": 1, "skipped": 0}
+            for arow in self._db.execute(
+                    "SELECT * FROM removal_audit"
+                    " WHERE canonical_id=?", (drop,)).fetchall():
+                existing = self._db.execute(
+                    "SELECT * FROM removal_audit"
+                    " WHERE plan_id=? AND canonical_id=?",
+                    (arow["plan_id"], keep)).fetchone()
+                if existing is None:
+                    self._db.execute(
+                        "UPDATE removal_audit"
+                        " SET canonical_id=?"
+                        " WHERE plan_id=? AND canonical_id=?",
+                        (keep, arow["plan_id"], drop))
+                elif _prec.get(str(arow["outcome"]), 0) > \
+                        _prec.get(str(existing["outcome"]), 0):
+                    self._db.execute(
+                        "UPDATE removal_audit SET outcome=?,"
+                        " reason=?, actor=?, at=?"
+                        " WHERE plan_id=? AND canonical_id=?",
+                        (arow["outcome"], arow["reason"],
+                         arow["actor"], arow["at"],
+                         arow["plan_id"], keep))
+                    self._db.execute(
+                        "DELETE FROM removal_audit"
+                        " WHERE plan_id=? AND canonical_id=?",
+                        (arow["plan_id"], drop))
+                else:
+                    self._db.execute(
+                        "DELETE FROM removal_audit"
+                        " WHERE plan_id=? AND canonical_id=?",
+                        (arow["plan_id"], drop))
+            # Removal plans name candidates by canonical id:
+            # rewrite drop -> keep (dedupe, order preserved)
+            # in PENDING plans only, so a confirmed plan
+            # still targets the same person.  Executed/
+            # cancelled/expired candidate lists are history
+            # and stay byte-identical (replay accounting
+            # follows merged ids).  Executing plans refused
+            # the merge above.  Malformed candidates_json
+            # (incl. non-string elements) is left untouched
+            # and counted — it must not block a merge, and
+            # the execute path refuses it by name.
+            plans_rewritten = plans_malformed = 0
+            for plan in self._db.execute(
+                    "SELECT plan_id, candidates_json"
+                    " FROM removal_plans"
+                    " WHERE status='pending'").fetchall():
+                try:
+                    cands = json.loads(
+                        plan["candidates_json"] or "[]")
+                except (TypeError, ValueError):
+                    plans_malformed += 1
+                    continue
+                if not isinstance(cands, list) or not all(
+                        isinstance(c, str) for c in cands):
+                    plans_malformed += 1
+                    continue
+                if drop not in cands:
+                    continue
+                rewritten: list[Any] = []
+                for cand in cands:
+                    cand = keep if cand == drop else cand
+                    if cand not in rewritten:
+                        rewritten.append(cand)
+                self._db.execute(
+                    "UPDATE removal_plans"
+                    " SET candidates_json=? WHERE plan_id=?",
+                    (json.dumps(rewritten), plan["plan_id"]))
+                plans_rewritten += 1
             keep_row = self._db.execute(
                 "SELECT * FROM identities WHERE canonical_id=?",
                 (keep,)).fetchone()
@@ -1299,16 +1512,29 @@ class MemberRegistry:
                     aliases.append(alias)
             # Identity fields fill from drop only where keep has
             # nothing; phone provenance travels with its HMAC.
-            phone_h = keep_row["phone_hmac"] \
-                or drop_row["phone_hmac"]
-            if keep_row["phone_hmac"] and \
-                    keep_row["phone_hmac"] == \
-                    drop_row["phone_hmac"] and \
-                    drop_row["phone_source"] == "whatsapp_jid":
-                phone_source = "whatsapp_jid"
+            # Phone trust order: whatsapp_jid > explicit >
+            # legacy-unlabelled.  A labelled claim beats a
+            # legacy one even across different HMACs (the
+            # legacy number may be a pre-claim); same-HMAC
+            # provenance upgrades to the stronger label.
+            _rank = {"whatsapp_jid": 2, "explicit": 1}
+            keep_rank = _rank.get(
+                str(keep_row["phone_source"] or ""), 0) \
+                if keep_row["phone_hmac"] else -1
+            drop_rank = _rank.get(
+                str(drop_row["phone_source"] or ""), 0) \
+                if drop_row["phone_hmac"] else -1
+            if drop_rank > keep_rank:
+                phone_h = drop_row["phone_hmac"]
+                phone_source = drop_row["phone_source"]
             elif keep_row["phone_hmac"]:
+                phone_h = keep_row["phone_hmac"]
                 phone_source = keep_row["phone_source"]
+                if phone_h == drop_row["phone_hmac"] \
+                        and drop_rank > keep_rank:
+                    phone_source = drop_row["phone_source"]
             else:
+                phone_h = drop_row["phone_hmac"]
                 phone_source = drop_row["phone_source"]
             first_seen = min(
                 [t for t in (keep_row["first_seen_at"],
@@ -1339,6 +1565,8 @@ class MemberRegistry:
                     "history_carried": int(history_moved or 0),
                     "history_purged_optout": int(purged or 0),
                     "optouts_carried": optouts_from_drop,
+                    "removal_plans_rewritten": plans_rewritten,
+                    "removal_plans_malformed": plans_malformed,
                     "phone_provenance": phone_provenance_label(
                         phone_source, present=bool(phone_h))}
 
@@ -2709,8 +2937,33 @@ class MemberRegistry:
                         "removed": [], "failed": [],
                         "skipped": [], "unknown": []}
             plan_id = str(plan["plan_id"])
-            candidate_ids = json.loads(plan["candidates_json"]
-                                       or "[]")
+            try:
+                candidate_ids = json.loads(
+                    plan["candidates_json"] or "[]")
+            except (TypeError, ValueError):
+                candidate_ids = None
+            if not isinstance(candidate_ids, list) or not all(
+                    isinstance(c, str) for c in candidate_ids):
+                return {"ok": False, "dry_run": False,
+                        "group_key": group_key,
+                        "plan_id": plan_id,
+                        "error": "plan candidates malformed — "
+                                 "run /rminactive again for a "
+                                 "fresh scan",
+                        "removed": [], "failed": [],
+                        "skipped": [], "unknown": []}
+            # Candidates named before a merge follow to the
+            # live canonical (merge rewrites plans, this is
+            # the belt for races / pre-rewrite plans); dedupe
+            # so one person is never acted on twice.
+            _live: list[str] = []
+            _aliases: dict[str, list[str]] = {}
+            for _cand in candidate_ids:
+                _followed = self._follow_merged(_cand) or _cand
+                _aliases.setdefault(_followed, []).append(_cand)
+                if _followed not in _live:
+                    _live.append(_followed)
+            candidate_ids = _live
             if plan["status"] == "executed":
                 return self._plan_result(
                     group_key, plan_id, candidate_ids,
@@ -2742,6 +2995,19 @@ class MemberRegistry:
                                  "scan",
                         "removed": [], "failed": [], "skipped": [],
                         "unknown": []}
+            try:
+                flags = json.loads(plan["flags_json"] or "{}")
+            except (TypeError, ValueError):
+                flags = None
+            if not isinstance(flags, dict):
+                return {"ok": False, "dry_run": False,
+                        "group_key": group_key,
+                        "plan_id": plan_id,
+                        "error": "plan flags malformed — "
+                                 "run /rminactive again for a "
+                                 "fresh scan",
+                        "removed": [], "failed": [],
+                        "skipped": [], "unknown": []}
             if remover is None:
                 return {"ok": False, "dry_run": False,
                         "group_key": group_key, "plan_id": plan_id,
@@ -2760,7 +3026,6 @@ class MemberRegistry:
                 (actor, plan_id))
             self._db.commit()
             self._executing_plans.add(plan_id)
-            flags = json.loads(plan["flags_json"] or "{}")
             plan_days = int(plan["days"])
         removed, failed, skipped, unknown = [], [], [], []
         buckets = {"removed": removed, "failed": failed,
@@ -2768,9 +3033,19 @@ class MemberRegistry:
         try:
             for canonical in candidate_ids:
                 prior = self._audit_row(plan_id, canonical)
+                if prior is None:
+                    # Claim recorded under a pre-merge id for
+                    # this same person still gates exactly-once.
+                    for _alias in _aliases.get(canonical, []):
+                        if _alias != canonical:
+                            prior = self._audit_row(
+                                plan_id, _alias)
+                            if prior is not None:
+                                break
                 if prior is not None \
                         and prior["outcome"] != "removing":
                     entry = self._audit_entry(group_key, prior)
+                    entry["canonical_id"] = canonical
                     buckets.setdefault(
                         prior["outcome"], unknown).append(entry)
                     continue
@@ -2794,11 +3069,13 @@ class MemberRegistry:
                     with self._lock:
                         self._db.execute(
                             "UPDATE removal_audit SET outcome=?,"
-                            " reason=?, at=? WHERE plan_id=?"
+                            " reason=?, at=?, canonical_id=?"
+                            " WHERE plan_id=?"
                             " AND canonical_id=?"
                             " AND outcome='removing'",
-                            (outcome, reason, now, plan_id,
-                             canonical))
+                            (outcome, reason, now, canonical,
+                             plan_id,
+                             str(prior["canonical_id"])))
                         self._db.commit()
                     buckets[outcome].append({
                         "canonical_id": canonical,
@@ -2895,6 +3172,10 @@ class MemberRegistry:
         audit = self._plan_audit(plan_id)
         terminal = {a["canonical_id"] for a in audit
                     if a["outcome"] != "removing"}
+        # Alias-keyed terminal rows account their live id.
+        for _live_id, _alias_ids in _aliases.items():
+            if terminal & set(_alias_ids):
+                terminal.add(_live_id)
         complete = terminal >= set(candidate_ids)
         if complete:
             with self._lock:
@@ -2945,8 +3226,12 @@ class MemberRegistry:
         claimed = [a for a in audit
                    if a["outcome"] == "removing"]
         accounted = {a["canonical_id"] for a in audit}
+        accounted |= {self._follow_merged(c) or c
+                      for c in list(accounted)}
         pending = [c for c in candidate_ids
-                   if c not in accounted]
+                   if c not in accounted
+                   and (self._follow_merged(c) or c)
+                   not in accounted]
         return {"ok": True, "dry_run": False,
                 "group_key": group_key, "plan_id": plan_id,
                 "already_executed": already_executed,
