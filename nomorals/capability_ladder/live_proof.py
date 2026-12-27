@@ -693,7 +693,9 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
     if not isinstance(runs, (list, tuple)):
         return bad("runs")
     for r in runs:
-        if not isinstance(r, Mapping) or r.get("live_allowed") is True:
+        if not isinstance(r, Mapping) or any(r.get(k) is True for k in
+                ("live_allowed", "green", "live_proven",
+                 "exact_ci_complete")):
             return bad("runs")
         rid = r.get("id")
         if rid is not None and (isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0):
@@ -736,7 +738,15 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 and bool(_FULL_SHA_RE.match(sha))
                 and sha not in protected
                 and not any(p.startswith(sha) for p in protected))
-    cancel = sorted({r["id"] for r in runs if _proven_superseded(r)})
+    # A duplicate id is protected unless EVERY record carrying it
+    # is proven superseded: one exact/PR/unbound/pending record
+    # sharing the id means cancelling it could kill protected work.
+    _by_id = {}
+    for r in runs:
+        if isinstance(r.get("id"), int) and not isinstance(r.get("id"), bool):
+            _by_id.setdefault(r["id"], []).append(r)
+    cancel = sorted(rid for rid, recs in _by_id.items()
+                    if recs and all(_proven_superseded(r) for r in recs))
     complete = not missing
     return {"schema": CI_COMPLETION_SCHEMA,
             "verdict": "exact_ci_complete" if complete else "incomplete",

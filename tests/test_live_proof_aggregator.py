@@ -203,3 +203,27 @@ def test_exact_ci_planner_cancel_only_proven_superseded():
         open_pr_heads=["f" * 40])
     assert plan["cancel_candidates"] == [6]
     assert plan["green"] is False and plan["live_allowed"] is False
+
+
+def test_exact_ci_planner_duplicate_id_and_claimed_green():
+    def run(rid, head, **over):
+        rec = {"id": rid, "repo": REPO, "head_sha": head,
+               "head_branch": "main", "event": "push",
+               "status": "queued", "conclusion": None, "name": "ci"}
+        rec.update(over)
+        return rec
+    # Duplicate id: exact protected record shares id with a
+    # superseded record; cancelling would kill the exact run.
+    plan = plan_exact_ci_completion(
+        repo=REPO, head_sha=HEAD,
+        runs=[run(6, HEAD), run(6, "c" * 40), run(7, "d" * 40)])
+    assert plan["cancel_candidates"] == [7]
+    assert plan["green"] is False and plan["live_allowed"] is False
+    for field in ("green", "live_proven", "exact_ci_complete",
+                  "live_allowed"):
+        bad = plan_exact_ci_completion(
+            repo=REPO, head_sha=HEAD,
+            runs=[run(8, "e" * 40, **{field: True})])
+        assert bad["verdict"] == "bad_input", field
+        assert bad["cancel_candidates"] == []
+        assert bad["green"] is False and bad["live_allowed"] is False
