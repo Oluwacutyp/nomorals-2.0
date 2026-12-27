@@ -184,3 +184,22 @@ def test_exact_ci_completion_success_and_garbage():
     secret = "ghp_" + "x" * 30
     bad = plan_exact_ci_completion(repo=secret, head_sha=HEAD, runs=[])
     assert bad["verdict"] == "bad_input" and secret not in str(bad)
+
+
+def test_exact_ci_planner_cancel_only_proven_superseded():
+    def run(rid, head, status="queued", branch="main", event="push"):
+        return {"id": rid, "repo": REPO, "head_sha": head,
+                "head_branch": branch, "event": event,
+                "status": status, "conclusion": None, "name": "ci"}
+    runs = [run(1, HEAD), run(2, HEAD[:8]), run(3, ""),
+            run(4, "garbage"),
+            run(5, "b" * 40, branch="feature", event="pull_request"),
+            run(6, "c" * 40),
+            run(7, "d" * 40, status="pending"),
+            run(8, "e" * 40, status="in_progress"),
+            run(9, "f" * 8)]
+    plan = plan_exact_ci_completion(
+        repo=REPO, head_sha=HEAD, runs=runs,
+        open_pr_heads=["f" * 40])
+    assert plan["cancel_candidates"] == [6]
+    assert plan["green"] is False and plan["live_allowed"] is False

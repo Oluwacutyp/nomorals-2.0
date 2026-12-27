@@ -722,10 +722,21 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
             else: state = "not_success"
         states[wf] = state
         if state != "success": missing.append(f"ci_{state}:{wf}")
-    cancel = sorted({r["id"] for r in runs
-        if r.get("status") == "queued" and r.get("repo") == repo
-        and isinstance(r.get("id"), int) and r["id"] > 0
-        and str(r.get("head_sha") or "").lower() not in protected})
+    # Cancel only PROVEN superseded queued runs: fully bound to this
+    # repo, main, push, and a full-40 head that is neither protected
+    # nor a prefix of a protected head.  Prefix/unbound/PR-branch
+    # queued runs are protected by default, never sweep candidates.
+    def _proven_superseded(r):
+        sha = str(r.get("head_sha") or "").lower()
+        return (r.get("status") == "queued" and r.get("repo") == repo
+                and r.get("head_branch") == "main"
+                and r.get("event") == "push"
+                and isinstance(r.get("id"), int)
+                and not isinstance(r.get("id"), bool) and r["id"] > 0
+                and bool(_FULL_SHA_RE.match(sha))
+                and sha not in protected
+                and not any(p.startswith(sha) for p in protected))
+    cancel = sorted({r["id"] for r in runs if _proven_superseded(r)})
     complete = not missing
     return {"schema": CI_COMPLETION_SCHEMA,
             "verdict": "exact_ci_complete" if complete else "incomplete",
