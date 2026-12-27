@@ -137,16 +137,16 @@ class RoutingTests(unittest.TestCase):
                 mock.patch.object(media, "load_optional",
                                   return_value=object()), \
                 mock.patch.object(
-                    media, "resolve_file_url",
+                    media, "resolve_download_plan",
                     side_effect=MediaError(
-                        "shape_merged_streams: separate streams")), \
+                        "shape_segmented: segmented playlist")), \
                 mock.patch.object(
                     media, "_download_python_api",
                     return_value={"path": "/x", "bytes": 1}):
             out = media.download("https://example.com/watch", tmp)
         self.assertEqual(out["fetch_route"], "ytdlp_internal")
         self.assertEqual(out["ssrf_residual"], "extractor_internal")
-        self.assertEqual(out["residual_reason"], "shape_merged_streams")
+        self.assertEqual(out["residual_reason"], "shape_segmented")
 
     def test_ssrf_resolved_never_falls_back(self):
         with tempfile.TemporaryDirectory() as tmp, \
@@ -155,7 +155,7 @@ class RoutingTests(unittest.TestCase):
                 mock.patch.object(media, "load_optional",
                                   return_value=object()), \
                 mock.patch.object(
-                    media, "resolve_file_url",
+                    media, "resolve_download_plan",
                     side_effect=MediaError(
                         "ssrf_block: resolved_url: private")), \
                 mock.patch.object(media, "_download_python_api") as api:

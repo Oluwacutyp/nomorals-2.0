@@ -283,16 +283,17 @@ def _summarize(info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _pick_file_url(info: dict[str, Any]) -> dict[str, Any]:
-    """Pick the single direct file URL out of yt-dlp info.
+def _requested_candidates(info: dict[str, Any]) -> list[dict[str, Any]]:
+    requested = info.get("requested_formats")
+    if isinstance(requested, list) and requested:
+        return [f for f in requested
+                if isinstance(f, dict) and f.get("url")]
+    if isinstance(info.get("url"), str) and info.get("url"):
+        return [info]
+    return []
 
-    Returns ``{"url", "title", "ext", "extractor"}``.  Raises
-    :class:`MediaError` naming the reason when there is no single
-    file to fetch: a playlist, separate video+audio streams that
-    need a merge, a segmented (HLS/DASH) playlist, or an info dict
-    with no URL at all.  The swarm fetches ONE file — anything else
-    belongs to yt-dlp's own downloader, which speaks those shapes.
-    """
+
+def _check_single_shape(info: dict[str, Any]) -> None:
     if isinstance(info.get("entries"), list):
         raise MediaError(
             "shape_playlist: that link is a playlist, not a single "
@@ -301,30 +302,21 @@ def _pick_file_url(info: dict[str, Any]) -> dict[str, Any]:
         raise MediaError(
             "shape_live: a live stream has no finite file — cap and "
             "resume semantics do not apply")
-    title = str(info.get("title") or "")
-    extractor = str(info.get("extractor_key")
-                    or info.get("extractor") or "")
-    ext = str(info.get("ext") or "")
-    candidates: list[dict[str, Any]] = []
-    requested = info.get("requested_formats")
-    if isinstance(requested, list) and requested:
-        candidates = [f for f in requested
-                      if isinstance(f, dict) and f.get("url")]
-    elif isinstance(info.get("url"), str) and info.get("url"):
-        candidates = [info]
-    if not candidates:
-        raise MediaError(
-            "shape_no_url: the extractor returned no file URL")
-    if len(candidates) > 1:
-        raise MediaError(
-            "shape_merged_streams: separate video and audio streams "
-            "need merging — yt-dlp downloads those itself, the swarm "
-            "cannot merge them")
-    chosen = candidates[0]
+
+
+def _stream_from_format(info: dict[str, Any],
+                        chosen: dict[str, Any],
+                        role: str = "") -> dict[str, Any]:
+    """One extractor-chosen stream, with everything guarded fetch needs.
+
+    ``http_headers`` may carry Cookie/Authorization — secret: never
+    logged, never in a result/error/report.  Codec fields are kept
+    only to choose a merge container without transcoding.
+    """
     file_url = str(chosen.get("url") or "")
     protocol = str(chosen.get("protocol")
                    or info.get("protocol") or "")
-    if protocol.startswith("m3u8") \
+    if protocol.lower().startswith("m3u8") \
             or file_url.lower().endswith((".m3u8", ".mpd")):
         raise MediaError(
             "shape_segmented: a segmented playlist (HLS/DASH), not "
@@ -332,37 +324,168 @@ def _pick_file_url(info: dict[str, Any]) -> dict[str, Any]:
     headers = chosen.get("http_headers") or info.get("http_headers")
     clean_headers = ({str(k): str(v) for k, v in headers.items()
                       if k and v} if isinstance(headers, dict) else {})
+
     def _size(key: str) -> int | None:
+        # A merged stream must not inherit the info-level total:
+        # both streams inheriting it would double-count the cap.
+        raw = chosen.get(key) if role else (
+            chosen.get(key) or info.get(key))
         try:
-            value = int(chosen.get(key) or info.get(key) or 0)
+            value = int(raw or 0)
         except (TypeError, ValueError):
             return None
         return value if value > 0 else None
-    return {"url": file_url, "title": title,
-            "ext": str(chosen.get("ext") or ext),
-            "extractor": extractor,
-            # Phase 2: everything the guarded fetcher needs.
-            # http_headers may carry Cookie/Authorization — secret:
-            # never logged, never in a result/error/report.
-            "http_headers": clean_headers,
-            "filesize": _size("filesize"),
-            "filesize_approx": _size("filesize_approx"),
-            "protocol": protocol,
-            "format_id": str(chosen.get("format_id") or "")}
+
+    return {
+        "url": file_url,
+        "title": str(info.get("title") or ""),
+        "ext": str(chosen.get("ext") or ("" if role
+                                         else info.get("ext") or "")),
+        "extractor": str(info.get("extractor_key")
+                         or info.get("extractor") or ""),
+        "http_headers": clean_headers,
+        "filesize": _size("filesize"),
+        "filesize_approx": _size("filesize_approx"),
+        "protocol": protocol,
+        "format_id": str(chosen.get("format_id") or ""),
+        "vcodec": str(chosen.get("vcodec") or ""),
+        "acodec": str(chosen.get("acodec") or ""),
+        "role": role,
+    }
+
+
+def _pick_file_url(info: dict[str, Any]) -> dict[str, Any]:
+    """Pick the single direct file URL out of yt-dlp info.
+
+    Raises :class:`MediaError` naming the reason when there is no
+    single file to fetch: a playlist, separate video+audio streams
+    that need a merge, a segmented (HLS/DASH) playlist, or an info
+    dict with no URL at all.  The swarm fetches ONE file; merged
+    streams belong to :func:`_pick_download_plan`, not the swarm.
+    """
+    _check_single_shape(info)
+    candidates = _requested_candidates(info)
+    if not candidates:
+        raise MediaError(
+            "shape_no_url: the extractor returned no file URL")
+    if len(candidates) > 1:
+        raise MediaError(
+            "shape_merged_streams: separate video and audio streams "
+            "need merging — the swarm cannot merge them")
+    return _stream_from_format(info, candidates[0])
+
+
+_AUDIO_EXTS = {"aac", "aiff", "alac", "flac", "m4a", "mp3", "oga",
+               "ogg", "opus", "wav", "weba"}
+_VIDEO_EXTS = {"avi", "m4v", "mkv", "mov", "mp4", "webm"}
+
+
+def _stream_role(chosen: dict[str, Any]) -> str:
+    """Classify one requested format as video, audio, or unknown."""
+    def _codec(key: str) -> str:
+        value = str(chosen.get(key) or "").strip().lower()
+        return "" if value in ("", "none") else value
+
+    vcodec = _codec("vcodec")
+    acodec = _codec("acodec")
+    if vcodec and not acodec:
+        return "video"
+    if acodec and not vcodec:
+        return "audio"
+    if vcodec and acodec:
+        return "combined"
+    ext = str(chosen.get("ext") or "").strip().lower()
+    if ext in _AUDIO_EXTS:
+        return "audio"
+    if ext in _VIDEO_EXTS:
+        return "video"
+    return "unknown"
+
+
+def _pick_merged_streams(info: dict[str, Any]) -> dict[str, Any]:
+    """Pick exactly one video + one audio stream for guarded merge.
+
+    Slice 3 closes the common best-quality shape without letting
+    yt-dlp fetch bytes: both stream URLs are resolved extract-only,
+    fetched through the guarded kit, and merged locally.  Anything
+    else (more than two streams, two of one role, a combined stream
+    beside another, segmented streams) keeps its named shape
+    residual instead of being silently downgraded.
+    """
+    _check_single_shape(info)
+    requested = info.get("requested_formats")
+    if isinstance(requested, list) and requested and (
+            len(requested) != 2 or any(
+                not isinstance(item, dict) or not item.get("url")
+                for item in requested)):
+        raise MediaError(
+            "shape_merged_streams: guarded merge needs exactly one "
+            "video and one audio stream, extractor returned "
+            f"{len(requested)} requested format(s)")
+    candidates = _requested_candidates(info)
+    if len(candidates) != 2:
+        raise MediaError(
+            "shape_merged_streams: guarded merge needs exactly one "
+            f"video and one audio stream, extractor returned "
+            f"{len(candidates)} stream(s)")
+    roles = [_stream_role(candidate) for candidate in candidates]
+    if sorted(roles) != ["audio", "video"]:
+        raise MediaError(
+            "shape_merged_streams: guarded merge needs exactly one "
+            "video and one audio stream, extractor returned roles "
+            + "+".join(roles))
+    streams = [
+        _stream_from_format(info, candidate, role)
+        for candidate, role in zip(candidates, roles)
+    ]
+    streams.sort(key=lambda stream: 0 if stream["role"] == "video" else 1)
+    return {
+        "kind": "merged",
+        "title": str(info.get("title") or ""),
+        "extractor": str(info.get("extractor_key")
+                         or info.get("extractor") or ""),
+        "streams": streams,
+        "format_id": "+".join(
+            stream["format_id"] for stream in streams
+            if stream["format_id"]),
+    }
+
+
+def _pick_download_plan(info: dict[str, Any]) -> dict[str, Any]:
+    """Pick a single-file or merged-stream guarded download plan."""
+    _check_single_shape(info)
+    candidates = _requested_candidates(info)
+    if not candidates:
+        raise MediaError(
+            "shape_no_url: the extractor returned no file URL")
+    if len(candidates) == 1:
+        plan = _stream_from_format(info, candidates[0])
+        plan["kind"] = "single"
+        return plan
+    return _pick_merged_streams(info)
 
 
 def _guard_resolved(resolved: dict[str, Any]) -> dict[str, Any]:
-    """SSRF-check the extractor-discovered file URL (phase 2).
+    """SSRF-check extractor-discovered file URL(s) before any fetch.
 
     A private/loopback resolved URL refuses named
     ``ssrf_block: resolved_url`` with zero bytes fetched — the
     guarded fetcher would also refuse, earlier + named is the
     point, and the refusal is terminal (never an unguarded
-    fallback)."""
-    try:
-        validate_public_url(str(resolved.get("url") or ""))
-    except Exception as exc:  # noqa: BLE001 - named refusal
-        raise MediaError(f"ssrf_block: resolved_url: {exc}") from exc
+    fallback).  Merged plans guard BOTH streams before either is
+    fetched, so a private audio URL cannot hide behind a public
+    video URL.
+    """
+    streams = resolved.get("streams")
+    targets = streams if isinstance(streams, list) and streams \
+        else [resolved]
+    for target in targets:
+        role = str(target.get("role") or "")
+        label = f"resolved_url[{role}]" if role else "resolved_url"
+        try:
+            validate_public_url(str(target.get("url") or ""))
+        except Exception as exc:  # noqa: BLE001 - named refusal
+            raise MediaError(f"ssrf_block: {label}: {exc}") from exc
     return resolved
 
 
@@ -378,26 +501,14 @@ def _shape_code(exc: Exception) -> str:
     return ""
 
 
-def resolve_file_url(
+def _extract_info(
     url: str,
     *,
-    format_spec: str = "bestvideo*+bestaudio/best",
-    audio_only: bool = False,
+    format_spec: str,
     cookies_file: str = "",
     proxy: str = "",
 ) -> dict[str, Any]:
-    """Resolve *url* to its single direct file URL, without downloading.
-
-    The yt-dlp extract-only seam (the same ``extract_info`` call
-    :func:`probe` makes): python API first, CLI fallback.  The
-    chosen format is the one :func:`download` would fetch, so the
-    swarm and the direct stage agree on quality.  Returns
-    ``{"url", "title", "ext", "extractor"}``; raises
-    :class:`MediaError` naming the reason when there is no single
-    file URL to fetch (playlist, merged streams, segmented
-    playlist, no URL, yt-dlp missing).  Never returns a fabricated
-    URL.
-    """
+    """Extract yt-dlp info only; never download file bytes here."""
     _guard_fetch_url(url)
     from ..media.cookies import (
         ytdlp_cookie_args_for,
@@ -405,8 +516,6 @@ def resolve_file_url(
         ytdlp_hardened_opts,
     )
 
-    if audio_only:
-        format_spec = "bestaudio/best"
     last_error: Exception | None = None
     module = load_optional("yt_dlp")
     if module is not None:
@@ -419,8 +528,7 @@ def resolve_file_url(
                 opts["proxy"] = proxy
             with module.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-            return _guard_resolved(_pick_file_url(
-                info if isinstance(info, dict) else {}))
+            return info if isinstance(info, dict) else {}
         except MediaError:
             raise
         except Exception as exc:  # noqa: BLE001 - fall through to CLI
@@ -440,8 +548,8 @@ def resolve_file_url(
                 errors="replace", timeout=120.0, check=False,
             )
             if completed.returncode == 0:
-                return _guard_resolved(
-                    _pick_file_url(json.loads(completed.stdout)))
+                info = json.loads(completed.stdout)
+                return info if isinstance(info, dict) else {}
             last_error = RuntimeError(
                 f"yt-dlp exited {completed.returncode}: "
                 f"{(completed.stderr or '').strip()[:200]}")
@@ -456,6 +564,50 @@ def resolve_file_url(
     raise MediaError(
         f"could not resolve a file URL for {url}: install yt-dlp "
         "for site extraction")
+
+
+def resolve_file_url(
+    url: str,
+    *,
+    format_spec: str = "bestvideo*+bestaudio/best",
+    audio_only: bool = False,
+    cookies_file: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Resolve *url* to its single direct file URL, without downloading.
+
+    The yt-dlp extract-only seam: python API first, CLI fallback.
+    Raises :class:`MediaError` naming the reason when there is no
+    single file URL to fetch (playlist, merged streams, segmented
+    playlist, no URL, yt-dlp missing).  Never returns a fabricated
+    URL.  The swarm keeps this single-file contract unchanged.
+    """
+    if audio_only:
+        format_spec = "bestaudio/best"
+    info = _extract_info(
+        url, format_spec=format_spec, cookies_file=cookies_file,
+        proxy=proxy)
+    return _guard_resolved(_pick_file_url(info))
+
+
+def resolve_download_plan(
+    url: str,
+    *,
+    format_spec: str = "bestvideo*+bestaudio/best",
+    cookies_file: str = "",
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Resolve *url* once to a single or merged guarded plan.
+
+    One extraction serves both shapes, so signed stream URLs come
+    from the same extractor answer and a merged shape is not
+    extracted twice.  Every resolved stream URL is SSRF-guarded
+    before the plan returns.
+    """
+    info = _extract_info(
+        url, format_spec=format_spec, cookies_file=cookies_file,
+        proxy=proxy)
+    return _guard_resolved(_pick_download_plan(info))
 
 
 def _download_guarded_extract(
@@ -521,6 +673,259 @@ def _download_guarded_extract(
     raise MediaError("guarded_extract_failed: unreachable")  # pragma: no cover
 
 
+class _SignedUrlExpired(Exception):
+    """A guarded stream fetch saw 403/410; re-resolve once."""
+
+
+def _merge_container(video: dict[str, Any],
+                     audio: dict[str, Any]) -> str:
+    """Container for ``ffmpeg -c copy``; never transcode silently."""
+    def _codec(stream: dict[str, Any], key: str) -> str:
+        return str(stream.get(key) or "").strip().lower().split(".")[0]
+
+    vcodec = _codec(video, "vcodec")
+    acodec = _codec(audio, "acodec")
+    vext = str(video.get("ext") or "").strip().lower()
+    aext = str(audio.get("ext") or "").strip().lower()
+    if vcodec in ("avc1", "h264", "hevc", "h265", "mp4v") \
+            and acodec in ("mp4a", "aac", "mp3", "alac"):
+        return "mp4"
+    if vcodec in ("vp9", "vp09", "av01") \
+            and acodec in ("opus", "vorbis"):
+        return "webm"
+    if not vcodec and not acodec:
+        if vext in ("mp4", "m4v", "mov") and aext in ("m4a", "mp4"):
+            return "mp4"
+        if vext == "webm" and aext in ("webm", "opus", "weba"):
+            return "webm"
+    return "mkv"
+
+
+def _merged_exact_sizes(plan: dict[str, Any]) -> list[int | None]:
+    sizes: list[int | None] = []
+    for stream in plan.get("streams") or []:
+        exact = stream.get("filesize")
+        sizes.append(exact if isinstance(exact, int) and exact > 0
+                     else None)
+    return sizes
+
+
+def _check_merged_cap(plan: dict[str, Any],
+                      cap: int | None) -> None:
+    """Exact-size cap precheck for a merged plan.
+
+    Approx sizes never refuse.  A known exact stream already over
+    the cap refuses even when the other size is unknown, because
+    the second stream can only add bytes.
+    """
+    if not cap:
+        return
+    known = sum(size for size in _merged_exact_sizes(plan) if size)
+    if known > cap:
+        raise MediaError(
+            f"size_cap: resolved streams are {known} exact bytes, "
+            f"over the named cap {cap} — refused before fetch")
+
+
+def _check_merged_disk(plan: dict[str, Any],
+                       target_dir: Path) -> None:
+    """Refuse before fetch when exact parts + merged cannot fit."""
+    sizes = _merged_exact_sizes(plan)
+    if len(sizes) != 2 or not all(sizes):
+        return
+    needed = sum(size for size in sizes if size) * 2
+    try:
+        free = shutil.disk_usage(target_dir).free
+    except OSError:
+        return
+    if free < needed:
+        raise MediaError(
+            f"disk_space: merged download needs about {needed} "
+            f"bytes for parts plus merged file, only {free} free — "
+            "refused before fetch")
+
+
+def _fetch_merged_stream(
+    stream: dict[str, Any], dest: Path, *, cap: int | None,
+    proxy: str,
+    progress: Callable[[int, int | None], None] | None,
+) -> Any:
+    """Fetch one merged stream through the guarded kit."""
+    from ..media.download_kit import ResumeDownloader
+
+    report = ResumeDownloader().download(
+        str(stream.get("url") or ""), dest,
+        headers=stream.get("http_headers") or None,
+        proxy=proxy, max_bytes=cap,
+        progress=(lambda done, total: progress(
+            done, total if total else None)) if progress else None)
+    if report.ok and dest.is_file() and dest.stat().st_size:
+        return report
+    code = str(getattr(report, "error_code", "") or "")
+    error = str(getattr(report, "error", "") or "guarded fetch failed")
+    if code in ("ssrf_block", "size_cap", "invalid_cap"):
+        raise MediaError(f"{code}: {error}")
+    if "403" in error or "410" in error:
+        raise _SignedUrlExpired(error)
+    raise MediaError(
+        f"guarded_extract_failed: {stream.get('role') or 'stream'} "
+        f"stream: {error} — no unguarded fallback after a guarded "
+        "fetch failure")
+
+
+def _run_ffmpeg_merge(
+    ffmpeg: str, video_path: Path, audio_path: Path, dest: Path,
+    *, timeout: float,
+) -> None:
+    """Merge local parts with stream copy; no network, no transcode."""
+    tmp = dest.with_name(dest.stem + ".merge-part" + dest.suffix)
+    argv = [ffmpeg, "-nostdin", "-y", "-v", "error",
+            "-i", str(video_path), "-i", str(audio_path),
+            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy"]
+    if dest.suffix.lower() == ".mp4":
+        argv += ["-movflags", "+faststart"]
+    argv.append(str(tmp))
+    try:
+        completed = subprocess.run(
+            argv, capture_output=True, text=True, encoding="utf-8",
+            errors="replace",
+            timeout=timeout if timeout and timeout > 0 else 1800.0,
+            check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        tmp.unlink(missing_ok=True)
+        raise MediaError(
+            f"merge_failed: ffmpeg did not complete ({exc}); "
+            f"parts kept: {video_path}, {audio_path}") from exc
+    if completed.returncode != 0 or not tmp.is_file() \
+            or not tmp.stat().st_size:
+        detail = " ".join(
+            (completed.stderr or "").strip().splitlines())[:300]
+        tmp.unlink(missing_ok=True)
+        raise MediaError(
+            "merge_failed: ffmpeg stream-copy merge failed"
+            + (f" ({detail})" if detail else "")
+            + f"; parts kept: {video_path}, {audio_path}")
+    tmp.replace(dest)
+
+
+def _download_guarded_merged(
+    url: str, target_dir: Path, plan: dict[str, Any], *,
+    cap: int | None, proxy: str, started: float, timeout: float,
+    progress_event: Callable[[int, int | None], None] | None,
+    reresolve: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
+    """Dual-fetch merged streams guarded, then merge locally.
+
+    Slice 3: yt-dlp resolved only; both file-byte fetches ride
+    ResumeDownloader (SSRF per hop, remaining-cap budget, extractor
+    headers/proxy threaded, header values never logged or
+    returned), and ffmpeg merges the local parts with ``-c copy``.
+    Guarded refusals and merge failure are terminal — falling back
+    to yt-dlp's unguarded downloader after either would defeat the
+    claim.  ``ffmpeg_missing`` is raised before any byte is fetched
+    so the caller may keep the prior internal route with that
+    residual named.  A 403/410 on either stream re-resolves the
+    whole plan once and retries once, never loops.
+    """
+    streams = plan.get("streams")
+    if not isinstance(streams, list) or len(streams) != 2 \
+            or [s.get("role") for s in streams] != ["video", "audio"]:
+        raise MediaError(
+            "shape_merged_streams: guarded merge plan must carry "
+            "exactly one video and one audio stream")
+    ffmpeg = which("ffmpeg")
+    if not ffmpeg:
+        raise MediaError(
+            "ffmpeg_missing: separate video and audio streams need "
+            "ffmpeg to merge locally — refused before guarded fetch")
+    _check_merged_cap(plan, cap)
+    _check_merged_disk(plan, target_dir)
+    video, audio = streams
+    container = _merge_container(video, audio)
+    base = _clean(str(plan.get("title") or "media"))
+    dest = target_dir / f"{base}.{container}"
+
+    def _part(stream: dict[str, Any]) -> Path:
+        ext = re.sub(r"[^A-Za-z0-9]", "",
+                     str(stream.get("ext") or ""))[:8] or "bin"
+        return target_dir / f"{base}.{stream['role']}.{ext}"
+
+    parts = [_part(video), _part(audio)]
+    current = plan
+    for attempt in (1, 2):
+        current_streams = current.get("streams") or []
+        if len(current_streams) != 2:
+            raise MediaError(
+                "guarded_extract_failed: re-resolved shape changed "
+                "away from merged streams — no unguarded fallback")
+        exact_sizes = _merged_exact_sizes(current)
+        exact_total = sum(exact_sizes) \
+            if all(size is not None for size in exact_sizes) else None
+        fetched = 0
+        reports: list[Any] = []
+        try:
+            for stream, part in zip(current_streams, parts):
+                remaining = None
+                if cap:
+                    remaining = cap - fetched
+                    if remaining <= 0:
+                        raise MediaError(
+                            "size_cap: merged streams reached the "
+                            f"named cap {cap} before the "
+                            f"{stream.get('role')} stream — parts "
+                            f"kept: {parts[0]}, {parts[1]}")
+                base_fetched = fetched
+
+                def _progress(done: int, _total: int | None,
+                              _base: int = base_fetched) -> None:
+                    if progress_event is not None:
+                        progress_event(_base + done, exact_total)
+
+                report = _fetch_merged_stream(
+                    stream, part, cap=remaining, proxy=proxy,
+                    progress=_progress if progress_event else None)
+                reports.append(report)
+                fetched += part.stat().st_size
+                if cap and fetched > cap:
+                    raise MediaError(
+                        "size_cap: merged streams exceeded the named "
+                        f"cap {cap} — parts kept: {parts[0]}, "
+                        f"{parts[1]}")
+        except _SignedUrlExpired as exc:
+            if attempt == 2:
+                raise MediaError(
+                    "guarded_extract_failed: signed stream URL "
+                    f"expired again ({exc}) — no unguarded fallback"
+                ) from exc
+            current = reresolve()  # fresh signed URLs, once
+            _check_merged_cap(current, cap)
+            _check_merged_disk(current, target_dir)
+            continue
+        _run_ffmpeg_merge(
+            ffmpeg, parts[0], parts[1], dest, timeout=timeout)
+        for part in parts:
+            part.unlink(missing_ok=True)
+        return {
+            "url": url, "path": str(dest), "paths": [str(dest)],
+            "bytes": dest.stat().st_size,
+            "title": str(current.get("title") or ""),
+            "extractor": str(current.get("extractor") or "yt_dlp"),
+            "seconds": round(time.perf_counter() - started, 2),
+            "fetch_route": "guarded_extract_merged",
+            "merged": True,
+            "container": container,
+            "format_id": str(current.get("format_id") or ""),
+            "stream_format_ids": [
+                str(stream.get("format_id") or "")
+                for stream in current_streams],
+            "reresolved": attempt == 2,
+            "restarted": any(
+                bool(getattr(report, "restarted", False))
+                for report in reports),
+        }
+    raise MediaError("guarded_extract_failed: unreachable")  # pragma: no cover
+
+
 def download(
     url: str,
     destination: str | Path,
@@ -581,12 +986,17 @@ def download(
     residual = ""
     if playlist != "all" and not audio_only and (module is not None
                                                   or which("yt-dlp")):
-        # Phase 2: extract-only first.  Named non-single-file
-        # shapes keep yt-dlp's own downloader with the residual
-        # named in provenance; a guarded refusal never falls back.
+        # Phase 2/3: extract-only first, one plan per extraction.
+        # Single files and exactly-one-video+audio merged streams
+        # fetch guarded; other named shapes keep yt-dlp's own
+        # downloader with the residual named in provenance.  A
+        # guarded refusal never falls back.  The one pre-fetch
+        # exception is ffmpeg_missing: no guarded byte was fetched,
+        # so the prior internal route remains with that residual
+        # named instead of a silent quality downgrade.
         try:
-            resolved = resolve_file_url(
-                url, format_spec=format_spec, audio_only=audio_only,
+            plan = resolve_download_plan(
+                url, format_spec=format_spec,
                 cookies_file=cookies_file, proxy=proxy)
         except MediaError as exc:
             if str(exc).startswith("ssrf_block"):
@@ -595,13 +1005,37 @@ def download(
             _log.info("yt-dlp extract-first unavailable (%s) — "
                       "internal route, residual named", residual)
         else:
-            return _download_guarded_extract(
-                url, target_dir, resolved, cap=cap, proxy=proxy,
-                started=started, progress_event=progress_event,
-                reresolve=lambda: resolve_file_url(
+            def _reresolve(kind: str) -> dict[str, Any]:
+                fresh = resolve_download_plan(
                     url, format_spec=format_spec,
-                    audio_only=audio_only, cookies_file=cookies_file,
-                    proxy=proxy))
+                    cookies_file=cookies_file, proxy=proxy)
+                if fresh.get("kind") != kind:
+                    raise MediaError(
+                        "guarded_extract_failed: re-resolved shape "
+                        f"changed from {kind} to "
+                        f"{fresh.get('kind') or 'unknown'} — no "
+                        "unguarded fallback")
+                return fresh
+
+            if plan.get("kind") == "merged":
+                try:
+                    return _download_guarded_merged(
+                        url, target_dir, plan, cap=cap, proxy=proxy,
+                        started=started, timeout=timeout,
+                        progress_event=progress_event,
+                        reresolve=lambda: _reresolve("merged"))
+                except MediaError as exc:
+                    if not str(exc).startswith("ffmpeg_missing"):
+                        raise
+                    residual = "ffmpeg_missing"
+                    _log.info("yt-dlp merged guarded route "
+                              "unavailable (%s) — internal route, "
+                              "residual named", residual)
+            else:
+                return _download_guarded_extract(
+                    url, target_dir, plan, cap=cap, proxy=proxy,
+                    started=started, progress_event=progress_event,
+                    reresolve=lambda: _reresolve("single"))
     elif playlist == "all":
         residual = "shape_playlist"
     elif audio_only:
