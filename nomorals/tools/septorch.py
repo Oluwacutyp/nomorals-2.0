@@ -117,10 +117,12 @@ _LOCK = threading.RLock()
 #: hung holder. Per acquisition: a tap-host execution takes
 #: ~7 flock acquisitions, each bounded, and the first timeout
 #: aborts the door, so a hung holder costs one budget, not
-#: seven. Legitimate holds include price fetches inside the
-#: main flock (fetcher deadline 12s, enforced even for an
-#: injected fetcher — see _fetch), hence 45s default (two
-#: 12s fetches + queue). Snapshots take LOCK_SH, writers
+#: seven. Trade price fetches happen BEFORE the main flock
+#: (prefetch + freshness revalidation, see
+#: _prefetch_trade_quotes), so a flock hold is one RMW, not
+#: two 12s rung fetches; 45s default stays as queue slack
+#: for tap executions and slow stores. Snapshots LOCK_SH,
+#: writers
 #: LOCK_EX: readers no longer exclude each other, only
 #: writers (a continuous reader stream can still starve a
 #: polling writer into its bounded refusal — flock has no
@@ -5269,6 +5271,20 @@ _FETCH_SLOTS = threading.BoundedSemaphore(16)
 #: evade this is outside the contract, named.
 _IN_FETCH = contextvars.ContextVar(
     "septorch_in_fetch", default=False)
+#: Trade quotes prefetched before the main flock, keyed
+#: (canonical symbol, legacy) -> (fetch-start monotonic,
+#: quote dict). Set only for one buy/sell/long/short/close
+#: dispatch attempt; quote() inside the flock serves only
+#: this cache (miss/stale = named stale_quote, door retries
+#: with a fresh prefetch) and never fetches under the flock.
+#: Age bound from fetch START (conservative: rung as_of may
+#: be older, named on the quote): fetch <=12s + queue slack.
+#: Previous bound was ~24s of fetch-inside-flock staleness
+#: AND writer hold; now hold ~0 and staleness <= bound.
+_PREFETCHED_QUOTES = contextvars.ContextVar(
+    "septorch_prefetched_quotes", default=None)
+MAX_PREFETCH_AGE_S = 20.0
+_PREFETCH_ATTEMPTS = 3
 
 
 def _fetch_deadline_s() -> float:
@@ -5390,6 +5406,38 @@ def quote(symbol: str, *, fetcher: Any = None,
     if isinstance(resolved, dict):
         return resolved
     sym = resolved
+    _cache = _PREFETCHED_QUOTES.get()
+    if _cache is not None:
+        _entry = _cache.get((sym, bool(_legacy)))
+        if _entry is None:
+            # State changed while fetching (e.g. position
+            # replaced): fetching here would be inside the
+            # main flock. Refuse retryable; door re-prefetch.
+            return {**_err(
+                "stale_quote",
+                "market state changed while the price was "
+                "fetched — retry with a fresh quote, "
+                "nothing charged"), "retryable": True,
+                "_prefetch_stale": True,
+                "live": False}
+        if not _entry[1].get("ok"):
+            # Aged rung_down stays rung_down: ageing an
+            # error into stale_quote refetches a down rung
+            # and masks the named verdict.
+            return dict(_entry[1])
+        _age = time.monotonic() - _entry[0]
+        if not 0 <= _age <= MAX_PREFETCH_AGE_S:
+            return {**_err(
+                "stale_quote",
+                f"prefetched price is {_age:.1f}s old "
+                f"(bound {MAX_PREFETCH_AGE_S:.0f}s) — "
+                "retry with a fresh quote, nothing "
+                "charged"), "retryable": True,
+                "_prefetch_stale": True,
+                "live": False}
+        return {**_entry[1],
+                "prefetched_outside_flock": True,
+                "quote_age_s": round(_age, 3)}
     kind, rung_id = MARKETS[sym]
     fetched = _iso(_now())
     try:
@@ -5449,6 +5497,122 @@ def quote(symbol: str, *, fetcher: Any = None,
             "unit": unit, "provider": provider, "url": url,
             "fetched_at": fetched, "as_of": as_of,
             "live": kind == "crypto", "real_money": False}
+
+
+def _prefetch_trade_quotes(action, symbol, item, key,
+                           store_path, fetcher, op_id="",
+                           qty=0, leverage=1, amount=0):
+    """Fetch trade prices BEFORE the main flock.
+
+    Snapshot pre-validation first (LOCK_SH): corrupt /
+    not-joined / deduped op / bad qty/leverage/amount /
+    no position skip the fetch entirely (empty cache;
+    in-flock checks return their named verdict, and a
+    state flip meanwhile cache-misses into the bounded
+    stale retry instead of fetching under the flock).
+    This keeps ghost/invalid/deduped trades from burning
+    rung quota and the global fetch slots. Inside the
+    flock every state fact is revalidated on live state
+    (identity, dedupe, joined, balance/holdings/position);
+    only the price comes from here, age-bounded in
+    quote(). Symbol+FX fetch in parallel (sequential
+    11s+11s would age the first past the bound and make
+    slow-rung trades impossible). Fetch deadline reserves
+    door budget for flock+RMW so a hung rung returns
+    rung_down, not store_lock_timeout masking it.
+    """
+    cache = {}
+    state = _locked_snapshot(store_path)
+    if state.get("_corrupt"):
+        return cache
+    players = state.get("players")
+    if not isinstance(players, dict) or key not in players:
+        return cache
+    if op_id and f"{key}|{action}|{op_id}" in (
+            state.get("ops") or {}):
+        return cache
+    if action in ("buy", "sell"):
+        try:
+            units = float(qty)
+        except (TypeError, ValueError):
+            return cache
+        if not math.isfinite(units)                 or not 0 < units <= MAX_QTY:
+            return cache
+    if action in ("long", "short"):
+        try:
+            lev = float(leverage)
+        except (TypeError, ValueError):
+            return cache
+        if not math.isfinite(lev)                 or lev < 1 or lev > MAX_LEVERAGE:
+            return cache
+        if isinstance(_kobo(amount), dict):
+            return cache
+    # Reserve door budget for flock + revalidation.
+    deadline = _DOOR_DEADLINE.get()
+    tok = None
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        reserve = min(2.0, max(0.1, remaining * 0.25))
+        tok = _DOOR_DEADLINE.set(deadline - reserve)
+    try:
+        if action == "close":
+            rec = players.get(key)
+            positions = (rec.get("positions")
+                         if isinstance(rec, dict) else None)
+            if not isinstance(positions, list):
+                return cache
+            pos = None
+            if item:
+                pos = next((x for x in positions
+                            if isinstance(x, dict)
+                            and x.get("id") == item), None)
+            elif positions and isinstance(positions[0], dict):
+                pos = positions[0]
+            if pos is None or not isinstance(
+                    pos.get("symbol"), str):
+                return cache
+            start = time.monotonic()
+            q = quote(pos["symbol"], fetcher=fetcher,
+                      _legacy=True)
+            resolved = _resolve_market(pos["symbol"],
+                                       legacy=True)
+            if isinstance(resolved, str):
+                cache[(resolved, True)] = (start, q)
+            return cache
+        resolved = _resolve_market(symbol)
+        if isinstance(resolved, dict):
+            return cache
+        kind = MARKETS[resolved][0]
+        want_fx = (action in ("buy", "sell")
+                   and kind != "ngx"
+                   and resolved != "USDNGN")
+        start = time.monotonic()
+        box = {}
+
+        def _one(name, sym):
+            box[name] = quote(sym, fetcher=fetcher)
+
+        threads = [threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(_one, "q", symbol), daemon=True)]
+        if want_fx:
+            threads.append(threading.Thread(
+                target=contextvars.copy_context().run,
+                args=(_one, "fq", "USDNGN"), daemon=True))
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        cache[(resolved, False)] = (start, box["q"])
+        if want_fx:
+            fx_resolved = _resolve_market("USDNGN")
+            if isinstance(fx_resolved, str):
+                cache[(fx_resolved, False)] = (
+                    start, box["fq"])
+        return cache
+    finally:
+        if tok is not None:
+            _DOOR_DEADLINE.reset(tok)
 
 
 def bulk_quotes(symbols: Any, *, fetcher: Any = None,
@@ -6981,6 +7145,14 @@ def _septorch_dispatch(action: str = "status", *,
         return _err("bad_input", "op_id must be canonical: no "
                     "whitespace, control or zero-width chars")
     path = _store_path(store_path)
+    if action in ("buy", "sell", "long", "short", "close"):
+        # Fetch outside the flock; quote() inside serves
+        # only this age-bounded cache. Wrapper clears it
+        # per attempt and retries stale_quote bounded.
+        _PREFETCHED_QUOTES.set(_prefetch_trade_quotes(
+            action, symbol, item, key, store_path, fetcher,
+            op_id=op_id, qty=qty, leverage=leverage,
+            amount=amount))
     with _thread_lock(), _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
@@ -7595,6 +7767,28 @@ def _septorch_dispatch(action: str = "status", *,
             players[tkey]["wallet_kobo"] += kobo
             return finish({"amount_ngn": _ngn(kobo), "to": tkey})
         if action in ("buy", "sell", "long", "short"):
+            if action in ("buy", "sell"):
+                try:
+                    _units0 = float(qty)
+                except (TypeError, ValueError):
+                    return _err("bad_input",
+                                "qty must be a number")
+                if not math.isfinite(_units0)                         or not 0 < _units0 <= MAX_QTY:
+                    return _err(
+                        "refused",
+                        f"qty cap {MAX_QTY} — refused")
+            else:
+                try:
+                    _lev0 = float(leverage)
+                except (TypeError, ValueError):
+                    return _err(
+                        "bad_input",
+                        "leverage must be a number")
+                if not math.isfinite(_lev0)                         or _lev0 < 1                         or _lev0 > MAX_LEVERAGE:
+                    return _err(
+                        "refused",
+                        f"leverage cap {MAX_LEVERAGE}x — "
+                        "refused, not clamped")
             q = quote(symbol, fetcher=fetcher)
             if not q.get("ok"):
                 return q
@@ -7644,6 +7838,18 @@ def _septorch_dispatch(action: str = "status", *,
                                "price": q["price"], "unit": q["unit"],
                                "provider": q["provider"],
                                "as_of": q["as_of"],
+                               "quote_age_s": q.get(
+                                   "quote_age_s"),
+                               "prefetched_outside_flock": bool(
+                                   q.get(
+                                       "prefetched_outside_flock")),
+                               "ngn": _ngn(cost)},
+                              {"quote_age_s": q.get(
+                                  "quote_age_s"),
+                               "prefetched_outside_flock":
+                               bool(q.get(
+                                   "prefetched_outside_flock")),
+                               "symbol": sym,
                                "ngn": _ngn(cost)})
             # leverage long/short, margin = amount NGN
             try:
@@ -7670,8 +7876,20 @@ def _septorch_dispatch(action: str = "status", *,
                    "provider": q["provider"], "as_of": q["as_of"],
                    "opened_at": _iso(_now())}
             p["positions"].append(pos)
-            return finish(pos, {"position": pos})
+            return finish(
+                {**pos, "quote_age_s": q.get(
+                    "quote_age_s"),
+                 "prefetched_outside_flock": bool(
+                     q.get("prefetched_outside_flock"))},
+                {"position": pos,
+                 "quote_age_s": q.get("quote_age_s"),
+                 "prefetched_outside_flock": bool(
+                     q.get("prefetched_outside_flock"))})
         if action == "close":
+            if not isinstance(p.get("positions"), list):
+                return _err("store_corrupt",
+                            "positions malformed — named, "
+                            "not reset")
             if not p["positions"]:
                 return _err("bad_input", "no open positions")
             pos = p["positions"][0]
@@ -7693,10 +7911,18 @@ def _septorch_dispatch(action: str = "status", *,
             p["positions"].remove(pos)
             p["wallet_kobo"] += int(round(payout * 100))
             return finish({"position": pos["id"],
+                           "quote_age_s": q.get("quote_age_s"),
+                           "provider": q["provider"],
+                           "as_of": q["as_of"],
                            "exit": q["price"], "pnl_ngn": round(pnl, 2),
                            "payout_ngn": round(payout, 2),
                            "liquidated": liquidated},
                           {"pnl_ngn": round(pnl, 2),
+                           "quote_age_s": q.get(
+                               "quote_age_s"),
+                           "prefetched_outside_flock":
+                           bool(q.get(
+                               "prefetched_outside_flock")),
                            "liquidated": liquidated})
 
         if action == "daily_claim":
@@ -10598,15 +10824,47 @@ def septorch(action: str = "status", *, player: str = "",
                     "GETs and must not write the store")
     try:
         with _door_deadline():
-                return _septorch_dispatch(
-                action, player=player, target=target,
-                symbol=symbol, amount=amount, qty=qty,
-                leverage=leverage, item=item, country=country,
-                op_id=op_id, actor=actor, query=query, page=page,
-                limit=limit, kind=kind, symbols=symbols, clan=clan,
-                hours=hours, setting=setting,
-                fill_slots=fill_slots, value=value, sort=sort,
-                store_path=store_path, fetcher=fetcher, **_kw)
+            _prior_cache = _PREFETCHED_QUOTES.get()
+            for _attempt in range(_PREFETCH_ATTEMPTS):
+                _PREFETCHED_QUOTES.set(None)
+                try:
+                    out = _septorch_dispatch(
+                        action, player=player,
+                        target=target, symbol=symbol,
+                        amount=amount, qty=qty,
+                        leverage=leverage, item=item,
+                        country=country, op_id=op_id,
+                        actor=actor, query=query, page=page,
+                        limit=limit, kind=kind,
+                        symbols=symbols, clan=clan,
+                        hours=hours, setting=setting,
+                        fill_slots=fill_slots, value=value,
+                        sort=sort, store_path=store_path,
+                        fetcher=fetcher, **_kw)
+                finally:
+                    _PREFETCHED_QUOTES.set(_prior_cache)
+                # Stale/miss means nothing was charged (the
+                # trade branch returns before any mutation
+                # is saved; season roll/lazy saves are
+                # idempotent), so a fresh prefetch retry is
+                # exactly-once safe. Bounded attempts and
+                # door budget; final stale is named.
+                if not (isinstance(out, dict)
+                        and action in ("buy", "sell",
+                                       "long", "short",
+                                       "close")
+                        and out.get("_prefetch_stale")
+                        and out.get("error_kind")
+                        == "stale_quote"
+                        and _attempt + 1
+                        < _PREFETCH_ATTEMPTS
+                        and _remaining_s() > 3.0):
+                    if isinstance(out, dict):
+                        out.pop("_prefetch_stale", None)
+                    return out
+            if isinstance(out, dict):
+                out.pop("_prefetch_stale", None)
+            return out
     except _StorePathError as exc:
         return _store_err(exc)
 
