@@ -383,6 +383,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/devon-canary", "devon_canary"),
     ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/verify-fabric", "devon_verify_fabric"),
+    ("GET", "/v1/devon/anticipatory-presence", "devon_anticipatory_presence"),
+    ("POST", "/v1/devon/anticipatory-presence", "devon_anticipatory_presence"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -805,6 +807,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/planetary-observatory": "Earth-systems observatory earthquakes/air_quality/climate/species/sky/place_brief/ask (JSON {action, q, text, latitude, longitude, radius_km, days, min_magnitude, limit, offset, start, end, baseline_start, baseline_end, on}; coordinates in body, strict numeric casting refuses bool/non-integral, schema-drift rungs fail named)",
     "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
     "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
+    "GET /v1/devon/anticipatory-presence": "Wave-3 presence/policy/receipts reads (?action=presence|policy|receipts&host_id=...; payload JSON in ?payload=)",
+    "POST /v1/devon/anticipatory-presence": "Wave-3 signal/propose/consent/authorize (JSON {action, host_id, actor_id, payload}; consent host-only, authorize never executes)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -3374,6 +3378,47 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind")),
                             str(out.get("error") or "canary failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_anticipatory_presence(
+            self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import anticipatory_presence as organ
+
+        # POST carries consent/proposal payloads in the JSON body;
+        # GET is reads (presence/policy/receipts). Consent still
+        # requires actor_id == host_id inside the organ — the route
+        # grants nothing by itself.
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            if not isinstance(body, dict):
+                raise HttpError(400, "bad_input",
+                                "body must be a JSON object")
+        action = str(body.get("action") or params.get("action")
+                     or "presence").strip()
+        if request.handler.command == "GET" and action in (
+                "consent", "propose", "signal", "authorize"):
+            raise HttpError(400, "bad_input",
+                            f"{action} is POST-only; GET is "
+                            "presence/policy/receipts reads")
+        payload = body.get("payload", params.get("payload", ""))
+        if not payload and body:
+            payload = {k: v for k, v in body.items()
+                       if k not in ("action", "host_id", "actor_id")}
+        out = organ.anticipatory_presence(
+            action=action, payload=payload,
+            host_id=str(body.get("host_id")
+                        or params.get("host_id") or ""),
+            actor_id=str(body.get("actor_id")
+                         or params.get("actor_id") or ""))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "presence_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 114: composed anime query surface (paged
