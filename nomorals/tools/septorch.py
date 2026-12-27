@@ -2414,15 +2414,19 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
         return _err("refused",
                     "secret-shaped button refused, not echoed")
     # Registry gate: a payload alone never executes. The id
-    # must be a registered ACTIVE (or legacy no-state) entry
-    # whose stored payload matches exactly — pending/inactive/
-    # unregistered/crafted payloads refuse.
+    # must be a registered ACTIVE entry whose stored payload
+    # matches exactly — pending/inactive/unregistered/crafted
+    # payloads refuse, and so do legacy no-state/garbage-state
+    # entries: they predate two-phase, so no host ever proved
+    # the card was delivered, and read actions never expire.
+    # A legacy entry becomes tappable only by host re-plan
+    # (pending) + activation after a proven card send.
     _reg_state = _load(_store_path(store_path))
     _entry = (_reg_state.get("ux_buttons", {}) or {}).get(
         str(payload.get("id") or ""))
     if not isinstance(_entry, dict) or _entry.get(
-            "payload") != payload or _entry.get("state") in (
-            "pending", "inactive"):
+            "payload") != payload or _entry.get(
+            "state") != "active":
         return _err("refused", "this card was not delivered — "
                     "tap a fresh card, nothing charged")
     bound = str(payload.get("actor") or "")
@@ -3084,11 +3088,19 @@ def _ux_plan(player, actor, query, surface, scope,
             if state.get("_corrupt"):
                 return _err("store_corrupt", "septorch store corrupt")
             reg = state.setdefault("ux_buttons", {})
+            if not isinstance(reg, dict):
+                reg = {}
+                state["ux_buttons"] = reg
             now = _now()
+            def _safe_exp(v):
+                try:
+                    return float(v.get("expires_at"))
+                except (TypeError, ValueError):
+                    return None
             for bid in [k for k, v in reg.items()
                         if isinstance(v, dict)
-                        and v.get("expires_at")
-                        and float(v["expires_at"]) < now - 3600]:
+                        and _safe_exp(v) is not None
+                        and _safe_exp(v) < now - 3600]:
                 del reg[bid]
             if _ux_expire_pending(reg, now):
                 _save(path, state)  # sweep persists even
@@ -3096,8 +3108,14 @@ def _ux_plan(player, actor, query, surface, scope,
             # Pending quota gate, before any registration mutation:
             # only genuinely new ids count (re-plan of an existing
             # pending/active id adds nothing).
+            # Legacy no-state/garbage-state entries count as
+            # new: migrating one burns quota like a fresh
+            # registration, never a quota-free re-arm.
             _new_ids = [str(b["id"]) for b in _reg_buttons
-                        if str(b["id"]) not in reg]
+                        if not isinstance(
+                            reg.get(str(b["id"])), dict)
+                        or reg[str(b["id"])].get("state")
+                        not in ("pending", "active")]
             if _new_ids:
                 _pending = [v for v in reg.values()
                             if isinstance(v, dict)
@@ -3105,7 +3123,10 @@ def _ux_plan(player, actor, query, surface, scope,
                 _mine = [v for v in _pending
                          if _alias_resolved(
                              store_path, str(
-                                 (v.get("payload") or {}).get(
+                                 (v.get("payload")
+                                  if isinstance(
+                                      v.get("payload"), dict)
+                                  else {}).get(
                                      "actor") or ""))
                          == _alias_resolved(store_path, who)]
                 if len(_mine) + len(_new_ids) \
@@ -3120,7 +3141,10 @@ def _ux_plan(player, actor, query, surface, scope,
                                    "pending", "active")
                                and _alias_resolved(
                                    store_path, str(
-                                       (v.get("payload") or {}
+                                       (v.get("payload")
+                                        if isinstance(
+                                            v.get("payload"),
+                                            dict) else {}
                                         ).get("actor") or ""))
                                == _alias_resolved(
                                    store_path, who)]
@@ -3183,9 +3207,10 @@ def _ux_plan(player, actor, query, surface, scope,
                 _evict = next(
                     (k for k, v in reg.items()
                      if not isinstance(v, dict)
-                     or v.get("state") == "inactive"
-                     or (v.get("expires_at")
-                         and float(v["expires_at"]) < now)),
+                     or v.get("state") not in (
+                         "pending", "active")
+                     or (_safe_exp(v) is not None
+                         and _safe_exp(v) < now)),
                     None)
                 if _evict is None:
                     break  # never evict live pending/active
@@ -3312,9 +3337,17 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
         return _err("refused", "this button belongs to another "
                     "chat — tap the card where it was sent")
     # Two-phase: pending = registered but card send not proven;
-    # inactive = send failed / deactivated. Legacy entries with
-    # no state predate two-phase and stay active.
-    if entry.get("state") in ("pending", "inactive"):
+    # inactive = send failed / deactivated. Legacy no-state /
+    # garbage-state entries predate two-phase: no delivery was
+    # ever proven, so they refuse by name until a host re-plan
+    # migrates them pending -> active on a proven send.
+    if entry.get("state") not in ("pending", "inactive",
+                                  "active"):
+        # Legacy/garbage state: breaking change named to user.
+        return _err("refused", "that old card was retired — "
+                    "ask again for a fresh one, nothing "
+                    "charged")
+    if entry.get("state") != "active":
         return _err("refused", "this card was not delivered — "
                     "tap a fresh card, nothing charged")
     out = _ux_tap(player, actor, json.dumps(entry["payload"]),
@@ -3366,7 +3399,9 @@ def _ux_activation(player, actor, query, store_path,
             if not isinstance(entry, dict):
                 refused.append(bid)
                 continue
-            bound = str((entry.get("payload") or {})
+            bound = str((entry.get("payload")
+                         if isinstance(entry.get("payload"),
+                                       dict) else {})
                         .get("actor") or "")
             if activate and entry.get("state") == "active" \
                     and who and _alias_resolved(

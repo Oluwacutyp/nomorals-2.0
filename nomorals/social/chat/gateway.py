@@ -717,6 +717,11 @@ class ChatGateway:
         self._inbound_observers: list[Callable[[Any], Any]] = []
         self._outbound_observers: list[Callable[..., Any]] = []
         self._observers_lock = threading.Lock()
+        #: Proven-delivered outbound log for UX dedupe:
+        #: (seq, chat_key, text, proven) at the verdict
+        #: funnel; proven = ok and not queued/unknown.
+        self._ux_outbound_log: list = []
+        self._ux_outbound_seq = 0
         self._chat_locks: dict[str, threading.Lock] = {}
         #: Outbox lanes state (see _submit_outbox_lane).  The
         #: executor builds lazily on first send so constructing a
@@ -939,6 +944,16 @@ class ChatGateway:
             system_notification: bool,
             notification_class: str) -> None:
         with self._observers_lock:
+            self._ux_outbound_seq += 1
+            _proven = bool(getattr(result, "ok", False)) \
+                and not getattr(result, "queued", False) \
+                and not getattr(
+                    result, "delivery_unknown", False)
+            self._ux_outbound_log.append(
+                (self._ux_outbound_seq,
+                 str(getattr(chat, "key", "") or ""),
+                 str(text or "")[:4000], _proven))
+            del self._ux_outbound_log[:-200]
             observers = list(self._outbound_observers)
         for fn in observers:
             try:
@@ -1748,6 +1763,7 @@ class ChatGateway:
             # clear any producer result before the brain runs;
             # only the brain's tool-trace stash may set it.
             (message.meta or {}).pop("ux_producer_result", None)
+            _ux_seq0 = getattr(self, "_ux_outbound_seq", 0)
             try:
                 handler(message)
                 # UX producer auto-send: the brain stashes a
@@ -1758,6 +1774,16 @@ class ChatGateway:
                 # send so a retry/echo cannot double-send.
                 _ux_result = (message.meta or {}).pop(
                     "ux_producer_result", None)
+                # Dedupe only against sends PROVEN delivered
+                # during this handler turn (gateway verdict
+                # ok, not queued/unknown) to this chat. A
+                # queued/failed/suppressed reply proves
+                # nothing and the full card + ack go out.
+                from .ux_host import proven_reply_lines
+                _ux_reply_lines = proven_reply_lines(
+                    list(getattr(self, "_ux_outbound_log",
+                                 []) or []),
+                    _ux_seq0, str(message.chat.key or ""))
                 if isinstance(_ux_result, dict):
                     from .ux_host import actor_for as _ux_actor
                     _actor = _ux_actor(
@@ -1770,7 +1796,8 @@ class ChatGateway:
                         _receipt = self.send_ux_card(
                             message.chat.platform,
                             message.chat, _ux_result,
-                            actor=_actor)
+                            actor=_actor,
+                            already_sent_lines=_ux_reply_lines)
                         self._bump("ux_cards_auto_sent")
                         _log.info(
                             "gateway: ux card auto-send %s ok=%s",
@@ -3866,6 +3893,7 @@ class ChatGateway:
         actor: str,
         scope: str | None = None,
         store_path: str = "",
+        already_sent_lines: Any = None,
     ) -> dict[str, Any]:
         """Send a septorch result card with tappable buttons.
 
@@ -3880,9 +3908,10 @@ class ChatGateway:
 
         chat_ref = chat if isinstance(chat, ChatRef) \
             else ChatRef.parse(str(chat))
-        return _send_ux_card(self, platform, chat_ref, result,
-                             actor=actor, scope=scope,
-                             store_path=store_path)
+        return _send_ux_card(
+            self, platform, chat_ref, result,
+            actor=actor, scope=scope, store_path=store_path,
+            already_sent_lines=already_sent_lines)
 
     def send(
         self,

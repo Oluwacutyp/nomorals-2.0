@@ -127,10 +127,49 @@ def _plan_sends_to_gateway(plan: dict[str, Any]) -> list[dict]:
     return calls
 
 
+def _norm_line(text: Any) -> str:
+    """Dedupe key. Strips only a bullet prefix and paired
+    markdown edges — never a bare sign/comparator/rank
+    (-₦5,000, >5 slots, #1 item stay distinct)."""
+    s = " ".join(str(text or "").split()).casefold()
+    s = re.sub(r"^[•·*\-]\s+", "", s)
+    for _m in ("**", "__", "`", "*"):
+        if len(s) > 2 * len(_m) and s.startswith(_m) \
+                and s.endswith(_m):
+            s = s[len(_m):-len(_m)].strip()
+            break
+    return s
+
+
+def proven_reply_lines(entries: Any, since_seq: int,
+                       chat_key: str) -> list[str]:
+    """Lines from outbound sends proven delivered (verdict ok,
+    not queued/delivery-unknown) to this chat after since_seq.
+    Entries are (seq, chat_key, text, proven) tuples recorded
+    by the gateway at its outbound-verdict funnel. Anything
+    unproven contributes nothing — dedupe fails safe to the
+    full card."""
+    out: list[str] = []
+    if not isinstance(entries, (list, tuple)):
+        return out
+    for e in entries:
+        try:
+            seq, key, text, proven = e
+        except (TypeError, ValueError):
+            continue
+        if proven is not True or int(seq) <= int(since_seq) \
+                or str(key) != str(chat_key):
+            continue
+        out.extend(_ln[:500] for _ln in
+                   str(text or "").splitlines() if _ln.strip())
+    return out[:200]
+
+
 def send_ux_card(gateway: Any, platform: str, chat: Any,
                  result: dict[str, Any], *, actor: str,
                  scope: str | None = None,
-                 store_path: str = "") -> dict[str, Any]:
+                 store_path: str = "",
+                 already_sent_lines: Any = None) -> dict[str, Any]:
     """Send a septorch result card through the gateway, ack first.
 
     ``actor`` is the host actor the card is for (``platform:sender``
@@ -166,6 +205,88 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
             _settings = None
     envelope = ux_card(result, surface=surface, actor=actor,
                        scope=scope, settings=_settings)
+    # Duplicate text+card: the producer path already delivered
+    # the brain's text reply before this card. Lines the reply
+    # already carried (exact normalized match) are dropped
+    # from the card body, and the stale "Working on it" ack —
+    # work is done, text is out — is suppressed. Dedupe only
+    # ever removes lines from the scope-safe rebuilt envelope;
+    # it never adds content. Paraphrased duplicates are not
+    # detected (named, not faked).
+    _deduped = 0
+    _ack_suppressed = False
+    from collections import Counter as _Counter
+    _sent_keys: Any = _Counter()
+    if isinstance(already_sent_lines, (list, tuple)):
+        for _ln in list(already_sent_lines)[:200]:
+            if isinstance(_ln, str):
+                _k = _norm_line(_ln[:500])
+                if _k:
+                    _sent_keys[_k] += 1
+    if _sent_keys and isinstance(envelope, dict):
+        _lines = [str(x) for x in envelope.get("lines") or []]
+        _kept = []
+        for _x in _lines:
+            _k = _norm_line(_x)
+            if _sent_keys.get(_k):
+                _sent_keys[_k] -= 1
+            else:
+                _kept.append(_x)
+        _deduped = len(_lines) - len(_kept)
+        _fb = envelope.get("feedback")
+        if isinstance(_fb, dict) and _fb.get(
+                "host_must_send_ack_first"):
+            envelope["feedback"] = {
+                **_fb, "ack_text": "",
+                "host_must_send_ack_first": False}
+            _ack_suppressed = True
+        _quote = envelope.get("quote_context") or {}
+        _shown_quote = isinstance(_quote, dict) and \
+            _quote.get("state") == "shown" and _quote.get("text")
+        if _deduped and not _kept:
+            if not (envelope.get("buttons") or []) and not \
+                    envelope.get("numbered_fallback") and not \
+                    _shown_quote:
+                # Pure duplicate, nothing tappable: send
+                # nothing, register nothing.
+                return {"ok": True, "action": "send_ux_card",
+                        "surface": surface, "scope": scope,
+                        "sends": [], "deduped_lines": _deduped,
+                        "ack_suppressed": _ack_suppressed,
+                        "card_skipped": "duplicate_of_reply",
+                        "live": False, "real_money": False,
+                        "note": "card duplicated the text "
+                                "reply and carried no "
+                                "buttons — skipped by name"}
+            # Buttons still need a body: title line only —
+            # but only when shown buttons will actually
+            # render (surface cap, no WhatsApp truncated-
+            # title collision, non-empty title). Otherwise
+            # keep the full body + numbered labels so the
+            # actions survive as text.
+            _btns = envelope.get("buttons") or []
+            _cap = {"whatsapp": 3, "telegram": 8}.get(
+                surface, 0)
+            _titles = [(str(b.get("label") or "Open")[:19]
+                        + "…" if len(str(
+                            b.get("label") or "Open")) > 20
+                        else str(b.get("label") or "Open"))
+                       for b in _btns[:_cap]]
+            _renders = bool(_cap and _btns
+                            and _lines and _lines[0].strip()
+                            and not (surface == "whatsapp"
+                                     and len(set(_titles))
+                                     != len(_titles)))
+            if _renders:
+                _kept = _lines[:1]
+            else:
+                _kept = list(_lines) + [
+                    f"{i + 1}. {b.get('label', '')}"
+                    for i, b in enumerate(_btns)]
+                _deduped = 0
+        if _deduped:
+            envelope["lines"] = _kept
+            envelope["title"] = _kept[0] if _kept else "" 
     # Host door, not the model-callable septorch action:
     # only this path receives activation_token.
     plan = ux_host_plan(actor, actor, json.dumps(envelope),
@@ -173,10 +294,28 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
                         chat_key=str(getattr(chat, "key", "")
                                      or ""))
     if not plan.get("ok"):
+        # Definite refusal: material must not vanish. Plain-
+        # send the card lines + numbered labels (no buttons
+        # were registered/shown, so text is the only surface).
+        _fb_lines = [str(x) for x in
+                     envelope.get("lines") or []]
+        _fb_lines += [f"{i + 1}. {b.get('label', '')}"
+                      for i, b in enumerate(
+                          envelope.get("buttons") or [])]
+        _fb_ok = False
+        if _fb_lines:
+            _v = gateway.send(platform, chat,
+                              "\n".join(_fb_lines),
+                              buttons=None)
+            _fb_ok = bool(getattr(_v, "ok", False))
         return {"ok": False, "action": "send_ux_card",
-                "plan": plan, "sends": [], "live": False,
-                "real_money": False,
-                "note": "plan refused — nothing sent"}
+                "plan": plan, "sends": [],
+                "fallback_sent": _fb_ok,
+                "deduped_lines": _deduped,
+                "ack_suppressed": _ack_suppressed,
+                "live": False, "real_money": False,
+                "note": "plan refused — plain fallback "
+                        + ("sent" if _fb_ok else "failed")}
     sends = []
     card_ok = False
     ack_ok = True
@@ -253,6 +392,27 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
                            "note": "no buttons shown on this "
                                    "surface — pending ids stay "
                                    "untappable"}
+    _fallback_sent = False
+    if _card_attempted and not card_ok and not _card_held:
+        # Definite card failure (not queued/unknown): plain-
+        # send kept lines + numbered labels so non-duplicate
+        # material and actions survive as text.
+        _fb_lines = [str(x) for x in
+                     envelope.get("lines") or []]
+        _fb_lines += [f"{i + 1}. {b.get('label', '')}"
+                      for i, b in enumerate(
+                          envelope.get("buttons") or [])]
+        if _fb_lines:
+            _v = gateway.send(platform, chat,
+                              "\n".join(_fb_lines),
+                              buttons=None)
+            _fallback_sent = bool(getattr(_v, "ok", False))
+            sends.append({"kind": "fallback",
+                          "ok": _fallback_sent, "buttons": 0,
+                          "message_id": str(getattr(
+                              _v, "message_id", "") or ""),
+                          "error": str(getattr(
+                              _v, "error", "") or "")})
     return {"ok": bool(card_ok and ack_ok
                        and (_activation is None
                             or _activation.get("ok"))),
@@ -266,7 +426,10 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
             "overflow_named": plan.get("overflow_named"),
             "warnings": plan.get("warnings"),
             "silent_drops": plan.get("silent_drops", 0),
-            "sends": sends, "live": False, "real_money": False,
+            "sends": sends, "deduped_lines": _deduped,
+            "fallback_sent": _fallback_sent,
+            "ack_suppressed": _ack_suppressed,
+            "live": False, "real_money": False,
             "note": "gateway verdicts only — live WhatsApp/"
                     "Telegram tap walk still owed"}
 

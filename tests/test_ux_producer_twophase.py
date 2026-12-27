@@ -117,8 +117,12 @@ class T(unittest.TestCase):
         self.assertEqual(receipt["activation"]["action"],
                          "ux_deactivate")
         self.assertTrue(receipt["activation"]["ok"], receipt)
+        # definite card failure plain-fallbacks; bid from
+        # the failed card send, fallback carries no buttons
+        self.assertTrue(receipt["fallback_sent"], receipt)
+        _card = [x for x in gw.sent if x["buttons"]][-1]
         bid = parse_tap_text(
-            "/" + gw.sent[-1]["buttons"][0][0][1])
+            "/" + _card["buttons"][0][0][1])
         t = handle_tap_message(FakeGateway(), tap_msg(bid),
                                store_path=self.store)
         self.assertFalse(t["ok"], t)
