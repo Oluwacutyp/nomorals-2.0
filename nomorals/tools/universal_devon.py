@@ -3485,6 +3485,7 @@ def register(registry: Any) -> None:
                       "delivery_" * 9 + "delivery_watch|"
                       "delivery_" * 9 + "delivery_verify",
             "query": "str — plain words",
+            "question": "str — critical-thinker question",
             "goal": "str", "gap": "str — named capability gap",
             "proposed_tool": "JSON {name}",
             "proof": "JSON {kind: none|fixture|live, task, "
@@ -3580,10 +3581,11 @@ def register(registry: Any) -> None:
                              question: str = "",
                              alternatives: str = "",
                              corpus: str = "",
+                             receipt: str = "",
                              receipts: str = "") -> dict[str, Any]:
         return universal_devon(
             action=action, query=query, goal=goal, gap=gap,
             proposed_tool=proposed_tool, proof=proof,
             registry_names=registry_names, scenarios=scenarios,
             steps=steps, question=question, alternatives=alternatives,
-            corpus=corpus, receipts=receipts)
+            corpus=corpus, receipt=receipt, receipts=receipts)

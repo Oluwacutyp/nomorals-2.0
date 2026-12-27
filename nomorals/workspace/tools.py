@@ -70,8 +70,13 @@ def register(registry: Any) -> None:
             "conversation lanes, process pools, remote farm, rooms, "
             "inbox. Actions: status, health, qa, speed (owner-reserve "
             "saturation proof), demo, learning, capabilities."),
-        parameters={"action": "str — " + " | ".join(ACTIONS)},
+        parameters={"action": "str — " + " | ".join(ACTIONS),
+                    "params": "JSON object — parity verb fields"},
         **kwargs)
-    def _tool(action: str = "status", **params: Any) -> dict[str, Any]:
+    def _tool(action: str = "status",
+              params: dict | None = None) -> dict[str, Any]:
+        if params is not None and not isinstance(params, dict):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "params must be a JSON object"}
         return workspace_department_tool(
             action, params, context=getattr(registry, "context", None))
