@@ -256,8 +256,36 @@ class GangRegistry:
             return "cross"
         return "local"
 
+    def resolve_person(self, person: str,
+                       data: dict[str, Any] | None = None) -> str:
+        """Canonical person key for any alias spelling: a roster
+        key itself, or ``platform:local_id`` bound into a roster
+        entry's platforms by claim codes.  Platform spellings
+        canon (telegram-bot == telegram).  Unbound keys return
+        canon-spelled, never fuzzy-matched by name."""
+        raw = str(person or "").strip()
+        if not raw:
+            return ""
+        if data is None:
+            data = self._load()
+        for record in data["gangs"].values():
+            if raw in (record.get("roster") or {}):
+                return raw
+        if ":" in raw:
+            plat, local = raw.split(":", 1)
+            plat = canon_platform(plat)
+            for record in data["gangs"].values():
+                for key, entry in (
+                        record.get("roster") or {}).items():
+                    if (entry.get("platforms") or {}).get(
+                            plat) == local:
+                        return key
+            return person_key(plat, local)
+        return raw
+
     def memberships(self, person: str) -> list[dict[str, Any]]:
         data = self._load()
+        person = self.resolve_person(person, data)
         return [r for r in data["gangs"].values()
                 if person in (r.get("roster") or {})]
 
@@ -268,15 +296,8 @@ class GangRegistry:
         on two platforms is ONE person everywhere.  Unbound
         identities key by their own platform, as minted."""
         plat = group_platform(group_key)
-        wanted = str(local_id or "")
-        data = self._load()
-        for record in data["gangs"].values():
-            for person, entry in (
-                    record.get("roster") or {}).items():
-                if (entry.get("platforms") or {}).get(
-                        plat) == wanted:
-                    return person
-        return person_key(plat, wanted)
+        return self.resolve_person(
+            person_key(plat, str(local_id or "")))
 
     def chapter_gang(self, record: dict[str, Any], group_key: str
                      ) -> dict[str, Any] | None:
@@ -615,6 +636,14 @@ class GangRegistry:
         chapter is a real §24 gang in that group, founded by
         them (they lead it locally), bound to the record."""
         data = self._load()
+        by_person = self.resolve_person(by_person, data)
+        _bound = self.resolve_person(
+            person_key(group_platform(group_key),
+                       str(by_local_id)), data)
+        if _bound != by_person and _bound in (
+                (data["gangs"].get(str(global_id or ""))
+                 or {}).get("roster") or {}):
+            return {"ok": False, "reason": "identity_mismatch"}
         record = data["gangs"].get(str(global_id or ""))
         if record is None:
             return {"ok": False, "reason": "no_gang"}
@@ -674,6 +703,14 @@ class GangRegistry:
         the loyalty rules (§36) read BEFORE the local join:
         one cross-group + one local membership, ever."""
         data = self._load()
+        person = self.resolve_person(person, data)
+        _bound = self.resolve_person(
+            person_key(group_platform(group_key),
+                       str(local_id)), data)
+        if _bound != person and any(
+                _bound in (r.get("roster") or {})
+                for r in data["gangs"].values()):
+            return {"ok": False, "reason": "identity_mismatch"}
         record = data["gangs"].get(str(global_id or ""))
         if record is None:
             return {"ok": False, "reason": "no_gang"}
@@ -733,6 +770,7 @@ class GangRegistry:
         (leadership is global; a leader between chapters
         still leads)."""
         data = self._load()
+        person = self.resolve_person(person, data)
         record = data["gangs"].get(str(global_id or ""))
         if record is None:
             return {"ok": False, "reason": "no_gang"}
@@ -773,6 +811,7 @@ class GangRegistry:
         from the roster AND live from the chapters (a chapter
         promotion lands in the chapter first)."""
         data = self._load()
+        person = self.resolve_person(person, data)
         holds: list[str] = []
         for record in data["gangs"].values():
             entry = (record.get("roster") or {}).get(person)
@@ -806,6 +845,8 @@ class GangRegistry:
         if role not in ("leader", "officer", "member"):
             return {"ok": False, "reason": "role"}
         data = self._load()
+        by_person = self.resolve_person(by_person, data)
+        person = self.resolve_person(person, data)
         record = data["gangs"].get(str(global_id or ""))
         if record is None:
             return {"ok": False, "reason": "no_gang"}
@@ -1213,6 +1254,7 @@ class GangRegistry:
         it.  Single-gang members need none (their side is
         their gang) and are refused plainly."""
         data = self._load()
+        person = self.resolve_person(person, data)
         decl = (data.get("war_decls") or {}).get(war_id)
         if decl is None:
             return {"ok": False, "reason": "no_war"}
@@ -1238,6 +1280,7 @@ class GangRegistry:
         decl = (data.get("war_decls") or {}).get(war_id)
         if decl is None:
             return {"ok": True}
+        person = self.resolve_person(person, data)
         rec_a = data["gangs"].get(str(decl.get("a") or ""))
         rec_b = data["gangs"].get(str(decl.get("b") or ""))
         if rec_a is None or rec_b is None \

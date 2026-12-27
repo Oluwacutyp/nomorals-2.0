@@ -129,12 +129,14 @@ DEVON_AGENT_ACTIONS = (
     "github_comment", "sprite", "heartbeat", "verify",
     "onboard", "learn", "connectors", "connector_set",
     "settings", "settings_set",
+    "link_begin", "link_redeem", "link_status", "link_unlink",
 )
 _WRITE_ACTIONS = frozenset({
     "chat", "remember", "forget", "task_add", "task_done",
     "remind", "github_issue_create", "github_comment",
     "heartbeat", "onboard", "learn", "connector_set",
-    "settings_set",
+    "settings_set", "link_begin", "link_redeem",
+    "link_unlink",
 })
 #: Unified settings, have-all by default: every surface is ON for
 #: a new user — commands, economy, gang (clan), federation
@@ -256,10 +258,13 @@ def _load(path: Path) -> dict[str, Any]:
             data.setdefault("owners", {})
             data.setdefault("receipts", [])
             data.setdefault("ops", {})
+            data.setdefault("identity_links", {})
+            data.setdefault("link_challenges", {})
             return data
     except (OSError, ValueError):
         pass
-    return {"owners": {}, "receipts": [], "ops": {}}
+    return {"owners": {}, "receipts": [], "ops": {},
+            "identity_links": {}, "link_challenges": {}}
 
 
 def _save(path: Path, data: dict[str, Any]) -> None:
@@ -285,8 +290,21 @@ _SECRET_FIELD_RE = re.compile(
     r"(password|secret|token|api[_-]?key|credential|private[_-]?key)")
 
 
-def _owner(data: dict[str, Any], owner: str) -> dict[str, Any]:
+def _resolve_ns(data: dict[str, Any], owner: str) -> str:
+    """Canonical namespace for an owner spelling: a linked
+    host alias (platform:sender) resolves to the legacy
+    record's namespace; records never merge or move."""
     ns = _namespace(owner)
+    links = data.get("identity_links") or {}
+    seen = set()
+    while ns in links and ns not in seen:
+        seen.add(ns)
+        ns = str(links[ns].get("canonical", ns))
+    return ns
+
+
+def _owner(data: dict[str, Any], owner: str) -> dict[str, Any]:
+    ns = _resolve_ns(data, owner)
     owners = data["owners"]
     if ns not in owners and owner in owners:
         owners[ns] = owners.pop(owner)  # legacy raw-key migration
@@ -723,6 +741,7 @@ def devon_agent(action: str = "status", owner: str = "",
                 include_superseded: bool = False,
                 field: str = "", connector: str = "",
                 account: str = "", present: bool | None = None,
+                target: str = "",
                 store_path: str = "",
                 transport: Callable[..., Any] | None = None,
                 brain: Callable[[str], str] | None = None,
@@ -781,6 +800,190 @@ def devon_agent(action: str = "status", owner: str = "",
                                   "never hand-copied)"}
     if action == "sprite":
         return _sprite_status()
+
+    if action.startswith("link_"):
+        # Identity bridge (septorch pattern): legacy owner
+        # record stays canonical; host actor platform:sender
+        # becomes an alias resolving at entry.  DM only,
+        # hashed single-use code, attempts capped, conflicts
+        # refuse by name, nothing merged/minted.
+        if scope == "group":
+            return _err("refused", "link actions are DM-only")
+        if not owner:
+            return _err("bad_input", "owner is required")
+        import secrets as _secrets
+        path = _store_path(store_path)
+        with _LOCK, _store_lock(path):
+            store = _load(path)
+            links = store.setdefault("identity_links", {})
+            chals = store.setdefault("link_challenges", {})
+            ons = _namespace(owner)
+            if action == "link_status":
+                if ons in links:
+                    return {"ok": True, "action": action,
+                            "linked": True, "alias": True,
+                            "canonical_namespace":
+                                links[ons]["canonical"]}
+                for alias, v in links.items():
+                    if v.get("canonical") == ons:
+                        return {"ok": True, "action": action,
+                                "linked": True, "alias": False,
+                                "alias_namespace": alias}
+                return {"ok": True, "action": action,
+                        "linked": False}
+            if action == "link_begin":
+                host = str(target or "").strip()
+                if ":" not in host:
+                    return _err("bad_input",
+                                "target must be the host actor "
+                                "platform:sender to link")
+                hns = _namespace(host)
+                if hns == ons:
+                    return _err("bad_input",
+                                "legacy and host are the same")
+                if ons in links:
+                    return _err("conflict",
+                                "owner is itself a linked "
+                                "alias — begin from the "
+                                "canonical legacy owner")
+                if ons not in store["owners"]:
+                    return _err("not_joined",
+                                "legacy owner has no record yet")
+                if hns in links or any(
+                        v.get("canonical") == ons
+                        for v in links.values()):
+                    return _err("conflict",
+                                "already linked — unlink first")
+                hrec = store["owners"].get(hns)
+                if hrec is not None and (
+                        hrec.get("memories") or hrec.get("tasks")
+                        or hrec.get("identity")
+                        or hrec.get("reminders")
+                        or hrec.get("turns")
+                        or hrec.get("settings")
+                        or hrec.get("onboarded_at")
+                        or hrec.get("connectors")):
+                    return _err("conflict",
+                                "host record is nonempty — "
+                                "merge refused by name")
+                alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+                raw = "".join(_secrets.choice(alphabet)
+                              for _ in range(8))
+                salt = _secrets.token_hex(8)
+                chals[f"{ons}|{hns}"] = {
+                    "salt": salt,
+                    "hash": _sha(
+                        f"{salt}|{ons}|{hns}|{raw}".encode()),
+                    "expires_at": time.time() + 900,
+                    "attempts": 0}
+                _save(path, store)
+                return {"ok": True, "action": action,
+                        "code": raw[:4] + "-" + raw[4:],
+                        "expires_in_s": 900,
+                        "note": "shown once, DM only; redeem as "
+                                "the host actor with "
+                                "action=link_redeem "
+                                "target=<legacy owner> "
+                                "query=<code>; stored hashed, "
+                                "single-use; trust root "
+                                "operator-attested"}
+            if action == "link_redeem":
+                if ":" not in owner:
+                    return _err("bad_input",
+                                "owner must be the host actor "
+                                "platform:sender")
+                legacy = str(target or "").strip()
+                if not legacy:
+                    return _err("bad_input",
+                                "target must be the legacy owner")
+                lns = _namespace(legacy)
+                raw = re.sub(r"[^A-Z0-9]", "",
+                             str(query or "").upper())
+                if links.get(ons, {}).get("canonical") == lns:
+                    return {"ok": True, "action": action,
+                            "deduped": True,
+                            "canonical_namespace": lns}
+                if ons in links or any(
+                        v.get("canonical") == lns
+                        for v in links.values()):
+                    return _err("conflict", "already linked")
+                if lns not in store["owners"]:
+                    return _err("not_joined",
+                                "legacy owner has no record")
+                hrec = store["owners"].get(ons)
+                if hrec is not None and (
+                        hrec.get("memories") or hrec.get("tasks")
+                        or hrec.get("identity")
+                        or hrec.get("reminders")
+                        or hrec.get("turns")
+                        or hrec.get("settings")
+                        or hrec.get("onboarded_at")
+                        or hrec.get("connectors")):
+                    return _err("conflict",
+                                "host record is nonempty — "
+                                "merge refused by name")
+                chal = chals.get(f"{lns}|{ons}")
+                if not chal:
+                    return _err("refused",
+                                "no live link challenge — "
+                                "begin again from the legacy "
+                                "owner")
+                if time.time() > float(
+                        chal.get("expires_at") or 0):
+                    del chals[f"{lns}|{ons}"]
+                    _save(path, store)
+                    return _err("refused", "link code expired")
+                import hmac as _hmac
+                digest = _sha(
+                    f"{chal['salt']}|{lns}|{ons}|{raw}".encode())
+                if not _hmac.compare_digest(
+                        digest, chal.get("hash", "")):
+                    chal["attempts"] = int(
+                        chal.get("attempts") or 0) + 1
+                    if chal["attempts"] >= 5:
+                        del chals[f"{lns}|{ons}"]
+                    _save(path, store)
+                    return _err("refused",
+                                "link code refused — attempts "
+                                "capped, code not echoed")
+                del chals[f"{lns}|{ons}"]
+                links[ons] = {"canonical": lns,
+                              "proof": "operator_attested_code",
+                              "linked_at": round(time.time(), 3)}
+                rec = _receipt(store, action,
+                               {"namespace": lns}, op_id)
+                links[ons]["linked_receipt_len"] = len(
+                    store["receipts"])
+                _save(path, store)
+                return {"ok": True, "action": action,
+                        "canonical_namespace": lns,
+                        "receipt_hash": rec["receipt_hash"],
+                        "note": "host actor now resolves to "
+                                "the legacy record; nothing "
+                                "merged or minted"}
+            # link_unlink
+            alias = ons if ons in links else next(
+                (a for a, v in links.items()
+                 if v.get("canonical") == ons), "")
+            if not alias:
+                return _err("not_found", "no such link")
+            _canon_ns = links[alias]["canonical"]
+            if any((r.get("detail") or {}).get("namespace")
+                   == _canon_ns
+                   for r in store["receipts"][int(
+                       links[alias].get("linked_receipt_len")
+                       or 0):]):
+                return _err("conflict",
+                            "post-link activity exists — "
+                            "unlink refused, manual dispute "
+                            "protocol required")
+            canonical = links.pop(alias)["canonical"]
+            _receipt(store, action, {"namespace": canonical},
+                     op_id)
+            _save(path, store)
+            return {"ok": True, "action": action,
+                    "note": "alias removed; both records "
+                            "intact, nothing moved"}
 
     if action.startswith("github_"):
         if not _REPO_RE.match(str(repo or "")):
@@ -868,7 +1071,7 @@ def devon_agent(action: str = "status", owner: str = "",
             store = _load(path)
             rec = _receipt(store, action,
                            {"repo": repo,
-                            "namespace": _namespace(owner),
+                            "namespace": _resolve_ns(store, owner),
                             "url": data.get("html_url"),
                             "transport": label}, op_id)
             _save(path, store)
@@ -903,7 +1106,7 @@ def devon_agent(action: str = "status", owner: str = "",
             "present": present}))
         if op_id and devon_agent_is_write(action) \
                 and action != "chat":
-            seen = store["ops"].get(f"{_namespace(owner)}:{op_id}")
+            seen = store["ops"].get(f"{_resolve_ns(store, owner)}:{op_id}")
             if seen:
                 seen_hash = seen.get("receipt_hash") \
                     if isinstance(seen, dict) else seen
@@ -924,10 +1127,10 @@ def devon_agent(action: str = "status", owner: str = "",
                    out: dict[str, Any]) -> dict[str, Any]:
             detail = {k: v for k, v in detail.items()
                       if k != "owner"}
-            detail["namespace"] = _namespace(owner)
+            detail["namespace"] = _resolve_ns(store, owner)
             rec = _receipt(store, stage, detail, op_id)
             if op_id:
-                store["ops"][f"{_namespace(owner)}:{op_id}"] = {
+                store["ops"][f"{_resolve_ns(store, owner)}:{op_id}"] = {
                     "receipt_hash": rec["receipt_hash"],
                     "fingerprint": fingerprint,
                     "memory_id": detail.get("id")}
@@ -1018,7 +1221,7 @@ def devon_agent(action: str = "status", owner: str = "",
                 for r in store["receipts"]
                 if r.get("stage") == "remember"
                 and (r.get("detail") or {}).get("namespace")
-                in (None, _namespace(owner))
+                in (None, _resolve_ns(store, owner))
                 and (r.get("detail") or {}).get("owner")
                 in (None, owner)}
             mismatch = [m.get("id") for m in rec_owner["memories"]
@@ -1064,7 +1267,7 @@ def devon_agent(action: str = "status", owner: str = "",
                        or m.get("scope") == "group"]
             identity = _identity_current(rec_owner, scope)
             return {"ok": True, "action": action, "owner": owner,
-                    "namespace": _namespace(owner),
+                    "namespace": _resolve_ns(store, owner),
                     "onboarded": bool(rec_owner.get("onboarded_at")),
                     "identity": identity,
                     "missing_fields": [
@@ -1146,7 +1349,7 @@ def devon_agent(action: str = "status", owner: str = "",
                    or {}).get("present") is True
             brief.update({"ok": True, "action": "daily",
                           "owner": owner,
-                          "namespace": _namespace(owner),
+                          "namespace": _resolve_ns(store, owner),
                           "identity": _identity_current(
                               rec_owner, scope),
                           "github_leg": (
@@ -1175,11 +1378,11 @@ def devon_agent(action: str = "status", owner: str = "",
                             "verified": False, "broken_at": i}
                 prev = rec["receipt_hash"]
             return {"ok": True, "action": action, "verified": True,
-                    "namespace": _namespace(owner),
+                    "namespace": _resolve_ns(store, owner),
                     "receipts": sum(
                         1 for r in ledger
                         if (r.get("detail") or {}).get("namespace")
-                        == _namespace(owner)
+                        == _resolve_ns(store, owner)
                         or (r.get("detail") or {}).get("owner")
                         == owner),
                     "note": "unkeyed SHA-256: tamper-evidence, "
@@ -1189,7 +1392,7 @@ def devon_agent(action: str = "status", owner: str = "",
             if action == "onboard" and not field and not text:
                 return {"ok": True, "action": action,
                         "owner": owner,
-                        "namespace": _namespace(owner),
+                        "namespace": _resolve_ns(store, owner),
                         "onboarded": bool(
                             rec_owner.get("onboarded_at")),
                         "identity": identity,
@@ -1224,7 +1427,7 @@ def devon_agent(action: str = "status", owner: str = "",
                            "field": valid, "scope": scope,
                            "supersedes": fact["supersedes"]},
                           {"ok": True, "action": action,
-                           "namespace": _namespace(owner),
+                           "namespace": _resolve_ns(store, owner),
                            "fact": fact, "created": created,
                            "identity": identity,
                            "missing_fields": [
@@ -1232,7 +1435,7 @@ def devon_agent(action: str = "status", owner: str = "",
                                if f not in identity]})
         if action == "connectors":
             return {"ok": True, "action": action, "owner": owner,
-                    "namespace": _namespace(owner),
+                    "namespace": _resolve_ns(store, owner),
                     "connectors": {
                         name: ({"present": bool(c.get("present"))}
                                if scope == "group" else
@@ -1281,7 +1484,7 @@ def devon_agent(action: str = "status", owner: str = "",
                           {"owner": owner, "connector": name,
                            "present": present},
                           {"ok": True, "action": action,
-                           "namespace": _namespace(owner),
+                           "namespace": _resolve_ns(store, owner),
                            "connector": name, "present": present,
                            "account": acct or None,
                            "scopes": scopes[:20],
@@ -1290,7 +1493,7 @@ def devon_agent(action: str = "status", owner: str = "",
         if action == "settings":
             current = _settings_of(rec_owner)
             return {"ok": True, "action": action, "owner": owner,
-                    "namespace": _namespace(owner),
+                    "namespace": _resolve_ns(store, owner),
                     "settings": current,
                     "defaults": dict(SETTINGS_DEFAULTS),
                     "explicit": {
@@ -1310,7 +1513,7 @@ def devon_agent(action: str = "status", owner: str = "",
                 return commit(
                     action, {"owner": owner, "reset": True},
                     {"ok": True, "action": action,
-                     "namespace": _namespace(owner),
+                     "namespace": _resolve_ns(store, owner),
                      "settings": _settings_of(rec_owner),
                      "reset": True})
             if raw_key not in SETTINGS_DEFAULTS:
@@ -1336,7 +1539,7 @@ def devon_agent(action: str = "status", owner: str = "",
                 action, {"owner": owner, "setting": raw_key,
                          "value": value},
                 {"ok": True, "action": action,
-                 "namespace": _namespace(owner),
+                 "namespace": _resolve_ns(store, owner),
                  "setting": raw_key, "value": value,
                  "settings": _settings_of(rec_owner)})
         if action == "chat":
@@ -1626,6 +1829,8 @@ def register(registry: Any) -> None:
             "account": "str — connector account label only, "
                        "never a credential",
             "present": "bool — connector present for THIS user",
+            "target": "str — link target (host actor for "
+                      "link_begin, legacy owner for link_redeem)",
         },
         examples=["remember my dentist is Dr Ada", "my day",
                   "github issues owner/repo",
@@ -1642,6 +1847,7 @@ def register(registry: Any) -> None:
                          field: str = "", connector: str = "",
                          account: str = "",
                          present: bool | None = None,
+                         target: str = "",
                          ) -> dict[str, Any]:
         # Host sender binding (see registry.bind_host_identity):
         # owner namespace is the host-verified sender when a
@@ -1675,4 +1881,4 @@ def register(registry: Any) -> None:
             supersedes=supersedes,
             include_superseded=include_superseded, field=field,
             connector=connector, account=account,
-            present=present)
+            present=present, target=target)

@@ -499,6 +499,7 @@ class GuildHall:
             "members": {}, "guilds": {}, "treasury": 0,
             "escrow": 0, "receipts": {}, "hooks": [],
             "sessions": {}, "wars": {}, "pacts": {},
+            "identity_links": {},
             "quests": {}, "applications": {}, "invites": {},
             "payouts": {}, "seq": 0, "seeded": False,
             "past_names": [], "last_tick_day": -1,
@@ -510,9 +511,109 @@ class GuildHall:
     def has_tenant(self, tenant: str) -> bool:
         return str(tenant) in self.state["tenants"]
 
+    @staticmethod
+    def _resolve_key(t: dict, member: str) -> str:
+        """Canonical member key for any alias spelling: phone
+        spellings collapse (canonical_member_key), then a linked
+        alias (e.g. ``lid:…`` or ``telegram:…`` bound by
+        link_member after proof upstream) resolves to the
+        canonical record.  Cycles refuse by stopping."""
+        key = canonical_member_key(member)
+        links = t.get("identity_links") or {}
+        seen = set()
+        while key in links and key not in seen:
+            seen.add(key)
+            key = str(links[key].get("canonical", key))
+        return key
+
+    def link_member(self, tenant: str, canonical: str,
+                    alias: str, *, proof: str = "") -> dict[str, Any]:
+        """Bind an alias identity to the canonical guild member
+        (integrator-confirmed: claim code / member-registry
+        canonical join upstream — never fuzzy name match).
+        Canonical record untouched (wallet/guild/standing stay);
+        a nonempty alias record refuses by name, nothing merged
+        or summed.  Alias then resolves at every entry."""
+        t = self._tenant(tenant)
+        ck = self._resolve_key(t, canonical)
+        ak = canonical_member_key(alias)
+        if not ck or not ak or ck == ak:
+            return {"ok": False, "reason": "bad_link",
+                    "reply": "Name two different identities."}
+        if ck.startswith("guild:") or ak.startswith("guild:"):
+            return {"ok": False, "reason": "bad_link",
+                    "reply": "Pseudo accounts cannot link."}
+        if ck not in t["members"]:
+            return {"ok": False, "reason": "not_joined",
+                    "reply": "Canonical member has not joined."}
+        links = t.setdefault("identity_links", {})
+        if ak in links or ck in links or any(
+                v.get("canonical") in (ck, ak)
+                for v in links.values()):
+            return {"ok": False, "reason": "already_linked",
+                    "reply": "Already linked — unlink first, "
+                             "never silently re-point."}
+        rec = t["members"].get(ak)
+        _stored = (
+            any(a.get("member") == ak
+                for a in t.get("applications", {}).values())
+            or any(i.get("by") == ak or i.get("used_by") == ak
+                   for i in t.get("invites", {}).values())
+            or any(x.get("to") == ak
+                   or x.get("requested_by") == ak
+                   for x in t.get("payouts", {}).values())
+            or ak in (t.get("sessions") or {}))
+        if _stored or (rec is not None and (
+                rec.get("wallet") or rec.get("guild_id")
+                or rec.get("standing")
+                or rec.get("contributed_total")
+                or rec.get("quests_done")
+                or rec.get("cooldown_until")
+                or rec.get("events"))):
+            return {"ok": False, "reason": "alias_nonempty",
+                    "reply": "Alias record is nonempty — merge "
+                             "refused by name, nothing summed "
+                             "or discarded."}
+        _c = t["members"][ck]
+        links[ak] = {"canonical": ck,
+                     "proof": str(proof or "integrator_confirmed"),
+                     "snapshot": {
+                         k: _c.get(k) for k in (
+                             "wallet", "guild_id", "standing",
+                             "contributed_total",
+                             "quests_done")}}
+        if rec is not None:
+            rec["linked_alias_of"] = ck
+        return {"ok": True, "canonical": ck, "alias": ak,
+                "reply": "Identities linked; the alias now acts "
+                         "as the canonical member."}
+
+    def unlink_member(self, tenant: str,
+                      alias: str) -> dict[str, Any]:
+        t = self._tenant(tenant)
+        ak = canonical_member_key(alias)
+        links = t.get("identity_links") or {}
+        if ak not in links:
+            return {"ok": False, "reason": "not_linked",
+                    "reply": "No such link."}
+        _snap = links[ak].get("snapshot") or {}
+        _c = t["members"].get(links[ak]["canonical"]) or {}
+        if _snap and any(_c.get(k) != v
+                         for k, v in _snap.items()):
+            return {"ok": False, "reason": "post_link_activity",
+                    "reply": "Post-link activity exists — "
+                             "unlink refused, manual dispute "
+                             "protocol required."}
+        canonical = links.pop(ak)["canonical"]
+        rec = t["members"].get(ak)
+        if rec is not None:
+            rec.pop("linked_alias_of", None)
+        return {"ok": True, "canonical": canonical, "alias": ak,
+                "reply": "Link removed; both records intact."}
+
     def _member(self, t: dict, member: str,
                 name: str = "") -> tuple[str, dict[str, Any]]:
-        key = canonical_member_key(member)
+        key = self._resolve_key(t, member)
         if not key:
             raise GuildError("member required")
         m = t["members"].setdefault(key, {
@@ -1299,7 +1400,7 @@ class GuildHall:
         now = time.time() if now is None else now
         key, _m = self._member(t, member, name)
         guild = self._my_guild(t, key)
-        tkey = canonical_member_key(target)
+        tkey = self._resolve_key(t, target)
         if guild is None or not self._can(guild, key, "kick"):
             return self._refuse(t, "Only officers may remove "
                                    "members.", key, pol, now,
@@ -1333,7 +1434,7 @@ class GuildHall:
         now = time.time() if now is None else now
         key, _m = self._member(t, member, name)
         guild = self._my_guild(t, key)
-        tkey = canonical_member_key(target)
+        tkey = self._resolve_key(t, target)
         role = str(role or "").strip().lower()
         if role not in ROLES or role == "leader":
             return self._refuse(
@@ -1382,7 +1483,7 @@ class GuildHall:
         now = time.time() if now is None else now
         key, _m = self._member(t, member, name)
         guild = self._my_guild(t, key)
-        tkey = canonical_member_key(target)
+        tkey = self._resolve_key(t, target)
         if guild is None or not self._can(
                 guild, key, "transfer_leadership"):
             return self._refuse(t, "Only the leader transfers "
@@ -2668,7 +2769,7 @@ class GuildHall:
                 for g in t["guilds"].values() if g["npc"]},
         }
         if member:
-            key = canonical_member_key(member)
+            key = self._resolve_key(t, member)
             guild = self._my_guild(t, key)
             if guild is not None:
                 contribs = sorted(
@@ -2953,7 +3054,7 @@ class GuildHall:
         a = str(action or "").strip().lower().lstrip("/")
         a = a.removeprefix("arena:")
         t = self._tenant(tenant)
-        key = canonical_member_key(member)
+        key = self._resolve_key(t, member)
         if a.isdigit():
             session = t["sessions"].get(key) or []
             idx = int(a) - 1

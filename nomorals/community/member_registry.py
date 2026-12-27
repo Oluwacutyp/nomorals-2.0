@@ -628,6 +628,17 @@ def _row_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _canon_platform(platform: Any) -> str:
+    plat = str(platform or "unknown").strip().lower() \
+        or "unknown"
+    if plat in ("telegram", "telegram-bot", "telegram-personal",
+                "telegram-userbot", "telegram_bot", "tg"):
+        return "telegram"
+    if plat in ("whatsapp", "wa"):
+        return "whatsapp"
+    return plat
+
+
 class MemberRegistry:
     """The member-registry department: registration, reconcile,
     identity, coverage, and the rminactive core.  Thread-safe;
@@ -713,7 +724,7 @@ class MemberRegistry:
         as needed.  Strong keys only: (platform, user_id), then
         phone HMAC.  Caller holds the lock; no commit here."""
         now = self._now(at)
-        platform = str(platform or "unknown").strip() or "unknown"
+        platform = _canon_platform(platform)
         user_id = str(user_id or "").strip()
         name = redact_phone_shaped(name)
         username = redact_phone_shaped(username)
@@ -802,6 +813,133 @@ class MemberRegistry:
                 (platform, user_id, canonical, username, phone_h,
                  now, now))
         return canonical
+
+    # -- canonical join (read door for alias consumers) ----------
+
+    def _follow_merged(self, canonical: str) -> str:
+        hops = 0
+        while canonical and hops < 16:
+            row = self._db.execute(
+                "SELECT merged_into FROM identities"
+                " WHERE canonical_id=?", (canonical,)).fetchone()
+            if row is None or not row["merged_into"]:
+                return canonical if row is not None else ""
+            canonical = str(row["merged_into"])
+            hops += 1
+        return canonical
+
+    def canonical_for(self, platform: str, user_id: str, *,
+                      phone: Any = "") -> str:
+        """Canonical id for a surface identity, READ-ONLY: never
+        creates an identity, never links by name.  Strong keys
+        only — (platform, user_id), then phone HMAC (WhatsApp
+        phone JIDs carry it; LIDs never hash as phones).
+        ``""`` when unknown.  This is the join door gang/guild/
+        devon_agent alias resolution reads: one person, one
+        canonical id, across platforms."""
+        platform = _canon_platform(platform)
+        user_id = str(user_id or "").strip()
+        phone_h = self._phone_hmac(phone)
+        if not phone_h and user_id.endswith("@s.whatsapp.net"):
+            phone_h = self._phone_hmac(user_id)
+        if not phone_h and platform == "whatsapp" \
+                and user_id.isdigit():
+            phone_h = self._phone_hmac(user_id)
+        with self._lock:
+            canonical = ""
+            if user_id:
+                row = self._db.execute(
+                    "SELECT canonical_id FROM identity_surfaces"
+                    " WHERE platform=? AND surface_user_id=?",
+                    (platform, user_id)).fetchone()
+                if row is not None:
+                    canonical = str(row["canonical_id"])
+            if not canonical and phone_h:
+                row = self._db.execute(
+                    "SELECT canonical_id FROM identity_surfaces"
+                    " WHERE phone_hmac=? LIMIT 1",
+                    (phone_h,)).fetchone()
+                if row is None:
+                    row = self._db.execute(
+                        "SELECT canonical_id FROM identities"
+                        " WHERE phone_hmac=? AND merged_into=''"
+                        " LIMIT 1", (phone_h,)).fetchone()
+                if row is not None:
+                    canonical = str(row["canonical_id"])
+            return self._follow_merged(canonical)
+
+    def identity_join(self, platform: str, user_id: str, *,
+                      phone: Any = "") -> dict[str, Any]:
+        """The canonical join for one surface identity: canonical
+        id + every bound surface + every group membership, read
+        in one place.  Integrator/operator surface — bound
+        surface ids are identity data, never render them to
+        other members.  Phone is never returned (HMAC only,
+        and not even that).  Unknown -> ``found: False``,
+        nothing created."""
+        canonical = self.canonical_for(platform, user_id,
+                                       phone=phone)
+        if not canonical:
+            return {"ok": True, "found": False,
+                    "canonical_id": "", "surfaces": [],
+                    "memberships": []}
+        with self._lock:
+            ident = self._db.execute(
+                "SELECT display_name, username, aliases_json,"
+                " is_bot, account_deleted FROM identities"
+                " WHERE canonical_id=?", (canonical,)).fetchone()
+            surfaces = [{
+                "platform": str(r["platform"]),
+                "user_id": str(r["surface_user_id"]),
+                "username": str(r["username"] or ""),
+            } for r in self._db.execute(
+                "SELECT platform, surface_user_id, username"
+                " FROM identity_surfaces WHERE canonical_id=?"
+                " ORDER BY platform, surface_user_id",
+                (canonical,)).fetchall()]
+            memberships = [{
+                "group_key": str(r["group_key"]),
+                "status": str(r["status"]),
+                "role": str(r["role"]),
+            } for r in self._db.execute(
+                "SELECT group_key, status, role FROM memberships"
+                " WHERE canonical_id=? ORDER BY group_key",
+                (canonical,)).fetchall()]
+        return {
+            "ok": True, "found": True,
+            "canonical_id": canonical,
+            "display_name": str(ident["display_name"] or "")
+            if ident else "",
+            "aliases": json.loads(ident["aliases_json"] or "[]")
+            if ident else [],
+            "surfaces": surfaces,
+            "memberships": memberships,
+        }
+
+    def join_surfaces(self, keep_platform: str, keep_user_id: str,
+                      drop_platform: str, drop_user_id: str, *,
+                      reason: str = "") -> dict[str, Any]:
+        """Explicitly join two surface identities into one
+        canonical person (the confirmed path — claim code /
+        operator attestation upstream, never fuzzy name match).
+        Both sides must already be registered; unknown refuses
+        by name and creates nothing.  Delegates the merge to
+        :meth:`merge_identities` (surfaces + memberships move,
+        dropped id keeps a merged_into pointer)."""
+        keep = self.canonical_for(keep_platform, keep_user_id)
+        drop = self.canonical_for(drop_platform, drop_user_id)
+        if not keep or not drop:
+            return {"ok": False,
+                    "error": "unknown surface identity — "
+                             "join refused, nothing created",
+                    "keep_found": bool(keep),
+                    "drop_found": bool(drop)}
+        if keep == drop:
+            return {"ok": True, "canonical_id": keep,
+                    "merged": False, "already_joined": True}
+        out = self.merge_identities(keep, drop, reason=reason)
+        out["already_joined"] = False
+        return out
 
     def merge_identities(self, keep: str, drop: str, *,
                          reason: str = "") -> dict[str, Any]:
