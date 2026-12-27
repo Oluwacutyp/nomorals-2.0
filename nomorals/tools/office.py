@@ -206,7 +206,9 @@ def _office_live(roster_v, login_v, *, repo, fetch_mode, limit,
         fetched = fetch_github_source(
             conn, repo or "Oluwacutyp/nomorals-2.0",
             mode=fetch_mode, limit=limit)
-        snapshot = load_board_snapshot()
+        snapshot = load_board_snapshot(
+            now_s=float(now_s) if now_s else time.time(),
+            stale_after_s=float(stale_after_s))
         bound = bind_live_sources(
             roster_rows, board_log=snapshot["board_log"],
             board_claims=snapshot["board_claims"],

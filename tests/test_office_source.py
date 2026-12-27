@@ -187,3 +187,66 @@ def test_snapshot_truncation_and_stamp_named(tmp_path):
         else:
             raise AssertionError("garbage snapshot accepted")
     assert load_board_snapshot(str(snap))["findings"] == []
+
+
+def test_operator_drop_and_stale_named(tmp_path):
+    from nomorals.agents.office_source import (
+        operator_drop_board_snapshot)
+    src = tmp_path / "export.json"
+    src.write_text(json.dumps({"data": {
+        "log": [dict(LOG[0], actorName="a@example.com",
+                     updatedBy="a@example.com")],
+        "claims": []}}))
+    dest = tmp_path / "board.json"
+    written = operator_drop_board_snapshot(
+        str(src), str(dest), now_s=NOW)
+    assert written["provenance"]["max_log_id"] == 660
+    out = load_board_snapshot(str(dest), now_s=NOW + 60)
+    assert out["findings"] == []
+    assert "example.com" not in json.dumps(out)
+    # Stale / future / mismatch / half-written tmp named.
+    out = load_board_snapshot(str(dest), now_s=NOW + 100000)
+    assert "board_snapshot_stale" in [
+        f["finding"] for f in out["findings"]]
+    out = load_board_snapshot(str(dest), now_s=NOW - 10)
+    assert "board_snapshot_future_stamp" in [
+        f["finding"] for f in out["findings"]]
+    doc = json.loads(dest.read_text()); doc["max_log_id"] = 999
+    dest.write_text(json.dumps(doc))
+    (tmp_path / ".board-snapshot.tmp").write_text("{half")
+    names = [f["finding"] for f in load_board_snapshot(
+        str(dest), now_s=NOW)["findings"]]
+    assert "board_snapshot_max_log_mismatch" in names
+    assert "board_snapshot_tmp_leftover" in names
+
+
+def test_operator_drop_garbage_refused_no_echo(tmp_path):
+    from nomorals.agents.office_source import (
+        operator_drop_board_snapshot)
+    dest = tmp_path / "board.json"
+    for raw in ("{nope", json.dumps(
+            {"log": [{"id": 1, "text": "token=abc123"}]})):
+        src = tmp_path / "export.json"; src.write_text(raw)
+        try:
+            operator_drop_board_snapshot(str(src), str(dest),
+                                         now_s=NOW)
+        except OfficeTruthError as exc:
+            assert exc.code == "bad_input"
+            assert "abc123" not in exc.message
+        else:
+            raise AssertionError("garbage drop accepted")
+    assert not dest.exists()
+    try:
+        operator_drop_board_snapshot(str(dest), str(dest),
+                                     now_s=NOW)
+    except OfficeTruthError as exc:
+        assert exc.code == "bad_input"
+    else:
+        raise AssertionError("same-path drop accepted")
+    for kw in ({"now_s": "x"}, {"stale_after_s": 0}):
+        try:
+            load_board_snapshot(str(dest), **kw)
+        except OfficeTruthError as exc:
+            assert exc.code == "bad_input"
+        else:
+            raise AssertionError("garbage clock accepted")

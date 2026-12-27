@@ -37,7 +37,8 @@ from nomorals.agents.office_feed import adapt_feed
 from nomorals.agents.office_truth import OfficeTruthError
 
 __all__ = ["fetch_github_source", "load_board_snapshot",
-           "write_board_snapshot", "bind_live_sources",
+           "write_board_snapshot", "operator_drop_board_snapshot",
+           "bind_live_sources",
            "classify_fetch_error", "BOARD_SNAPSHOT_ENV"]
 
 #: Server-side board snapshot path (operator-set, never a request
@@ -50,6 +51,17 @@ _REPO_RE = re.compile(
 _SECRET_RE = re.compile(
     r"(api[_-]?key|password|passwd|secret|token|bearer|"
     r"private[_-]?key)\s*[:=]\s*\S+", re.IGNORECASE)
+
+
+_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def _strip_actor_email(rows):
+    for row in rows:
+        actor = row.get("actorName")
+        if isinstance(actor, str) and _EMAIL_RE.search(actor):
+            row.pop("actorName", None)
+    return rows
 
 
 def _bad(field: str, why: str) -> OfficeTruthError:
@@ -126,7 +138,9 @@ def fetch_github_source(connector: Any, repo: Any, *,
             "provenance": provenance}
 
 
-def load_board_snapshot(path: Any = None) -> dict:
+def load_board_snapshot(path: Any = None, *,
+                        now_s: Any = None,
+                        stale_after_s: Any = 900) -> dict:
     """Load the operator-dropped board snapshot, named findings.
 
     ``path`` defaults to the server env var.  Returns
@@ -134,6 +148,18 @@ def load_board_snapshot(path: Any = None) -> dict:
     missing/unconfigured/corrupt snapshot yields empty rows plus
     a named finding, never a clean empty board.
     """
+    if now_s is not None and (isinstance(now_s, bool)
+            or not isinstance(now_s, (int, float))
+            or now_s != now_s
+            or now_s in (float("inf"), float("-inf"))
+            or now_s < 0):
+        raise _bad("now_s", "must be a finite non-negative number")
+    if isinstance(stale_after_s, bool) or not isinstance(
+            stale_after_s, (int, float)) \
+            or stale_after_s != stale_after_s \
+            or stale_after_s in (float("inf"), float("-inf")) \
+            or stale_after_s <= 0:
+        raise _bad("stale_after_s", "must be a positive number")
     if path is None:
         path = os.environ.get(BOARD_SNAPSHOT_ENV, "")
     provenance = {"source": "board_snapshot",
@@ -193,6 +219,7 @@ def load_board_snapshot(path: Any = None) -> dict:
                     "proof", "memberId", "updatedAt",
                     "createdAt") if k in row}
                   for row in claims if isinstance(row, Mapping)]
+    _strip_actor_email(log_rows)
     provenance["log_rows"] = len(log_rows)
     provenance["claim_rows"] = len(claim_rows)
     ids = [row["id"] for row in log_rows
@@ -220,6 +247,27 @@ def load_board_snapshot(path: Any = None) -> dict:
             {"finding": "board_snapshot_bad_export_stamp"})
     else:
         provenance["exported_at"] = float(exported)
+        if now_s is not None:
+            age = float(now_s) - float(exported)
+            provenance["export_age_s"] = age
+            if age < 0:
+                findings.append(
+                    {"finding": "board_snapshot_future_stamp"})
+            elif age > float(stale_after_s):
+                findings.append(
+                    {"finding": "board_snapshot_stale",
+                     "age_s": age})
+    declared_max = data.get("max_log_id")
+    if declared_max is not None and declared_max != \
+            provenance["max_log_id"]:
+        findings.append(
+            {"finding": "board_snapshot_max_log_mismatch"})
+    tmp = os.path.join(
+        os.path.dirname(os.path.abspath(path)),
+        ".board-snapshot.tmp")
+    if os.path.exists(tmp):
+        findings.append(
+            {"finding": "board_snapshot_tmp_leftover"})
     return {"board_log": log_rows[-_MAX_ROWS:],
             "board_claims": claim_rows[-_MAX_ROWS:],
             "findings": findings, "provenance": provenance}
@@ -275,6 +323,7 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
                   for row in claims if isinstance(row, Mapping)]
     if len(log_rows) != len(log) or len(claim_rows) != len(claims):
         raise _bad("board_snapshot", "rows must be objects")
+    _strip_actor_email(log_rows)
     ids = [row["id"] for row in log_rows
            if isinstance(row.get("id"), int)
            and not isinstance(row.get("id"), bool)]
@@ -304,6 +353,54 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
         "claim_rows": len(claim_rows),
         "exported_at": float(now_s),
         "max_log_id": doc["max_log_id"]}}
+
+
+def operator_drop_board_snapshot(source_path: Any,
+                                 path: Any = None, *,
+                                 now_s: Any = None) -> dict:
+    """Operator drop: exported getboard file -> snapshot dest.
+
+    No Muse-artifact fetch: the operator exports getboard
+    themselves and drops that file server-side; this validates
+    it (size cap, secret/corrupt refused ``bad_input`` naming
+    the field, never echoed) and atomically writes the stamped
+    snapshot to ``path`` (default ``NM_OFFICE_BOARD_SNAPSHOT``)
+    via :func:`write_board_snapshot`.  Source and destination
+    must differ, so a drop never clobbers its own export.
+    """
+    if not isinstance(source_path, str) or not source_path \
+            or "\x00" in source_path:
+        raise _bad("board_snapshot_source",
+                   "path must be a non-empty string")
+    dest = path if path is not None else os.environ.get(
+        BOARD_SNAPSHOT_ENV, "")
+    if not isinstance(dest, str) or not dest or "\x00" in dest:
+        raise _bad("board_snapshot",
+                   "path must be a non-empty string")
+    if os.path.abspath(source_path) == os.path.abspath(dest):
+        raise _bad("board_snapshot_source",
+                   "source and destination must differ")
+    try:
+        size = os.path.getsize(source_path)
+    except OSError:
+        raise _bad("board_snapshot_source", "source missing")
+    if size > _MAX_SNAPSHOT_BYTES:
+        raise _bad("board_snapshot_source",
+                   "source exceeds size cap")
+    try:
+        with open(source_path, encoding="utf-8") as fh:
+            raw = fh.read()
+    except (OSError, UnicodeDecodeError):
+        raise _bad("board_snapshot_source", "source unreadable")
+    if _SECRET_RE.search(raw):
+        raise _bad("board_snapshot_source",
+                   "secret-shaped value refused, not echoed")
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise _bad("board_snapshot_source",
+                   "source is not valid JSON")
+    return write_board_snapshot(payload, dest, now_s=now_s)
 
 
 def bind_live_sources(roster: Any, *, board_log: Any = (),
