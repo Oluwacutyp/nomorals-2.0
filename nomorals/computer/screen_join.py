@@ -45,6 +45,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from typing import Any
@@ -54,6 +55,7 @@ from .sessions import GateRefused, SessionError
 
 __all__ = [
     "click_point",
+    "windows_live_preflight",
     "drive_click",
     "open_app",
     "screenshot_to_overlay",
@@ -247,10 +249,176 @@ def _perception_of(seen: dict[str, Any], session_id: str) -> Any:
                  "y": int((seen.get("pointer") or {}).get("y") or 0)})
 
 
+_BUILD_HEX = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_SECRET_BUILD = re.compile(
+    r"(?i)^(sk-|ghp_|gho_|github_pat_|xox[baprs]-|bearer|akia)")
+
+
+def _clean_expected(raw: Any) -> str | None:
+    """Expected build: None absent, '' garbage, else lower hex."""
+    if raw is None:
+        return None
+    if (not isinstance(raw, str) or _SECRET_BUILD.match(raw.strip())
+            or not _BUILD_HEX.match(raw.strip())):
+        return ""
+    return raw.strip().lower()
+
+
+def _build_identity(service: Any, expected: str | None,
+                    env: Any = None) -> dict[str, Any]:
+    """Exact build identity, safe getattr/env, values never echo
+    garbage. Service attrs win over NM_BUILD_SHA env."""
+    findings: list[str] = []
+    build = ""
+    source = ""
+    for attr in ("build_sha", "deployment_version", "build_version"):
+        try:
+            raw = getattr(service, attr, None)
+        except Exception:  # noqa: BLE001 - named, no echo
+            findings.append(f"bad_input: service.{attr}")
+            continue
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        cleaned = _clean_expected(raw)
+        if cleaned:
+            build, source = cleaned, f"service.{attr}"
+            break
+        findings.append(f"bad_input: service.{attr}")
+    if not build:
+        environ = os.environ if env is None else env
+        for name in ("NM_BUILD_SHA", "NM_DEPLOYMENT_VERSION"):
+            try:
+                raw = environ.get(name, "")
+            except Exception:  # noqa: BLE001
+                findings.append(f"bad_input: {name}")
+                continue
+            if raw is None or (isinstance(raw, str)
+                               and not raw.strip()):
+                continue
+            cleaned = _clean_expected(raw)
+            if cleaned:
+                build, source = cleaned, f"env.{name}"
+                break
+            findings.append(f"bad_input: {name}")
+    status = ("configured" if build
+              else "invalid" if findings else "unconfigured")
+    match = None
+    if expected:
+        match = bool(build) and (
+            build == expected or build.startswith(expected)
+            or expected.startswith(build))
+    return {"build_sha": build or None,
+            "build_identity_status": status,
+            "build_source": source or None,
+            "build_identity_findings": findings,
+            "expected_build_sha": expected,
+            "build_sha_match": match}
+
+
+def _expected_gate(service: Any, expected_raw: Any,
+                   env: Any = None) -> tuple[dict[str, Any],
+                                              str | None]:
+    """(identity, refusal_code|None) for an expected-build demand."""
+    expected = _clean_expected(expected_raw)
+    if expected == "":
+        return {}, "bad_input"
+    identity = _build_identity(service, expected, env)
+    if expected is None:
+        return identity, None
+    if identity["build_identity_status"] != "configured":
+        return identity, f"build_sha_{identity['build_identity_status']}"
+    if not identity["build_sha_match"]:
+        return identity, "build_sha_mismatch"
+    return identity, None
+
+
+def windows_live_preflight(service: Any, session_id: str = "",
+                           expected_build_sha: Any = None,
+                           env: Any = None) -> dict[str, Any]:
+    """Non-actuating Windows/live readiness: availability, session,
+    gates and exact build — perceives nothing, clicks nothing.
+    Garbage/secret expected is bad_input, never echoed; raising
+    service properties are named findings, never crashes."""
+    if not isinstance(session_id, str) or len(session_id) > 128:
+        return {"ok": False, "ready": False, "code": "bad_input",
+                "field": "session_id",
+                "error": "bad_input: session_id"}
+    identity, code = _expected_gate(service, expected_build_sha, env)
+    if code == "bad_input":
+        return {"ok": False, "ready": False, "code": "bad_input",
+                "field": "expected_build_sha",
+                "error": "bad_input: expected_build_sha"}
+    errors: list[str] = list(identity["build_identity_findings"])
+    if code:
+        errors.append(code)
+    available = False
+    profile = None
+    try:
+        avail = service.availability()
+    except Exception:  # noqa: BLE001 - named, no echo
+        avail = None
+        errors.append("bad_input: service.availability")
+    if isinstance(avail, dict):
+        if isinstance(avail.get("available"), bool):
+            available = avail["available"]
+            if not available:
+                errors.append("desktop_unavailable")
+        else:
+            errors.append("bad_input: service.availability")
+        raw_profile = avail.get("profile")
+        if isinstance(raw_profile, str) and re.match(
+                r"^[A-Za-z0-9._-]{1,64}$", raw_profile):
+            profile = raw_profile
+    elif avail is not None:
+        errors.append("bad_input: service.availability")
+    session_open = False
+    gate_count = 0
+    try:
+        manager = getattr(service, "manager", None)
+    except Exception:  # noqa: BLE001
+        manager = None
+        errors.append("bad_input: service.manager")
+    if manager is None:
+        if "bad_input: service.manager" not in errors:
+            errors.append("session_manager_missing")
+    else:
+        try:
+            rec = manager.resolve(session_id)
+        except Exception:  # noqa: BLE001
+            rec = None
+            errors.append("bad_input: service.manager.resolve")
+        session_open = rec is not None
+        if not session_open and not any(
+                "resolve" in e for e in errors):
+            errors.append("session_not_open")
+        if session_open:
+            try:
+                reasons = manager.gate_reasons(rec)
+            except Exception:  # noqa: BLE001
+                reasons = None
+                errors.append("bad_input: service.manager.gate_reasons")
+            if isinstance(reasons, (list, tuple)):
+                gate_count = len(reasons)
+                if gate_count:
+                    errors.append("gate_closed")
+            elif reasons is not None:
+                errors.append("bad_input: service.manager.gate_reasons")
+    ready = bool(available and session_open and gate_count == 0
+                 and not errors)
+    return {"ok": ready, "ready": ready,
+            "code": None if ready else (code or errors[0]),
+            "errors": errors, "available": available,
+            "profile": profile, "session_open": session_open,
+            "gate_count": gate_count, "actuated": False,
+            "perceived": False, **identity}
+
+
 # ------------------------------------------------------------------- step 1
 
 def screenshot_to_overlay(service: Any,
-                          session_id: str = "") -> dict[str, Any]:
+                          session_id: str = "",
+                          expected_build_sha: Any = None,
+                          env: Any = None) -> dict[str, Any]:
     """Perceive, then render the frame as an annotated overlay PNG.
 
     The screenshot becomes the overlay spec's ``background`` and the
@@ -260,6 +428,16 @@ def screenshot_to_overlay(service: Any,
     frame path, the spec, and the perception — the board Devon
     answers with ``[POINT]`` tags against.
     """
+    identity, _code = _expected_gate(service, expected_build_sha, env)
+    if _code == "bad_input":
+        return {"ok": False, "code": "bad_input",
+                "field": "expected_build_sha",
+                "error": "bad_input: expected_build_sha"}
+    if _code:
+        return {"ok": False, "code": _code, "refused": True,
+                "error": f"{_code}: exact build not proven; "
+                         "refusing to point from an unverified head",
+                **identity}
     seen = service.perceive(session_id)
     if not seen.get("ok"):
         return {"ok": False, "error": str(seen.get("error") or
@@ -321,7 +499,7 @@ def screenshot_to_overlay(service: Any,
             "windows": seen.get("windows") or [],
             "focused_id": seen.get("focused_id") or 0,
             "pointed_frame": _pointed_frame(seen, width, height),
-            "pointer": pointer}
+            "pointer": pointer, **identity}
 
 
 # ------------------------------------------------------------------- step 3
@@ -331,7 +509,9 @@ def click_point(service: Any, session_id: str = "",
                 label: str = "", expect: Any = None,
                 button: str = "left", clicks: int = 1,
                 pointed_frame: dict[str, Any] | None = None,
-                pointed_window_id: int | None = None
+                pointed_window_id: int | None = None,
+                expected_build_sha: Any = None,
+                env: Any = None
                 ) -> dict[str, Any]:
     """The deliberate actuation verb: click at normalized (x, y).
 
@@ -380,8 +560,17 @@ def click_point(service: Any, session_id: str = "",
             or (expect.startswith(("window:", "title:"))
                 and not expect.split(":", 1)[1].strip())):
         return _bad("expect")
+    identity, _code = _expected_gate(service, expected_build_sha, env)
+    if _code == "bad_input":
+        return _bad("expected_build_sha")
     base = {"session": session_id, "screen": screen,
-            "x": float(x), "y": float(y), "label": label}
+            "x": float(x), "y": float(y), "label": label, **identity}
+    if _code:
+        return _refuse(
+            service, session_id,
+            f"{_code}: exact build not proven; refusing to click "
+            "from an unverified head",
+            {**base, "code": _code})
     # Profile gate: no desktop facility, no click — in words.
     try:
         avail = service.availability()
@@ -532,6 +721,7 @@ def click_point(service: Any, session_id: str = "",
         "label": label,
         "button": button, "clicks": clicks,
         "pointed_fingerprint": (pointed or {}).get("fingerprint"),
+        **identity,
         "fresh_fingerprint": (fresh_frame or {}).get("fingerprint"),
         "driver": result,
         "verified": verified,
@@ -609,7 +799,9 @@ def open_app(service: Any, name: str, session_id: str = "",
 def drive_click(service: Any, x: float = 0.0, y: float = 0.0,
                 label: str = "", screen: int = 1,
                 expect: Any = None, app: str = "",
-                session_id: str = "", extra_args: list[str] | None = None
+                session_id: str = "", extra_args: list[str] | None = None,
+                expected_build_sha: Any = None,
+                env: Any = None
                 ) -> dict[str, Any]:
     """The whole loop in one call: open app → overlay → click → verify.
 
@@ -630,7 +822,8 @@ def drive_click(service: Any, x: float = 0.0, y: float = 0.0,
                                  "could not open the app"),
                     "opened": opened}
         sid = str(opened.get("session") or sid)
-    overlay = screenshot_to_overlay(service, sid)
+    overlay = screenshot_to_overlay(
+        service, sid, expected_build_sha=expected_build_sha, env=env)
     if not overlay.get("ok"):
         return {"ok": False, "refused": False,
                 "error": str(overlay.get("error") or
@@ -660,7 +853,9 @@ def drive_click(service: Any, x: float = 0.0, y: float = 0.0,
     clicked = click_point(service, overlay.get("session") or sid,
                           x=x, y=y, screen=screen, label=label,
                           expect=expect, pointed_frame=pointed,
-                          pointed_window_id=pointed_window_id)
+                          pointed_window_id=pointed_window_id,
+                          expected_build_sha=expected_build_sha,
+                          env=env)
     return {"ok": bool(clicked.get("ok")),
             "refused": bool(clicked.get("refused")),
             "error": clicked.get("error"),

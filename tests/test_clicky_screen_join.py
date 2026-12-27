@@ -31,6 +31,7 @@ from nomorals.computer.screen_join import (  # noqa: E402
     drive_click,
     open_app,
     screenshot_to_overlay,
+    windows_live_preflight,
 )
 from nomorals.computer.service import ComputerService  # noqa: E402
 from nomorals.computer.sessions import SessionManager  # noqa: E402
@@ -393,6 +394,76 @@ class TestPointedFrameStaleTarget:
                         "pointed_frame": {"x": "SECRET"}}):
             svc = self._svc(tmp_path)
             out = click_point(svc, "sess-1", **kwargs)
+            assert out["code"] == "bad_input", out
+            assert "SECRET" not in str(out)
+            assert svc.manager.calls == []
+
+
+class TestWindowsLiveExactBuild:
+    """Operator exact-head: preflight/overlay/click build demand."""
+
+    _A = "a" * 40
+    _B = "b" * 40
+
+    def _svc(self, tmp_path, build=_A):
+        svc = TestPointedFrameStaleTarget()._svc(tmp_path)
+        if build is not None:
+            svc.build_sha = build
+        return svc
+
+    def test_preflight_ready_mismatch_unconfigured(self, tmp_path):
+        svc = self._svc(tmp_path)
+        out = windows_live_preflight(
+            svc, "sess-1", expected_build_sha=self._A, env={})
+        assert out["ready"] is True and out["actuated"] is False
+        assert out["build_sha_match"] is True
+        assert svc.manager.calls == []
+        out = windows_live_preflight(
+            svc, "sess-1", expected_build_sha=self._B, env={})
+        assert out["ready"] is False
+        assert out["code"] == "build_sha_mismatch"
+        bare = self._svc(tmp_path, build=None)
+        out = windows_live_preflight(
+            bare, "sess-1", expected_build_sha=self._A, env={})
+        assert out["code"] == "build_sha_unconfigured"
+
+    def test_overlay_and_click_refuse_wrong_head_pre_act(
+            self, tmp_path):
+        svc = self._svc(tmp_path)
+        overlay = screenshot_to_overlay(
+            svc, expected_build_sha=self._A, env={})
+        assert overlay["ok"] is True
+        assert overlay["build_sha"] == self._A
+        svc = self._svc(tmp_path)
+        out = screenshot_to_overlay(
+            svc, expected_build_sha=self._B, env={})
+        assert out["code"] == "build_sha_mismatch"
+        svc = self._svc(tmp_path)
+        out = click_point(svc, "sess-1", x=0.5, y=0.5,
+                          expected_build_sha=self._B, env={})
+        assert out["code"] == "build_sha_mismatch"
+        assert svc.manager.calls == []
+        svc = self._svc(tmp_path)
+        out = click_point(svc, "sess-1", x=0.5, y=0.5,
+                          expected_build_sha=self._A, env={})
+        assert out["ok"] is True, out
+        assert out["audit"]["build_sha"] == self._A
+
+    def test_garbage_secret_expected_bad_input_no_echo(
+            self, tmp_path):
+        for verb in ("preflight", "overlay", "click"):
+            svc = self._svc(tmp_path)
+            if verb == "preflight":
+                out = windows_live_preflight(
+                    svc, "sess-1",
+                    expected_build_sha="ghp_SECRET", env={})
+            elif verb == "overlay":
+                out = screenshot_to_overlay(
+                    svc, expected_build_sha="ghp_SECRET", env={})
+            else:
+                out = click_point(
+                    svc, "sess-1", x=0.5, y=0.5,
+                    expected_build_sha="ghp_SECRET", env={})
             assert out["code"] == "bad_input", out
             assert "SECRET" not in str(out)
             assert svc.manager.calls == []
