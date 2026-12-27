@@ -297,3 +297,86 @@ def test_webnav_multi_agent_parse():
          "target": "ref:e3"},
         {"action": "release_point", "agent": "anu",
          "target": "ref:e3"}]
+
+
+# -- residuals: occlusion / identity / layout / voice ---------------------
+
+from nomorals.browser.dom_clicky import (  # noqa: E402
+    execute_voice_command, parse_voice_command)
+
+
+class GuardedDriver(A11yDriver):
+    def __init__(self, *a, hit=None, identity=None, epoch=1, dpr=2.0, **kw):
+        super().__init__(*a, **kw)
+        self._hit, self._identity = hit, identity
+        self.layout_epoch, self.device_pixel_ratio = epoch, dpr
+
+    def hit_test(self, x, y):
+        return self._hit
+
+    def identity_for_ref(self, ref):
+        return dict(self._identity) if self._identity else None
+
+
+def _guarded(**kw):
+    nodes = [_node("button", "Buy now", "e3")]
+    return GuardedDriver(nodes, {"ref:e3": dict(_BOX)},
+                         identity={"role": "button", "name": "Buy now"},
+                         **kw)
+
+
+def test_occluded_centre_refused_never_clicked_through():
+    d = _guarded(hit={"ref": "ref:overlay", "occluded": True})
+    out = click_ref_gated(d, "ref:e3")
+    assert out["code"] == "occluded" and d.clicks == []
+    d2 = _guarded(hit={"ref": "ref:e3"})
+    assert click_ref_gated(d2, "ref:e3")["ok"] and d2.clicks
+
+
+def test_identity_changed_same_box_refused():
+    d = _guarded(hit="ref:e3")
+    pointed = point_at_ref(d, "ref:e3")
+    assert pointed["identity"]["name"] == "buy now"
+    d._identity = {"role": "button", "name": "Delete everything"}
+    out = click_ref_gated(d, "ref:e3", pointed_box=pointed["box"],
+                          pointed_identity=pointed["identity"],
+                          pointed_layout=pointed["layout"])
+    assert out["code"] == "identity_changed" and d.clicks == []
+
+
+def test_stale_layout_epoch_and_dpr_refused():
+    for mutate in (lambda d: setattr(d, "layout_epoch", 2),
+                   lambda d: setattr(d, "device_pixel_ratio", 1.0)):
+        d = _guarded(hit="ref:e3")
+        pointed = point_at_ref(d, "ref:e3")
+        mutate(d)
+        out = click_ref_gated(d, "ref:e3",
+                              pointed_identity=pointed["identity"],
+                              pointed_layout=pointed["layout"])
+        assert out["code"] == "stale_layout" and d.clicks == []
+
+
+def test_voice_point_actuates_nothing_click_is_gated():
+    d = _guarded(hit="ref:e3")
+    out = execute_voice_command(d, "point at button Buy now")
+    assert out["ok"] and out["actuated"] is False and d.clicks == []
+    out = execute_voice_command(d, "click button Buy now")
+    assert out["ok"] and out["actuated"] is True and d.clicks
+    assert parse_voice_command("where is ref e3")["intent"] == "point"
+    assert parse_voice_command("tap ref:e3")["intent"] == "click"
+
+
+def test_voice_garbage_and_pronouns_refused_no_echo():
+    for bad in ("click it", "buy now", "click", "", 3,
+                "point at the"):
+        with pytest.raises(DomClickyError) as exc:
+            parse_voice_command(bad)
+        assert exc.value.code == "bad_input"
+        assert "Buy" not in str(exc.value)
+
+
+def test_webnav_voice_step_parse():
+    steps = parse_webnav_steps(
+        ["observe", "voice", "point", "at", "button", "Buy", "now"])
+    assert steps[-1] == {"action": "voice",
+                         "utterance": "point at button Buy now"}

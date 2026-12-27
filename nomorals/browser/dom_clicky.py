@@ -22,7 +22,8 @@ from typing import Any, Callable
 
 __all__ = ["point_at_ref", "click_ref_gated", "DomClickyError",
            "ground_a11y", "point_at_a11y", "click_a11y_gated",
-           "snap_point_to_a11y", "PointClaims", "point_at_ref_as"]
+           "snap_point_to_a11y", "PointClaims", "point_at_ref_as",
+           "parse_voice_command", "execute_voice_command"]
 
 
 class DomClickyError(ValueError):
@@ -111,13 +112,123 @@ def _overlay(ref: str, box: dict[str, float], label: str,
     }
 
 
+def _identity_norm(raw: Any, field: str = "identity") -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise DomClickyError(field)
+    role, name = raw.get("role"), raw.get("name")
+    if not isinstance(role, str) or not isinstance(name, str) \
+            or not name.strip():
+        raise DomClickyError(field)
+    frame = raw.get("frame") or []
+    if not isinstance(frame, (list, tuple)) or not all(
+            isinstance(f, str) for f in frame):
+        raise DomClickyError(field)
+    return {"role": role.strip().lower(),
+            "name": " ".join(name.split()).casefold(),
+            "frame": [str(f) for f in frame]}
+
+
+def _driver_identity(driver: Any, ref: str) -> dict[str, Any] | None:
+    """Identity at action time via driver hook, else None.
+
+    A ref is a snapshot slot, not an identity: the same ref/box can
+    be reused by a different element after a re-render. Drivers that
+    can re-resolve expose ``identity_for_ref(ref) -> {role, name,
+    frame?}``; without the hook identity is unverifiable (named,
+    never assumed) when a pointed identity was supplied.
+    """
+    hook = getattr(driver, "identity_for_ref", None)
+    if not callable(hook):
+        return None
+    return _identity_norm(hook(ref))
+
+
+def _layout_norm(raw: Any, field: str = "layout") -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise DomClickyError(field)
+    out: dict[str, Any] = {}
+    epoch = raw.get("epoch")
+    if epoch is not None:
+        if isinstance(epoch, bool) or not isinstance(epoch, (int, str)) \
+                or (isinstance(epoch, str) and not epoch.strip()):
+            raise DomClickyError(field)
+        out["epoch"] = epoch
+    dpr = raw.get("dpr")
+    if dpr is not None:
+        if isinstance(dpr, bool) or not isinstance(dpr, (int, float)) \
+                or not math.isfinite(dpr) or dpr <= 0:
+            raise DomClickyError(field)
+        out["dpr"] = float(dpr)
+    return out
+
+
+def _driver_layout(driver: Any) -> dict[str, Any]:
+    """Layout epoch + DPR via driver hooks/attrs (either may absent).
+
+    Frame/DPR changes between pointing and clicking silently move
+    what a CSS-pixel centre means; capturing both lets the click
+    verb refuse ``stale_layout`` instead of clicking the new layout.
+    """
+    raw: dict[str, Any] = {}
+    for key, attr in (("epoch", "layout_epoch"),
+                      ("dpr", "device_pixel_ratio")):
+        val = getattr(driver, attr, None)
+        if callable(val):
+            val = val()
+        if val is not None:
+            raw[key] = val
+    return _layout_norm(raw)
+
+
+def _occlusion(driver: Any, ref: str, box: dict[str, float]) -> str | None:
+    """Hit-test the centre; refusal code or None when clear/no hook.
+
+    ``hit_test(x, y)`` / ``element_at_point(x, y)`` may return
+    ``{ref|hit_ref, occluded}``, a hit ref string, True (target hit),
+    False/None (nothing/target not hit). An overlay covering the
+    centre is ``occluded`` — the pixel click would land on it, so
+    it is refused, never clicked through or chased to an edge.
+    """
+    hook = getattr(driver, "hit_test", None) or getattr(
+        driver, "element_at_point", None)
+    if not callable(hook):
+        return None
+    try:
+        hit = hook(box["center_x"], box["center_y"])
+    except Exception:  # noqa: BLE001 - named refusal, no echo
+        return "occlusion_unverifiable"
+    if hit is True:
+        return None
+    if hit is False or hit is None:
+        return "occluded"
+    if isinstance(hit, str):
+        hit_ref = hit.strip()
+    elif isinstance(hit, dict):
+        if hit.get("occluded") is True:
+            return "occluded"
+        hit_ref = str(hit.get("hit_ref") or hit.get("ref") or "").strip()
+        if not hit_ref:
+            return "occlusion_unverifiable"
+    else:
+        return "occlusion_unverifiable"
+    norm = lambda r: r[4:] if r.startswith("ref:") else r  # noqa: E731
+    return None if norm(hit_ref) == norm(ref) else "occluded"
+
+
 def point_at_ref(driver: Any, ref: str, *, label: str = "",
                  viewport: Any = None) -> dict[str, Any]:
     """Overlay spec for a ref. Points only; nothing is clicked."""
     ref = _ref(ref)
-    return {"ok": True, **_overlay(ref, _box(driver, ref),
-                                   _label(label),
-                                   _viewport(driver, viewport))}
+    out = {"ok": True, **_overlay(ref, _box(driver, ref),
+                                  _label(label),
+                                  _viewport(driver, viewport))}
+    identity = _driver_identity(driver, ref)
+    if identity is not None:
+        out["identity"] = identity
+    layout = _driver_layout(driver)
+    if layout:
+        out["layout"] = layout
+    return out
 
 
 def _fingerprint(driver: Any) -> dict[str, str]:
@@ -134,6 +245,8 @@ def _fingerprint(driver: Any) -> dict[str, str]:
 def click_ref_gated(driver: Any, ref: str, *, label: str = "",
                     viewport: Any = None,
                     pointed_box: dict[str, Any] | None = None,
+                    pointed_identity: dict[str, Any] | None = None,
+                    pointed_layout: dict[str, Any] | None = None,
                     degraded: bool = False, owner_stop: bool = False,
                     journal: Callable[[dict[str, Any]], Any] | None = None,
                     ) -> dict[str, Any]:
@@ -178,6 +291,42 @@ def click_ref_gated(driver: Any, ref: str, *, label: str = "",
             return refuse("out_of_bounds",
                           "centre is outside the viewport; refusing "
                           "rather than clamping to an edge")
+    if pointed_identity is not None:
+        want = _identity_norm(pointed_identity, "pointed_identity")
+        try:
+            current = _driver_identity(driver, ref)
+        except Exception:  # noqa: BLE001 - named, never assumed
+            current = None
+        if current is None:
+            return refuse("identity_unverifiable",
+                          "pointed identity cannot be re-resolved "
+                          "at click time; re-point first")
+        if current != want:
+            return refuse("identity_changed",
+                          "ref now resolves to a different element "
+                          "than pointed at; refusing, never clicking "
+                          "the replacement")
+        audit["identity"] = current
+    if pointed_layout is not None:
+        want_layout = _layout_norm(pointed_layout, "pointed_layout")
+        try:
+            current_layout = _driver_layout(driver)
+        except Exception:  # noqa: BLE001 - named, never assumed
+            current_layout = {}
+        for key in ("epoch", "dpr"):
+            if key in want_layout and current_layout.get(key) != want_layout[key]:
+                return refuse("stale_layout",
+                              "layout epoch/DPR changed since "
+                              "pointing; re-point in the new layout")
+        audit["layout"] = current_layout
+    occluded = _occlusion(driver, ref, box)
+    if occluded is not None:
+        return refuse(occluded,
+                      "centre is covered by another element; "
+                      "refusing to click through the overlay"
+                      if occluded == "occluded" else
+                      "occlusion cannot be verified at click time; "
+                      "refusing rather than guessing")
     overlay = _overlay(ref, box, label, vp)
     clicked = driver.click_at(box["center_x"], box["center_y"])
     if isinstance(clicked, dict) and clicked.get("ok") is False:
@@ -365,8 +514,10 @@ def click_a11y_gated(driver: Any, name: str, *, role: str = "",
         return {**box, "node": node}
     out = click_ref_gated(
         driver, node["ref"], label=f"{node['role']} {node['name']}",
-        viewport=viewport, pointed_box=box, degraded=degraded,
-        owner_stop=owner_stop, journal=journal)
+        viewport=viewport, pointed_box=box,
+        pointed_identity={"role": node["role"], "name": node["name"]}
+        if callable(getattr(driver, "identity_for_ref", None)) else None,
+        degraded=degraded, owner_stop=owner_stop, journal=journal)
     out["grounding"] = grounded
     return out
 
@@ -594,3 +745,107 @@ def point_at_ref_as(driver: Any, ref: str, agent: Any,
     _agent(agent)
     overlay = point_at_ref(driver, ref, label=label, viewport=viewport)
     return claims.point(agent, overlay, now=now)
+
+
+# -- voice parity ----------------------------------------------------------
+# Voice organs (STT/TTS) exist elsewhere; what was missing is the
+# transcript -> Clicky path with the same discipline as typed steps:
+# pointing verbs actuate nothing, only an explicit click verb may
+# reach the gated click, and pronoun/ambiguous/garbage transcripts
+# are refused by name instead of guessed at.
+
+_VOICE_ROLES = ("button", "link", "textbox", "checkbox", "radio",
+                "combobox", "listbox", "heading", "searchbox",
+                "slider", "spinbutton", "switch", "tab", "menuitem")
+_VOICE_POINT = ("point at", "point to", "show me", "where is",
+                "highlight")
+_VOICE_CLICK = ("click", "tap", "press", "activate")
+_REF_TOKEN = re.compile(r"^(?:ref:)?([A-Za-z]\d{1,6})$")
+
+
+def parse_voice_command(utterance: Any) -> dict[str, Any]:
+    """Strict transcript grammar -> point/click intent (no actuation).
+
+    ``point at button Buy now`` / ``where is link Learn more`` /
+    ``point at ref e3`` point only; ``click button Buy now`` /
+    ``tap ref e3`` are the explicit click intent. Pronouns
+    (``click it``), missing verbs/targets, and garbage are
+    ``bad_input: utterance`` — the transcript is never echoed.
+    """
+    if not isinstance(utterance, str) or not utterance.strip() \
+            or len(utterance) > 200 or any(
+                ord(c) < 32 for c in utterance):
+        raise DomClickyError("utterance")
+    text = " ".join(utterance.strip().rstrip(".!?").split())
+    low = text.casefold()
+    for wake in ("devon ", "please "):
+        if low.startswith(wake):
+            text, low = text[len(wake):], low[len(wake):]
+    intent, rest = None, ""
+    for verb in _VOICE_POINT:
+        if low == verb or low.startswith(verb + " "):
+            intent, rest = "point", text[len(verb):].strip()
+            break
+    if intent is None:
+        for verb in _VOICE_CLICK:
+            if low == verb or low.startswith(verb + " "):
+                intent, rest = "click", text[len(verb):].strip()
+                break
+    if intent is None or not rest:
+        raise DomClickyError("utterance")
+    if rest.casefold() in ("the", "a", "an"):
+        raise DomClickyError("utterance")
+    if rest.casefold().startswith(("the ", "a ", "an ")):
+        rest = rest.split(None, 1)[1]
+    if not rest or rest.casefold() in ("it", "that", "this", "there"):
+        raise DomClickyError("utterance")
+    words = rest.split()
+    if words[0].casefold() == "ref" and len(words) == 2:
+        m = _REF_TOKEN.match(words[1])
+        if not m:
+            raise DomClickyError("utterance")
+        return {"ok": True, "intent": intent, "target_kind": "ref",
+                "ref": f"ref:{m.group(1)}", "role": "", "name": "",
+                "actuated": False}
+    if len(words) == 1 and _REF_TOKEN.match(words[0]):
+        return {"ok": True, "intent": intent, "target_kind": "ref",
+                "ref": f"ref:{_REF_TOKEN.match(words[0]).group(1)}",
+                "role": "", "name": "", "actuated": False}
+    role, name = "", rest
+    if words[0].casefold() in _VOICE_ROLES:
+        role, name = words[0].casefold(), " ".join(words[1:])
+    if not name or name.casefold() in ("it", "that", "this"):
+        raise DomClickyError("utterance")
+    return {"ok": True, "intent": intent, "target_kind": "a11y",
+            "ref": "", "role": role, "name": name[:80],
+            "actuated": False}
+
+
+def execute_voice_command(driver: Any, utterance: Any, *,
+                          viewport: Any = None,
+                          degraded: bool = False,
+                          owner_stop: bool = False,
+                          journal: Callable[[dict[str, Any]], Any] | None = None,
+                          ) -> dict[str, Any]:
+    """Run a voice transcript through the same gated verbs as typing.
+
+    Point intent actuates nothing; click intent is the explicit
+    second verb and inherits every gate (degraded/owner-stop/wall/
+    stale/occluded/identity/layout) from the click path.
+    """
+    parsed = parse_voice_command(utterance)
+    if parsed["target_kind"] == "ref":
+        out = (point_at_ref(driver, parsed["ref"], viewport=viewport)
+               if parsed["intent"] == "point" else
+               click_ref_gated(driver, parsed["ref"], viewport=viewport,
+                               degraded=degraded, owner_stop=owner_stop,
+                               journal=journal))
+    else:
+        out = (point_at_a11y(driver, parsed["name"],
+                             role=parsed["role"], viewport=viewport)
+               if parsed["intent"] == "point" else
+               click_a11y_gated(driver, parsed["name"],
+                                role=parsed["role"], viewport=viewport,
+                                degraded=degraded,
+                                owner_stop=owner_stop, journal=journal))
+    return {**out, "voice": parsed}

@@ -44,7 +44,7 @@ WEBNAV_VERBS = (
     "check", "uncheck", "submit", "press", "hover", "scroll", "wait",
     "eval", "js", "back", "forward", "reload", "box", "point", "clicky",
     "ground", "snap", "clicky-a11y", "point-as", "points",
-    "handoff", "release-point",
+    "handoff", "release-point", "voice",
 )
 
 #: Roles ``find`` / ``click`` / ``fill`` recognise as a leading word,
@@ -141,6 +141,8 @@ def parse_webnav_steps(words: list[str]) -> list[dict[str, Any]]:
         points                      (list live per-agent points/claims)
         handoff <from> <to> <ref>   (holder-only claim transfer)
         release-point <agent> <ref> (holder-only claim release)
+        voice <utterance...>        (transcript -> point/click, last step;
+                                     point actuates nothing, click gated)
 
     A bare word that is not a verb ends parsing with an ``unknown``
     step (the runner reports it instead of guessing).
@@ -247,6 +249,12 @@ def parse_webnav_steps(words: list[str]) -> list[dict[str, Any]]:
                               "agent": rest[0] if rest else "",
                               "target": rest[1] if len(rest) > 1 else ""})
                 i -= 1 if len(rest) == 3 else 0
+        elif verb == "voice":
+            # Utterance itself contains point/click words, so it takes
+            # the rest of the sequence (documented last step).
+            steps.append({"action": "voice",
+                          "utterance": " ".join(words[i:])})
+            i = len(words)
         elif verb == "snap":
             coords = words[i:i + 2]
             i += len(coords)
@@ -399,10 +407,11 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                         out = point_claims.release(
                             step.get("agent"), step.get("target"))
                 elif action in ("point", "point_as", "clicky_click",
-                                "ground", "snap", "clicky_a11y"):
+                                "ground", "snap", "clicky_a11y", "voice"):
                     from ..browser.dom_clicky import (
                         PointClaims, click_a11y_gated, click_ref_gated,
-                        point_at_a11y, point_at_ref, point_at_ref_as,
+                        execute_voice_command, point_at_a11y,
+                        point_at_ref, point_at_ref_as,
                         snap_point_to_a11y)
                     page = driver._raw_page()
                     vp = getattr(page, "viewport_size", None)
@@ -425,6 +434,10 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                         out = snap_point_to_a11y(
                             driver, step.get("x"), step.get("y"),
                             viewport=vp)
+                    elif action == "voice":
+                        out = execute_voice_command(
+                            driver, str(step.get("utterance") or ""),
+                            viewport=vp)
                     elif action == "clicky_a11y":
                         out = click_a11y_gated(
                             driver, str(step.get("name") or ""),
@@ -446,7 +459,7 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                 # submit whose POST is still committing otherwise
                 # leaves the header on the old URL (seen live on
                 # httpbin: submit ok, header still /forms/post).
-                if action in ("click", "submit", "clicky_click", "clicky_a11y") and out.get("ok"):
+                if action in ("click", "submit", "clicky_click", "clicky_a11y", "voice") and out.get("ok") and out.get("actuated"):
                     with contextlib.suppress(Exception):
                         driver.wait_for_network_idle(timeout_ms=10000)
                     with contextlib.suppress(Exception):
@@ -532,6 +545,14 @@ def _step_text(entry: dict[str, Any]) -> str:
     if action in ("handoff", "release_point"):
         return (f"  ✓ {action} {entry.get('agent', '')} "
                 f"{entry.get('ref') or entry.get('released', '')}").rstrip()
+    if action == "voice":
+        voice = entry.get("voice") or {}
+        if entry.get("actuated"):
+            return (f"  ✓ voice {voice.get('intent')} clicky "
+                    f"{entry.get('x')},{entry.get('y')} "
+                    f"verified={entry.get('verified')}").rstrip()
+        return (f"  ✓ voice {voice.get('intent')} "
+                f"{entry.get('point_tag', '')}").rstrip()
     if action in ("clicky_click", "clicky_a11y"):
         return (f"  ✓ clicky {entry.get('x')},{entry.get('y')} "
                 f"verified={entry.get('verified')} "
