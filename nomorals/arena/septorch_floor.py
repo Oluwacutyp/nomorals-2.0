@@ -1,10 +1,10 @@
-"""Septorch floor organ: Devon beats Season 3, composed.
+"""Devon floor organ, composed. Benchmark credit: docs/ARENA_BENCHMARK_CREDIT.md.
 
-Owner law (2026-12-26): beating Septorch in every way is a
-floor, not a ceiling.  Audit against the live Septorch Season 3
+Owner law (2026-12-26): beating the benchmark in every way is a
+floor, not a ceiling.  Audit against the live benchmark Season 3
 surface found Devon already strong in simulated markets,
 combat contracts, bunker/Personal Vault, land, rent and support
-tickets — but missing the composed Septorch shape:
+tickets — but missing the composed benchmark shape:
 
 * live real-world exchange (crypto/forex/stocks) synced to
   global markets, NGN conversion, spot + leveraged long/short
@@ -1045,7 +1045,7 @@ def catalog_rows(query: str = "", page: int = 1, limit: int = 20):
 
 
 def dynamic_help() -> str:
-    return ("🆘 Septorch help\nCommands: "
+    return ("🆘 Devon help\nCommands: "
             + ", ".join("."+c for c in FLOOR_COMMANDS)
             + f"\nCatalog: {CATALOG_COUNTS}"
             + "\n.shop catalog <search> · .crypto catalog · "
@@ -1491,7 +1491,7 @@ def _menu(title: str, rows: list[dict[str, str]]) -> dict[str, Any]:
 
 
 class Floor:
-    """Per-tenant Septorch-floor state + dispatch."""
+    """Per-tenant Devon floor state + dispatch."""
 
     def __init__(self, data_dir: Path | str, *,
                  price_fn: Callable[[], dict[str, float]] | None
@@ -4328,8 +4328,7 @@ class Floor:
                         {"spouse": None})
 
     def _cmd_states(self, state, player, member, args, *, role, now):
-        lines = ["🇳🇬 Federation — 36 states + FCT "
-                 "(Septorch has 6)"]
+        lines = ["🇳🇬 Federation — 36 states + FCT"]
         for sid, st in STATES.items():
             lines.append(
                 f"• {st['name']} ({sid}) · {st['capital']} · "
@@ -4745,8 +4744,7 @@ class Floor:
         sub = args[0].lower() if args else ""
         if sub == "states":
             lines = ["🇳🇬 Federation — 36 states + FCT "
-                     "(Septorch has 6), every one elects a "
-                     "governor"]
+                     "— every one elects a governor"]
             govs = state.get("governors") or {}
             for sid, st in STATES.items():
                 lines.append(
@@ -5369,8 +5367,7 @@ class Floor:
             reply = (
                 f"✅ {quote['flag']} {quote['name']} visa "
                 f"APPROVED — odds were {odds}% before fee, "
-                f"fee ₦{fee:,} (Septorch "
-                f"₦{quote['septorch_fee']:,}), valid "
+                f"fee ₦{fee:,}, valid "
                 f"{quote['visa_days']} days · stamp "
                 f"{stamp['code']} collected · .fly {dest}")
             menu = _menu("Embassy", [
@@ -5407,7 +5404,7 @@ class Floor:
                 "before confirm)\nReasons: "
                 + "; ".join(base["reasons"])
                 + f"\nCooldown {_DECLINE_COOLDOWN // 3600}h "
-                "(Septorch 12h) · appeal with NEW proof "
+                "· appeal with NEW proof "
                 f"₦{quote['appeal_fee']:,} (.appeal {dest}) "
                 "— deposit to Personal Vault / .paytax / cool heat")
             menu = _menu("Embassy", [
@@ -5430,15 +5427,14 @@ class Floor:
             return self._cmd_visa(state, player, member,
                                   [dest], role=role, now=now)
         lines = [f"🏛️ EMBASSY — {len(EMBASSY)} countries, "
-                 "ungated, odds BEFORE fee, Devon fee = 80% "
-                 "of Septorch"]
+                 "ungated, odds BEFORE fee, Devon fee named "
+                 "before confirm"]
         rows = []
         for dest, emb in EMBASSY.items():
             q = self._visa_quote(player, dest, now)
             lines.append(
                 f"{emb['flag']} {q['name']} ({emb['code']}) "
-                f"· fee ₦{emb['fee']:,} (Septorch "
-                f"₦{emb['septorch_fee']:,}) · odds "
+                f"· fee ₦{emb['fee']:,} · odds "
                 f"{q['odds_pct']}% · proof "
                 f"₦{emb['proof_target']:,} · "
                 f"{emb['visa_days']}d")
@@ -5502,9 +5498,8 @@ class Floor:
                 f"🎲 Approval odds: {quote['odds_pct']}% "
                 f"({'; '.join(quote['factors'])})\n"
                 f"💸 Fee on confirm: ₦{quote['fee']:,} "
-                f"non-refundable (Septorch "
-                f"₦{quote['septorch_fee']:,}, revealed "
-                "after paying there)\n"
+                "non-refundable, disclosed before "
+                "confirm\n"
                 f"🏦 Bank proof: ₦{quote['bank_proof']:,} / "
                 f"₦{quote['proof_target']:,} target · exact "
                 f"shortfall ₦{quote['bank_shortfall']:,}\n"
@@ -8060,8 +8055,7 @@ class Floor:
         rtp = slot_rtp()
         pool = self._jackpot_pool(state)
         lines = ["🎰 DEVON SLOTS — odds disclosed, no hidden edge",
-                 f"Bet ₦{self._SLOT_MIN:,}–₦{self._SLOT_MAX:,} "
-                 "(Septorch caps ₦15,000)"]
+                 f"Bet ₦{self._SLOT_MIN:,}–₦{self._SLOT_MAX:,}"]
         total = sum(w for _, w, _ in SLOT_SYMBOLS)
         for sym, weight, pay in SLOT_SYMBOLS:
             lines.append(
@@ -8094,7 +8088,7 @@ class Floor:
                 f"🎰 Usage: .slots <{self._SLOT_MIN:,}-"
                 f"{self._SLOT_MAX:,}> · Min Bet: "
                 f"₦{self._SLOT_MIN:,} · Max Bet: "
-                f"₦{self._SLOT_MAX:,} (Septorch caps ₦15,000)\n"
+                f"₦{self._SLOT_MAX:,}\n"
                 "Example: .slots 10000 · odds: .slotodds",
                 menu=self._slots_menu(10000))
         if player["wallet"] < bet:

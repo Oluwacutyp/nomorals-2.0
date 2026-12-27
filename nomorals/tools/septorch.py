@@ -1,11 +1,11 @@
-"""Septorch organ — Devon-native WhatsApp economy game, stronger.
+"""Devon Living Economy organ — Devon-native WhatsApp economy game. Benchmark credit: docs/ARENA_BENCHMARK_CREDIT.md.
 
-``septorch`` beats the Septorch-class floor in one plain-word surface:
+Devon beats the benchmark-class floor in one plain-word surface:
 wallet / bank / safe in NGN (kobo-exact), crypto + forex + stocks
 spot and up-to-5x leverage, CBN policy rate + Nigeria CPI inflation
 shop with quick-buy, state tickets, land across countries, and the
 war loop — nuke / insurance / bunker / ICU. Plain words: "my
-septorch balance", "quick buy bunker", "long btc 50000 5x",
+balance", "quick buy bunker", "long btc 50000 5x",
 "buy land in ghana", "nuke <player>", "shop", "market".
 
 Honesty rules, load-bearing:
@@ -2333,7 +2333,7 @@ def _ngn(kobo: int) -> float:
 def _player(raw: Any) -> str | dict[str, Any]:
     name = " ".join(str(raw or "").split())
     if not name:
-        return _err("bad_input", "player is required — whose septorch?")
+        return _err("bad_input", "player is required — whose Devon economy?")
     if len(name) > 64 or any(ord(c) < 32 for c in name):
         return _err("bad_input", "player must be 1-64 printable chars")
     if _SECRET.search(name):
@@ -3948,9 +3948,9 @@ def septorch(action: str = "status", *, player: str = "",
                 "max_leverage": MAX_LEVERAGE,
                 "currency": "NGN (play)", "real_money": False,
                 "settings_defaults": dict(SETTINGS_DEFAULTS),
-                "plain_words": ["my septorch balance", "shop",
+                "plain_words": ["my balance", "shop",
                                 "quick buy bunker", "long btc 50000 5x",
-                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity", "shops",
+                                "buy land in ghana", "nuke <player>", "devon benchmark", "devon parity", "shops",
                                 "browse war", "browse shops", "tap a card button",
                                 "settings", "turn off gang",
                                 "reset settings", "armoury",
@@ -4022,7 +4022,7 @@ def septorch(action: str = "status", *, player: str = "",
             state = _load(_store_path(store_path))
             if state.get("_corrupt"):
                 return _err("store_corrupt",
-                            "septorch store corrupt — named")
+                            "Devon economy store corrupt — named")
             rows = []
             pk = _canon(str(player or actor or ""))
             rec = (state.get("players", {}) or {}).get(pk)
@@ -4132,7 +4132,7 @@ def septorch(action: str = "status", *, player: str = "",
             state = _load(_store_path(store_path))
             if state.get("_corrupt"):
                 return _err("store_corrupt",
-                            "septorch store corrupt — named")
+                            "Devon economy store corrupt — named")
             _roll_season(state)
             if _lazy_all(state):
                 _save(_store_path(store_path), state)
@@ -4506,7 +4506,7 @@ def septorch(action: str = "status", *, player: str = "",
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt",
-                        "septorch store corrupt — named, not reset")
+                        "Devon economy store corrupt — named, not reset")
         _roll_season(state)
         if _lazy_all(state):
             _save(path, state)
@@ -6470,7 +6470,7 @@ def septorch(action: str = "status", *, player: str = "",
                     state.get("tourney_counter", 0) + 1
                 tid = f"tourney-{state['tourney_counter']}"
                 tname = " ".join(str(item or query or
-                                     "Septorch Cup").split())[:40]
+                                     "Devon Cup").split())[:40]
                 ts[tid] = {"id": tid, "name": tname,
                     "host": mine, "size": size,
                     "entry_kobo": kobo, "entrants": [mine],
@@ -8111,7 +8111,7 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 return (f"❌ {out.get('error')}\n"
                         "↪ Max reached — use or sell some "
                         "first, then buy again.")
-        nxt = {"not_joined": "Tap Join, or say 'join septorch'.",
+        nxt = {"not_joined": "Tap Join, or say 'join devon'.",
                "insufficient": "Check balance, or pick a smaller "
                                "amount.",
                "conflict": "That already went through once — "
@@ -8119,7 +8119,7 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                "not_found": "Search the catalog for the right "
                             "name."}.get(
                    str(out.get("error_kind") or ""),
-                   "Say 'septorch help' for what works.")
+                   "Say 'devon help' for what works.")
         return (f"❌ {out.get('error') or 'that did not work'}"
                 f"\n↪ {nxt}")
     action = out.get("action")
@@ -8730,7 +8730,7 @@ def format_septorch_query(out: dict[str, Any]) -> str:
     if action == "status":
         return ("🌍 Devon Living Economy is live (play ₦).\n"
                 "Say 'my balance', 'shop', 'market' or "
-                "'septorch help'.")
+                "'devon help'.")
     if out.get("receipt_hash"):
         head = ("✅ Already done — same receipt, not charged "
                 "twice." if out.get("deduped")
@@ -8745,7 +8745,7 @@ def format_septorch_query(out: dict[str, Any]) -> str:
         bits.append(f"receipt {out['receipt_hash'][:12]}")
         return " · ".join(bits) + "\n↪ 'balance' or 'history'"
     return ("🌍 Devon Living Economy — say 'my balance', "
-            "'shop', 'market' or 'septorch help'.")
+            "'shop', 'market' or 'devon help'.")
 
 
 def register(registry: Any) -> None:
@@ -8754,7 +8754,7 @@ def register(registry: Any) -> None:
     @registry.register(
         "septorch",
         description=(
-            "Devon's native Septorch-class WhatsApp economy game, "
+            "Devon's native WhatsApp economy game, "
             "stronger: NGN wallet/bank/safe, crypto/forex/stocks "
             "spot + up to 5x leverage (live named rungs, down is "
             "named, USDT labelled), CBN policy rate + Nigeria CPI "
@@ -8762,7 +8762,7 @@ def register(registry: Any) -> None:
             "across countries with rent, nuke/insurance/bunker/ICU "
             "war loop, hash-chained ledger, op-id dedupe. Play NGN "
             "only, real_money=False on every receipt. Plain words: "
-            "'my septorch balance', 'shop', 'quick buy bunker', "
+            "'my balance', 'shop', 'quick buy bunker', "
             "'long btc 50000 5x', 'buy land in ghana', "
             "'nuke <player>'. NGX listed names in NGN, bulk "
             "quotes one fetch per provider group, 30-day seasons "
@@ -8887,7 +8887,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — " + "|".join(SEPTORCH_ACTIONS),
-            "player": "str — whose septorch",
+            "player": "str — whose Devon economy",
             "target": "str — transfer/nuke target",
             "symbol": "str — BTC|ETH|SOL|BNB|USDNGN|AAPL|...",
             "amount": "number — NGN amount / leverage margin",
@@ -8913,12 +8913,12 @@ def register(registry: Any) -> None:
             "surface": "str — whatsapp|telegram|plain",
             "scope": "str — dm|group",
         },
-        examples=["my septorch balance", "shops", "browse war",
+        examples=["my balance", "shops", "browse war",
                   "quick buy bunker",
                   "long btc 50000 5x", "buy land in ghana",
                   "trainall soldier", "hireall bodyguard",
                   "armoury", "vehicles", "movement",
-                  "septorch benchmark", "septorch parity",
+                  "devon benchmark", "devon parity",
                   "rewards", "daily", "hunt", "business",
                   "decorations", "tools", "petroleum"],
     )
