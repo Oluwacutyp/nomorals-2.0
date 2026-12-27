@@ -238,7 +238,8 @@ def test_compaction_guards_and_folded_adopt(tmp_path):
         forged["store_id"] = folded_id
         forged["witness_hash"] = _witness_hash(
             forged["purged_fps"], forged["primary_fp"],
-            forged["at"], folded_id, forged["schema"])
+            forged["at"], folded_id, forged["schema"],
+            forged.get("lineage_checkpoint_hash", ""))
         ext.mkdir(parents=True, exist_ok=True)
         wpath = ext / "folded.json"
         wpath.write_text(json.dumps(forged))
@@ -582,7 +583,7 @@ def test_cleanup_skips_live_and_foreign_residue(tmp_path):
             assert [c["name"] for c in
                     prev["candidates"]] == [live.name]
             assert prev["refused"][0]["error"] == \
-                "witness_fps_would_drop"
+                "witness_evidence_would_drop"
             out = reg.cleanup_witness_temp_residue(
                 str(wpath), attestor="operator",
                 confirm=True,

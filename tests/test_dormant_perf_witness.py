@@ -263,7 +263,8 @@ def test_witness_survives_full_rollback(tmp_path):
         assert prev["added_fps"]
         imp = reg.import_purge_witness(
             path=str(ext / "w.json"),
-            attestor="operator", confirm=True)
+            attestor="operator", confirm=True,
+            expected_witness_hash=prev["witness_hash"])
         assert imp["ok"] and imp["imported"], imp
         assert imp["alarm"] == ""
         reg.close()

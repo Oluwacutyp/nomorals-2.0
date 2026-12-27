@@ -135,6 +135,7 @@ _log = get_logger(__name__)
 # env.  Fingerprints are 64-bit truncations.
 _WITNESS_SCHEMA = "nomorals-purge-witness/1"
 _WITNESS_SCHEMA_V2 = "nomorals-purge-witness/2"
+_WITNESS_SCHEMA_V3 = "nomorals-purge-witness/3"
 _WITNESS_ENV = "NM_MEMBER_REGISTRY_PURGE_WITNESS_PATH"
 
 
@@ -149,17 +150,40 @@ def _fp_ok(v) -> bool:
         c in "0123456789abcdef" for c in v)
 
 
+def _hash64_ok(v) -> bool:
+    return isinstance(v, str) and len(v) == 64 and all(
+        c in "0123456789abcdef" for c in v)
+
+
+def _witness_version(schema) -> int:
+    return {_WITNESS_SCHEMA: 1,
+            _WITNESS_SCHEMA_V2: 2,
+            _WITNESS_SCHEMA_V3: 3}.get(schema, 0)
+
+
 def _witness_hash(purged_fps, primary_fp, at,
-                  store_id="", schema=_WITNESS_SCHEMA) -> str:
+                  store_id="", schema=_WITNESS_SCHEMA,
+                  checkpoint_hash="") -> str:
     body_dict = {"schema": schema,
                  "purged_fps": sorted(purged_fps),
                  "primary_fp": primary_fp or "", "at": at}
-    if schema == _WITNESS_SCHEMA_V2:
+    if schema in (_WITNESS_SCHEMA_V2,
+                  _WITNESS_SCHEMA_V3):
         # /2 binds the witness to ONE store: a witness
         # minted for store A presented to store B must
         # alarm as foreign, never merge its fps into B's
         # tombstone (cross-store laundering / false alarm).
         body_dict["store_id"] = store_id or ""
+    if schema == _WITNESS_SCHEMA_V3:
+        # /3 also binds the lineage checkpoint hash: the
+        # cumulative compaction record + checkpoint head
+        # entry live only in local meta, so without this
+        # a full-directory rollback to a pre-compaction
+        # DB (or a forged compaction record) was invisible
+        # to the external witness.  '' = never compacted
+        # at mint; absence is bound too.
+        body_dict["lineage_checkpoint_hash"] = \
+            checkpoint_hash or ""
     body = json.dumps(
         body_dict, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
@@ -170,7 +194,8 @@ def _parse_witness(raw):
     keys per schema, fp shapes/cap, primary never purged,
     hash binds every field (a tampered fps list refuses).
     /1 is legacy UNBOUND (store_id ''); /2 requires a
-    well-formed store_id bound into the hash."""
+    well-formed store_id bound into the hash; /3 also
+    binds lineage_checkpoint_hash ('' or 64-hex)."""
     def _no_dupes(pairs):
         obj = {}
         for k, v in pairs:
@@ -192,13 +217,24 @@ def _parse_witness(raw):
                         "witness_hash"}:
             return None
         store_id = ""
-    elif schema == _WITNESS_SCHEMA_V2:
-        if set(rec) != {"schema", "purged_fps",
-                        "primary_fp", "at", "store_id",
-                        "witness_hash"}:
+        checkpoint_hash = ""
+    elif schema in (_WITNESS_SCHEMA_V2,
+                    _WITNESS_SCHEMA_V3):
+        _keys = {"schema", "purged_fps",
+                 "primary_fp", "at", "store_id",
+                 "witness_hash"}
+        if schema == _WITNESS_SCHEMA_V3:
+            _keys = _keys | {"lineage_checkpoint_hash"}
+        if set(rec) != _keys:
             return None
         store_id = rec.get("store_id")
         if not _store_id_ok(store_id):
+            return None
+        checkpoint_hash = rec.get(
+            "lineage_checkpoint_hash", "")
+        if not isinstance(checkpoint_hash, str) or (
+                checkpoint_hash and not _hash64_ok(
+                    checkpoint_hash)):
             return None
     else:
         return None
@@ -219,12 +255,14 @@ def _parse_witness(raw):
             or not 0 <= at <= 253402300799:
         return None
     if rec.get("witness_hash") != _witness_hash(
-            fps, primary, at, store_id, schema):
+            fps, primary, at, store_id, schema,
+            checkpoint_hash):
         return None
     return {"schema": schema,
             "purged_fps": sorted(fps),
             "primary_fp": primary, "at": at,
             "store_id": store_id,
+            "lineage_checkpoint_hash": checkpoint_hash,
             "witness_hash": rec["witness_hash"]}
 
 
@@ -376,8 +414,16 @@ def _parse_lineage_compaction(raw):
     survive compaction) plus a hash of the exact folded
     prefix (evidence binding, not authentication: unkeyed,
     a DB writer can forge it — compaction is attested)."""
+    def _no_dupes(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError("duplicate key")
+            obj[k] = v
+        return obj
     try:
-        rec = json.loads(raw)
+        rec = json.loads(
+            raw, object_pairs_hook=_no_dupes)
     except (TypeError, ValueError):
         return None
     if not isinstance(rec, dict) or set(rec) != {
@@ -422,6 +468,59 @@ def _parse_lineage_compaction(raw):
                 c in "0123456789abcdef" for c in prev))):
         return None
     return rec
+
+
+def _lineage_checkpoint_state(compaction, lineage,
+                              compaction_malformed=False,
+                              lineage_malformed=False):
+    """(checkpoint_hash, consistent).  The hash binds the
+    cumulative compaction record (folded id fps, prefix
+    hash, origin, prev-record chain) plus the checkpoint
+    head entry it folded into; tail appends (fork/repair
+    after the checkpoint) do not move it.  Never-compacted
+    is ('', True) — bound absence.  A compaction record
+    without a checkpoint head, a checkpoint head without
+    its record, or either side malformed is inconsistent:
+    minting refuses and a bound witness alarms mismatch
+    rather than the pair being silently re-anchored."""
+    if compaction_malformed or lineage_malformed:
+        return "", False
+    head = lineage[0] if lineage else None
+    if compaction is None:
+        if head and head.get("kind") == "checkpoint":
+            return "", False
+        return "", True
+    if not head or head.get("kind") != "checkpoint":
+        return "", False
+    # Cross-field consistency: a record/head pair that
+    # does not describe the same fold is forged or
+    # orphaned, never bound as truth.
+    _fps = set(compaction.get("compacted_id_fps", []))
+    if compaction.get("last_through_fp") != \
+            _store_id_fp(head.get("store_id", "")) \
+            or _store_id_fp(
+                head.get("store_id", "")) not in _fps \
+            or head.get("by") != compaction.get("by") \
+            or float(head.get("at", 0)) > float(
+                compaction.get("at", 0)) \
+            or compaction.get("origin_kind") == \
+            "checkpoint" \
+            or len(_fps) > int(compaction.get(
+                "total_folded", 0)) \
+            or any(_store_id_fp(e.get("store_id", ""))
+                   in _fps for e in lineage[1:]):
+        return "", False
+    _comp = dict(compaction)
+    _comp["at"] = float(_comp["at"])
+    _head = dict(head)
+    _head["at"] = float(_head["at"])
+    body = json.dumps({
+        "schema": "nomorals-lineage-checkpoint-"
+                  "binding/1",
+        "compaction": _comp,
+        "checkpoint": _head}, sort_keys=True,
+        separators=(",", ":"))
+    return hashlib.sha256(body.encode()).hexdigest(), True
 
 
 _WITNESS_TEMP_RE = re.compile(
@@ -527,7 +626,9 @@ def _malformed_witness_info(path):
     info = {"malformed_hash": h.hexdigest(),
             "size": size, "classification": "invalid",
             "salvaged_fps": [], "salvaged_store_fp": "",
-            "salvaged_at": None}
+            "salvaged_at": None,
+            "salvaged_checkpoint_hash": "",
+            "salvaged_checkpoint_invalid_hash": ""}
     # Lenient salvage for preview only: fps/store/at a
     # torn record still names, so supersede can refuse
     # destroying fps the new record does not carry.
@@ -571,14 +672,29 @@ def _malformed_witness_info(path):
                 if isinstance(at, (int, float)) \
                         and not isinstance(at, bool):
                     info["salvaged_at"] = at
+                if _hash64_ok(rec.get(
+                        "lineage_checkpoint_hash")):
+                    info["salvaged_checkpoint_hash"] = \
+                        rec["lineage_checkpoint_hash"]
+                elif rec.get(
+                        "lineage_checkpoint_hash"):
+                    info["salvaged_checkpoint_"
+                         "invalid_hash"] = _value_hash(
+                             json.dumps(
+                                 rec["lineage_"
+                                     "checkpoint_hash"],
+                                 sort_keys=True,
+                                 default=str))
                 schema = rec.get("schema")
                 if schema not in (_WITNESS_SCHEMA,
-                                  _WITNESS_SCHEMA_V2):
+                                  _WITNESS_SCHEMA_V2,
+                                  _WITNESS_SCHEMA_V3):
                     info["classification"] = \
                         "unknown_schema"
                 elif set(rec) <= {
                         "schema", "purged_fps",
                         "primary_fp", "at", "store_id",
+                        "lineage_checkpoint_hash",
                         "witness_hash"}:
                     info["classification"] = \
                         "hash_mismatch_or_invalid_shape"
@@ -1677,6 +1793,24 @@ class MemberRegistry:
                     if t.get("primary_fp"):
                         _merged["primary_fp"] = \
                             t["primary_fp"]
+                    _tf = t.get("witness_min_schema")
+                    if isinstance(_tf, str) and \
+                            _tf.strip().isdigit():
+                        _tf = int(_tf)
+                    if isinstance(_tf, int) and not \
+                            isinstance(_tf, bool) and \
+                            _tf > int(_merged.get(
+                                "witness_min_schema",
+                                0) or 0):
+                        _merged["witness_min_schema"] = \
+                            _tf
+                    if _hash64_ok(t.get(
+                            "witness_bound_"
+                            "checkpoint_hash")):
+                        _merged["witness_bound_"
+                                "checkpoint_hash"] = t[
+                                    "witness_bound_"
+                                    "checkpoint_hash"]
                 if len(_tombs) == 2 and {
                         tuple(sorted(t["purged_fps"]))
                         for t in _tombs}.__len__() > 1:
@@ -1793,12 +1927,36 @@ class MemberRegistry:
             _tomb_floor = (self._purge_tombstone
                            or {}).get(
                                "witness_min_schema")
-            self._witness_floor = 2 if (
-                _floor_row and str(_floor_row[0]) == "2"
-            ) or (isinstance(_tomb_floor, int)
-                  and not isinstance(
-                      _tomb_floor, bool)
-                  and _tomb_floor >= 2) else 1
+            def _floor_v(v):
+                if isinstance(v, str) and \
+                        v.strip().isdigit():
+                    v = int(v)
+                if isinstance(v, int) and not \
+                        isinstance(v, bool) and v >= 1:
+                    return min(v, 3), v > 3
+                return 0, v not in (None, "", 0)
+            _meta_floor, _meta_floor_bad = _floor_v(
+                _floor_row[0] if _floor_row else None)
+            _tomb_floor_v, _tomb_floor_bad = _floor_v(
+                _tomb_floor)
+            self._witness_floor_malformed = bool(
+                _meta_floor_bad or _tomb_floor_bad)
+            self._witness_floor = max(
+                1, _meta_floor, _tomb_floor_v)
+            _bound_row = self._db.execute(
+                "SELECT value FROM meta WHERE key="
+                "'witness_bound_checkpoint_hash'"
+            ).fetchone()
+            self._witness_bound_checkpoint_hash = ""
+            for _cand in (
+                    str(_bound_row[0])
+                    if _bound_row else "",
+                    str((self._purge_tombstone or {})
+                        .get("witness_bound_"
+                             "checkpoint_hash", ""))):
+                if _hash64_ok(_cand):
+                    self._witness_bound_checkpoint_hash \
+                        = _cand
             _remint_row = self._db.execute(
                 "SELECT value FROM meta WHERE"
                 " key='witness_remint_owed'").fetchone()
@@ -1869,24 +2027,106 @@ class MemberRegistry:
                     self._purge_witness = _wrec
                     self._purge_witness_alarm = \
                         "purge_witness_store_mismatch"
-                elif not _wrec["store_id"] and \
-                        self._witness_floor >= 2:
+                elif _witness_version(
+                        _wrec["schema"]) < \
+                        self._witness_floor:
                     # Downgrade: /1 after this store went
+                    # bound, or /2 after it went checkpoint-
                     # bound.  Alarm, merge nothing (the
                     # unkeyed hash lets anyone strip
-                    # store_id and recompute).
+                    # store_id / checkpoint hash and
+                    # recompute).
                     self._purge_witness = _wrec
                     self._purge_witness_alarm = \
                         "purge_witness_downgrade"
                 else:
                     if _wrec["store_id"]:
-                        self._witness_floor = 2
+                        self._witness_floor = max(
+                            self._witness_floor,
+                            _witness_version(
+                                _wrec["schema"]))
                         self._db.execute(
                             "INSERT INTO meta(key, value)"
                             " VALUES('witness_min_schema',"
-                            " '2') ON CONFLICT(key) DO"
-                            " UPDATE SET value='2'")
+                            " ?) ON CONFLICT(key) DO"
+                            " UPDATE SET value=excluded."
+                            "value",
+                            (str(self._witness_floor),))
+                        self._db.commit()
                     self._purge_witness = _wrec
+                    _cur_ckpt, _ckpt_ok = \
+                        _lineage_checkpoint_state(
+                            self._lineage_compaction,
+                            self._store_lineage,
+                            self._lineage_compaction_malformed,
+                            self._store_lineage_malformed)
+                    _wit_ckpt = _wrec.get(
+                        "lineage_checkpoint_hash", "")
+                    if _wrec["schema"] == \
+                            _WITNESS_SCHEMA_V3 and \
+                            _wit_ckpt and _ckpt_ok and \
+                            _wit_ckpt == _cur_ckpt:
+                        # Bound checkpoint seen same-store:
+                        # persist bound-ever so a replayed
+                        # pre-compaction '' witness alarms
+                        # instead of reading stale.
+                        self._witness_bound_checkpoint_hash \
+                            = _wit_ckpt
+                        self._db.execute(
+                            "INSERT INTO meta(key, value)"
+                            " VALUES('witness_bound_"
+                            "checkpoint_hash', ?)"
+                            " ON CONFLICT(key) DO UPDATE"
+                            " SET value=excluded.value",
+                            (_wit_ckpt,))
+                        self._db.commit()
+                    if _wrec["schema"] == \
+                            _WITNESS_SCHEMA_V3 and (
+                            (_wit_ckpt and (
+                                not _ckpt_ok
+                                or _wit_ckpt
+                                != _cur_ckpt))
+                            or (not _wit_ckpt and
+                                getattr(
+                                    self,
+                                    "_witness_bound_"
+                                    "checkpoint_hash",
+                                    ""))):
+                        # External witness bound a lineage
+                        # checkpoint this DB no longer
+                        # carries: pre-compaction rollback
+                        # or forged/orphaned compaction
+                        # record.  fps still merge (same
+                        # store purge evidence); the alarm
+                        # blocks until the attested write
+                        # door rebinds the witness.
+                        self._purge_witness_alarm = \
+                            "purge_witness_checkpoint_" \
+                            "mismatch"
+                    elif _wrec["schema"] == \
+                            _WITNESS_SCHEMA_V3 and \
+                            not _wit_ckpt and _cur_ckpt:
+                        # Compaction landed after this
+                        # witness was minted (refresh
+                        # failed/crashed, or witness rolled
+                        # back to its pre-compaction copy):
+                        # named owed, refresh rebinds.
+                        self._purge_witness_owed = \
+                            "purge_witness_checkpoint_" \
+                            "stale"
+                    elif _wrec["schema"] == \
+                            _WITNESS_SCHEMA_V2:
+                        # Store-bound but checkpoint-unbound:
+                        # compaction evidence is local-only
+                        # until a /3 refresh.
+                        self._purge_witness_owed = \
+                            "purge_witness_checkpoint_" \
+                            "unbound"
+                    if not _ckpt_ok and not \
+                            self._purge_witness_alarm:
+                        self._purge_witness_owed = \
+                            "lineage_checkpoint_" \
+                            "inconsistent"
                     if not _wrec["store_id"]:
                         # Legacy /1: unbound, still honoured
                         # (refusing it would drop rollback
@@ -1898,15 +2138,13 @@ class MemberRegistry:
                     _local_fps = set(
                         self._purge_tombstone.get(
                             "purged_fps", []) or [])
-                    if not _local_fps:
-                        self._purge_witness_alarm = \
-                            "purge_witness_tombstone_" \
-                            "missing"
-                    elif not set(_wrec["purged_fps"]) \
+                    if not _local_fps or not set(
+                            _wrec["purged_fps"]) \
                             <= _local_fps:
-                        self._purge_witness_alarm = \
-                            "purge_witness_tombstone_" \
-                            "missing"
+                        if not self._purge_witness_alarm:
+                            self._purge_witness_alarm = \
+                                "purge_witness_" \
+                                "tombstone_missing"
                     _merged_fps = sorted(
                         _local_fps
                         | set(_wrec["purged_fps"]))
@@ -1922,9 +2160,29 @@ class MemberRegistry:
                 _wit_same = self._purge_witness and \
                     self._purge_witness.get(
                         "store_id") == self._store_id
+                _boot_ckpt, _boot_ckpt_ok = \
+                    _lineage_checkpoint_state(
+                        getattr(self,
+                                "_lineage_compaction",
+                                None),
+                        getattr(self, "_store_lineage",
+                                []) or [],
+                        getattr(self,
+                                "_lineage_compaction_"
+                                "malformed", False),
+                        getattr(self,
+                                "_store_lineage_"
+                                "malformed", False))
                 if _wit_same and not \
                         self._purge_witness_owed and (
-                        self._witness_refresh_owed_persisted
+                        _boot_ckpt_ok and (
+                            self._purge_witness.get(
+                                "schema") !=
+                            _WITNESS_SCHEMA_V3
+                            or self._purge_witness.get(
+                                "lineage_checkpoint_"
+                                "hash", "") != _boot_ckpt)
+                        or self._witness_refresh_owed_persisted
                         or set(self._purge_witness.get(
                             "purged_fps", [])) != set(
                                 self._purge_tombstone.get(
@@ -1953,6 +2211,17 @@ class MemberRegistry:
                     # or pick its salt era.
                     self._purge_tombstone_alarm = \
                         self._purge_witness_alarm
+            _boot_ckpt2, _boot_ok2 = \
+                _lineage_checkpoint_state(
+                    self._lineage_compaction,
+                    self._store_lineage,
+                    self._lineage_compaction_malformed,
+                    self._store_lineage_malformed)
+            if not _boot_ok2 and not \
+                    self._purge_witness_alarm and not \
+                    self._purge_witness_owed:
+                self._purge_witness_owed = \
+                    "lineage_checkpoint_inconsistent"
             _purged_fps = set(self._purge_tombstone.get(
                 "purged_fps", []))
             _env_salt = (os.environ.get(
@@ -3606,10 +3875,47 @@ class MemberRegistry:
             self._purge_witness_owed = \
                 "purge_witness_store_mismatch"
             return
+        if getattr(self, "_purge_witness_alarm",
+                   "") == "purge_witness_checkpoint_" \
+                "mismatch" or (wit and _witness_version(
+                    wit.get("schema")) < getattr(
+                        self, "_witness_floor", 1)):
+            # Auto-refresh must never launder checkpoint-
+            # mismatch / downgrade evidence: rebinding is
+            # the attested write door's call.
+            self._purge_witness_owed = \
+                "purge_witness_checkpoint_rebind_owed"
+            return
         tomb = getattr(self, "_purge_tombstone", {}) or {}
         if not (tomb.get("purged_fps")):
             return
-        if wit and wit.get("store_id") == getattr(
+        _cur_ckpt, _ckpt_ok = \
+            self._live_checkpoint_state()
+        if not wit or wit.get("schema") != \
+                _WITNESS_SCHEMA_V3 or not _ckpt_ok or \
+                wit.get("lineage_checkpoint_hash",
+                        "") != _cur_ckpt or \
+                (_cur_ckpt and getattr(
+                    self,
+                    "_witness_bound_checkpoint_hash",
+                    "") != _cur_ckpt):
+            # Routine rotation never anchors a checkpoint
+            # change unattested (stale/unbound/legacy/
+            # forged compaction): attested write rebinds.
+            self._purge_witness_owed = \
+                "purge_witness_checkpoint_rebind_owed"
+            return
+        _live_rec, _live_present = \
+            _read_witness_file(path)
+        if not _live_present or _live_rec is None or \
+                _live_rec["witness_hash"] != \
+                wit.get("witness_hash"):
+            # Deleted/swapped after boot: never silently
+            # recreate external evidence.
+            self._purge_witness_owed = \
+                "purge_witness_missing"
+            return
+        if wit.get("store_id") == getattr(
                 self, "_store_id", "") and \
                 wit.get("primary_fp") == \
                 tomb.get("primary_fp") and \
@@ -3707,6 +4013,7 @@ class MemberRegistry:
             else:
                 _tomb["primary_fp"] = \
                     _salt_fp(self._salt)
+            _tomb = self._stamp_tombstone(_tomb)
             self._purge_tombstone = _tomb
             self._db.execute(
                 "INSERT INTO meta(key, value) VALUES"
@@ -3880,6 +4187,174 @@ class MemberRegistry:
                         "lineage_at_cap": len(getattr(
                             self, "_store_lineage", [])
                             or []) >= _LINEAGE_CAP,
+                        "lineage_checkpoint_hash":
+                            _lineage_checkpoint_state(
+                                getattr(
+                                    self,
+                                    "_lineage_compaction",
+                                    None),
+                                getattr(
+                                    self,
+                                    "_store_lineage",
+                                    []) or [],
+                                getattr(
+                                    self,
+                                    "_lineage_compaction_"
+                                    "malformed", False),
+                                getattr(
+                                    self,
+                                    "_store_lineage_"
+                                    "malformed",
+                                    False))[0],
+                        "lineage_checkpoint_consistent":
+                            _lineage_checkpoint_state(
+                                getattr(
+                                    self,
+                                    "_lineage_compaction",
+                                    None),
+                                getattr(
+                                    self,
+                                    "_store_lineage",
+                                    []) or [],
+                                getattr(
+                                    self,
+                                    "_lineage_compaction_"
+                                    "malformed", False),
+                                getattr(
+                                    self,
+                                    "_store_lineage_"
+                                    "malformed",
+                                    False))[1],
+                        "witness_checkpoint_hash": (
+                            getattr(
+                                self,
+                                "_purge_witness",
+                                None) or {}).get(
+                                    "lineage_checkpoint_"
+                                    "hash", ""),
+                        "witness_floor": getattr(
+                            self, "_witness_floor", 1),
+                        "witness_floor_malformed": bool(
+                            getattr(
+                                self,
+                                "_witness_floor_"
+                                "malformed", False)),
+                        "witness_bound_checkpoint_hash":
+                            getattr(
+                                self,
+                                "_witness_bound_"
+                                "checkpoint_hash", ""),
+                        "lineage_tail_unbound": True,
+                        "witness_checkpoint_bound": bool(
+                            _lineage_checkpoint_state(
+                                getattr(
+                                    self,
+                                    "_lineage_compaction",
+                                    None),
+                                getattr(
+                                    self,
+                                    "_store_lineage",
+                                    []) or [],
+                                getattr(
+                                    self,
+                                    "_lineage_compaction_"
+                                    "malformed", False),
+                                getattr(
+                                    self,
+                                    "_store_lineage_"
+                                    "malformed",
+                                    False))[1]
+                            and (getattr(
+                                self,
+                                "_purge_witness",
+                                None) or {}).get(
+                                    "schema") ==
+                            _WITNESS_SCHEMA_V3
+                            and (getattr(
+                                self,
+                                "_purge_witness",
+                                None) or {}).get(
+                                    "store_id") ==
+                            getattr(self,
+                                    "_store_id", "")
+                            and (getattr(
+                                self,
+                                "_purge_witness",
+                                None) or {}).get(
+                                    "lineage_checkpoint_"
+                                    "hash", "") ==
+                            _lineage_checkpoint_state(
+                                getattr(
+                                    self,
+                                    "_lineage_compaction",
+                                    None),
+                                getattr(
+                                    self,
+                                    "_store_lineage",
+                                    []) or [],
+                                getattr(
+                                    self,
+                                    "_lineage_compaction_"
+                                    "malformed", False),
+                                getattr(
+                                    self,
+                                    "_store_lineage_"
+                                    "malformed",
+                                    False))[0]),
+                        "lineage_checkpoint_witness_owed":
+                            bool(_lineage_checkpoint_state(
+                                getattr(
+                                    self,
+                                    "_lineage_compaction",
+                                    None),
+                                getattr(
+                                    self,
+                                    "_store_lineage",
+                                    []) or [],
+                                getattr(
+                                    self,
+                                    "_lineage_compaction_"
+                                    "malformed", False),
+                                getattr(
+                                    self,
+                                    "_store_lineage_"
+                                    "malformed",
+                                    False))[0])
+                            and not bool(
+                                (getattr(
+                                    self,
+                                    "_purge_witness",
+                                    None) or {}).get(
+                                        "schema") ==
+                                _WITNESS_SCHEMA_V3
+                                and (getattr(
+                                    self,
+                                    "_purge_witness",
+                                    None) or {}).get(
+                                        "lineage_"
+                                        "checkpoint_hash",
+                                        "") ==
+                                _lineage_checkpoint_state(
+                                    getattr(
+                                        self,
+                                        "_lineage_"
+                                        "compaction",
+                                        None),
+                                    getattr(
+                                        self,
+                                        "_store_lineage",
+                                        []) or [],
+                                    getattr(
+                                        self,
+                                        "_lineage_"
+                                        "compaction_"
+                                        "malformed",
+                                        False),
+                                    getattr(
+                                        self,
+                                        "_store_lineage_"
+                                        "malformed",
+                                        False))[0]),
                         "temp_residue": (
                             _witness_temp_residue(
                                 Path(getattr(
@@ -4471,6 +4946,11 @@ class MemberRegistry:
             return {"ok": False,
                     "error": "attestor_not_allowlisted"}
         with self._lock:
+            if self._live_identity_stale_locked():
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
             self._sync_rotation_state()
             rot = getattr(self, "_rotation", {}) or {}
             if rot.get("status") == "pending":
@@ -4536,10 +5016,24 @@ class MemberRegistry:
             meta_legacy = bool(self._db.execute(
                 "SELECT 1 FROM meta WHERE key='phone_salt'"
             ).fetchone())
+            _pv_ckpt, _pv_ok = \
+                self._live_checkpoint_state()
+            _pv_wit = getattr(
+                self, "_purge_witness", None) or {}
             preview = {"ok": True, "dry_run": not confirm,
                        "legacy_salt_fps": legacy_fps,
                        "meta_legacy_present": meta_legacy,
-                       "primary_fp": primary_fp}
+                       "primary_fp": primary_fp,
+                       "witness_schema": _pv_wit.get(
+                           "schema", ""),
+                       "witness_checkpoint_hash":
+                           _pv_wit.get(
+                               "lineage_checkpoint_"
+                               "hash", ""),
+                       "current_checkpoint_hash": _pv_ckpt,
+                       "checkpoint_consistent": _pv_ok,
+                       "one_way_witness_schema":
+                           _WITNESS_SCHEMA_V3}
             if not confirm:
                 return preview
             # Witness preflight BEFORE destroying salts:
@@ -4614,6 +5108,15 @@ class MemberRegistry:
                         if v and v != primary_fp}),
                     "salt_file_rewritten": bool(
                         out.get("salt_file_rewritten")),
+                    "witness_min_schema":
+                        self._live_witness_floor(),
+                    **({"witness_bound_checkpoint_hash":
+                        self._witness_bound_checkpoint_hash}
+                       if _hash64_ok(getattr(
+                           self,
+                           "_witness_bound_"
+                           "checkpoint_hash", ""))
+                       else {}),
                 }),))
             self._db.commit()
             self._legacy_salts = [
@@ -4628,7 +5131,12 @@ class MemberRegistry:
                     _tomb_now[0]) if _tomb_now else {}
             except (TypeError, ValueError):
                 self._purge_tombstone = {}
-            self._purge_tombstone_alarm = ""
+            self._purge_tombstone_alarm = (
+                "purge_witness_checkpoint_mismatch"
+                if getattr(self,
+                           "_purge_witness_alarm", "")
+                == "purge_witness_checkpoint_mismatch"
+                else "")
             if getattr(self, "_rotation_blocked", "") \
                     in ("purged_salt_reintroduced",
                         "purge_tombstone_malformed",
@@ -4663,6 +5171,95 @@ class MemberRegistry:
             return preview
 
     # -- external purge witness doors ----------------------
+
+    def _live_witness_floor(self) -> int:
+        """Floor never lowers: cached, meta and tombstone
+        all vote, highest wins (another process may have
+        raised it since boot)."""
+        floor = max(1, getattr(
+            self, "_witness_floor", 1))
+        row = self._db.execute(
+            "SELECT value FROM meta WHERE"
+            " key='witness_min_schema'").fetchone()
+        for v in (row[0] if row else None,
+                  self._live_tombstone().get(
+                      "witness_min_schema")):
+            if isinstance(v, str) and v.strip().isdigit():
+                v = int(v)
+            if isinstance(v, int) and not isinstance(
+                    v, bool) and v >= 1:
+                floor = max(floor, min(v, 3))
+        self._witness_floor = floor
+        return floor
+
+    def _stamp_tombstone(self, tomb: dict) -> dict:
+        """Every tombstone writer stamps floor + bound
+        checkpoint: a rewrite must never drop the
+        downgrade/bound-ever evidence (sidecar included
+        via _write_tombstone_sidecar)."""
+        tomb = dict(tomb)
+        existing = tomb.get("witness_min_schema")
+        if isinstance(existing, str) and \
+                existing.strip().isdigit():
+            existing = int(existing)
+        tomb["witness_min_schema"] = max(
+            self._live_witness_floor(),
+            existing if isinstance(existing, int)
+            and not isinstance(existing, bool) else 1)
+        bound = getattr(
+            self, "_witness_bound_checkpoint_hash", "")
+        if _hash64_ok(bound):
+            tomb["witness_bound_checkpoint_hash"] = bound
+        return tomb
+
+    def _persist_bound_checkpoint(self, ckpt: str) -> None:
+        if not _hash64_ok(ckpt):
+            return
+        self._witness_bound_checkpoint_hash = ckpt
+        self._db.execute(
+            "INSERT INTO meta(key, value) VALUES"
+            "('witness_bound_checkpoint_hash', ?)"
+            " ON CONFLICT(key) DO UPDATE SET"
+            " value=excluded.value", (ckpt,))
+        tomb = self._live_tombstone()
+        if tomb.get("purged_fps"):
+            tomb = self._stamp_tombstone(tomb)
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('legacy_salt_purge', ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps(tomb),))
+            self._purge_tombstone = tomb
+        self._db.commit()
+        if tomb.get("purged_fps"):
+            self._write_tombstone_sidecar()
+
+    def _live_checkpoint_state(self):
+        """(hash, consistent) from live meta, not cache:
+        another process may have compacted since boot and
+        a witness minted from cache would bind a stale
+        checkpoint as current."""
+        _lrow = self._db.execute(
+            "SELECT value FROM meta WHERE"
+            " key='registry_store_lineage'").fetchone()
+        _crow = self._db.execute(
+            "SELECT value FROM meta WHERE key="
+            "'registry_store_lineage_compaction'"
+        ).fetchone()
+        lineage, lin_bad = [], False
+        if _lrow is not None:
+            lineage = _parse_lineage(str(_lrow[0]))
+            if lineage is None:
+                lineage, lin_bad = [], True
+        comp, comp_bad = None, False
+        if _crow is not None:
+            comp = _parse_lineage_compaction(
+                str(_crow[0]))
+            if comp is None:
+                comp_bad = True
+        return _lineage_checkpoint_state(
+            comp, lineage, comp_bad, lin_bad)
 
     def purge_witness_record(self) -> dict:
         """Closed witness record for the current tombstone,
@@ -4719,13 +5316,36 @@ class MemberRegistry:
             if not _store_id_ok(store_id):
                 return {"ok": False,
                         "error": "store_id_invalid"}
-            rec = {"schema": _WITNESS_SCHEMA_V2,
+            _lrow = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='registry_store_lineage'").fetchone()
+            _lin = _parse_lineage(str(_lrow[0])) \
+                if _lrow else None
+            if not _lin or _lin[-1]["store_id"] != \
+                    store_id:
+                return {"ok": False,
+                        "error": "store_lineage_mismatch",
+                        "repair_door":
+                            "repair_store_lineage"}
+            _ckpt, _ckpt_ok = \
+                self._live_checkpoint_state()
+            if not _ckpt_ok:
+                # Compaction record / checkpoint head pair
+                # is broken: binding either side as truth
+                # would anchor forgery.  Repair door first.
+                return {"ok": False,
+                        "error": "lineage_checkpoint_"
+                                 "inconsistent",
+                        "repair_door":
+                            "repair_store_lineage"}
+            rec = {"schema": _WITNESS_SCHEMA_V3,
                    "purged_fps": fps,
                    "primary_fp": primary, "at": at,
-                   "store_id": store_id}
+                   "store_id": store_id,
+                   "lineage_checkpoint_hash": _ckpt}
             rec["witness_hash"] = _witness_hash(
                 fps, primary, at, store_id,
-                _WITNESS_SCHEMA_V2)
+                _WITNESS_SCHEMA_V3, _ckpt)
             return {"ok": True, "witness": rec,
                     "keep_outside_registry_dir": True}
 
@@ -4749,7 +5369,43 @@ class MemberRegistry:
         if target.is_symlink():
             return {"ok": False,
                     "error": "witness_path_symlink"}
+        _pf_ckpt, _pf_ok = self._live_checkpoint_state()
+        if not _pf_ok:
+            # Purge must not destroy salts while the
+            # checkpoint pair is broken and no witness
+            # binding the result could be minted.
+            return {"ok": False,
+                    "error": "lineage_checkpoint_"
+                             "inconsistent",
+                    "repair_door": "repair_store_lineage"}
         rec, present = _read_witness_file(str(target))
+        if present and rec is not None and \
+                _witness_version(rec["schema"]) < \
+                self._live_witness_floor():
+            return {"ok": False,
+                    "error": "purge_witness_downgrade",
+                    "existing_witness_hash":
+                        rec["witness_hash"],
+                    "rebind_door": "write_purge_witness"}
+        if present and rec is not None and \
+                rec.get("store_id") == getattr(
+                    self, "_store_id", ""):
+            _cur_ckpt, _ckpt_ok = \
+                self._live_checkpoint_state()
+            _rec_ckpt = rec.get(
+                "lineage_checkpoint_hash", "")
+            if _rec_ckpt != _cur_ckpt or not _ckpt_ok:
+                return {"ok": False,
+                        "error": "purge_witness_"
+                                 "checkpoint_mismatch"
+                        if _rec_ckpt else
+                        "purge_witness_checkpoint_stale",
+                        "existing_witness_hash":
+                            rec["witness_hash"],
+                        "current_checkpoint_hash":
+                            _cur_ckpt,
+                        "rebind_door":
+                            "write_purge_witness"}
         if present and rec is None:
             _minfo, _ = _malformed_witness_info(
                 str(target))
@@ -4785,16 +5441,30 @@ class MemberRegistry:
     def _witness_written_locked(
             self, rec, target, clear_alarms=True):
         """Bookkeeping after a verified store-bound
-        witness write: floor, owed/alarm clear."""
-        self._purge_witness = rec
-        if clear_alarms or not getattr(
-                self, "_purge_witness_path", ""):
+        witness write: floor, owed/alarm clear.  Only a
+        write to the CONFIGURED path (clear_alarms) may
+        clear configured owed/alarm or persisted owed;
+        an arbitrary-path record must not mask a stale/
+        mismatch configured witness."""
+        _configured = getattr(
+            self, "_purge_witness_path", "")
+        if clear_alarms or not _configured:
+            self._purge_witness = rec
             self._purge_witness_path = str(target)
-        self._witness_floor = 2
+        self._witness_floor = max(
+            3, self._live_witness_floor())
         self._db.execute(
             "INSERT INTO meta(key, value) VALUES"
-            "('witness_min_schema', '2')"
-            " ON CONFLICT(key) DO UPDATE SET value='2'")
+            "('witness_min_schema', ?)"
+            " ON CONFLICT(key) DO UPDATE SET"
+            " value=excluded.value",
+            (str(self._witness_floor),))
+        self._db.commit()
+        if rec.get("lineage_checkpoint_hash"):
+            self._persist_bound_checkpoint(
+                rec["lineage_checkpoint_hash"])
+        if not clear_alarms and _configured:
+            return
         self._db.execute(
             "DELETE FROM meta WHERE"
             " key='witness_refresh_owed'")
@@ -4812,24 +5482,29 @@ class MemberRegistry:
                 "purge_witness_malformed",
                 "purge_witness_store_mismatch",
                 "purge_witness_downgrade",
+                "purge_witness_checkpoint_mismatch",
                 "purge_witness_tombstone_missing"):
             self._purge_witness_alarm = ""
             if getattr(self, "_purge_tombstone_alarm",
                        "") in (
                     "purge_witness_missing",
                     "purge_witness_malformed",
+                    "purge_witness_checkpoint_mismatch",
                     "purge_witness_tombstone_missing"):
                 self._purge_tombstone_alarm = ""
             if getattr(self, "_rotation_blocked", "") in (
                     "purge_witness_missing",
                     "purge_witness_malformed",
+                    "purge_witness_checkpoint_mismatch",
                     "purge_witness_tombstone_missing"):
                 self._rotation_blocked = ""
 
     def _write_witness_locked(
             self, path: str,
             expected_existing_witness_hash: str = "",
-            expected_malformed_witness_hash: str = ""
+            expected_malformed_witness_hash: str = "",
+            expected_current_checkpoint_hash: str = "",
+            checkpoint_change_attested: bool = False
             ) -> dict:
         """Caller holds lock.  Witness must live outside the
         registry directory (same-dir dies in the rollback
@@ -4862,11 +5537,41 @@ class MemberRegistry:
         if target.is_symlink():
             return {"ok": False,
                     "error": "witness_path_symlink"}
+        # Evidence-drop guard: writing a fresh record
+        # while a loaded witness (any store) carries fps
+        # or a bound checkpoint this record drops must
+        # name that record's exact hash (import-first is
+        # the alternative), never silently orphan it.
+        _loaded_wit = getattr(
+            self, "_purge_witness", None) or {}
+        if _loaded_wit and (
+                not set(_loaded_wit.get(
+                    "purged_fps", [])) <= set(
+                        rec["purged_fps"])
+                or (_loaded_wit.get(
+                    "lineage_checkpoint_hash")
+                    and _loaded_wit[
+                        "lineage_checkpoint_hash"]
+                    != rec["lineage_checkpoint_hash"])) \
+                and expected_existing_witness_hash != \
+                _loaded_wit.get("witness_hash", "") \
+                and not checkpoint_change_attested:
+            return {"ok": False,
+                    "error": "witness_evidence_would_drop",
+                    "loaded_witness_hash":
+                        _loaded_wit.get("witness_hash", ""),
+                    "loaded_checkpoint_hash":
+                        _loaded_wit.get(
+                            "lineage_checkpoint_hash",
+                            ""),
+                    "current_checkpoint_hash":
+                        rec["lineage_checkpoint_hash"]}
         data = (json.dumps(rec, sort_keys=True)
                 + "\n").encode()
         _supersede = False
         _malformed_hash = ""
         _existing_hash = ""
+        _existing_ckpt = ""
         if target.exists():
             existing_rec, _present = _read_witness_file(
                 str(target))
@@ -4879,11 +5584,8 @@ class MemberRegistry:
                     pass
                 self._witness_written_locked(
                     rec, target,
-                    clear_alarms=str(target) == str(
-                        Path(getattr(
-                            self,
-                            "_purge_witness_path", "")
-                            or "").expanduser()))
+                    clear_alarms=self._is_configured_witness(
+                        target))
                 return {"ok": True, "written": False,
                         "already_present": True,
                         "witness_hash":
@@ -4920,6 +5622,33 @@ class MemberRegistry:
                     "witness_hash", "")
             _existing_hash = (existing_rec or {}).get(
                 "witness_hash", "")
+            _existing_ckpt = (existing_rec or {}).get(
+                "lineage_checkpoint_hash", "")
+            if existing_rec is not None and not \
+                    checkpoint_change_attested and (
+                    _existing_ckpt != rec[
+                        "lineage_checkpoint_hash"]
+                    or _witness_version(
+                        existing_rec["schema"]) <
+                    self._live_witness_floor()) and not (
+                    expected_existing_witness_hash ==
+                    _existing_hash
+                    and expected_current_checkpoint_hash ==
+                    rec["lineage_checkpoint_hash"]):
+                # Checkpoint-changing (or downgrade)
+                # supersede is never blind: attestor names
+                # the exact existing record AND the exact
+                # checkpoint being bound.
+                return {"ok": False,
+                        "error": "checkpoint_rebind_"
+                                 "binding_required",
+                        "existing_witness_hash":
+                            _existing_hash,
+                        "existing_checkpoint_hash":
+                            _existing_ckpt,
+                        "current_checkpoint_hash":
+                            rec["lineage_checkpoint_"
+                                "hash"]}
             if existing_rec is None:
                 # Malformed existing file: only the
                 # attested malformed-supersede door may
@@ -5088,14 +5817,17 @@ class MemberRegistry:
             return {"ok": False,
                     "error": "witness_write_unverified",
                     "witness_hash": rec["witness_hash"]}
-        _configured = str(Path(getattr(
-            self, "_purge_witness_path", "") or "")
-            .expanduser())
+        _prev_ckpt = _existing_ckpt
         self._witness_written_locked(
             rec, target,
-            clear_alarms=bool(_configured)
-            and str(target) == _configured)
+            clear_alarms=self._is_configured_witness(
+                target))
         return {"ok": True, "written": True,
+                "lineage_checkpoint_hash":
+                    rec["lineage_checkpoint_hash"],
+                "checkpoint_rebound": bool(
+                    _prev_ckpt and _prev_ckpt !=
+                    rec["lineage_checkpoint_hash"]),
                 "superseded": _supersede,
                 "superseded_malformed": bool(
                     _malformed_hash),
@@ -5104,9 +5836,22 @@ class MemberRegistry:
                     _value_hash(str(target))[:16]),
                 "witness_hash": rec["witness_hash"]}
 
+    def _is_configured_witness(self, target) -> bool:
+        configured = getattr(
+            self, "_purge_witness_path", "") or ""
+        if not configured:
+            return False
+        try:
+            _cp = Path(configured).expanduser()
+            return str(Path(target)) == str(
+                _cp.parent.resolve() / _cp.name)
+        except (OSError, RuntimeError):
+            return False
+
     def write_purge_witness(
             self, path: str, *, attestor: str,
-            expected_existing_witness_hash: str = ""
+            expected_existing_witness_hash: str = "",
+            expected_current_checkpoint_hash: str = ""
             ) -> dict:
         if attestor not in ("operator", "owner-confirmed"):
             return {"ok": False,
@@ -5123,7 +5868,9 @@ class MemberRegistry:
             return self._write_witness_locked(
                 str(path),
                 expected_existing_witness_hash=
-                expected_existing_witness_hash)
+                expected_existing_witness_hash,
+                expected_current_checkpoint_hash=
+                expected_current_checkpoint_hash)
 
     def compact_store_lineage(
             self, *, attestor: str,
@@ -5195,6 +5942,51 @@ class MemberRegistry:
                             "error":
                                 "store_lineage_"
                                 "compaction_malformed"}
+            _head_ckpt = lineage[0]["kind"] == \
+                "checkpoint"
+            if (comp is None) == _head_ckpt:
+                # Record without checkpoint head, or head
+                # without record: folding again would
+                # anchor a broken pair.  Repair first.
+                return {"ok": False,
+                        "error": "lineage_checkpoint_"
+                                 "inconsistent",
+                        "repair_door":
+                            "repair_store_lineage"}
+            _pre_ckpt, _pre_ok = \
+                _lineage_checkpoint_state(
+                    comp, lineage)
+            _wit = getattr(self, "_purge_witness",
+                           None) or {}
+            _wpath_live = (os.environ.get(_WITNESS_ENV)
+                           or "").strip() or getattr(
+                               self,
+                               "_purge_witness_path", "")
+            _live_wit, _live_present = (None, False)
+            if _wpath_live:
+                _live_wit, _live_present = \
+                    _read_witness_file(_wpath_live)
+                if _live_present and _live_wit is not None:
+                    _wit = _live_wit
+            _wit_same = _wit.get("store_id") == current
+            _wit_mismatch = bool(
+                _wit_same and _wit.get(
+                    "lineage_checkpoint_hash")
+                and _wit["lineage_checkpoint_hash"]
+                != _pre_ckpt)
+            _wit_bad = ""
+            if _wpath_live and _live_present and \
+                    _live_wit is None:
+                _wit_bad = "purge_witness_malformed"
+            elif _wit and _witness_version(
+                    _wit.get("schema")) < \
+                    self._live_witness_floor():
+                _wit_bad = "purge_witness_downgrade"
+            elif _wit.get("store_id") and not _wit_same:
+                _wit_bad = "purge_witness_store_mismatch"
+            _mintable = bool(
+                self._live_tombstone().get(
+                    "purged_fps"))
             depth = len(lineage)
             if depth < 28 or depth <= keep_tail + 1:
                 # Near-cap only: compaction is ancestry
@@ -5231,6 +6023,9 @@ class MemberRegistry:
                 "compaction_hash": _value_hash(
                     str(comp_row[0])
                     if comp_row else ""),
+                "witness_hash": _wit.get(
+                    "witness_hash", ""),
+                "pre_checkpoint_hash": _pre_ckpt,
             }, sort_keys=True))
             fps_after = sorted(
                 set((comp or {}).get(
@@ -5254,7 +6049,23 @@ class MemberRegistry:
                 or lineage[0]["kind"],
                 "one_way_schema":
                     "pre_checkpoint_binaries_must_not_"
-                    "run_repair_doors"}
+                    "run_repair_doors",
+                "pre_checkpoint_hash": _pre_ckpt,
+                "witness_checkpoint_mismatch":
+                    _wit_mismatch,
+                "witness_schema": _wit.get(
+                    "schema", ""),
+                "witness_checkpoint_hash": _wit.get(
+                    "lineage_checkpoint_hash", ""),
+                "witness_live_state": _wit_bad or (
+                    "bound" if _wit_same else
+                    "unbound"),
+                "checkpoint_mintable": _mintable,
+                "checkpoint_unbound_no_tombstone":
+                    not _mintable,
+                "refresh_failure_blocks_next_boot":
+                    bool(_wpath_live),
+                "witness_binding_owed_after": True}
             if not confirm:
                 return preview
             if expected_lineage_hash != lineage_hash:
@@ -5265,6 +6076,23 @@ class MemberRegistry:
                 return {"ok": False,
                         "error": "preview_hash_mismatch",
                         "preview_hash": preview_hash}
+            if _wit_bad in (
+                    "purge_witness_malformed",
+                    "purge_witness_downgrade"):
+                return {"ok": False,
+                        "error": _wit_bad,
+                        "rebind_door":
+                            "write_purge_witness"}
+            if _wit_mismatch:
+                # Compacting over a checkpoint the
+                # external witness already disputes would
+                # launder rollback evidence into a fresh
+                # checkpoint.  Rebind/explain first.
+                return {"ok": False,
+                        "error": "purge_witness_"
+                                 "checkpoint_mismatch",
+                        "rebind_door":
+                            "write_purge_witness"}
             record = {
                 "schema": _LINEAGE_COMPACTION_SCHEMA,
                 "compactions": int((comp or {}).get(
@@ -5302,6 +6130,62 @@ class MemberRegistry:
             self._store_lineage = new_lineage
             self._lineage_compaction = record
             self._lineage_compaction_malformed = False
+            _new_ckpt, _ = _lineage_checkpoint_state(
+                record, new_lineage)
+            preview["checkpoint_hash"] = _new_ckpt
+            # Bind the new checkpoint externally now:
+            # refresh the configured same-store witness
+            # (bound supersede of the loaded record), or
+            # name/persist the owed binding — a checkpoint
+            # only local meta knows is rollback-invisible.
+            _wpath = (os.environ.get(_WITNESS_ENV)
+                      or "").strip() or getattr(
+                          self, "_purge_witness_path",
+                          "")
+            _wit_now = getattr(
+                self, "_purge_witness", None) or {}
+            if _wpath and _wit_now.get(
+                    "store_id") in ("", current) and \
+                    _witness_version(
+                        _wit_now.get("schema")) >= \
+                    self._live_witness_floor():
+                _wout = self._write_witness_locked(
+                    _wpath,
+                    checkpoint_change_attested=True)
+                preview["witness_refresh"] = _wout
+                if _wout.get("ok"):
+                    preview[
+                        "witness_binding_owed_after"] = \
+                        False
+                else:
+                    self._db.execute(
+                        "INSERT INTO meta(key, value)"
+                        " VALUES('witness_refresh_owed',"
+                        " ?) ON CONFLICT(key) DO UPDATE"
+                        " SET value=excluded.value",
+                        (str(self._now()),))
+                    self._db.commit()
+                    self._witness_refresh_owed_persisted \
+                        = True
+                    self._purge_witness_owed = \
+                        "purge_witness_checkpoint_stale"
+            elif _wpath and _wit_now.get("store_id"):
+                preview["witness_owed"] = \
+                    "purge_witness_remint_owed"
+            else:
+                preview["witness_owed"] = \
+                    "lineage_checkpoint_witness_owed"
+            if preview.get(
+                    "witness_binding_owed_after"):
+                self._db.execute(
+                    "INSERT INTO meta(key, value)"
+                    " VALUES('witness_refresh_owed', ?)"
+                    " ON CONFLICT(key) DO UPDATE SET"
+                    " value=excluded.value",
+                    (str(self._now()),))
+                self._db.commit()
+                self._witness_refresh_owed_persisted = \
+                    True
             preview.update({"dry_run": False,
                             "compacted": True})
             return preview
@@ -5391,6 +6275,17 @@ class MemberRegistry:
                 new_fps = set(rec_out["witness"][
                     "purged_fps"])
             salvaged = set(info.get("salvaged_fps", []))
+            _salv_ckpt = info.get(
+                "salvaged_checkpoint_hash", "")
+            _cur_ckpt, _ckpt_ok = \
+                self._live_checkpoint_state()
+            _ckpt_drop = bool(
+                _salv_ckpt and (not _ckpt_ok
+                                or _salv_ckpt
+                                != _cur_ckpt
+                                or quarantine_clear)
+                or info.get(
+                    "salvaged_checkpoint_invalid_hash"))
             fps_drop = sorted(salvaged - new_fps) \
                 if not quarantine_clear else sorted(
                     salvaged)
@@ -5407,6 +6302,7 @@ class MemberRegistry:
                 "size": info["size"],
                 "classification": classification,
                 "salvaged_fps": sorted(salvaged),
+                "salvaged_checkpoint_hash": _salv_ckpt,
                 "new_witness_hash": new_hash,
                 "quarantine_clear": quarantine_clear,
                 "store_id": getattr(
@@ -5422,6 +6318,12 @@ class MemberRegistry:
                 "salvaged_store_fp": info.get(
                     "salvaged_store_fp", ""),
                 "salvaged_at": info.get("salvaged_at"),
+                "salvaged_checkpoint_hash": _salv_ckpt,
+                "salvaged_checkpoint_invalid_hash":
+                    info.get(
+                        "salvaged_checkpoint_"
+                        "invalid_hash", ""),
+                "checkpoint_would_drop": _ckpt_drop,
                 "fps_would_drop": fps_drop,
                 "loaded_witness_hash": loaded_hash,
                 "new_witness_hash": new_hash,
@@ -5446,9 +6348,10 @@ class MemberRegistry:
                 return {"ok": False,
                         "error": "witness_fps_would_drop",
                         "fps_would_drop": fps_drop}
-            if classification in (
+            if (classification in (
                     "unknown_schema",
-                    "hash_mismatch_or_invalid_shape") \
+                    "hash_mismatch_or_invalid_shape")
+                    or _ckpt_drop) \
                     and not acknowledge_foreign_or_future:
                 return {"ok": False,
                         "error":
@@ -5524,7 +6427,8 @@ class MemberRegistry:
                        "witness_hash": ""}
             else:
                 out = self._write_witness_locked(
-                    str(target))
+                    str(target),
+                    checkpoint_change_attested=True)
                 if not out.get("ok"):
                     # Restore malformed bytes to the
                     # vacated name if still absent.
@@ -5547,6 +6451,8 @@ class MemberRegistry:
                     "size": info["size"],
                     "classification": classification,
                     "salvaged_fps": sorted(salvaged),
+                    "salvaged_checkpoint_hash":
+                        _salv_ckpt,
                     "quarantine_name": quarantine_name,
                     "quarantine_clear": quarantine_clear,
                     "new_witness_hash": new_hash,
@@ -5588,6 +6494,11 @@ class MemberRegistry:
             return {"ok": False,
                     "error": "witness_path_required"}
         with self._lock:
+            if self._live_identity_stale_locked():
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
             try:
                 _raw = Path(path).expanduser()
                 parent = _raw.parent.resolve()
@@ -5649,22 +6560,54 @@ class MemberRegistry:
                     continue
                 rec, _present = _read_witness_file(
                     str(cand))
+                _cur_ckpt, _ = \
+                    self._live_checkpoint_state()
+                _loaded_ckpt = (getattr(
+                    self, "_purge_witness", None)
+                    or {}).get(
+                        "lineage_checkpoint_hash", "")
                 if rec is not None and (
                         not set(rec["purged_fps"])
                         <= current_fps
                         or (rec.get("store_id")
                             and rec["store_id"] !=
                             getattr(self, "_store_id",
-                                    ""))):
+                                    ""))
+                        or (rec.get(
+                            "lineage_checkpoint_hash")
+                            and rec[
+                                "lineage_checkpoint_"
+                                "hash"] not in (
+                                    _cur_ckpt,
+                                    _loaded_ckpt))):
                     refused.append({**entry, "error":
-                                    "witness_fps_"
+                                    "witness_evidence_"
                                     "would_drop"})
                     continue
+                if rec is None:
+                    _minfo, _ = _malformed_witness_info(
+                        str(cand))
+                    _salv = (_minfo or {}).get(
+                        "salvaged_checkpoint_hash", "")
+                    if _salv and _salv not in (
+                            _cur_ckpt, _loaded_ckpt):
+                        refused.append({
+                            **entry, "error":
+                            "witness_evidence_"
+                            "would_drop"})
+                        continue
+                    entry["content_hash"] = (
+                        _minfo or {}).get(
+                            "malformed_hash", "")
+                else:
+                    entry["content_hash"] = \
+                        rec["witness_hash"]
                 entry["inode"] = int(st.st_ino)
                 candidates.append(entry)
             list_hash = _value_hash(json.dumps(
                 [{k: e[k] for k in
-                  ("name", "size", "inode")}
+                  ("name", "size", "inode",
+                   "content_hash")}
                  for e in candidates],
                 sort_keys=True))
             preview = {"ok": True,
@@ -5746,7 +6689,8 @@ class MemberRegistry:
     def _persist_store_identity_locked(
             self, new_id, lineage, kind, attestor,
             repair_record=None,
-            expected_lineage_raw=None):
+            expected_lineage_raw=None,
+            clear_lineage_compaction=False):
         """Caller holds lock.  Persist id+lineage (+repair
         record) atomically, then re-judge the loaded
         witness against the new identity: a witness bound
@@ -5793,11 +6737,23 @@ class MemberRegistry:
                 " ON CONFLICT(key) DO UPDATE SET"
                 " value=excluded.value",
                 (json.dumps(lineage),))
+        _floor_now = max(
+            2, self._live_witness_floor())
         self._db.execute(
             "INSERT INTO meta(key, value) VALUES"
-            "('witness_min_schema', '2')"
+            "('witness_min_schema', ?)"
             " ON CONFLICT(key) DO UPDATE SET"
-            " value='2'")
+            " value=excluded.value",
+            (str(_floor_now),))
+        if clear_lineage_compaction:
+            # Reseeded lineage orphans the compaction
+            # record; its hash is quarantined in the
+            # repair record by the caller, and the
+            # witness mismatch alarm (if bound) remains
+            # until the attested write door rebinds.
+            self._db.execute(
+                "DELETE FROM meta WHERE key="
+                "'registry_store_lineage_compaction'")
         _wit0 = getattr(self, "_purge_witness", None) \
             or {}
         if _wit0.get("store_id") == new_id:
@@ -5825,19 +6781,52 @@ class MemberRegistry:
         self._store_lineage = lineage
         self._store_lineage_malformed = False
         self._store_lineage_owed = ""
-        self._witness_floor = 2
+        if clear_lineage_compaction:
+            self._lineage_compaction = None
+            self._lineage_compaction_malformed = False
+        self._witness_floor = _floor_now
         _wit = getattr(self, "_purge_witness", None) \
             or {}
         if _wit.get("store_id") == new_id:
-            self._witness_floor = 2
             if getattr(self, "_purge_witness_alarm",
-                       "") in (
-                    "purge_witness_store_mismatch",
-                    "purge_witness_downgrade"):
+                       "") == \
+                    "purge_witness_store_mismatch" or (
+                    getattr(self,
+                            "_purge_witness_alarm", "")
+                    == "purge_witness_downgrade"
+                    and _witness_version(
+                        _wit.get("schema")) >=
+                    self._live_witness_floor()):
                 self._purge_witness_alarm = ""
             if getattr(self, "_purge_witness_owed",
                        "") == "purge_witness_remint_owed":
                 self._purge_witness_owed = ""
+            _cur_ckpt, _ckpt_ok = \
+                self._live_checkpoint_state()
+            _wit_ckpt = _wit.get(
+                "lineage_checkpoint_hash", "")
+            if _wit.get("schema") == \
+                    _WITNESS_SCHEMA_V3 and _wit_ckpt \
+                    and (not _ckpt_ok
+                         or _wit_ckpt != _cur_ckpt):
+                self._purge_witness_alarm = \
+                    "purge_witness_checkpoint_mismatch"
+                self._purge_tombstone_alarm = \
+                    "purge_witness_checkpoint_mismatch"
+                self._rotation_blocked = \
+                    "purge_witness_checkpoint_mismatch"
+                self._purge_witness_owed = \
+                    "purge_witness_checkpoint_" \
+                    "rebind_owed"
+            elif _wit.get("schema") == \
+                    _WITNESS_SCHEMA_V2:
+                self._purge_witness_owed = \
+                    "purge_witness_checkpoint_unbound"
+            elif _wit.get("schema") == \
+                    _WITNESS_SCHEMA_V3 and \
+                    not _wit_ckpt and _cur_ckpt:
+                self._purge_witness_owed = \
+                    "purge_witness_checkpoint_stale"
         elif _wit.get("store_id"):
             # Parent-bound witness: foreign to the forked/
             # repaired store until re-minted under it.
@@ -5954,6 +6943,14 @@ class MemberRegistry:
                             "witness_hash":
                                 adopt_rec[
                                     "witness_hash"]}
+            if adopt_rec is not None and \
+                    _witness_version(
+                        adopt_rec["schema"]) < \
+                    self._live_witness_floor():
+                return {"ok": False,
+                        "error": "purge_witness_downgrade",
+                        "witness_hash":
+                            adopt_rec["witness_hash"]}
             if adopt_rec is not None:
                 _lin = list(getattr(
                     self, "_store_lineage", []) or [])
@@ -5972,6 +6969,12 @@ class MemberRegistry:
                 "SELECT value FROM meta WHERE"
                 " key='registry_store_lineage'"
             ).fetchone()
+            _comp_row_p = self._db.execute(
+                "SELECT value FROM meta WHERE key="
+                "'registry_store_lineage_compaction'"
+            ).fetchone()
+            _cur_ckpt_p, _ckpt_ok_p = \
+                self._live_checkpoint_state()
             _preview_hash = _value_hash(json.dumps({
                 "mode": "adopt" if adopt_rec
                 else "mint_fresh",
@@ -5981,6 +6984,10 @@ class MemberRegistry:
                 "lineage_hash": _value_hash(
                     str(_lin_row2[0])
                     if _lin_row2 else ""),
+                "compaction_hash": _value_hash(
+                    str(_comp_row_p[0])
+                    if _comp_row_p else ""),
+                "current_checkpoint_hash": _cur_ckpt_p,
                 "tombstone": self._live_tombstone(),
             }, sort_keys=True, default=str))
             preview = {
@@ -5991,6 +6998,15 @@ class MemberRegistry:
                 else "mint_fresh",
                 "witness_hash": (adopt_rec or {}).get(
                     "witness_hash", ""),
+                "witness_schema": (adopt_rec or {}).get(
+                    "schema", ""),
+                "witness_checkpoint_hash":
+                    (adopt_rec or {}).get(
+                        "lineage_checkpoint_hash", ""),
+                "current_checkpoint_hash": _cur_ckpt_p,
+                "checkpoint_consistent": _ckpt_ok_p,
+                "witness_floor":
+                    self._live_witness_floor(),
                 "lineage_malformed": bool(getattr(
                     self, "_store_lineage_malformed",
                     False))}
@@ -6072,6 +7088,14 @@ class MemberRegistry:
                     "kind": "adopt" if adopt_rec
                     else "repair",
                     "at": self._now(), "by": attestor})
+            _comp_row = self._db.execute(
+                "SELECT value FROM meta WHERE key="
+                "'registry_store_lineage_compaction'"
+            ).fetchone()
+            _clear_comp = bool(
+                _comp_row and getattr(
+                    self, "_store_lineage_malformed",
+                    False))
             record = {
                 "malformed_hash": malformed_hash,
                 "repaired_at": self._now(),
@@ -6081,16 +7105,24 @@ class MemberRegistry:
                 "witness_hash": preview[
                     "witness_hash"],
                 "lineage_malformed_hash":
-                    _lin_malformed_hash}
+                    _lin_malformed_hash,
+                "compaction_orphan_hash":
+                    _value_hash(str(_comp_row[0]))
+                    if _clear_comp else ""}
             self._persist_store_identity_locked(
                 new_id, lineage, preview["mode"],
                 attestor, repair_record=record,
                 expected_lineage_raw=str(_lin_row2[0])
-                if _lin_row2 else "")
+                if _lin_row2 else "",
+                clear_lineage_compaction=_clear_comp)
             if adopt_rec is not None:
                 self._purge_witness = adopt_rec
                 self._purge_witness_path = str(
                     adopt_witness_path)
+                self._witness_floor = max(
+                    getattr(self, "_witness_floor", 1),
+                    _witness_version(
+                        adopt_rec["schema"]))
                 if getattr(
                         self, "_purge_witness_alarm",
                         "") in (
@@ -6102,6 +7134,40 @@ class MemberRegistry:
                         "") == \
                         "purge_witness_remint_owed":
                     self._purge_witness_owed = ""
+                _cur_ckpt, _ckpt_ok = \
+                    self._live_checkpoint_state()
+                _ad_ckpt = adopt_rec.get(
+                    "lineage_checkpoint_hash", "")
+                if adopt_rec["schema"] == \
+                        _WITNESS_SCHEMA_V3 and \
+                        _ad_ckpt and (not _ckpt_ok
+                                      or _ad_ckpt
+                                      != _cur_ckpt):
+                    # Adopted witness bound a checkpoint
+                    # this DB does not carry: alarm stays
+                    # until attested rebind, never
+                    # cleared by the adopt itself.
+                    self._purge_witness_alarm = \
+                        "purge_witness_checkpoint_" \
+                        "mismatch"
+                    self._purge_tombstone_alarm = \
+                        "purge_witness_checkpoint_" \
+                        "mismatch"
+                    self._purge_witness_owed = \
+                        "purge_witness_checkpoint_" \
+                        "rebind_owed"
+                    preview["checkpoint_mismatch"] = \
+                        True
+                elif adopt_rec["schema"] == \
+                        _WITNESS_SCHEMA_V2:
+                    self._purge_witness_owed = \
+                        "purge_witness_checkpoint_" \
+                        "unbound"
+                elif adopt_rec["schema"] == \
+                        _WITNESS_SCHEMA_V3 and \
+                        not _ad_ckpt and _cur_ckpt:
+                    self._purge_witness_owed = \
+                        "purge_witness_checkpoint_stale"
             preview.update({
                 "dry_run": False, "repaired": True,
                 "new_store_id": new_id})
@@ -6110,7 +7176,8 @@ class MemberRegistry:
     def repair_store_lineage(
             self, *, attestor: str,
             confirm: bool = False,
-            expected_lineage_hash: str = "") -> dict:
+            expected_lineage_hash: str = "",
+            expected_compaction_hash: str = "") -> dict:
         """Exit for valid id + malformed/mismatched
         lineage (fork/repair both refused).  Attested,
         hash-bound preview; malformed lineage is
@@ -6140,15 +7207,54 @@ class MemberRegistry:
             raw = str(row[0]) if row else ""
             parsed = _parse_lineage(raw) if raw \
                 else None
+            _comp_row0 = self._db.execute(
+                "SELECT value FROM meta WHERE key="
+                "'registry_store_lineage_compaction'"
+            ).fetchone()
+            _comp0 = _parse_lineage_compaction(
+                str(_comp_row0[0])) if _comp_row0 \
+                else None
+            _ckpt_hash, _ckpt_ok = \
+                _lineage_checkpoint_state(
+                    _comp0, parsed or [],
+                    compaction_malformed=bool(
+                        _comp_row0 and _comp0 is None),
+                    lineage_malformed=parsed is None
+                    and bool(raw))
             if parsed and parsed[-1]["store_id"] \
-                    == current:
+                    == current and _ckpt_ok:
                 return {"ok": False,
                         "error": "lineage_not_broken"}
             lineage_hash = _value_hash(raw)
+            _comp_present = _comp_row0 is not None
+            _comp_hash = _value_hash(
+                str(_comp_row0[0])
+                if _comp_row0 else "")
+            _wit_rl = getattr(
+                self, "_purge_witness", None) or {}
             preview = {"ok": True,
                        "dry_run": not confirm,
                        "lineage_hash": lineage_hash,
-                       "malformed": parsed is None}
+                       "compaction_hash": _comp_hash,
+                       "compacted_count": len(
+                           (_comp0 or {}).get(
+                               "compacted_id_fps",
+                               [])),
+                       "witness_checkpoint_hash":
+                           _wit_rl.get(
+                               "lineage_checkpoint_"
+                               "hash", ""),
+                       "current_checkpoint_hash":
+                           _ckpt_hash,
+                       "malformed": parsed is None,
+                       "checkpoint_inconsistent":
+                           not _ckpt_ok,
+                       "compaction_orphan_cleared":
+                           _comp_present,
+                       "witness_rebind_owed_after": bool(
+                           _wit_rl.get(
+                               "lineage_checkpoint_"
+                               "hash"))}
             if not confirm:
                 return preview
             if expected_lineage_hash != lineage_hash:
@@ -6156,20 +7262,36 @@ class MemberRegistry:
                         "error":
                             "lineage_hash_mismatch",
                         "lineage_hash": lineage_hash}
+            if _comp_present and \
+                    expected_compaction_hash != \
+                    _comp_hash:
+                return {"ok": False,
+                        "error": "compaction_hash_"
+                                 "mismatch",
+                        "compaction_hash": _comp_hash}
             lineage = [{
                 "store_id": current,
                 "parent_store_id": "",
                 "kind": "origin_unknown",
                 "at": self._now(), "by": attestor}]
+            _comp_row = self._db.execute(
+                "SELECT value FROM meta WHERE key="
+                "'registry_store_lineage_compaction'"
+            ).fetchone()
             record = {
                 "lineage_malformed_hash": lineage_hash,
                 "repaired_at": self._now(),
                 "by": attestor, "mode": "lineage",
-                "new_store_id": current}
+                "new_store_id": current,
+                "compaction_orphan_hash":
+                    _value_hash(str(_comp_row[0]))
+                    if _comp_row else ""}
             self._persist_store_identity_locked(
                 current, lineage, "lineage", attestor,
                 repair_record=record,
-                expected_lineage_raw=raw)
+                expected_lineage_raw=raw,
+                clear_lineage_compaction=bool(
+                    _comp_row))
             preview.update({"dry_run": False,
                             "repaired": True})
             return preview
@@ -6231,6 +7353,8 @@ class MemberRegistry:
                             "restart_required"}
             _wit = getattr(self, "_purge_witness",
                            None) or {}
+            _fk_ckpt, _fk_ok = \
+                self._live_checkpoint_state()
             preview = {
                 "ok": True, "dry_run": not confirm,
                 "current_store_id": current,
@@ -6239,6 +7363,18 @@ class MemberRegistry:
                     _wit.get("store_id") == current),
                 "witness_remint_owed_after": bool(
                     _wit.get("store_id")),
+                "witness_checkpoint_hash": _wit.get(
+                    "lineage_checkpoint_hash", ""),
+                "current_checkpoint_hash": _fk_ckpt,
+                "checkpoint_consistent": _fk_ok,
+                "checkpoint_mismatch_carried": bool(
+                    _wit.get(
+                        "lineage_checkpoint_hash")
+                    and _wit[
+                        "lineage_checkpoint_hash"]
+                    != _fk_ckpt),
+                "witness_floor_inherited":
+                    self._live_witness_floor(),
                 "lineage_at_cap": len(lineage)
                 >= _LINEAGE_CAP,
                 "compaction_door":
@@ -6312,8 +7448,9 @@ class MemberRegistry:
         _foreign = bool(rec.get("store_id")) and \
             rec["store_id"] != getattr(
                 self, "_store_id", "")
-        _downgrade = not rec.get("store_id") and \
-            getattr(self, "_witness_floor", 1) >= 2
+        _downgrade = _witness_version(
+            rec["schema"]) < getattr(
+                self, "_witness_floor", 1)
         if _downgrade and not allow_store_mismatch:
             return {"ok": False,
                     "error": "purge_witness_downgrade",
@@ -6328,8 +7465,7 @@ class MemberRegistry:
                     "error":
                         "purge_witness_store_mismatch",
                     "store_bound": False}
-        if (_foreign or _downgrade) and confirm and \
-                expected_witness_hash != \
+        if confirm and expected_witness_hash != \
                 rec["witness_hash"]:
             # Attestation binds to the exact record
             # previewed; a swapped file cannot ride it.
@@ -6338,6 +7474,11 @@ class MemberRegistry:
                         "witness_hash_mismatch",
                     "witness_hash": rec["witness_hash"]}
         with self._lock:
+            if self._live_identity_stale_locked():
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
             tomb = self._live_tombstone() or {}
             local = {v for v in tomb.get("purged_fps", [])
                      or [] if _fp_ok(v)}
@@ -6400,9 +7541,28 @@ class MemberRegistry:
                 " phone_hmac<>''")}
             rows_present = sorted(
                 _row_fps & set(merged))
+            _cur_ckpt, _ckpt_ok = \
+                self._live_checkpoint_state()
+            _rec_ckpt = rec.get(
+                "lineage_checkpoint_hash", "")
+            if _foreign:
+                _ckpt_state = "foreign"
+            elif rec["schema"] != _WITNESS_SCHEMA_V3:
+                _ckpt_state = "unbound"
+            elif _rec_ckpt and (not _ckpt_ok
+                                or _rec_ckpt
+                                != _cur_ckpt):
+                _ckpt_state = "mismatch"
+            elif not _rec_ckpt and _cur_ckpt:
+                _ckpt_state = "stale"
+            else:
+                _ckpt_state = "bound"
             preview = {
                 "ok": True, "dry_run": not confirm,
                 "witness_hash": rec["witness_hash"],
+                "checkpoint_state": _ckpt_state,
+                "lineage_checkpoint_hash": _rec_ckpt,
+                "current_checkpoint_hash": _cur_ckpt,
                 "store_bound": bool(
                     rec.get("store_id"))
                 and not _foreign,
@@ -6415,6 +7575,19 @@ class MemberRegistry:
                 "rows_present_fps": rows_present}
             if not confirm:
                 return preview
+            if not _foreign and not _downgrade:
+                # Floor rises on same-store evidence only;
+                # a foreign /3 must not downgrade this
+                # store's legit /2 (wrong-env DoS).
+                self._witness_floor = max(
+                    self._live_witness_floor(),
+                    _witness_version(rec["schema"]))
+                self._db.execute(
+                    "INSERT INTO meta(key, value) VALUES"
+                    "('witness_min_schema', ?)"
+                    " ON CONFLICT(key) DO UPDATE SET"
+                    " value=excluded.value",
+                    (str(self._witness_floor),))
             new_tomb = {k: v for k, v in tomb.items()
                         if not k.startswith("_")}
             new_tomb.update({
@@ -6425,8 +7598,11 @@ class MemberRegistry:
                 "witness_imported_by": attestor,
                 "witness_imported_from_store_id":
                     rec.get("store_id", ""),
+                "witness_imported_checkpoint_hash":
+                    _rec_ckpt,
                 "witness_min_schema":
-                    getattr(self, "_witness_floor", 1)})
+                    self._live_witness_floor()})
+            new_tomb = self._stamp_tombstone(new_tomb)
             if not new_tomb.get("at"):
                 new_tomb["at"] = rec["at"]
             self._db.execute(
@@ -6476,10 +7652,28 @@ class MemberRegistry:
                             "purge_witness_store_"
                             "mismatch"):
                     self._rotation_blocked = ""
-            if _foreign or _downgrade or \
+            if _ckpt_state == "mismatch":
+                # Importing fps never launders lineage
+                # evidence: alarm (re)arms, rebind owed.
+                self._purge_witness_alarm = \
+                    "purge_witness_checkpoint_mismatch"
+                self._purge_tombstone_alarm = \
+                    "purge_witness_checkpoint_mismatch"
+                self._rotation_blocked = \
+                    "purge_witness_checkpoint_mismatch"
+                self._purge_witness_owed = \
+                    "purge_witness_checkpoint_" \
+                    "rebind_owed"
+            elif _foreign or _downgrade or \
                     not rec.get("store_id"):
                 self._purge_witness_owed = \
                     "purge_witness_remint_owed"
+            elif _ckpt_state == "unbound":
+                self._purge_witness_owed = \
+                    "purge_witness_checkpoint_unbound"
+            elif _ckpt_state == "stale":
+                self._purge_witness_owed = \
+                    "purge_witness_checkpoint_stale"
             preview.update({"dry_run": False,
                             "imported": True,
                             "alarm": getattr(
@@ -6505,6 +7699,11 @@ class MemberRegistry:
             return {"ok": False,
                     "error": "attestor_not_allowlisted"}
         with self._lock:
+            if self._live_identity_stale_locked():
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
             row = self._db.execute(
                 "SELECT value FROM meta WHERE"
                 " key='legacy_salt_purge'").fetchone()
@@ -6529,9 +7728,16 @@ class MemberRegistry:
             if _wit and not (
                     _wit.get("store_id") and
                     _wit["store_id"] != getattr(
-                        self, "_store_id", "")):
-                # Foreign-store witness fps never union
-                # into this tombstone via ack.
+                        self, "_store_id", "")) and \
+                    _witness_version(
+                        _wit.get("schema")) >= \
+                    self._live_witness_floor() and \
+                    getattr(self, "_purge_witness_alarm",
+                            "") != \
+                    "purge_witness_not_external":
+                # Only qualifying witness fps union via
+                # ack: foreign, downgrade and not-external
+                # records merge nothing (boot rule).
                 purged |= set(_wit.get("purged_fps", []))
             tomb_primary = str(
                 tomb.get("primary_fp") or "")
@@ -6640,6 +7846,7 @@ class MemberRegistry:
             tomb["acknowledged_by"] = attestor
             if not tomb.get("primary_fp"):
                 tomb["primary_fp"] = _salt_fp(self._salt)
+            tomb = self._stamp_tombstone(tomb)
             self._db.execute(
                 "INSERT INTO meta(key, value) VALUES"
                 "('legacy_salt_purge', ?)"
@@ -6653,7 +7860,15 @@ class MemberRegistry:
                         self, "_purge_tombstone_alarm",
                         ""):
                 self._rotation_blocked = ""
-            self._purge_tombstone_alarm = ""
+            self._purge_tombstone_alarm = (
+                "purge_witness_checkpoint_mismatch"
+                if getattr(self,
+                           "_purge_witness_alarm", "")
+                == "purge_witness_checkpoint_mismatch"
+                else "")
+            if self._purge_tombstone_alarm:
+                self._rotation_blocked = \
+                    self._purge_tombstone_alarm
             self._write_tombstone_sidecar()
             preview.update({"dry_run": False,
                             "acknowledged": True})
@@ -6674,6 +7889,11 @@ class MemberRegistry:
             return {"ok": False,
                     "error": "attestor_not_allowlisted"}
         with self._lock:
+            if self._live_identity_stale_locked():
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
             tomb = self._live_tombstone()
             if not tomb:
                 return {"ok": False,
@@ -6703,6 +7923,12 @@ class MemberRegistry:
                     _wit.get("store_id") and
                     _wit["store_id"] != getattr(
                         self, "_store_id", "")) and \
+                    _witness_version(
+                        _wit.get("schema")) >= \
+                    self._live_witness_floor() and \
+                    getattr(self, "_purge_witness_alarm",
+                            "") != \
+                    "purge_witness_not_external" and \
                     set(reintroduced) & set(
                         _wit.get("purged_fps", [])):
                 # Rotate-back cannot converge while the
@@ -6724,6 +7950,7 @@ class MemberRegistry:
                 "attestor": attestor,
                 "fps": reintroduced})
             tomb["superseded"] = history[-16:]
+            tomb = self._stamp_tombstone(tomb)
             self._db.execute(
                 "INSERT INTO meta(key, value) VALUES"
                 "('legacy_salt_purge', ?)"
@@ -6732,11 +7959,17 @@ class MemberRegistry:
                 (json.dumps(tomb),))
             self._db.commit()
             self._purge_tombstone = tomb
-            self._purge_tombstone_alarm = ""
+            self._purge_tombstone_alarm = (
+                "purge_witness_checkpoint_mismatch"
+                if getattr(self,
+                           "_purge_witness_alarm", "")
+                == "purge_witness_checkpoint_mismatch"
+                else "")
             if getattr(self, "_rotation_blocked", "") \
                     in ("purged_salt_reintroduced",
                         "purged_salt_rows_present"):
-                self._rotation_blocked = ""
+                self._rotation_blocked = \
+                    self._purge_tombstone_alarm
             self._write_tombstone_sidecar()
             preview.update({
                 "dry_run": False, "superseded": True,

@@ -41,7 +41,7 @@ def test_witness_v2_bound_and_foreign_refused(tmp_path):
     try:
         reg = _purged(tmp_path)
         rec = reg.purge_witness_record()["witness"]
-        assert rec["schema"] == "nomorals-purge-witness/2"
+        assert rec["schema"] == "nomorals-purge-witness/3"
         assert rec["store_id"].startswith("mrs_")
         assert reg.write_purge_witness(
             str(ext / "w.json"), attestor="operator")["ok"]
