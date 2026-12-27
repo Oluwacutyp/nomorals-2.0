@@ -93,6 +93,7 @@ the labelled fake book stands exactly as wave 53 shipped it.
 from __future__ import annotations
 
 import copy
+import inspect
 import hashlib
 import random
 import time
@@ -435,13 +436,14 @@ class GuildHall:
     ESCROW_ACCOUNT = "guild:escrow"
 
     def __init__(self, state: dict[str, Any] | None = None,
-                 economy: Any = None):
+                 economy: Any = None, registry: Any = None):
         self.state: dict[str, Any] = state or {}
         self.state.setdefault("version", 1)
         self.state.setdefault("tenants", {})
         self.state.setdefault("minted", 0)
         self.state.setdefault("burned", 0)
         self._economy = economy
+        self._registry = registry
 
     def bind_economy(self, economy: Any) -> "GuildHall":
         """Bind to the canonical GroupEconomy: from here every
@@ -463,6 +465,32 @@ class GuildHall:
     @property
     def bound(self) -> bool:
         return self._economy is not None
+
+    def bind_registry(self, registry: Any) -> "GuildHall":
+        """Bind the member registry that verifies
+        ``registry:m_…`` link proofs.  Rebinding to a
+        different registry refuses loudly."""
+        if self._registry is not None and registry is not None \
+                and self._registry is not registry:
+            raise GuildError(
+                "guild hall already bound to another registry")
+        if registry is not None:
+            self._registry = registry
+        return self
+
+    @staticmethod
+    def _surface_of(key: str) -> tuple[str, str]:
+        """(platform, user_id) a guild member key names, for
+        registry proof verification.  Phone keys are WhatsApp
+        surfaces; ``lid:`` keys are WhatsApp LIDs."""
+        if key.startswith("lid:"):
+            return ("whatsapp", key[len("lid:"):] + "@lid")
+        if ":" in key:
+            plat, local = key.split(":", 1)
+            return (plat, local)
+        if key.isdigit():
+            return ("whatsapp", key)
+        return ("", key)
 
     @staticmethod
     def _ledger_account(account: tuple) -> str:
@@ -554,6 +582,33 @@ class GuildHall:
                     "reply": "Already linked — unlink first, "
                              "never silently re-point."}
         rec = t["members"].get(ak)
+        if proof is not None and not isinstance(proof, str):
+            return {"ok": False, "reason": "proof_malformed",
+                    "reply": "Proof must be a string."}
+        _proof = str(proof or "").strip()
+        if _proof.casefold().startswith("registry:") or \
+                _proof.casefold().startswith("m_"):
+            _proof = "registry:" + _proof.split(":", 1)[1] \
+                if ":" in _proof else _proof.lower()
+            # A registry proof is verified, never taken as a
+            # string: both surfaces must resolve in the bound
+            # registry to the m_ canonical the proof names.
+            if self._registry is None:
+                return {"ok": False,
+                        "reason": "proof_unverifiable",
+                        "reply": "Registry proof claimed but no "
+                                 "registry is bound — link "
+                                 "refused, nothing merged."}
+            verdict = self._registry.verify_canonical_proof(
+                _proof, [self._surface_of(ck),
+                         self._surface_of(ak)])
+            if not verdict.get("ok"):
+                return {"ok": False,
+                        "reason": verdict.get(
+                            "reason", "proof_mismatch"),
+                        "reply": "Registry proof did not verify "
+                                 "for both identities — link "
+                                 "refused, nothing merged."}
         _stored = (
             any(a.get("member") == ak
                 for a in t.get("applications", {}).values())
@@ -562,7 +617,11 @@ class GuildHall:
             or any(x.get("to") == ak
                    or x.get("requested_by") == ak
                    for x in t.get("payouts", {}).values())
-            or ak in (t.get("sessions") or {}))
+            or any((w.get("rally_by") or {}).get(ak)
+                   for w in t.get("wars", {}).values())
+            or any((q.get("contributions") or {}).get(ak)
+                   for q in t.get("quests", {}).values()
+                   if isinstance(q, dict)))
         if _stored or (rec is not None and (
                 rec.get("wallet") or rec.get("guild_id")
                 or rec.get("standing")
@@ -584,7 +643,44 @@ class GuildHall:
                              "quests_done")}}
         if rec is not None:
             rec["linked_alias_of"] = ck
+        # Stored-key rewrite for benign references (value-
+        # bearing stored refs refused above): menu session,
+        # guild roster/officer lists, receipt scopes — the
+        # alias key stops naming a second person anywhere.
+        rewritten = []
+        sessions = t.get("sessions") or {}
+        if ak in sessions:
+            if ck not in sessions:
+                sessions[ck] = sessions.pop(ak)
+            else:
+                sessions.pop(ak)
+            rewritten.append("session")
+        for guild in (t.get("guilds") or {}).values():
+            roster = guild.get("members")
+            if isinstance(roster, dict) and ak in roster \
+                    and ck not in roster:
+                roster[ck] = roster.pop(ak)
+                _c["guild_id"] = guild.get("id", "")
+                rewritten.append("guild_roster")
+            for field in ("members", "officers"):
+                lst = guild.get(field)
+                if isinstance(lst, list) and ak in lst:
+                    guild[field] = list(dict.fromkeys(
+                        ck if x == ak else x for x in lst))
+                    rewritten.append(f"guild_{field}")
+            if guild.get("leader") == ak:
+                guild["leader"] = ck
+                rewritten.append("guild_leader")
+        scopes = t.get("receipt_scopes") or {}
+        for oid, scope in list(scopes.items()):
+            parts = str(scope).split(":", 2)
+            if len(parts) >= 2 and parts[1] == ak:
+                scopes[oid] = ":".join(
+                    [parts[0], ck] + parts[2:])
+                rewritten.append("receipt_scope")
+        links[ak]["rewritten"] = sorted(set(rewritten))
         return {"ok": True, "canonical": ck, "alias": ak,
+                "rewritten": sorted(set(rewritten)),
                 "reply": "Identities linked; the alias now acts "
                          "as the canonical member."}
 
@@ -604,7 +700,19 @@ class GuildHall:
                     "reply": "Post-link activity exists — "
                              "unlink refused, manual dispute "
                              "protocol required."}
-        canonical = links.pop(ak)["canonical"]
+        _link = links.pop(ak)
+        canonical = _link["canonical"]
+        sessions = t.get("sessions") or {}
+        if "session" in (_link.get("rewritten") or []) \
+                and canonical in sessions and ak not in sessions:
+            sessions[ak] = sessions.pop(canonical)
+        for guild in (t.get("guilds") or {}).values():
+            roster = guild.get("members")
+            if isinstance(roster, dict) \
+                    and canonical in roster and ak not in roster \
+                    and "guild_roster" in \
+                    (_link.get("rewritten") or []):
+                roster[ak] = roster.pop(canonical)
         rec = t["members"].get(ak)
         if rec is not None:
             rec.pop("linked_alias_of", None)
@@ -625,8 +733,61 @@ class GuildHall:
             m["name"] = safe_name(name, m["name"])
         return key, m
 
+    def _receipt_scope(self, t: dict) -> str:
+        """Scope an op_id receipt to (operation, canonical
+        member): the same op_id under another operation or
+        member is a conflict, never a replay of someone
+        else's result.  Caller frame names both."""
+        frame = inspect.currentframe()
+        try:
+            frame = frame.f_back if frame else None
+            while frame is not None and \
+                    frame.f_code.co_name.startswith("_"):
+                frame = frame.f_back
+            if frame is None:
+                return "unknown:"
+            op = frame.f_code.co_name
+            member = ""
+            for name in ("member", "canonical", "key",
+                         "by_member", "actor"):
+                val = frame.f_locals.get(name)
+                if isinstance(val, str) and val:
+                    member = val
+                    break
+            if member:
+                member = self._resolve_key(t, member)
+            scalars = []
+            for k, v in sorted(frame.f_locals.items()):
+                if k in ("self", "t", "tenant", "member",
+                         "canonical", "key", "op_id", "now",
+                         "name", "cfg", "pol") or \
+                        not isinstance(v, (str, int, float,
+                                           bool)):
+                    continue
+                scalars.append(f"{k}={v}")
+            return f"{op}:{member}:{_fp(*scalars)}"
+        finally:
+            del frame
+
     def _once(self, t: dict, op_id: str) -> dict | None:
         if op_id and op_id in t["receipts"]:
+            scope = self._receipt_scope(t)
+            stored = (t.get("receipt_scopes") or {}).get(op_id)
+            if stored is not None and stored != scope:
+                return {"ok": False,
+                        "reason": "op_id_scope_conflict",
+                        "duplicate": False,
+                        "reply": "That operation id was already "
+                                 "used for a different operation "
+                                 "or member — refused, nothing "
+                                 "replayed."}
+            if stored is None:
+                return {"ok": False,
+                        "reason": "op_id_scope_unknown",
+                        "duplicate": False,
+                        "reply": "That operation id predates "
+                                 "receipt scoping — refused, "
+                                 "use a fresh operation id."}
             dup = copy.deepcopy(t["receipts"][op_id])
             dup["duplicate"] = True
             return dup
@@ -639,9 +800,12 @@ class GuildHall:
         # stale failure after the member fixes the cause.
         if op_id and result.get("ok"):
             t["receipts"][op_id] = copy.deepcopy(result)
+            t.setdefault("receipt_scopes", {})[op_id] = \
+                self._receipt_scope(t)
             if len(t["receipts"]) > 5000:
                 for k in list(t["receipts"])[:1000]:
                     del t["receipts"][k]
+                    t["receipt_scopes"].pop(k, None)
         return result
 
     def _op_base(self, t: dict, op_id: str) -> str:

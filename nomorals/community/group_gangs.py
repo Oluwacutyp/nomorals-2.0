@@ -122,8 +122,10 @@ def canon_platform(platform: str) -> str:
     ids, so both spellings canon to ``telegram``."""
     plat = str(platform or "").strip().lower()
     if plat in ("telegram", "telegram-bot", "telegram-personal",
-                "telegram-userbot"):
+                "telegram-userbot", "tg"):
         return "telegram"
+    if plat in ("whatsapp", "wa"):
+        return "whatsapp"
     return plat
 
 
@@ -298,6 +300,55 @@ class GangRegistry:
         plat = group_platform(group_key)
         return self.resolve_person(
             person_key(plat, str(local_id or "")))
+
+    @staticmethod
+    def _resolve_in_record(record: dict[str, Any],
+                           person: str) -> str:
+        """Alias resolution inside ONE gang's roster: a claim
+        binding earned in another gang never spends here."""
+        raw = str(person or "").strip()
+        roster = record.get("roster") or {}
+        if raw in roster:
+            return raw
+        if ":" in raw:
+            plat, local = raw.split(":", 1)
+            plat = canon_platform(plat)
+            for key, entry in roster.items():
+                if (entry.get("platforms") or {}).get(
+                        plat) == local:
+                    return key
+            return person_key(plat, local)
+        return raw
+
+    def _local_for(self, group_key: str, ident: str,
+                   data: dict[str, Any] | None = None) -> str:
+        """Local id in ``group_key`` for a local id OR a person
+        alias (``platform:local`` bound by claim codes): HQ /
+        armory / police hooks accept either spelling and act
+        on the one local record.  Unbound aliases return
+        their local part only when it names the group's own
+        platform; foreign unbound keys stay whole (refused
+        downstream as not-a-member, never guessed)."""
+        raw = str(ident or "").strip()
+        if ":" not in raw:
+            return raw
+        person = self.resolve_person(raw, data)
+        plat = group_platform(group_key)
+        if data is None:
+            data = self._load()
+        for record in data["gangs"].values():
+            if group_key not in (record.get("chapters")
+                                 or {}):
+                continue
+            entry = (record.get("roster") or {}).get(person)
+            if entry:
+                local = (entry.get("platforms") or {}).get(plat)
+                if local:
+                    return str(local)
+        plat_in, local_in = raw.split(":", 1)
+        if canon_platform(plat_in) == plat:
+            return local_in
+        return raw
 
     def chapter_gang(self, record: dict[str, Any], group_key: str
                      ) -> dict[str, Any] | None:
@@ -928,6 +979,7 @@ class GangRegistry:
         record = data["gangs"].get(str(global_id or ""))
         if record is None:
             return {"ok": False, "reason": "no_gang"}
+        by_person = self._resolve_in_record(record, by_person)
         entry = (record.get("roster") or {}).get(by_person)
         if entry is None or entry.get("role") != "leader":
             return {"ok": False, "reason": "not_leader"}
@@ -972,6 +1024,7 @@ class GangRegistry:
         if found is None:
             return {"ok": False, "reason": "no_hq"}
         group_key, state, gang = found
+        by_local_id = self._local_for(group_key, by_local_id)
         if str(by_local_id) != gang.get("leader") \
                 and str(by_local_id) not in (
                     gang.get("officers") or []):
@@ -1017,6 +1070,7 @@ class GangRegistry:
         record = data["gangs"].get(str(global_id or ""))
         if record is None:
             return {"ok": False, "reason": "no_gang"}
+        by_person = self._resolve_in_record(record, by_person)
         entry = (record.get("roster") or {}).get(by_person)
         if entry is None or entry.get("role") != "leader":
             return {"ok": False, "reason": "not_leader"}
@@ -1081,6 +1135,7 @@ class GangRegistry:
         if found is None:
             return {"ok": False, "reason": "no_hq"}
         group_key, state, gang = found
+        local_id = self._local_for(group_key, local_id)
         if str(local_id) not in (gang.get("members") or []):
             return {"ok": False, "reason": "not_member"}
         amount = int(amount)
@@ -1112,6 +1167,7 @@ class GangRegistry:
         if found is None:
             return {"ok": False, "reason": "no_hq"}
         group_key, state, gang = found
+        local_id = self._local_for(group_key, local_id)
         if str(local_id) != gang.get("leader") \
                 and str(local_id) not in (
                     gang.get("officers") or []):
@@ -1145,11 +1201,17 @@ class GangRegistry:
         record = self.gang(global_id)
         if record is None:
             return {"ok": False, "reason": "no_gang"}
+        person = self._resolve_in_record(record, person)
         if person not in (record.get("roster") or {}):
             return {"ok": False, "reason": "not_member"}
         found = self._hq_state(record)
         if found is None:
             return {"ok": False, "reason": "no_hq"}
+        local_id = self._local_for(from_group, local_id)
+        if self._resolve_in_record(
+                record, f"{group_platform(from_group)}:"
+                f"{local_id}") != person:
+            return {"ok": False, "reason": "identity_mismatch"}
         chapter = self.chapter_gang(record, from_group)
         if chapter is None or str(local_id) not in (
                 chapter.get("members") or []):
@@ -1189,11 +1251,17 @@ class GangRegistry:
         record = self.gang(global_id)
         if record is None:
             return {"ok": False, "reason": "no_gang"}
+        person = self._resolve_in_record(record, person)
         if person not in (record.get("roster") or {}):
             return {"ok": False, "reason": "not_member"}
         found = self._hq_state(record)
         if found is None:
             return {"ok": False, "reason": "no_hq"}
+        local_id = self._local_for(to_group, local_id)
+        if self._resolve_in_record(
+                record, f"{group_platform(to_group)}:"
+                f"{local_id}") != person:
+            return {"ok": False, "reason": "identity_mismatch"}
         chapter = self.chapter_gang(record, to_group)
         if chapter is None or str(local_id) not in (
                 chapter.get("members") or []):
@@ -1404,6 +1472,22 @@ class GangRegistry:
             self._save(data)
             return {"ok": False, "reason": "gone"}
         plat = group_platform(group_key)
+        _existing = (roster_entry.get("platforms")
+                     or {}).get(plat)
+        if _existing and str(_existing) != str(local_id):
+            self._save(data)
+            return {"ok": False, "reason": "binding_exists",
+                    "bound": False, "person": person}
+        for _rec in data["gangs"].values():
+            for _key, _entry in (_rec.get("roster")
+                                 or {}).items():
+                if _key != person and (_entry.get("platforms")
+                                       or {}).get(plat) == \
+                        str(local_id):
+                    self._save(data)
+                    return {"ok": False,
+                            "reason": "binding_conflict",
+                            "bound": False, "person": person}
         roster_entry.setdefault("platforms", {})[plat] = str(
             local_id)
         if name and not roster_entry.get("name"):
@@ -1456,6 +1540,7 @@ class GangRegistry:
         """Direct enforcement focus for a group: aggression
         scales the index the ladder reads (0.25×–3×)."""
         value = max(0.25, min(3.0, float(aggression)))
+        by_person = self.resolve_person(by_person)
         data = self._load()
         data.setdefault("police_focus", {})[group_key] = {
             "aggression": value, "by": by_person, "at": now}
@@ -1475,6 +1560,7 @@ class GangRegistry:
         """A member's wanted state as the override surface
         reads it: stars under the group's focus, the episode
         rung already served, open police bounties, the mark."""
+        member = self._local_for(group_key, member)
         organ = self.conflict
         state = organ._load_state(group_key)
         focus = self.police_focus(group_key)
@@ -1508,6 +1594,10 @@ class GangRegistry:
             return {"ok": False, "reason": "range"}
         if stars < 0 or stars > 5:
             return {"ok": False, "reason": "range"}
+        member = self._local_for(group_key, member)
+        if ":" in member:
+            return {"ok": False, "reason": "foreign_identity"}
+        by_person = self.resolve_person(by_person)
         organ = self.conflict
         state = organ._load_state(group_key)
         police = state.setdefault("police", {})
@@ -1549,6 +1639,10 @@ class GangRegistry:
         and a standing mark holds them at 0★ for the window.
         The surface lifts any active jail — the one part of
         an override a member sees, as a release."""
+        member = self._local_for(group_key, member)
+        if ":" in member:
+            return {"ok": False, "reason": "foreign_identity"}
+        by_person = self.resolve_person(by_person)
         organ = self.conflict
         state = organ._load_state(group_key)
         focus = self.police_focus(group_key)
@@ -1592,6 +1686,10 @@ class GangRegistry:
         cancelled — but the heat itself stays on the books.
         If the member climbs to a higher rung, the precinct
         moves again."""
+        member = self._local_for(group_key, member)
+        if ":" in member:
+            return {"ok": False, "reason": "foreign_identity"}
+        by_person = self.resolve_person(by_person)
         organ = self.conflict
         state = organ._load_state(group_key)
         focus = self.police_focus(group_key)

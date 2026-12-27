@@ -916,6 +916,57 @@ class MemberRegistry:
             "memberships": memberships,
         }
 
+    def proof_for(self, platform: str, user_id: str) -> str:
+        """Registry proof string for a surface identity:
+        ``registry:m_…`` naming its canonical id, or ``""``
+        when unknown (never minted for a guess).  A proof
+        string alone proves nothing — consumers verify it
+        with :meth:`verify_canonical_proof`."""
+        canonical = self.canonical_for(platform, user_id)
+        return f"registry:{canonical}" if canonical else ""
+
+    def verify_canonical_proof(self, proof: str,
+                               surfaces) -> dict[str, Any]:
+        """Verify a ``registry:m_…`` proof against surfaces.
+
+        Every named surface must already resolve (read-only,
+        strong keys) to exactly the canonical id the proof
+        names, and that id must be live (not merged away).
+        Forged/unknown/mismatched proofs refuse by name;
+        nothing is created or linked here."""
+        text = str(proof or "").strip()
+        canonical = text[len("registry:"):] \
+            if text.startswith("registry:") else text
+        if not canonical.startswith("m_") or len(canonical) < 6:
+            return {"ok": False, "reason": "proof_malformed"}
+        with self._lock:
+            row = self._db.execute(
+                "SELECT merged_into FROM identities"
+                " WHERE canonical_id=?", (canonical,)).fetchone()
+        if row is None:
+            return {"ok": False, "reason": "proof_unknown"}
+        if row["merged_into"]:
+            return {"ok": False, "reason": "proof_merged_away"}
+        checked = []
+        try:
+            pairs = [(str(a), str(b)) for a, b in surfaces]
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "proof_malformed"}
+        for platform, user_id in pairs:
+            got = self.canonical_for(platform, user_id)
+            checked.append({"platform": _canon_platform(platform),
+                            "found": bool(got),
+                            "matches": got == canonical})
+            if got != canonical:
+                return {"ok": False,
+                        "reason": "proof_surface_mismatch",
+                        "surfaces": checked}
+        if not checked:
+            return {"ok": False, "reason": "proof_no_surfaces"}
+        return {"ok": True, "canonical_id": canonical,
+                "surfaces": checked,
+                "basis": "registry strong-key surfaces"}
+
     def join_surfaces(self, keep_platform: str, keep_user_id: str,
                       drop_platform: str, drop_user_id: str, *,
                       reason: str = "") -> dict[str, Any]:
