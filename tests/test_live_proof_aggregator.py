@@ -31,10 +31,13 @@ def _records(version=HEAD, account="stephanie"):
 
 
 def _runs(status="completed", conclusion="success", head=HEAD,
-          repo=REPO):
-    return [{"name": name, "head_sha": head, "status": status,
-             "conclusion": conclusion, "repo": repo}
-            for name in ("ci", "Registry measurement")]
+          repo=REPO, branch="main", event="push", first_id=100):
+    return [{"id": first_id + index, "name": name,
+             "head_sha": head, "status": status,
+             "conclusion": conclusion, "repo": repo,
+             "head_branch": branch, "event": event}
+            for index, name in enumerate(
+                ("ci", "Registry measurement"))]
 
 
 def _tap(**over):
@@ -93,6 +96,37 @@ def test_queued_cancelled_stale_cross_repo_named():
     assert "ci_cross_repo:ci" in cross["missing"]
 
 
+def test_ci_run_must_be_fully_bound():
+    # Omitted repo/branch/event/id is unbound, never same-repo main
+    # push evidence; a PR run on another branch at the same sha is
+    # not main-push evidence either.
+    for field in ("repo", "head_branch", "event", "id"):
+        runs = [{k: v for k, v in run.items() if k != field}
+                for run in _runs()]
+        verdict = _agg(ci_runs=runs)
+        assert verdict["live_proven"] is False, field
+        assert "ci_unbound:ci" in verdict["missing"], field
+    pr = _agg(ci_runs=_runs(branch="feature",
+                            event="pull_request"))
+    assert pr["live_proven"] is False
+    assert "ci_unbound:ci" in pr["missing"]
+
+
+def test_latest_exact_run_decides():
+    # An earlier success never outranks a later exact-head failure
+    # or pending rerun; conflicting latest-id records are ambiguous.
+    later_fail = _agg(ci_runs=_runs() + _runs(
+        conclusion="failure", first_id=200))
+    assert later_fail["live_proven"] is False
+    assert "ci_not_success:ci" in later_fail["missing"]
+    later_pending = _agg(ci_runs=_runs() + _runs(
+        status="in_progress", conclusion=None, first_id=200))
+    assert "ci_pending:ci" in later_pending["missing"]
+    conflict = _agg(ci_runs=_runs() + _runs(
+        conclusion="failure", first_id=100))
+    assert "ci_ambiguous:ci" in conflict["missing"]
+
+
 def test_tap_and_preflight_binding():
     assert "stephanie_tap_wrong_seat" in _agg(
         stephanie_tap=_tap(seat="anyone"))["missing"]
@@ -110,6 +144,8 @@ def test_garbage_and_secret_bad_input_no_echo():
     secret = "ghp_" + "A" * 30
     for over in ({"repo": secret}, {"head_sha": "short"},
                  {"ci_runs": "nope"},
+                 {"ci_runs": [dict(_runs()[0], id=secret)]},
+                 {"ci_runs": [dict(_runs()[0], id=True)]},
                  {"stephanie_tap": {"seat": secret}},
                  {"operator_preflight": {"live_allowed": True}}):
         verdict = _agg(**over)

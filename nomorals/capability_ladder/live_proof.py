@@ -343,6 +343,18 @@ def aggregate_live_proof_evidence(
             return _agg_bad("ci_runs")
         if run.get("live_allowed") is True:
             return _agg_bad("live_allowed")
+        # Present-but-malformed binding fields are garbage, never a
+        # silent unbound pass and never echoed back.
+        run_id = run.get("id")
+        if run_id is not None and (isinstance(run_id, bool)
+                                   or not isinstance(run_id, int)
+                                   or run_id <= 0):
+            return _agg_bad("ci_runs")
+        for field in ("repo", "head_branch", "event", "status",
+                      "conclusion", "name", "workflow", "head_sha"):
+            value = run.get(field)
+            if value is not None and not isinstance(value, str):
+                return _agg_bad("ci_runs")
     for field, value in (("stephanie_tap", stephanie_tap),
                          ("operator_preflight", operator_preflight)):
         if value is not None and not isinstance(value, Mapping):
@@ -355,33 +367,55 @@ def aggregate_live_proof_evidence(
     legs: dict[str, Any] = {}
 
     # Leg 1: exact-head CI/measurement completed success per workflow.
+    # A run only counts when it is fully bound: same repo (omitted is
+    # unbound, not same), head_branch main, event push, positive run
+    # id.  Among bound exact runs the LATEST id decides: an earlier
+    # success never outranks a later failure/pending rerun at the
+    # same head, and conflicting records for the latest id are
+    # ambiguous, never success.
     ci_leg: dict[str, Any] = {}
     for workflow in required_workflows:
         named = [r for r in ci_runs
                  if str(r.get("name") or r.get("workflow") or "")
                  == workflow]
-        same_repo = [r for r in named
-                     if r.get("repo") in (None, repo)]
-        if named and not same_repo:
-            state = "cross_repo"
-        elif not named:
+        if not named:
             state = "missing"
         else:
-            exact = [r for r in same_repo
+            exact = [r for r in named
                      if str(r.get("head_sha") or "").lower() == head]
             if not exact:
                 state = "stale_head"
-            elif any(r.get("status") == "completed"
-                     and r.get("conclusion") == "success"
-                     for r in exact):
-                state = "success"
-            elif any(r.get("status") in ("queued", "pending",
-                                         "in_progress",
-                                         "waiting", "requested")
-                     for r in exact):
-                state = "pending"
             else:
-                state = "not_success"
+                bound = [r for r in exact
+                         if r.get("repo") == repo
+                         and r.get("head_branch") == "main"
+                         and r.get("event") == "push"
+                         and isinstance(r.get("id"), int)
+                         and not isinstance(r.get("id"), bool)
+                         and r["id"] > 0]
+                if not bound:
+                    state = ("cross_repo" if any(
+                        r.get("repo") not in (None, repo)
+                        for r in exact) else "unbound")
+                else:
+                    latest_id = max(r["id"] for r in bound)
+                    latest = [r for r in bound
+                              if r["id"] == latest_id]
+                    outcomes = {(r.get("status"),
+                                 r.get("conclusion"))
+                                for r in latest}
+                    if len(outcomes) > 1:
+                        state = "ambiguous"
+                    elif latest[0].get("status") == "completed" \
+                            and latest[0].get("conclusion") \
+                            == "success":
+                        state = "success"
+                    elif latest[0].get("status") in (
+                            "queued", "pending", "in_progress",
+                            "waiting", "requested"):
+                        state = "pending"
+                    else:
+                        state = "not_success"
         ci_leg[workflow] = state
         if state != "success":
             missing.append(f"ci_{state}:{workflow}")
