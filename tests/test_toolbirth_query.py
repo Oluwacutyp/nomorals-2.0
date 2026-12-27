@@ -31,7 +31,7 @@ def test_status_and_catalog_absent_create_nothing(tmp_path):
     assert "capability identical" in out["stats"]["profile"]
     assert "owner" in out["stats"]["owner_lane"]
     actions = toolbirth_query("actions", root=root, limit=2)
-    assert actions["total"] == 14 and len(actions["items"]) == 2
+    assert actions["total"] == 21 and len(actions["items"]) == 2
     assert actions["has_more"] is True
     assert "Toolbirth actions" in format_toolbirth_query(actions)
     help_out = toolbirth_query("help", root=root)

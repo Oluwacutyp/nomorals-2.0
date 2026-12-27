@@ -40,12 +40,18 @@ from .need import (
     scrub_details,
 )
 from .receipt import STAGES, append_receipt, verify_chain
+from .registry import (deploy as registry_deploy, get_deployment,
+                       list_public_views, register_candidate,
+                       rollback as registry_rollback)
+from .runner import run_candidate, source_hash
+from .scenario import evaluate_candidate
 from .spec import GRAPH_DIMENSIONS, spec_hash, validate_spec
 
 READS = ("status", "home", "actions", "help", "needs", "need",
-         "specs", "receipts", "verify")
+         "specs", "receipts", "verify", "registry", "deployments")
 WRITES = ("record_need", "submit_spec", "record_receipt",
-          "resolve_need", "command")
+          "resolve_need", "command", "run_sandbox", "evaluate",
+          "register", "deploy", "rollback")
 TOOLBIRTH_QUERY_ACTIONS = READS + WRITES
 GET_READS = ("status", "home", "actions", "help")
 _ALIASES = {"list": "needs", "ls": "needs", "show": "need",
@@ -55,10 +61,13 @@ _ALIASES = {"list": "needs", "ls": "needs", "show": "need",
 _FIELDS = {"text", "args", "capability", "evidence", "source", "lane",
            "priority", "tenant_id", "owner_id", "actor_id", "need_id",
            "spec", "stage", "subject", "details", "resolution",
-           "status_filter", "limit", "offset", "root"}
+           "status_filter", "limit", "offset", "root", "name",
+           "version", "code", "payload", "cases", "baseline",
+           "sandbox", "eval", "owner_override", "timeout_s"}
 _STR = {"text", "args", "capability", "source", "lane", "tenant_id",
         "owner_id", "actor_id", "need_id", "stage", "subject",
-        "resolution", "status_filter", "root"}
+        "resolution", "status_filter", "root", "name", "version",
+        "code"}
 _SCOPED = {"needs", "need", "specs", "receipts", "verify"} | set(WRITES)
 _HELP = ("Tool-birth: Devon births the tool she does not have. "
          "Say 'learn to <capability>' to record a need, 'toolbirth "
@@ -246,6 +255,37 @@ def toolbirth_query(action: Any = "status", *, context: Any = None,
         return _err("bad_input", f"{act} needs need_id")
     if act == "resolve_need" and not resolution:
         return _err("bad_input", "resolve_need needs resolution")
+    code = kw.pop("code", None) or ""
+    payload = kw.pop("payload", None)
+    cases = kw.pop("cases", None)
+    baseline = kw.pop("baseline", None)
+    sandbox_proof = kw.pop("sandbox", None)
+    eval_proof = kw.pop("eval", None)
+    owner_override = kw.pop("owner_override", None)
+    timeout_s = kw.pop("timeout_s", None)
+    name = s("name")
+    version = s("version")
+    if timeout_s is not None and (isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s) or timeout_s <= 0):
+        return _err("bad_input", "timeout_s must be a finite number > 0")
+    if act in ("run_sandbox", "evaluate", "register") and not code.strip():
+        return _err("bad_input", f"{act} needs code")
+    if act == "evaluate" and not isinstance(cases, list):
+        return _err("bad_input", "evaluate needs cases list")
+    if act == "register" and spec is None:
+        return _err("bad_input", "register needs spec")
+    if act in ("deploy", "rollback") and not name:
+        return _err("bad_input", f"{act} needs name")
+    if act == "deploy" and not version:
+        return _err("bad_input", "deploy needs version")
+    for label, val in (("sandbox", sandbox_proof), ("eval", eval_proof),
+                       ("baseline", baseline)):
+        if val is not None and not isinstance(val, dict):
+            return _err("bad_input", f"{label} must be an object")
+    if owner_override is not None and not isinstance(
+            owner_override, (bool, str, dict)):
+        return _err("bad_input", "owner_override must be bool, string or object")
 
     home = _home(context, kw.pop("root", None))
     if isinstance(home, dict):
@@ -271,6 +311,8 @@ def toolbirth_query(action: Any = "status", *, context: Any = None,
                 "open_needs": sum(1 for n in needs
                                   if n.get("status") == "open"),
                 "specs": len(data["specs"]),
+                "candidates": len(data.get("candidates") or []),
+                "deployments": len(data.get("deployments") or []),
                 "receipts": len(data["receipts"]),
                 "chain_ok": ok_chain,
                 "graph_dimensions": list(GRAPH_DIMENSIONS),
@@ -278,9 +320,10 @@ def toolbirth_query(action: Any = "status", *, context: Any = None,
                               "births never queue ahead of the owner",
                 "profile": "capability identical across profiles; "
                            "only sizing adapts",
-                "verification": "slice 1 records needs, specs and "
-                                "receipts; no tool is claimed born "
-                                "or live-proven here"}}
+                "verification": "sandbox + held-out eval + registry "
+                                "+ deploy/rollback recorded with "
+                                "receipts; unverified labelled, "
+                                "never live-proven here"}}
         if act == "needs":
             mine = [n for n in data["needs"]
                     if n.get("tenant_id") == tenant_id
@@ -365,6 +408,103 @@ def toolbirth_query(action: Any = "status", *, context: Any = None,
                                      details=details)
             save_ledger(home, data)
             return {**base, "receipt": _public_receipt(receipt)}
+        if act == "registry":
+            return {**base, **list_public_views(
+                data, tenant_id=tenant_id, limit=limit, offset=offset)}
+        if act == "deployments":
+            mine = [d for d in (data.get("deployments") or [])
+                    if d.get("tenant_id") == tenant_id]
+            items = []
+            for d in mine:
+                view = get_deployment(data, tenant_id=tenant_id,
+                                      name=str(d.get("name") or ""))
+                if view:
+                    items.append(view)
+            return {**base, **_page(items, limit, offset)}
+        if act == "run_sandbox":
+            out_run = run_candidate(code, payload,
+                                    timeout_s=timeout_s or 5.0)
+            append_receipt(data["receipts"], stage="sandbox_proof",
+                           subject=out_run["source_hash"][:16],
+                           tenant_id=tenant_id,
+                           details={"ok": out_run["ok"],
+                                    "failure": out_run["failure"],
+                                    "source_hash": out_run["source_hash"]})
+            save_ledger(home, data)
+            return {**base, "sandbox": out_run,
+                    "reply": ("Sandbox proof passed (unverified live)."
+                              if out_run["ok"] else
+                              f"Sandbox failed: {out_run['failure']}")}
+        if act == "evaluate":
+            try:
+                out_eval = evaluate_candidate(
+                    code, cases, timeout_s=timeout_s or 5.0,
+                    baseline=baseline)
+            except ValueError as exc:
+                return _err("bad_input", str(exc)[:300])
+            append_receipt(data["receipts"], stage="held_out_eval",
+                           subject=out_eval["source_hash"][:16],
+                           tenant_id=tenant_id,
+                           details={"passed": out_eval["passed"],
+                                    "total": out_eval["total"],
+                                    "commitment": out_eval["commitment"],
+                                    "regression": out_eval["regression"]})
+            save_ledger(home, data)
+            return {**base, "eval": out_eval,
+                    "reply": (f"Held-out eval {out_eval['passed']}/"
+                              f"{out_eval['total']} passed "
+                              "(unverified live).")}
+        if act == "register":
+            errors = validate_spec(spec)
+            if errors:
+                return _err("bad_input",
+                            "spec gate refused: " + "; ".join(errors))
+            if not owner_override:
+                digest_code = source_hash(code)
+                for label, proof in (("sandbox", sandbox_proof),
+                                     ("eval", eval_proof)):
+                    if not isinstance(proof, dict) or proof.get(
+                            "source_hash") != digest_code:
+                        return _err("refused",
+                                    f"{label} proof must bind this "
+                                    "exact code (source_hash); run "
+                                    "run_sandbox/evaluate first or "
+                                    "record owner_override unverified")
+            candidate = {"tenant_id": tenant_id, "owner_id": owner_id,
+                         "spec": spec, "source": code,
+                         "sandbox": sandbox_proof, "eval": eval_proof,
+                         "owner_override": owner_override}
+            try:
+                out_reg = register_candidate(data, candidate)
+            except ValueError as exc:
+                return _err("refused", str(exc)[:300])
+            save_ledger(home, data)
+            return {**base, "created": out_reg["created"],
+                    "verification": out_reg["verification"],
+                    "candidate": out_reg["candidate"],
+                    "census": out_reg["census"],
+                    "graph": out_reg["graph"],
+                    "reply": (f"Registered {spec['name']}@"
+                              f"{spec['version']} "
+                              f"({out_reg['verification']}).")}
+        if act == "deploy":
+            try:
+                out_dep = registry_deploy(data, tenant_id=tenant_id,
+                                          name=name, version=version)
+            except ValueError as exc:
+                return _err("refused", str(exc)[:300])
+            save_ledger(home, data)
+            return {**base, **out_dep,
+                    "reply": f"Deployed {name}@{version} (pinned)."}
+        if act == "rollback":
+            try:
+                out_rb = registry_rollback(data, tenant_id=tenant_id,
+                                           name=name)
+            except ValueError as exc:
+                return _err("refused", str(exc)[:300])
+            save_ledger(home, data)
+            return {**base, **out_rb,
+                    "reply": f"Rolled back {name} to {out_rb['version']}."}
         if act == "resolve_need":
             need = find_need(data, tenant_id=tenant_id, need_id=need_id)
             if need is None:

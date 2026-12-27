@@ -79,7 +79,7 @@ def ranked(needs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def empty_ledger() -> dict[str, Any]:
     return {"version": LEDGER_VERSION, "needs": [], "specs": [],
-            "receipts": []}
+            "receipts": [], "candidates": [], "deployments": []}
 
 
 def ledger_path(home: Path) -> Path:
@@ -119,6 +119,12 @@ def load_ledger(home: Path) -> dict[str, Any]:
         raise LedgerError(
             "unavailable",
             "toolbirth ledger is damaged; refusing to empty it")
+    for key in ("candidates", "deployments"):
+        if key in data and not isinstance(data[key], list):
+            raise LedgerError(
+                "unavailable",
+                "toolbirth ledger is damaged; refusing to empty it")
+        data.setdefault(key, [])
     return data
 
 

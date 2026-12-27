@@ -43,13 +43,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--subject", default="")
     parser.add_argument("--resolution", default="")
     parser.add_argument("--status-filter", default="")
+    parser.add_argument("--name", default="")
+    parser.add_argument("--version", default="")
+    parser.add_argument("--code-file", default="")
+    parser.add_argument("--payload", default="")
+    parser.add_argument("--cases-file", default="")
+    parser.add_argument("--owner-override", default="")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--root", default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     fields = {k: v for k, v in vars(args).items()
-              if k not in ("action", "json", "spec_file")
+              if k not in ("action", "json", "spec_file", "code_file",
+                           "cases_file", "payload")
               and v not in ("", None, [])}
     if args.spec_file:
         try:
@@ -59,6 +66,28 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError):
             print("Toolbirth: spec file is unreadable or not JSON",
                   file=sys.stderr)
+            return 1
+    if args.code_file:
+        try:
+            fields["code"] = Path(args.code_file).expanduser().read_text(
+                encoding="utf-8")
+        except OSError:
+            print("Toolbirth: code file is unreadable", file=sys.stderr)
+            return 1
+    if args.cases_file:
+        try:
+            fields["cases"] = json.loads(
+                Path(args.cases_file).expanduser().read_text(
+                    encoding="utf-8"))
+        except (OSError, ValueError):
+            print("Toolbirth: cases file is unreadable or not JSON",
+                  file=sys.stderr)
+            return 1
+    if args.payload:
+        try:
+            fields["payload"] = json.loads(args.payload)
+        except ValueError:
+            print("Toolbirth: payload is not JSON", file=sys.stderr)
             return 1
     out = toolbirth_query(args.action, **fields)
     if args.json:

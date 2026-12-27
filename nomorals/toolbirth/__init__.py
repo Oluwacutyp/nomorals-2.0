@@ -1,6 +1,6 @@
 """Tool-birth runtime: Devon births the tool she does not have.
 
-Slice 1 (Wave 251): need ledger with dedupe/ranking, the spec gate
+Slice 1 (Wave 251) + slice 2 sandbox/scenario/registry/deploy: need ledger with dedupe/ranking, the spec gate
 (manifest + six graph dimensions, zero unknowns, tap-walk required)
 and the tamper-evident provenance receipt chain, behind one parity
 query for chat, brain, CLI and the HTTP endpoint. Later slices ride
@@ -26,6 +26,12 @@ from .query import (
                    toolbirth_query,
 )
 from .receipt import STAGES, append_receipt, verify_chain
+from .registry import (VERIFICATIONS, active_version, census_entries,
+                       deploy, list_public_views, register_candidate,
+                       rollback)
+from .runner import RUNNER_FAILURES, run_candidate, source_hash
+from .scenario import (commitment_hash, evaluate_candidate, seal_cases,
+                       verify_commitment)
 from .spec import GRAPH_DIMENSIONS, spec_hash, validate_spec
 
 __all__ = [
@@ -34,5 +40,9 @@ __all__ = [
     "append_receipt", "dedupe_key", "format_toolbirth_query",
     "load_ledger", "need_id_for", "rank_score", "ranked", "spec_hash",
     "toolbirth_is_write", "toolbirth_query", "validate_spec",
-    "verify_chain",
+    "verify_chain", "VERIFICATIONS", "RUNNER_FAILURES",
+    "active_version", "census_entries", "commitment_hash", "deploy",
+    "evaluate_candidate", "list_public_views", "register_candidate",
+    "rollback", "run_candidate", "seal_cases", "source_hash",
+    "verify_commitment",
 ]
