@@ -78,6 +78,9 @@ MENUS: dict[str, dict[str, Any]] = {
     # (carnival, guilds, saga, land, Rich List, board, casino,
     # championship, empire, life) — every department is at
     # most two taps from home on TG and WA alike, one model.
+    # Hack-mas: the canary judge demo takes home slot 10; the
+    # passport door moves into gov_menu (room there) so home
+    # stays at the WA 10 cap, legacy shape, no door lost.
     "home": {"title": "{world_name}", "actions": [
         _a("checkin", "✅ Daily check-in", "arena_checkin"),
         _a("wallet", "👛 Wallet & bank", "arena_wallet", "24/7"),
@@ -89,8 +92,10 @@ MENUS: dict[str, dict[str, Any]] = {
            "arena_land", "24/7"),
         _a("markets_menu", "📈 Markets 24/7", "arena_markets", "24/7"),
         _a("season", "🏆 Season & leaderboard", "arena_season"),
-        _a("gov_menu", "🏛 Government", "arena_gov"),
-        _a("passport_menu", "🛂 {passport_name}", "arena_passport", "day"),
+        _a("gov_menu", "🏛 Government & passport", "arena_gov"),
+        _a("canary_door", "🐤 Canary judge demo",
+           "arena_canary", "24/7",
+           "Seal, sabotage, catch, repair — tappable"),
     ]},
     "play_menu": {"title": "🎪 Play", "actions": [
         _a("carnival", "🎪 Carnival", "arena_carnival", "24/7"),
@@ -221,6 +226,8 @@ MENUS: dict[str, dict[str, Any]] = {
         _a("vote", "Vote (election)", "arena_vote"),
         _a("referendum", "Referendum / laws", "arena_referendum"),
         _a("tax", "Tax & holidays", "arena_tax"),
+        _a("passport_menu", "🛂 {passport_name} office",
+           "arena_passport", "day"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
     "passport_menu": {"title": "🛂 {passport_name} office", "actions": [

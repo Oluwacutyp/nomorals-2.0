@@ -1733,7 +1733,7 @@ _DELEGATE_MENU_COMMANDS = frozenset({
     "arena_land", "arena_rich_list", "arena_casino",
     "arena_dice", "arena_tournament", "arena_empire",
     "arena_life", "arena_quest", "arena_world",
-    "arena_seasonal"})
+    "arena_seasonal", "arena_canary"})
 assert all(a.command in HANDLERS
            or a.command in _DELEGATE_MENU_COMMANDS
            for menu in MENUS.values() for a in menu["actions"]), \

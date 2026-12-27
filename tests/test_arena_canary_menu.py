@@ -184,5 +184,68 @@ class MenuTapTests(_CanaryCase):
                             status.result["name"])
 
 
+class HomeDoorTests(_CanaryCase):
+    """Arena home carries the canary door (slot 10); the
+    passport door rides gov_menu so home stays at the WA
+    10 cap with its legacy shape and no door is lost."""
+
+    def menu_text(self, text, member="ada"):
+        from nomorals.arena.binding import (
+            handle_arena_menu_text)
+        self._seq += 1
+        return handle_arena_menu_text(
+            text, _ctx(member=member,
+                       message_id=f"m{self._seq}"),
+            arena=self.arena, now=DAY)
+
+    def test_home_door_pinned_and_passport_in_gov(self):
+        from nomorals.arena import commands, menus
+        from nomorals.social.chat import control
+        home = menus.MENUS["home"]["actions"]
+        self.assertEqual(len(home), 10)
+        door = home[-1]
+        self.assertEqual(
+            (door.id, door.command, door.phase),
+            ("canary_door", "arena_canary", "24/7"))
+        self.assertIn("Canary", door.label)
+        self.assertNotIn("passport_menu",
+                         [a.id for a in home])
+        gov = menus.MENUS["gov_menu"]["actions"]
+        self.assertLessEqual(len(gov), 10)
+        self.assertIn("passport_menu", [a.id for a in gov])
+        self.assertIn("arena_canary",
+                      commands._DELEGATE_MENU_COMMANDS)
+        self.assertTrue(control.callback_may_run(
+            "arena:canary_door", False))
+
+    def test_home_tap_and_numbered_ten_open_canary(self):
+        home = self.handle("arena_home")
+        self.assertTrue(home.ok, home)
+        self.assertIn("canary_door",
+                      home.result["actions"])
+        self.assertIn("10. 🐤 Canary judge demo",
+                      home.reply)
+        tapped = self.menu_text("arena:canary_door")
+        self.assertEqual(tapped.command, "arena_canary")
+        self.assertEqual(tapped.result["menu"],
+                         "canary_home")
+        self.handle("arena_home")
+        numbered = self.menu_text("10")
+        self.assertEqual(numbered.command, "arena_canary")
+        self.assertEqual(numbered.result["menu"],
+                         "canary_home")
+
+    def test_passport_still_reachable_via_gov(self):
+        self.handle("arena_home")
+        gov = self.menu_text("arena:gov_menu")
+        self.assertEqual(gov.result["opened_menu"],
+                         "gov_menu")
+        self.assertIn("passport", gov.reply.lower())
+        passport = self.menu_text("arena:passport_menu")
+        self.assertEqual(passport.result["opened_menu"],
+                         "passport_menu")
+        self.assertIn("Apply / renew", passport.reply)
+
+
 if __name__ == "__main__":
     unittest.main()
