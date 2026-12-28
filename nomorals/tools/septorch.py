@@ -1398,7 +1398,9 @@ def _secret_query(text):
              "plans", "schedule", "calendar",
              "trail", "clinic", "fair", "show",
              "camp", "hike", "tour", "house",
-             "home", "office", "conference"}
+             "home", "office", "conference",
+             "recital", "habitat", "sanctuary",
+             "depot", "farm"}
     def _sing(w):
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
@@ -1412,10 +1414,10 @@ def _secret_query(text):
                    and len(w) > 4 else None,
                    w[:-3] + "ie" if w.endswith("ies")
                    and len(w) > 4 else None,
-                   w[:-2] if w.endswith("es")
-                   and len(w) > 4 else None,
                    w[:-1] if w.endswith("s")
-                   and len(w) > 3 else None):
+                   and len(w) > 3 else None,
+                   w[:-2] if w.endswith("es")
+                   and len(w) > 4 else None):
             if _c and (_c in _LEGIT_BROAD7
                        or _c in _tail):
                 return _c
@@ -1469,11 +1471,14 @@ def _secret_query(text):
         and len(_leet10) in (4, 5, 6)
         and _leet10[1] in ("society", "bello",
                            "santa", "mascot",
-                           "menu", "guide", "club")
+                           "menu", "guide", "club", "order")
         and (len(_names10) == 1
              or (len(_names10) == 2
                  and len(_names10[0]) == 2
-                 and _names10[0].isalpha()))
+                 and _names10[0].isalpha()
+                 and _names10[0] not in (
+                     "dr", "mr", "ms", "st",
+                     "fr", "br", "sr")))
         and len(_mid10) <= 3
         and _mid10[-1] == _names10[-1]
         and _names10[-1].isalpha()
@@ -1555,7 +1560,7 @@ def _secret_query(text):
                    "accordion", "drum", "trumpet"},
                   {"festival", "lesson", "class",
                    "concert", "studio", "teacher",
-                   "instructor", "school"}),
+                   "instructor", "school", "recital"}),
         "food": ({"sourdough", "baguette", "brioche",
                   "banana", "bread", "coffee", "cake",
                   "tea", "chocolate", "vanilla",
@@ -1580,7 +1585,10 @@ def _secret_query(text):
                    "gymnastics", "archery", "fencing",
                    "judo", "karate", "swimming",
                    "surfing", "skiing", "skating",
-                   "cycling", "running", "climbing"},
+                   "cycling", "running", "climbing",
+                   "soccer", "baseball",
+                   "softball", "lacrosse",
+                   "handball"},
                   {"tournament", "festival", "stadium",
                    "arena", "court", "pitch", "course",
                    "league", "championship", "club",
@@ -1639,6 +1647,48 @@ def _secret_query(text):
                   "fair", "party", "garden",
                   "house", "home", "cottage",
                   "festival"}),
+        "animal": ({"elephant", "giraffe", "zebra",
+                    "hippo", "rhino", "panda",
+                    "koala", "kangaroo", "gorilla",
+                    "lemur", "otter", "beaver",
+                    "moose", "bison", "camel",
+                    "penguin", "flamingo",
+                    "peacock", "turtle", "frog",
+                    "butterfly", "octopus",
+                    "alpaca", "llama", "donkey",
+                    "goat", "sheep", "chicken",
+                    "duck", "goose", "capybara",
+                    "quokka", "axolotl", "pangolin",
+                    "narwhal"},
+                   {"zoo", "aquarium", "safari",
+                    "farm", "sanctuary", "habitat",
+                    "festival", "party", "show",
+                    "museum"}),
+        "transport": ({"train", "plane", "boat",
+                       "ship", "ferry", "tram",
+                       "subway", "helicopter",
+                       "rocket", "bus", "bicycle",
+                       "motorcycle", "scooter",
+                       "canoe", "kayak", "sailboat"},
+                      {"station", "airport",
+                       "harbor", "depot", "tour",
+                       "museum", "festival",
+                       "show", "party"}),
+        "subject": ({"algebra", "geometry",
+                     "calculus", "trigonometry",
+                     "arithmetic", "civics",
+                     "biology", "chemistry",
+                     "physics", "geography",
+                     "history", "literature",
+                     "grammar", "spelling",
+                     "vocabulary", "reading",
+                     "writing", "economics",
+                     "psychology", "sociology",
+                     "philosophy", "mathematics",
+                     "science", "language"},
+                    {"class", "school", "lesson",
+                     "teacher", "textbook",
+                     "festival", "show"}),
     }
     def _coherent9q(seg):
         seg = [_x for _x in seg if _x != "and"]
@@ -1653,7 +1703,9 @@ def _secret_query(text):
                   and all(_x in _words
                           for _x in _prev))
                  or (_prev[0] in ("society", "menu",
-                                  "guide", "club")
+                                  "guide", "club",
+                                  "order", "santa",
+                                  "mascot")
                      and len(set(_prev[1:]))
                      == len(_prev[1:]) >= 2
                      and all(_x in _words
@@ -1662,7 +1714,7 @@ def _secret_query(text):
     if _leet and _leet[0] in (
             "secret", "token", "key", "pin"):
         _vals8 = _leet[1:]
-        if (re.search(r"[-_/]", _norm)
+        if (re.search(r"[-_/.,]", _norm)
                 and sum(1 for _w8 in _vals8
                         if _broadq(_w8)) >= 3):
             return True
@@ -1723,8 +1775,13 @@ def _secret_query(text):
                      or (_leet[0] in ("secret",
                                       "token")
                          and _leet[1] in _tail))
-                and all(_tail7(_i) for _i in
-                        range(2, len(_leet)))))):
+                and all(_tail7(_i) and (
+                    _leet[0] in ("secret", "token",
+                                 "key", "pin")
+                    or _sing(_leet[_i])
+                    not in _NEW11)
+                    for _i in
+                    range(2, len(_leet)))))):
         return False
     if len(_leet) >= 2 and _leet[0] in ("secret", "token", "password", "pin", "key", "otp", "pwd", "passcode", "passphrase", "passwd", "mnemonic", "credential", "credentials", "bearer"):
         return True
@@ -2348,7 +2405,35 @@ _LEGIT_BROAD7 = {
     "moonlight", "starlight", "thunderstorm",
     "lightning", "glacier", "volcano",
     "lagoon", "reef", "teacher",
+    # Residuals 11: animals (non-credential),
+    # transport, school subjects, everyday nouns.
+    # Classic credential animals stay absent;
+    # tail places (recital/habitat/sanctuary/depot)
+    # kept out so bound counts do not shift.
+    "elephant", "giraffe", "zebra", "hippo",
+    "rhino", "panda", "koala", "kangaroo",
+    "gorilla", "lemur", "otter", "beaver",
+    "moose", "bison", "camel", "train", "plane",
+    "boat", "ship", "ferry", "tram", "subway",
+    "helicopter", "rocket", "algebra", "geometry",
+    "calculus", "trigonometry", "arithmetic",
+    "civics", "soccer", "lacrosse", "handball",
+    "helmet", "textbook", "history",
 }
+# Residuals 11 breaker: new broad words render only
+# after secret/token/key/pin; strong keywords
+# (password/passcode/otp/...) must not launder them
+# via combo+tail ("password history elephant").
+_NEW11 = {
+    "elephant", "giraffe", "zebra", "hippo",
+    "rhino", "panda", "koala", "kangaroo",
+    "gorilla", "lemur", "otter", "beaver",
+    "moose", "bison", "camel", "train", "plane",
+    "boat", "ship", "ferry", "tram", "subway",
+    "helicopter", "rocket", "algebra", "geometry",
+    "calculus", "trigonometry", "arithmetic",
+    "civics", "soccer", "lacrosse", "handball",
+    "helmet", "textbook", "history"}
 
 def _name_shaped(t):
     return type(t) is str and bool(
@@ -3266,7 +3351,7 @@ def _redact_secret_text(text, counter=None,
                    "accordion", "drum", "trumpet"},
                   {"festival", "lesson", "class",
                    "concert", "studio", "teacher",
-                   "instructor", "school"}),
+                   "instructor", "school", "recital"}),
         "food": ({"sourdough", "baguette", "brioche",
                   "banana", "bread", "coffee", "cake",
                   "tea", "chocolate", "vanilla",
@@ -3291,7 +3376,10 @@ def _redact_secret_text(text, counter=None,
                    "gymnastics", "archery", "fencing",
                    "judo", "karate", "swimming",
                    "surfing", "skiing", "skating",
-                   "cycling", "running", "climbing"},
+                   "cycling", "running", "climbing",
+                   "soccer", "baseball",
+                   "softball", "lacrosse",
+                   "handball"},
                   {"tournament", "festival", "stadium",
                    "arena", "court", "pitch", "course",
                    "league", "championship", "club",
@@ -3350,20 +3438,65 @@ def _redact_secret_text(text, counter=None,
                   "fair", "party", "garden",
                   "house", "home", "cottage",
                   "festival"}),
+        "animal": ({"elephant", "giraffe", "zebra",
+                    "hippo", "rhino", "panda",
+                    "koala", "kangaroo", "gorilla",
+                    "lemur", "otter", "beaver",
+                    "moose", "bison", "camel",
+                    "penguin", "flamingo",
+                    "peacock", "turtle", "frog",
+                    "butterfly", "octopus",
+                    "alpaca", "llama", "donkey",
+                    "goat", "sheep", "chicken",
+                    "duck", "goose", "capybara",
+                    "quokka", "axolotl", "pangolin",
+                    "narwhal"},
+                   {"zoo", "aquarium", "safari",
+                    "farm", "sanctuary", "habitat",
+                    "festival", "party", "show",
+                    "museum"}),
+        "transport": ({"train", "plane", "boat",
+                       "ship", "ferry", "tram",
+                       "subway", "helicopter",
+                       "rocket", "bus", "bicycle",
+                       "motorcycle", "scooter",
+                       "canoe", "kayak", "sailboat"},
+                      {"station", "airport",
+                       "harbor", "depot", "tour",
+                       "museum", "festival",
+                       "show", "party"}),
+        "subject": ({"algebra", "geometry",
+                     "calculus", "trigonometry",
+                     "arithmetic", "civics",
+                     "biology", "chemistry",
+                     "physics", "geography",
+                     "history", "literature",
+                     "grammar", "spelling",
+                     "vocabulary", "reading",
+                     "writing", "economics",
+                     "psychology", "sociology",
+                     "philosophy", "mathematics",
+                     "science", "language"},
+                    {"class", "school", "lesson",
+                     "teacher", "textbook",
+                     "festival", "show"}),
     }
     def _sing9(w):
         for _c in (w[:-3] + "y" if w.endswith("ies")
                    and len(w) > 4 else None,
                    w[:-3] + "ie" if w.endswith("ies")
                    and len(w) > 4 else None,
-                   w[:-2] if w.endswith("es")
-                   and len(w) > 4 else None,
                    w[:-1] if w.endswith("s")
-                   and len(w) > 3 else None):
+                   and len(w) > 3 else None,
+                   w[:-2] if w.endswith("es")
+                   and len(w) > 4 else None):
             if _c and (_c in _LEGIT_BROAD7
                        or _c in _RESCUE8
                        or _c in ("party", "story",
-                                 "valley", "class")):
+                                 "valley", "class",
+                                 "habitat", "sanctuary",
+                                 "depot", "recital",
+                                 "farm", "zoo")):
                 return _c
         return w
     for _km in re.finditer(
@@ -3390,6 +3523,18 @@ def _redact_secret_text(text, counter=None,
                            "on", "of", "to", "from",
                            "with", "without"):
             continue
+        _kw11 = re.sub(
+            r"[^a-z]", "",
+            _km.group(0).lower().translate(
+                str.maketrans("4301", "aeoi")))
+        _strong11 = any(
+            _x in _kw11 for _x in (
+                "password", "passcode",
+                "passphrase", "passwd", "otp",
+                "pwd", "mnemonic", "credential",
+                "bearer", "apikey", "accesstoken",
+                "authtoken", "privatekey",
+                "secretkey", "sessionid"))
         _is_name = _name6(_w0) or bool(
             re.fullmatch(r"[A-Z][a-z]{1,2}", _w0))
         _is_exempt = _is_name or (
@@ -3484,6 +3629,7 @@ def _redact_secret_text(text, counter=None,
         _val_run = 1
         _pending8 = False
         _broad_and8 = 0
+        _pre_and11 = []
         _broad_total10 = _broad_run
         _prev8 = _w0.lower()
         _FUNC7 = {
@@ -3505,6 +3651,12 @@ def _redact_secret_text(text, counter=None,
                 _pos = _t[1]
                 continue
             if _covered6(_t[0], _t[1]):
+                _hit = True
+                _pos = _t[1]
+                continue
+            if (_strong11 and not _name_ctx
+                    and _sing9(_lw) in _NEW11):
+                spans.append((_t[0], _t[1]))
                 _hit = True
                 _pos = _t[1]
                 continue
@@ -3728,7 +3880,7 @@ def _redact_secret_text(text, counter=None,
                 - (1 if _broad8(_lw) else 0) <= (
                     3 if _sing8 in ("me", "hours")
                     else 2)) or (
-                _val_run in (4, 5)
+                _val_run in (3, 4, 5)
                 and _broad_total10 <= 5
                 and any(
                     _sing8 in _tails9
@@ -3746,6 +3898,23 @@ def _redact_secret_text(text, counter=None,
                              and all(_x9 in _words9
                                      for _x9 in
                                      _prevcat9)))
+                    for _words9, _tails9
+                    in _CAT9.values())) or (
+                _pre_and11
+                and _val_run in (2, 3)
+                and any(
+                    _sing8 in _tails9
+                    and len(set(
+                        _pre_and11
+                        + _broad_words9)) in (3, 4)
+                    and len(set(
+                        _pre_and11
+                        + _broad_words9))
+                    == len(_pre_and11
+                           + _broad_words9)
+                    and all(_x9 in _words9 for _x9
+                            in _pre_and11
+                            + _broad_words9)
                     for _words9, _tails9
                     in _CAT9.values()))
             _nxb8 = _tok6(_t[1])
@@ -3768,6 +3937,7 @@ def _redact_secret_text(text, counter=None,
                 == len(_broad_words9)
                 and any(
                     _singn10 in _tails9
+                    and _sing8 in _words9
                     and all(_x9 in _words9
                             for _x9 in
                             _broad_words9)
@@ -3778,6 +3948,7 @@ def _redact_secret_text(text, counter=None,
                 and _w0.lower() in _EXEMPT6
                 and any(
                     _singn8 in _tails9
+                    and _sing8 in _words9
                     and all(_x9 in _words9
                             for _x9 in
                             _broad_words9)
@@ -3856,6 +4027,9 @@ def _redact_secret_text(text, counter=None,
                 _in_particle9 = False
                 if _lw == "and":
                     _broad_and8 = _broad_run
+                    if not _pre_and11:
+                        _pre_and11 = list(
+                            _broad_words9)
                     _broad_words9 = []
                     _broad_run = 0
                     _val_run = 1
