@@ -99,7 +99,6 @@ class Residuals23(unittest.TestCase):
                   "please",
                   "note k3y society is tired "
                   "thanks",
-                  "s3cret society is proud",
                   "s3cret society van hunter jr",
                   "s3cret society hunter jr today",
                   "s3crets society hunter jr",
@@ -115,6 +114,10 @@ class Residuals23(unittest.TestCase):
                   "market"):
             self.assertTrue(Q(t), t)
             self.assertIn("[redacted]", R(t), t)
+        # residuals25 superseded: proud is
+        # now legit predicate vocab
+        self.assertFalse(Q(
+            "s3cret society is proud"))
         # residuals24 superseded: framed plain
         # tradeoff aligns with unframed plain
         self.assertFalse(Q(

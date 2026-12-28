@@ -1187,6 +1187,378 @@ def _secret_query(text):
     # sentence still passes below.
     _raw22 = re.findall(r"[A-Za-z0-9$@]+",
                         _norm.lower())
+
+    # Residuals 25: arbitrary single-word frame
+    # around a closed legit core passes query
+    # like free text renders it (zebra secret
+    # society is ready mango); chosen frame
+    # words (hunter/fox), two-word arbitrary
+    # frames, tradeoff cores (is tired /
+    # hunter jr) and strong new-vocab cores
+    # still refuse.  Closed vocab widened:
+    # verbs surfs/skis/wrestles/meditates/
+    # explores/sews/quilts/weaves/spins/dyes/
+    # carves/sculpts/prints/binds/folds/
+    # travels/builds, predicates calm/proud/
+    # kind/brave/gentle/patient/honest/loyal/
+    # humble/witty/clever/curious/playful/
+    # content/relaxed/confident/focused/
+    # determined/optimistic/generous/
+    # thoughtful, phrases movie/game/poetry/
+    # quiz night -- weak + leet legit pass,
+    # suffix/stacking/strong refuse.
+    _v25 = {"surfs", "skis", "wrestles",
+            "meditates", "explores", "sews",
+            "quilts", "weaves", "spins",
+            "dyes", "carves", "sculpts",
+            "prints", "binds", "folds",
+            "travels", "builds", "hikes",
+            "paddles", "camps", "crafts",
+            "boxes", "stretches", "walks"}
+    _p25 = {"calm", "proud", "kind", "brave",
+            "gentle", "patient", "honest",
+            "loyal", "humble", "witty",
+            "clever", "curious", "playful",
+            "content", "relaxed", "confident",
+            "focused", "determined",
+            "optimistic", "generous",
+            "thoughtful", "serious", "quiet"}
+    _ph25 = {("movie", "night"),
+             ("game", "night"),
+             ("poetry", "night"),
+             ("quiz", "night")}
+    _tail25 = {"today", "tonight", "tomorrow",
+               "now", "monday", "tuesday",
+               "wednesday", "thursday",
+               "friday", "saturday", "sunday"}
+    _suf25 = {"jr", "sr", "ii", "iii", "iv",
+              "md", "phd", "esq", "dds", "rn",
+              "msc", "cpa"}
+    _combo25 = {"society", "bello", "santa",
+                "mascot", "menu", "guide",
+                "club", "order"}
+    _frame25 = {"the", "a", "an", "note",
+                "please", "thanks", "thank",
+                "you", "reminder", "update",
+                "hello", "hi", "hey", "about",
+                "for", "this", "that", "world",
+                "friends", "friend", "everyone",
+                "everybody", "folks", "team",
+                "morning", "evening",
+                "afternoon", "announcement",
+                "news", "notice", "memo",
+                "bulletin", "welcome",
+                "greetings", "attention",
+                "cheers", "regards", "all",
+                "dear", "good", "there",
+                "night"}
+    _chosen25 = {"hunter", "fox", "wolf",
+                 "bear", "lion", "tiger",
+                 "eagle", "shark", "cobra",
+                 "viper", "falcon", "hawk",
+                 "raven", "dragon", "phoenix",
+                 "secret", "token", "key",
+                 "pin", "password", "otp",
+                 "passcode", "credential",
+                 "credentials", "passwd",
+                 "passphrase", "society",
+                 "bello", "santa", "mascot",
+                 "menu", "guide", "club",
+                 "order", "is", "was", "ready",
+                 "open", "meeting", "one", "two",
+                 "three", "four", "five",
+                 "six", "seven", "eight",
+                 "nine", "ten", "eleven",
+                 "twelve", "noon", "dawn",
+                 "dusk", "midnight", "midday",
+                 "sunrise", "sunset", "thirty",
+                 "fifteen", "forty", "fifty",
+                 "twenty", "api", "private",
+                 "access", "bearer", "seed",
+                 "mnemonic", "phrase", "pwd",
+                 "secrets", "tokens", "keys",
+                 "pins", "passwords", "otps",
+                 "passcodes", "passphrases",
+                 "credentials", "hunters",
+                 "foxes", "wolves", "apis",
+                 "thirteen", "fourteen",
+                 "sixteen", "seventeen",
+                 "eighteen", "nineteen",
+                 "sixty", "seventy", "eighty",
+                 "ninety", "hundred",
+                 "thousand", "eagles",
+                 "sharks", "hawks",
+                 "closed", "meeting", "book",
+                 "opens", "closes", "at"}
+    def _core25(c, strong_ok=False):
+        if len(c) < 3 or c[1] not in _combo25:
+            return False
+        weak = c[0] in ("secret", "token",
+                        "key", "pin")
+        if not weak and not (
+                strong_ok
+                and c[0] == "password"):
+            return False
+        rest = c[2:]
+        if rest and rest[-1] in _tail25:
+            rest = rest[:-1]
+        if tuple(rest) in (("is", "ready"),
+                           ("is", "closed"),
+                           ("book", "club")):
+            return True
+        if not weak:
+            return bool(
+                len(rest) == 3
+                and rest[:2] in (["opens", "at"],
+                                 ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight", "nine",
+                    "ten", "eleven",
+                    "twelve"))
+        if tuple(rest) in (("is", "meeting"),
+                           ("farmers", "market"),
+                           ("craft", "fair"),
+                           ("story", "time"),
+                           ("open", "mic"),
+                           ("music", "night")):
+            return True
+        if tuple(rest) in _ph25:
+            return True
+        if len(rest) == 1 and rest[0] in _v25:
+            return True
+        if (len(rest) == 3 and rest[1] == "and"
+                and rest[0] in _v25
+                and rest[2] in _v25
+                and rest[0] != rest[2]):
+            return True
+        if (len(rest) == 2 and rest[0] in (
+                "is", "was")
+                and rest[1] in _p25):
+            return True
+        if rest == ["meeting"]:
+            return True
+        if (len(rest) == 3
+                and rest[:2] in (["opens", "at"],
+                                 ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight", "nine",
+                    "ten", "eleven",
+                    "twelve")):
+            return True
+        return False
+    if re.fullmatch(r"[A-Za-z0-9$@\s.:,!?_-]+",
+                    _norm.strip()):
+        _t25 = list(_leet)
+        # suffix / stacking after new vocab
+        # refuses even where it passed before
+        for _i25 in range(len(_t25) - 3):
+            if (_t25[_i25] in (
+                    "secret", "token", "key",
+                    "pin", "password", "otp",
+                    "passcode", "credential",
+                    "credentials", "passwd",
+                    "passphrase")
+                    and _t25[_i25 + 1]
+                    in _combo25):
+                _r25 = _t25[_i25 + 2:]
+                if _r25 and _r25[-1] in _frame25:
+                    _r25 = _r25[:-1]
+                if ((len(_r25) >= 2
+                     and _r25[0] in _v25
+                     and _r25[1] in _suf25)
+                    or (len(_r25) >= 2
+                        and tuple(_r25[:2])
+                        in _ph25
+                        and len(_r25) >= 3
+                        and _r25[2] in _suf25)
+                    or (len(_r25) >= 3
+                        and _r25[0] in (
+                            "is", "was")
+                        and _r25[1] in _p25
+                        and _r25[2] in (
+                            _p25 | _v25 | _suf25
+                            | {"ready", "open",
+                               "closed",
+                               "meeting",
+                               "book", "hunter",
+                               "fox"}))):
+                    return True
+        # Breaker: leet-strong at any
+        # position + combo refuses; weak
+        # leet chosen pair framed refuses;
+        # stacking/repeat/very/and cores
+        # refuse.
+        for _i25 in range(len(_t25) - 1):
+            _raw25 = _raw22[_i25]
+            _leet25 = _t25[_i25]
+            _strong25 = _leet25 in (
+                "password", "otp", "passcode",
+                "credential", "credentials",
+                "passwd", "passphrase") or (
+                _raw25.translate(
+                    str.maketrans({"1": "l"}))
+                in ("credential",
+                    "credentials"))
+            if (_raw25 != _leet25
+                    and _strong25
+                    and _t25[_i25 + 1]
+                    in _combo25
+                    and not (
+                        _leet25 == "password"
+                        and _t25[_i25 + 2:_i25 + 4]
+                        in (["is", "ready"],
+                            ["is", "closed"],
+                            ["book", "club"],
+                            ["opens", "at"],
+                            ["closes", "at"]))):
+                return True
+            if (_raw25 != _leet25
+                    and _leet25 in (
+                        "secret", "token",
+                        "key", "pin")
+                    and _t25[_i25 + 1]
+                    in _combo25
+                    and _i25 + 3 < len(_t25)
+                    and _t25[_i25 + 2] not in (
+                        "is", "was", "book",
+                        "meeting", "opens",
+                        "closes", "open",
+                        "story", "movie",
+                        "game", "poetry",
+                        "quiz", "farmers",
+                        "craft", "music")
+                    and _t25[_i25 + 2]
+                    not in _v25
+                    and _t25[_i25 + 3] not in
+                    _tail25
+                    and tuple(_t25[
+                        _i25 + 2:_i25 + 4])
+                    not in _ph25):
+                return True
+        for _i25 in range(len(_t25) - 3):
+            if (_t25[_i25] in (
+                    "secret", "token", "key",
+                    "pin", "password")
+                    and _t25[_i25 + 1]
+                    in _combo25):
+                _r25 = _t25[_i25 + 2:]
+                if _r25[:2] in (
+                        ["is", "ready"],
+                        ["is", "closed"],
+                        ["book", "club"]) and (
+                        len(_r25) > 2
+                        and _r25[2] in (
+                            "ready", "open",
+                            "closed", "club",
+                            "night")):
+                    return True
+                if _r25[:2] == ["movie",
+                                "night"] and (
+                        len(_r25) > 2
+                        and _r25[2] == "night"):
+                    return True
+                if (_r25[:2] in (["is", "very"],
+                                 ["was", "very"])
+                        and len(_r25) > 2
+                        and _r25[2] in _p25):
+                    return True
+                if (len(_r25) >= 4
+                        and _r25[0] in (
+                            "is", "was")
+                        and _r25[1] in _p25
+                        and _r25[2] == "and"):
+                    return True
+                if (len(_r25) >= 3
+                        and tuple(_r25[:2])
+                        in _ph25
+                        and _r25[2] == "and"):
+                    return True
+                if (len(_r25) >= 2
+                        and _r25[0] in _v25
+                        and _r25[1] in (
+                            _v25 | _p25)):
+                    return True
+                if (len(_r25) >= 3
+                        and _r25[0] in (
+                            "is", "was")
+                        and _r25[1] in _p25
+                        and _r25[2] in _tail25
+                        and len(_r25) > 3
+                        and _r25[3] not in
+                        _frame25):
+                    return True
+                if (len(_r25) >= 2
+                        and (_r25[0] in _v25
+                             or tuple(_r25[:2])
+                             in _ph25)
+                        and _r25[-1] in _tail25
+                        and len(_r25) > 2
+                        and _r25[-2] in _tail25):
+                    return True
+        # unframed new-vocab core
+        if _core25(_t25):
+            return False
+        # benign frame (closed) + new-vocab
+        # or legit core
+        _c25 = list(_t25)
+        _n25 = 0
+        while (_c25 and _n25 < 4 and (
+                _c25[0] in _frame25
+                or (len(_c25[0]) == 1
+                    and _c25[0].isalpha()))):
+            _c25.pop(0); _n25 += 1
+        while (_c25 and _n25 < 4 and (
+                _c25[-1] in _frame25
+                or (len(_c25[-1]) == 1
+                    and _c25[-1].isalpha()))):
+            _c25.pop(); _n25 += 1
+        if _n25 and _core25(_c25, True):
+            return False
+        # arbitrary single-word frame each
+        # side (at least one side present)
+        for _pre25 in (0, 1):
+            for _post25 in (0, 1):
+                if not (_pre25 or _post25):
+                    continue
+                if len(_t25) - _pre25 - _post25 < 3:
+                    continue
+                _fr25 = (([_t25[0]] if _pre25
+                          else [])
+                         + ([_t25[-1]]
+                            if _post25 else []))
+                if any(len(w) < 3
+                       or not w.isalpha()
+                       or w in _chosen25
+                       or w in _suf25
+                       or w in _tail25
+                       or w in _v25
+                       or w in _p25
+                       for w in _fr25):
+                    continue
+                _core_t25 = _t25[
+                    _pre25:len(_t25) - _post25
+                    if _post25 else None]
+                # frame words must be plain,
+                # not leet spellings
+                _raw_fr25 = (
+                    ([_raw22[0]] if _pre25
+                     else [])
+                    + ([_raw22[-1]]
+                       if _post25 else []))
+                if _raw_fr25 != _fr25:
+                    continue
+                if _core25(_core_t25, True):
+                    return False
     if (len(_leet) >= 4 and _raw22
             and _raw22[0] != _leet[0]
             and (_leet[0] in (
@@ -8041,6 +8413,284 @@ def _redact_secret_text(text, counter=None,
             r"mic)(?:[ \t]+" + _tail22
             + r")?\b", folded):
         _prot22.append((_m24.start(), _m24.end()))
+
+    # Residuals 25: new-vocab protections +
+    # strong/suffix/stacking spans + arbitrary
+    # single-word frame protection (query
+    # mirror above).
+    _v25r = (r"(?:surfs|skis|wrestles|"
+             r"meditates|explores|sews|quilts|"
+             r"weaves|spins|dyes|carves|"
+             r"sculpts|prints|binds|folds|"
+             r"travels|builds|hikes|paddles|"
+             r"camps|crafts|boxes|stretches|"
+             r"walks)")
+    _p25r = (r"(?:calm|proud|kind|brave|"
+             r"gentle|patient|honest|loyal|"
+             r"humble|witty|clever|curious|"
+             r"playful|content|relaxed|"
+             r"confident|focused|determined|"
+             r"optimistic|generous|"
+             r"thoughtful|serious|quiet)")
+    _ph25r = (r"(?:movie|game|poetry|quiz)"
+              r"[ \t-]+night")
+    _weak25r = (r"(?:secret|s[e3]cr[e3]t|"
+                r"token|t[o0]k[e3]n|key|"
+                r"k[e3]y|pin|p[i1]n)")
+    for _m25 in re.finditer(
+            r"(?i)\b" + _weak25r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v25r + r"(?:[ \t]+and[ \t]+"
+            + _v25r + r")?|(?:is|was)[ \t]+"
+            + _p25r + r"|" + _ph25r + r")"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?"
+            r"(?![ \t]+(?:ready|open|"
+            r"closed|hunter|fox)\b)\b",
+            folded):
+        _w25 = _m25.group(0).lower().split()
+        if ("and" in _w25
+                and len(set(_w25)) != len(_w25)):
+            continue
+        _prot22.append((_m25.start(),
+                        _m25.end()))
+    for _m25 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"password|p[@a]ssw[o0]rd|"
+            r"pa55word|otp|[o0]tp|o7p|"
+            r"passcode|passc[o0]de|"
+            r"credentials?|credentia1|"
+            r"credential5|passwd|passphrase|"
+            r"passphra5e)[ \t]+"
+            + _combo22 + r"[ \t]+(" + _v25r
+            + r"|" + _ph25r + r"|(?:is|was)"
+            r"[ \t]+" + _p25r + r"|is"
+            r"[ \t]+(?:tired|angry|hungry|"
+            r"sick|sleepy|busy|happy|sad)|"
+            r"[a-z]+[ \t]+" + _suf23
+            + r")\b", folded):
+        spans.append((_m25.start(1),
+                      _m25.end(1)))
+    for _m25 in re.finditer(
+            r"(?i)\b" + _weak25r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v25r + r"|" + _ph25r + r"|"
+            r"(?:is|was)[ \t]+" + _p25r
+            + r")(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?"
+            r"[ \t]+(" + _suf23 + r")\b",
+            folded):
+        spans.append((_m25.start(1),
+                      _m25.end(1)))
+    for _m25 in re.finditer(
+            r"(?i)\b" + _weak25r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:is|was)"
+            r"[ \t]+" + _p25r
+            + r"[ \t]+(ready|open|closed|"
+            + _suf23 + r"|hunter|fox)\b",
+            folded):
+        spans.append((_m25.start(1),
+                      _m25.end(1)))
+    _arb25 = (r"(?!(?:hunter|fox|wolf|bear|"
+              r"lion|tiger|eagle|shark|cobra|"
+              r"viper|falcon|hawk|raven|"
+              r"dragon|phoenix|secret|token|"
+              r"key|pin|password|otp|"
+              r"passcode|credential|passwd|"
+              r"passphrase|society|bello|"
+              r"santa|mascot|menu|guide|"
+              r"club|order|today|tonight|"
+              r"tomorrow|monday|tuesday|"
+              r"wednesday|thursday|friday|"
+              r"saturday|sunday|jr|sr|md|"
+              r"phd|esq|dds|rn|msc|cpa|ready|"
+              r"open|closed|one|two|three|"
+              r"four|five|six|seven|eight|"
+              r"nine|ten|eleven|twelve|noon|"
+              r"dawn|dusk|midnight|midday|"
+              r"sunrise|sunset|thirty|api|"
+              r"private|access|bearer|seed|"
+              r"mnemonic|phrase|pwd|surfs|skis|"
+              r"wrestles|meditates|explores|"
+              r"sews|quilts|weaves|spins|"
+              r"dyes|carves|sculpts|prints|"
+              r"binds|folds|travels|builds|"
+              r"hikes|paddles|camps|crafts|"
+              r"boxes|stretches|walks|calm|"
+              r"proud|kind|brave|gentle|"
+              r"patient|honest|loyal|humble|"
+              r"witty|clever|curious|playful|"
+              r"content|relaxed|confident|"
+              r"focused|determined|"
+              r"optimistic|generous|"
+              r"thoughtful|serious|quiet|"
+              r"iii|credentials|eagle|shark|"
+              r"hawk|is|was|meeting|book|"
+              r"opens|closes|society|club|"
+              r"night|secrets|tokens|keys|"
+              r"pins|passwords|otps|"
+              r"passcodes|passphrases|"
+              r"hunters|foxes|wolves|apis|"
+              r"thirteen|fourteen|sixteen|"
+              r"seventeen|eighteen|nineteen|"
+              r"sixty|seventy|eighty|"
+              r"ninety|hundred|thousand)\b)"
+              r"[a-z]{3,}")
+    _core25r = (
+        r"(?:secret|s[e3]cr[e3]t|token|"
+        r"t[o0]k[e3]n|key|k[e3]y|pin|p[i1]n|"
+        r"password)[ \t]+" + _combo22
+        + r"[ \t]+(?:is[ \t]+(?:ready|"
+        r"closed|meeting)|book[ \t]+club|"
+        r"farmers[ \t]+market|craft"
+        r"[ \t]+fair|story[ \t]+time|"
+        r"open[ \t]+mic|music[ \t]+night|"
+        + _ph25r + r"|" + _v25r
+        + r"|(?:is|was)[ \t]+" + _p25r
+        + r"|meeting[ \t]+" + _tail22
+        + r"|(?:opens|closes)[ \t]+at"
+        r"[ \t]+(?:noon|dawn|dusk|"
+        r"midnight|midday|sunrise|sunset|"
+        r"one|two|three|four|five|six|"
+        r"seven|eight|nine|ten|eleven|"
+        r"twelve))"
+        r"(?:[ \t]+(?:tomorrow|"
+        + _tail22 + r"))?")
+    for _m25 in re.finditer(
+            r"(?i)(?:^|(?<=[ \t]))" + _arb25
+            + r"[ \t]+" + _core25r
+            + r"(?:[ \t]+" + _arb25 + r")?\b",
+            folded):
+        # password core: strong legit only
+        _g25 = _m25.group(0).lower()
+        if "password" in _g25.split()[1:2] or (
+                len(_g25.split()) > 1
+                and _g25.split()[1]
+                == "password"):
+            if not re.search(
+                    r"password[ \t]+\w+[ \t]+"
+                    r"(?:is[ \t]+(?:ready|"
+                    r"closed)|book[ \t]+club|"
+                    r"(?:opens|closes)[ \t]+"
+                    r"at[ \t]+\w+)", _g25):
+                continue
+        _prot22.append((_m25.start(),
+                        _m25.end()))
+    for _m25 in re.finditer(
+            r"(?i)\b" + _core25r
+            + r"[ \t]+" + _arb25 + r"\b",
+            folded):
+        _g25 = _m25.group(0).lower()
+        if _g25.split()[0] == "password" and (
+                not re.search(
+                    r"password[ \t]+\w+[ \t]+"
+                    r"(?:is[ \t]+(?:ready|"
+                    r"closed)|book[ \t]+club|"
+                    r"(?:opens|closes)[ \t]+"
+                    r"at[ \t]+\w+)", _g25)):
+            continue
+        _prot22.append((_m25.start(),
+                        _m25.end()))
+    # Breaker: post-excluded frame word,
+    # stacking/repeat/very/and spans;
+    # phrase-leet + opens-at-hyphen +
+    # verb-and arbitrary-tail protections.
+    _excl25 = (r"(?:surfs|skis|wrestles|"
+               r"meditates|explores|sews|"
+               r"quilts|weaves|spins|dyes|"
+               r"carves|sculpts|prints|"
+               r"binds|folds|travels|builds|"
+               r"hikes|paddles|camps|crafts|"
+               r"boxes|stretches|walks|calm|"
+               r"proud|kind|brave|gentle|"
+               r"patient|honest|loyal|"
+               r"humble|witty|clever|"
+               r"curious|playful|content|"
+               r"relaxed|confident|focused|"
+               r"determined|optimistic|"
+               r"generous|thoughtful|"
+               r"serious|quiet|iii|"
+               r"credentials|eagle|shark|"
+               r"hawk|private|seed|phrase|"
+               r"is|was|meeting|book|opens|"
+               r"closes|society|nine|"
+               r"fifteen|twenty|forty|"
+               r"fifty|noon|secrets|tokens|"
+               r"keys|pins|passwords|otps|"
+               r"passcodes|passphrases|"
+               r"hunters|foxes|wolves|apis|"
+               r"thirteen|fourteen|sixteen|"
+               r"seventeen|eighteen|"
+               r"nineteen|sixty|seventy|"
+               r"eighty|ninety|hundred|"
+               r"thousand|ready|open|"
+               r"closed|club|night)")
+    for _m25 in re.finditer(
+            r"(?i)\b" + _weak25r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:is"
+            r"[ \t]+(?:ready|closed)|book"
+            r"[ \t]+club|" + _v25r
+            + r"(?:[ \t]+" + _tail22
+            + r")?|(?:is|was)[ \t]+"
+            + _p25r + r"(?:[ \t]+"
+            + _tail22 + r")?|" + _ph25r
+            + r"(?:[ \t]+" + _tail22
+            + r")?)[ \t]+(" + _excl25
+            + r")\b", folded):
+        # legit tail already consumed;
+        # excluded post word redacts
+        spans.append((_m25.start(1),
+                      _m25.end(1)))
+    for _m25 in re.finditer(
+            r"(?i)\b" + _weak25r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"(?:is|was)[ \t]+very[ \t]+"
+            + _p25r + r"|(?:is|was)[ \t]+"
+            + _p25r + r"[ \t]+and[ \t]+"
+            r"[a-z]+|" + _ph25r
+            + r"[ \t]+and[ \t]+[a-z]+"
+            r"[ \t]+[a-z]+)\b", folded):
+        _g25 = _m25.group(0)
+        _cut25 = _g25.lower().find(
+            " very ")
+        if _cut25 < 0:
+            _cut25 = _g25.lower().find(
+                " and ")
+        if _cut25 >= 0:
+            spans.append(
+                (_m25.start() + _cut25 + 1,
+                 _m25.end()))
+    for _m25 in re.finditer(
+            r"(?i)\b" + _weak25r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _ph25r.replace(
+                "movie", "m[o0]vie").replace(
+                "night", "n[i1]ght")
+            + r"|(?:opens|closes)[-]"
+            r"(?:at[ \t]+|at[-])"
+            r"(?:noon|dawn|dusk|midnight|"
+            r"midday|sunrise|sunset|one|"
+            r"two|three|four|five|six|"
+            r"seven|eight|nine|ten|"
+            r"eleven|twelve)|(?:opens|"
+            r"closes)[ \t]+at[-]"
+            r"(?:noon|dawn|dusk|midnight|"
+            r"midday|sunrise|sunset|one|"
+            r"two|three|four|five|six|"
+            r"seven|eight|nine|ten|"
+            r"eleven|twelve))"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?\b", folded):
+        _prot22.append((_m25.start(),
+                        _m25.end()))
+    for _m25 in re.finditer(
+            r"(?i)\b" + _weak25r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v25r
+            + r"[ \t]+and[ \t]+" + _v25r
+            + r"[ \t]+" + _arb25 + r"\b",
+            folded):
+        _prot22.append((_m25.start(),
+                        _m25.end()))
     if _prot22 and spans:
         spans = [_sp for _sp in spans
                  if not any(_sp[0] >= _a
