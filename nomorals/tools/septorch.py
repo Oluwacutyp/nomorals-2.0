@@ -1409,7 +1409,8 @@ def _op_fingerprint(action, key, target, symbol, amount, qty,
 
 
 _OP_INTENT_KEYS = ("intent_source", "duel_id", "war_id",
-                   "tourney_id", "rally_id")
+                   "tourney_id", "rally_id", "resolved_clan",
+                   "resolved_alliance")
 
 
 def _op_intent(state, prior, key="", action=""):
@@ -4078,6 +4079,18 @@ def _ux_plan(player, actor, query, surface, scope,
             return _err("bad_input",
                         f"{_act} button must name its id "
                         "(item/query) — tap a fresh card")
+        if (_act.startswith("clan_") or
+                _act.startswith("alliance_")) and any(
+                str(_params.get(k) or "").strip()
+                for k in ("query", "symbol", "kind",
+                          "country") + (() if _act in (
+                              "clan_kick", "clan_promote",
+                              "clan_transfer")
+                              else ("target",))):
+            return _err("bad_input",
+                        f"{_act} button carries a name "
+                        "it does not take — tap a "
+                        "fresh card")
         if _act == "land_sell" and not (
                 isinstance(_params.get("item"), str)
                 and _params["item"]
@@ -4714,6 +4727,163 @@ def _clan_display(state, key):
             c.get("name"), str) and c["name"].strip():
         return c["name"]
     return key
+
+
+def _resolve_alliance_key(state, name):
+    """Alliance write-name resolution: (key, ambiguous).
+
+    Same contract as _resolve_clan_key: exact canon key
+    wins, otherwise a unique fold match (key or display
+    name) resolves, a fold matching two stored alliances
+    is ambiguous and must never pick one.
+    """
+    als = state.get("alliances", {}) \
+        if isinstance(state, dict) else {}
+    if not isinstance(als, dict) or \
+            not str(name or "").strip():
+        return None, False
+    akey = _canon(str(name))
+    if akey in als:
+        return akey, False
+    folded = _fold(name)
+    if not folded:
+        return None, False
+    hits = []
+    for k, a in als.items():
+        if not isinstance(k, str):
+            continue
+        disp = a.get("name", "") if isinstance(a, dict) else ""
+        if _fold(k) == folded or \
+                (disp and _fold(disp) == folded):
+            hits.append(k)
+    if len(hits) == 1:
+        return hits[0], False
+    return None, len(hits) > 1
+
+
+def _alliance_display(state, key):
+    als = state.get("alliances", {}) \
+        if isinstance(state, dict) else {}
+    a = als.get(key) if isinstance(als, dict) else None
+    if isinstance(a, dict) and isinstance(
+            a.get("name"), str) and a["name"].strip():
+        return a["name"]
+    return key
+
+
+def _resolve_in_keys(keys, name):
+    """(key, ambiguous) within a scoped key set (clan
+    members, alliance clans): exact canon wins, unique
+    fold resolves, ambiguous fold never picks one."""
+    if not isinstance(keys, (list, tuple)):
+        return None, False
+    keys = list(dict.fromkeys(
+        k for k in keys if isinstance(k, str)))
+    if not str(name or "").strip():
+        return None, False
+    ckey = _canon(str(name))
+    if ckey in keys:
+        return ckey, False
+    folded = _fold(name)
+    if not folded:
+        return None, False
+    hits = [k for k in keys if _fold(k) == folded]
+    if len(hits) == 1:
+        return hits[0], False
+    return None, len(hits) > 1
+
+
+def _write_named(state, clan, item, resolver, what):
+    """Resolve clan/item naming an existing clan/alliance
+    on a write door: (key, err).  Both names present must
+    resolve to the same record (fold variants of one name
+    agree); ambiguous refuses bad_input, unknown is
+    not_found, conflicting names refuse — a write never
+    silently uses clan and ignores item."""
+    keys = []
+    unknown = False
+    for raw in (clan, item):
+        if not str(raw or "").strip():
+            continue
+        key, amb = resolver(state, raw)
+        if amb:
+            return None, _err(
+                "bad_input",
+                f"ambiguous {what} name — name the "
+                f"exact {what}; nothing changed")
+        if key is None:
+            unknown = True
+            continue
+        keys.append(key)
+    if unknown and keys:
+        return None, _err(
+            "bad_input",
+            f"clan and item name different {what}s — "
+            "nothing changed")
+    if not keys:
+        return None, _err("not_found", f"no such {what}")
+    if len(set(keys)) > 1:
+        return None, _err(
+            "bad_input",
+            f"clan and item name different {what}s — "
+            "nothing changed")
+    return keys[0], None
+
+
+def _clan_record_corrupt(c):
+    """Named corruption for a clan record a write touches:
+    junk record/members/officers/treasury or duplicate
+    members crash or ghost instead of naming corruption."""
+    if not isinstance(c, dict):
+        return _err("store_corrupt",
+                    "clan record corrupt — named, "
+                    "nothing changed")
+    members = c.get("members")
+    officers = c.get("officers", [])
+    treasury = c.get("treasury_kobo", 0)
+    if not isinstance(members, list) or any(
+            not isinstance(m, str) for m in members) or             len(set(members)) != len(members) or             not isinstance(officers, list) or any(
+                not isinstance(m, str) for m in officers) or             isinstance(treasury, bool) or not isinstance(
+                treasury, (int, float)) or             treasury != treasury or treasury in (
+                float("inf"), float("-inf")):
+        return _err("store_corrupt",
+                    "clan record corrupt — named, "
+                    "nothing changed")
+    return None
+
+
+def _alliance_record_corrupt(al):
+    if not isinstance(al, dict):
+        return _err("store_corrupt",
+                    "alliance record corrupt — named, "
+                    "nothing changed")
+    clans_ = al.get("clans")
+    invites = al.get("invites", {})
+    deposits = al.get("deposits", {})
+    vault = al.get("vault_kobo", 0)
+    if not isinstance(clans_, list) or any(
+            not isinstance(m, str) for m in clans_) or             len(set(clans_)) != len(clans_) or             not isinstance(invites, dict) or             not isinstance(deposits, dict) or             isinstance(vault, bool) or not isinstance(
+                vault, (int, float)) or vault != vault or             vault in (float("inf"), float("-inf")):
+        return _err("store_corrupt",
+                    "alliance record corrupt — named, "
+                    "nothing changed")
+    return None
+
+
+def _own_clan_guard(state, clan, item, mine):
+    """Own-clan write naming a clan: it must be the
+    caller's clan (fold variants agree); a foreign,
+    unknown or ambiguous name refuses instead of being
+    ignored while the write acts on the caller's clan."""
+    for raw in (clan, item):
+        if not str(raw or "").strip():
+            continue
+        key, amb = _resolve_clan_key(state, raw)
+        if amb or key != mine:
+            return _err(
+                "bad_input",
+                "clan is not your clan — nothing changed")
+    return None
 
 
 def _page(rows, query="", page=1, limit=20):
@@ -9219,10 +9389,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     extra = {**extra,
                              "quote_age_s": _cages[0][0],
                              "as_of_age_s": _cages[0][1]}
+            if extra is None:
+                extra = {}
             if extra is not None:
                 for _k in ("intent_source", "duel_id",
                            "war_id", "tourney_id",
-                           "rally_id"):
+                           "rally_id", "resolved_clan",
+                           "resolved_alliance"):
                     if _k in detail and _k not in extra:
                         extra = {**extra,
                                  _k: detail[_k]}
@@ -10659,11 +10832,41 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 reward.update({"ngn": 0, "tickets": 1})
             return finish(reward, {"reward": reward})
         if action.startswith("clan_"):
+            _bad = _ignored_params(
+                action, symbols=symbols, leverage=leverage,
+                page=page, limit=limit, hours=hours,
+                setting=setting, fill_slots=fill_slots,
+                value=value, sort=sort, extra=_kw,
+                query=query, symbol=symbol, kind=kind,
+                country=country,
+                **({} if action in ("clan_kick",
+                                    "clan_promote",
+                                    "clan_transfer")
+                   else {"target": target}))
+            if _bad:
+                return _bad
+            _expected = {
+                "clan_create": CLAN_CREATE_NGN * 100,
+                "clan_deposit": kobo,
+                "clan_withdraw": kobo}.get(action, 0)
+            _bad = _bind_amount_qty(kobo, qty, _expected)
+            if _bad:
+                return _bad
             clans = state.setdefault("clans", {})
+            if not isinstance(clans, dict):
+                return _err("store_corrupt",
+                            "clans store corrupt — named")
             cname = " ".join(str(clan or item or "").split())
             ckey = _canon(cname)
             mine = p.get("clan", "")
             if action == "clan_create":
+                if str(clan or "").strip() and str(
+                        item or "").strip() and _fold(
+                        clan) != _fold(item):
+                    return _err("bad_input",
+                                "clan and item name "
+                                "different clans — "
+                                "nothing created")
                 if mine:
                     return _err("refused", "already in a clan — "
                                 "clan_leave first")
@@ -10693,19 +10896,35 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if mine:
                     return _err("refused", "already in a clan — "
                                 "clan_leave first")
-                if ckey not in clans:
-                    return _err("not_found", "no such clan")
+                ckey, _werr = _write_named(
+                    state, clan, item, _resolve_clan_key,
+                    "clan")
+                if _werr:
+                    return _werr
                 c = clans[ckey]
+                _bad = _clan_record_corrupt(c)
+                if _bad:
+                    return _bad
                 if len(c["members"]) >= CLAN_MAX_MEMBERS:
                     return _err("refused", f"clan full "
                                 f"({CLAN_MAX_MEMBERS})")
                 c["members"].append(key)
                 p["clan"] = ckey
-                return finish({"clan": c["name"]},
-                              {"clan_state": _clan_public(state, c)})
+                return finish(
+                    {"clan": c["name"],
+                     "resolved_clan": _clan_display(
+                         state, ckey),
+                     "intent_source": "clan_name"},
+                    {"clan_state": _clan_public(state, c)})
             if not mine or mine not in clans:
                 return _err("not_found", "not in a clan — "
                             "clan_create or clan_join first")
+            _werr = _own_clan_guard(state, clan, item, mine)
+            if _werr:
+                return _werr
+            _bad = _clan_record_corrupt(clans[mine])
+            if _bad:
+                return _bad
             c = clans[mine]
             is_leader = c["leader"] == key
             is_officer = key in c.get("officers", [])
@@ -10768,9 +10987,24 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 tname = _player(target)
                 if isinstance(tname, dict):
                     return tname
-                tkey = _canon(tname)
-                if tkey not in c["members"]:
+                # Global first: an exact player outside the
+                # clan must refuse, never fold to an
+                # in-clan twin (apo vs àpò transfer).
+                tkey, _amb = _resolve_in_keys(
+                    list(players) + list(c["members"]),
+                    tname)
+                if _amb:
+                    return _err("bad_input",
+                                "ambiguous member name — "
+                                "name the exact member; "
+                                "nothing changed")
+                if tkey is None or tkey not in c["members"]:
                     return _err("not_found", "target not in clan")
+                if tkey in players and not isinstance(
+                        players[tkey], dict):
+                    return _err("store_corrupt",
+                                "player record corrupt — "
+                                "named, nothing changed")
                 if action == "clan_transfer":
                     if _open_war(state, mine):
                         return _err("refused", "clan has an "
@@ -10829,12 +11063,35 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                _ngn(c["treasury_kobo"])})
 
         if action.startswith("alliance_"):
+            _bad = _ignored_params(
+                action, symbols=symbols, leverage=leverage,
+                page=page, limit=limit, hours=hours,
+                setting=setting, fill_slots=fill_slots,
+                value=value, sort=sort, extra=_kw,
+                query=query, symbol=symbol, kind=kind,
+                country=country, target=target)
+            if _bad:
+                return _bad
+            _expected = {
+                "alliance_create": ALLIANCE_CREATE_NGN * 100,
+                "alliance_deposit": kobo,
+                "alliance_withdraw": kobo}.get(action, 0)
+            _bad = _bind_amount_qty(kobo, qty, _expected)
+            if _bad:
+                return _bad
             clans = state.setdefault("clans", {})
             als = state.setdefault("alliances", {})
+            if not isinstance(clans, dict) or                     not isinstance(als, dict):
+                return _err("store_corrupt",
+                            "clan/alliance store corrupt "
+                            "— named")
             mine = p.get("clan", "")
             if not mine or mine not in clans:
                 return _err("not_found", "not in a clan — "
                             "alliances are clan federations")
+            _bad = _clan_record_corrupt(clans[mine])
+            if _bad:
+                return _bad
             c = clans[mine]
             is_leader = c["leader"] == key
             is_officer = key in c.get("officers", [])
@@ -10844,6 +11101,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if c.get("alliance"):
                     return _err("refused", "clan already in an "
                                 "alliance — alliance_leave first")
+                if str(clan or "").strip() and str(
+                        item or "").strip() and _fold(
+                        clan) != _fold(item):
+                    return _err("bad_input",
+                                "clan and item name "
+                                "different alliances — "
+                                "nothing created")
                 aname = " ".join(str(clan or item or "").split())
                 akey = _canon(aname)
                 if not 2 <= len(aname) <= 40:
@@ -10869,9 +11133,21 @@ def _septorch_dispatch_inner(action: str = "status", *,
             if action in ("alliance_accept", "alliance_decline"):
                 if not is_leader:
                     return _err("refused", "clan leader only")
-                akey = _canon(str(clan or item or ""))
+                akey, _werr = _write_named(
+                    state, clan, item,
+                    _resolve_alliance_key, "alliance")
+                if _werr:
+                    if _werr.get("error_kind") == "not_found":
+                        return _err(
+                            "not_found",
+                            "no pending invite from "
+                            "that alliance")
+                    return _werr
                 al = als.get(akey)
-                if al is None or mine not in al.get("invites", {}):
+                _bad = _alliance_record_corrupt(al)
+                if _bad:
+                    return _bad
+                if mine not in al.get("invites", {}):
                     return _err("not_found", "no pending invite "
                                 "from that alliance")
                 if action == "alliance_accept":
@@ -10892,26 +11168,61 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                     "clans) — invite kept")
                 del al["invites"][mine]
                 if action == "alliance_decline":
-                    return finish({"alliance": al["name"],
-                                   "declined": True})
+                    return finish(
+                        {"alliance": al["name"],
+                         "resolved_alliance":
+                         _alliance_display(state, akey),
+                         "intent_source": "alliance_name",
+                         "declined": True})
                 al["clans"].append(mine); c["alliance"] = akey
-                return finish({"alliance": al["name"]},
+                return finish(
+                    {"alliance": al["name"],
+                     "resolved_alliance":
+                     _alliance_display(state, akey),
+                     "intent_source": "alliance_name"},
                     {"alliance_state":
                      _alliance_public(state, al)})
             akey = c.get("alliance", "")
             if not akey or akey not in als:
                 return _err("not_found", "clan not in an "
                             "alliance — alliance_create first")
+            if action in ("alliance_leave",
+                          "alliance_deposit",
+                          "alliance_withdraw",
+                          "alliance_disband"):
+                for _raw in (clan, item):
+                    if not str(_raw or "").strip():
+                        continue
+                    _ak, _aamb = _resolve_alliance_key(
+                        state, _raw)
+                    _ck, _camb = _resolve_clan_key(
+                        state, _raw)
+                    _via = clans.get(_ck, {}).get(
+                        "alliance", "") if _ck else ""
+                    _hits = {x for x in (_ak, _via) if x}
+                    if _aamb or _camb or \
+                            _hits != {akey}:
+                        return _err(
+                            "bad_input",
+                            "alliance is not your "
+                            "alliance — nothing changed")
+            _bad = _alliance_record_corrupt(als[akey])
+            if _bad:
+                return _bad
             al = als[akey]
             founder = al["founder"] == mine
             if action == "alliance_invite":
                 if not (founder and is_leader):
                     return _err("refused", "founding clan "
                                 "leader only")
-                tname = " ".join(str(clan or item or "").split())
-                tkey = _canon(tname)
-                if tkey not in clans:
-                    return _err("not_found", "no such clan")
+                tkey, _werr = _write_named(
+                    state, clan, item, _resolve_clan_key,
+                    "clan")
+                if _werr:
+                    return _werr
+                _bad = _clan_record_corrupt(clans[tkey])
+                if _bad:
+                    return _bad
                 if clans[tkey].get("alliance"):
                     return _err("refused", "that clan already "
                                 "in an alliance")
@@ -10919,8 +11230,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     return _err("refused", "alliance full")
                 al.setdefault("invites", {})[tkey] = \
                     _now() + ALLIANCE_INVITE_WINDOW_S
-                return finish({"alliance": al["name"],
-                               "invited_clan": tkey})
+                return finish(
+                    {"alliance": al["name"],
+                     "invited_clan": tkey,
+                     "resolved_clan": _clan_display(
+                         state, tkey),
+                     "intent_source": "clan_name"})
             if action == "alliance_leave":
                 if not is_leader:
                     return _err("refused", "clan leader only")
@@ -10944,7 +11259,33 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if not (founder and is_leader):
                     return _err("refused", "founding clan "
                                 "leader only")
-                tkey = _canon(str(clan or item or ""))
+                _named = [x for x in (clan, item)
+                          if str(x or "").strip()]
+                _resolved = []
+                for _raw in _named:
+                    # Global first: exact clan outside the
+                    # alliance refuses, never folds to an
+                    # in-alliance twin.
+                    _k, _amb = _resolve_clan_key(
+                        state, _raw)
+                    if _amb:
+                        return _err(
+                            "bad_input",
+                            "ambiguous clan name — name "
+                            "the exact clan; nothing "
+                            "changed")
+                    if _k is None or _k not in al["clans"]:
+                        return _err(
+                            "not_found",
+                            "clan not in alliance "
+                            "(or is founder)")
+                    _resolved.append(_k)
+                if len(set(_resolved)) > 1:
+                    return _err("bad_input",
+                                "clan and item name "
+                                "different clans — "
+                                "nothing changed")
+                tkey = _resolved[0] if _resolved else ""
                 if tkey == mine or tkey not in al["clans"]:
                     return _err("not_found", "clan not in "
                                 "alliance (or is founder)")
@@ -10956,10 +11297,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     clans[tkey]["treasury_kobo"] += refund
                 al["clans"].remove(tkey)
                 _ex_ally_mark(state, al["clans"] + [tkey])
-                return finish({"alliance": al["name"],
-                               "kicked_clan": tkey,
-                               "vault_refund_ngn": _ngn(refund)},
-                              {"vault_refund_ngn": _ngn(refund)})
+                return finish(
+                    {"alliance": al["name"],
+                     "kicked_clan": tkey,
+                     "resolved_clan": _clan_display(
+                         state, tkey),
+                     "intent_source": "clan_name",
+                     "vault_refund_ngn": _ngn(refund)},
+                    {"vault_refund_ngn": _ngn(refund)})
             if action == "alliance_deposit":
                 if not (is_leader or is_officer):
                     return _err("refused", "leader/officer only")
@@ -11121,6 +11466,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return _err("bad_input",
                             f"{action} symbol names no "
                             "tournament — nothing was used")
+            if str(query or "").strip() and not str(
+                    query).strip().lower().startswith(
+                    "tourney-"):
+                return _err("bad_input",
+                            f"{action} query names no "
+                            "tournament — nothing was used")
             t, _tisrc, _terr = _named_or_open(
                 ts, _tnamed,
                 _open_tourney_clan(state, mine),
@@ -11136,8 +11487,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     kobo, qty, t["entry_kobo"])
                 if _bad:
                     return _bad
-                if str(clan or "").strip() and _canon(
-                        str(clan)) != mine:
+                if _own_clan_guard(state, clan, "", mine):
                     return _err("bad_input",
                                 "clan is not your clan")
                 if str(target or "").strip():
@@ -11167,8 +11517,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     {"tournament": _tourney_public(state, t)})
             if _terr:
                 return _terr
-            if str(clan or "").strip() and _canon(
-                    str(clan)) != mine:
+            if _own_clan_guard(state, clan, "", mine):
                 return _err("bad_input",
                             "clan is not your clan — "
                             "nothing was used")
@@ -11658,13 +12007,6 @@ def _septorch_dispatch_inner(action: str = "status", *,
             if action == "war_declare":
                 if not (is_leader or is_officer):
                     return _err("refused", "leader/officer only")
-                if str(clan or "").strip() and str(
-                        item or "").strip() and _canon(
-                        str(clan)) != _canon(str(item)):
-                    return _err("bad_input",
-                                "clan and item name "
-                                "different defenders — "
-                                "nothing declared")
                 if any(str(x or "").strip() for x in
                        (query, symbol, target)):
                     return _err("bad_input",
@@ -11678,14 +12020,22 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     state, wars, "war_counter", "war-")
                 if _bad:
                     return _bad
-                dname = " ".join(str(clan or item or "").split())
-                dkey = _canon(dname)
+                dkey, _werr = _write_named(
+                    state, clan, item, _resolve_clan_key,
+                    "clan")
+                if _werr:
+                    if _werr.get("error_kind") == "not_found":
+                        return _err(
+                            "not_found",
+                            "no such clan — action=clans "
+                            "lists them")
+                    return _werr
                 if dkey == mine:
                     return _err("bad_input",
                                 "cannot declare war on your clan")
-                if dkey not in clans:
-                    return _err("not_found", "no such clan — "
-                                "action=clans lists them")
+                _bad = _clan_record_corrupt(clans[dkey]) or                     _clan_record_corrupt(c)
+                if _bad:
+                    return _bad
                 if c.get("alliance") and c["alliance"] ==                         clans[dkey].get("alliance"):
                     return _err("refused", "allied clans cannot "
                                 "war each other — alliance_leave "
@@ -11734,6 +12084,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     "winner": None, "settled_how": None}
                 return finish(
                     {"war_id": wid, "defender": dkey,
+                     "resolved_clan": _clan_display(
+                         state, dkey),
+                     "intent_source": "clan_name",
                      "stake_ngn": _ngn(kobo), "hours": hrs},
                     {"war": _war_public(state, wars[wid])})
             # ── Devon Joint Clash: clan + federation allies
@@ -11752,8 +12105,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                           "war_joint_join") and (
                     str(symbol or "").strip() or str(
                         target or "").strip() or (
-                        str(clan or "").strip() and _canon(
-                            str(clan)) != mine)):
+                        _own_clan_guard(
+                            state, clan, "", mine))):
                 return _err("bad_input",
                             f"{action} symbol/target/clan "
                             "name nothing — nothing "
@@ -11864,8 +12217,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return _err("refused", "not your clan's war")
             enemy = (war["defender"] if mine == war["attacker"]
                      else war["attacker"])
-            if str(clan or "").strip() and _canon(
-                    str(clan)) != mine:
+            if _own_clan_guard(state, clan, "", mine):
                 return _err("bad_input",
                             "clan is not your clan — "
                             "nothing was used")
