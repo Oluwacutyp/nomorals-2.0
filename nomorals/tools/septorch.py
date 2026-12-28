@@ -1158,6 +1158,105 @@ def _secret_query(text):
         c for c in unicodedata.normalize("NFD", _norm)
         if not unicodedata.combining(c))
     _norm = _norm.translate(_SECRET_CONFUSABLES)
+    # Legit whole-query phrases: keyword + stoplisted
+    # word (Secret Society / Token Bello / token launch
+    # / pin board / password reset), optionally + a
+    # common search noun.  Anything else (digits, :=,
+    # extra value tokens) still refuses below.
+    _toks = re.findall(r"[A-Za-z]+", _norm.lower())
+    _leet = [t.translate(str.maketrans(
+        {"4": "a", "3": "e", "0": "o", "1": "i",
+         "5": "s", "7": "t", "$": "s", "@": "a"}))
+        for t in re.findall(r"[A-Za-z0-9$@]+",
+                            _norm.lower())]
+    _combos = {
+        "secret": {"society", "santa", "garden",
+                   "recipe", "sauce", "weapon",
+                   "weapons", "history", "meeting",
+                   "meetings", "service", "services",
+                   "agent", "agents", "mission",
+                   "level", "keeper", "admirer",
+                   "ingredient", "handshake",
+                   "ballot"},
+        "token": {"bello", "launch", "economy",
+                  "market", "bridge", "wallet",
+                  "contract", "standard",
+                  "distribution", "bucket", "gating",
+                  "vesting", "unlock", "listing",
+                  "airdrop", "staking", "rewards",
+                  "holder", "holders", "price",
+                  "prices", "system", "systems",
+                  "identity", "value", "values",
+                  "number", "numbers", "length",
+                  "format", "feature", "features",
+                  "points", "point"},
+        "password": {"reset", "manager", "policy",
+                     "recovery", "strength",
+                     "checklist", "phrase", "expiry",
+                     "protected", "sharing"},
+        "pin": {"board", "stripe", "cushion"},
+        "key": {"lime", "holder", "holders",
+                "identity", "handshake", "keeper",
+                "ring"},
+        "passphrase": {"manager", "reset",
+                       "recovery"},
+        "passcode": {"manager", "reset", "recovery"},
+        "credential": {"manager"},
+        "credentials": {"manager"},
+        "mnemonic": {"phrase"},
+        "otp": {"manager"},
+        "passwd": {"reset"},
+    }
+    _stop = {
+        "society", "bello", "santa", "reset", "manager",
+        "policy", "launch", "level", "board", "economy",
+        "market", "bridge", "wallet", "contract",
+        "standard", "garden", "recipe", "sauce",
+        "weapon", "weapons", "history", "meeting",
+        "meetings", "service", "services", "agent",
+        "agents", "mission", "holder", "holders",
+        "based", "system", "systems", "distribution",
+        "bucket", "gating", "vesting", "unlock",
+        "listing", "airdrop", "staking", "rewards",
+        "vault", "handshake", "identity", "ballot",
+        "ingredient", "admirer", "keeper", "expiry",
+        "protected", "sharing", "cushion", "stripe", "lime",
+        "mascot", "phrase", "recovery", "strength",
+        "checklist", "feature", "features", "points",
+        "point", "price", "prices", "value", "values",
+        "number", "numbers", "length", "format"}
+    _tail = {"clan", "clans", "player", "players",
+             "shop", "shops", "market", "game", "games",
+             "board", "room", "house", "club", "team",
+             "guild", "alliance", "war", "wars",
+             "season", "ranked", "item", "items"}
+    def _sing(w):
+        return {"societies": "society"}.get(
+            w, w[:-2] if w.endswith("es")
+            and len(w) > 4 else
+            w[:-1] if w.endswith("s")
+            and len(w) > 3 else w)
+    _phrase = (
+        len(_leet) == 3 and _leet[1] == "key"
+        and _leet[0] in ("api", "secret", "private",
+                         "access")
+        and _leet[2] in ("manager", "vault",
+                         "holder", "policy")) or (
+        len(_leet) == 3 and _leet[:2] == ["seed",
+                                         "phrase"]
+        and _leet[2] in ("recovery", "manager"))
+    if ((len(_leet) in (2, 3) or _phrase)
+            and re.fullmatch(
+                r"[A-Za-z0-9$@\s._-]+", _norm.strip())
+            and not any(c.isdigit() for c in _norm)
+            and (_phrase or (
+                _leet[0] in _combos
+                and (_sing(_leet[1])
+                     in _combos[_leet[0]]
+                     or _leet[1] in _tail)
+                and (len(_leet) == 2
+                     or _leet[2] in _tail)))):
+        return False
     if _SECRET_QUERY.search(_norm):
         return True
     # Leet/glued/spaced twins of the same gate.
@@ -1449,7 +1548,7 @@ _SECRET_PATTERNS = [
         r"p[a4@][s5$][s5$]wd|pwd|p[a4@][s5$][s5$]c[o0]d[e3]|"
         r"[t7][o0]k[e3]ns?|[s5$][e3]cr[e3][t7]s?|[o0][t7]p|p[i1]n)"
         r"(?:\s+(?:code|number|is|was|equals?|new|for|account|"
-        r"login|value|my|your)){0,3}\s*[:=]?\s+"
+        r"login|value|my|your|the|a|an|now|really|actually|currently)){0,4}\s*[:=]?\s+"
         r"(?P<val>\S+)", re.I), "nodigit"),
     (re.compile(
         r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
@@ -1483,7 +1582,7 @@ _SECRET_PATTERNS = [
         r"pr[i1]v[a4@][t7][e3][\s_-]k[e3]ys?|"
         r"cr[e3]d[e3]n[t7][i1][a4@]ls?|k[e3]y)"
         r"(?:\s+(?:code|number|is|was|equals?|new|for|"
-        r"account|login|value|my|your)){0,3}\s*[:=]?\s+"
+        r"account|login|value|my|your|the|a|an|now|really|actually|currently)){0,4}\s*[:=]?\s+"
         r"(?P<val>\S+)", re.I), "nodigit"),
     (re.compile(
         r"(?<![A-Za-z0-9])(?:[s5$][\s._-]+[e3][\s._-]+c"
@@ -1491,6 +1590,20 @@ _SECRET_PATTERNS = [
         r"p[\s._-]+[a4@][\s._-]+[s5$][\s._-]+"
         r"[s5$][\s._-]+c[\s._-]+[o0][\s._-]+d"
         r"[\s._-]+[e3])"
+        r"(?:\s+is)?\s+(?P<val>\S+)", re.I),
+     "nodigit"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:mnemonic|"
+        r"seed[\s_-]?phrase|credentials?|"
+        r"session(?:[\s_-]?id)?|auth[\s_-]?token)"
+        r"(?:\s+(?:code|number|is|was|equals?|new|for|"
+        r"account|login|value|my|your|the|a|an|now|"
+        r"really|actually|currently)){0,4}"
+        r"\s*[:=]?\s+(?P<val>\S+)", re.I), "nodigit"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:k[\s._-]+e[\s._-]+y|"
+        r"p[\s._-]+i[\s._-]+n|o[\s._-]+t[\s._-]+p|"
+        r"a[\s._-]+p[\s._-]+i\s+key)"
         r"(?:\s+is)?\s+(?P<val>\S+)", re.I),
      "nodigit"),
     # pin_code / pin-code as keyword phrase.
@@ -1532,7 +1645,7 @@ def _secretish(val):
 
 
 def _redact_secret_text(text, counter=None,
-                        _key=False):
+                        _key=False, _strict=False):
     """Redact secret-shaped values in one exact string;
     never echo them.  Counts into counter (list) and
     the module total so boundaries can name
@@ -1595,14 +1708,54 @@ def _redact_secret_text(text, counter=None,
             if cond == "nodigit":
                 _v = val.strip(".,;:!?()[]{}<>\"'")
                 _core = _v.replace("-", "").replace(
-                    "_", "")
+                    "_", "").replace("'", "")
+                _pre = folded[m.start():m.start("val")]
+                _before = folded[max(0, m.start() - 24):
+                                 m.start()].lower()
+                _explicit = (
+                    _strict
+                    or val[:1] in ("'", '"', "(", "[", "{", "<")
+                    or re.search(
+                        r"mnemonic|seed|credential|"
+                        r"session", _pre.lower())
+                    or ":" in _pre or "=" in _pre
+                    or re.search(
+                        r"\b(?:is|was|equals?|new|code|"
+                        r"number|value|my|your|account|now|really|actually|currently|"
+                        r"login)\b", _pre.lower())
+                    or re.search(
+                        r"[-_|./#@()\'\"\[\]{}<>"
+                        r"\u2014\u2013]", _pre)
+                    or re.search(
+                        r"(?:api|secret|private|"
+                        r"access)[\s_-]?key|"
+                        r"seed[\s_-]?phrase",
+                        _pre.lower())
+                    or re.search(
+                        r"(?:^|[\s(\'\"-])(?:my|your|"
+                        r"our|his|her|their|new|the|"
+                        r"this|that|old|current|real|"
+                        r"login|account|admin|auth|"
+                        r"master|public|encryption)"
+                        r"(?:\s+|-)$", _before)
+                    or re.search(
+                        r"(?:^|\s)(?:api|secret|"
+                        r"private|access|seed)\s+$",
+                        _before)
+                    # glued / spaced-keyword shapes are
+                    # obfuscation, never a chosen name
+                    or not re.search(r"[\s:=]", _pre)
+                    or re.search(
+                        r"(?:[A-Za-z][\s._-]){2,}",
+                        _pre))
                 if not (4 <= len(_core) <= 15
                         and _core.isalpha()
                         and not (_core[:1].isupper()
                                  and _core[1:]
                                  == _core[1:].lower()
-                                 and len(_core) > 4)
-                        and _v.lower() not in (
+                                 and len(_core) > 4
+                                 and not _explicit)
+                        and (_v.lower() not in (
                             "society", "bello", "reset",
                             "change", "login", "account",
                             "entry", "field", "screen",
@@ -1643,7 +1796,13 @@ def _redact_secret_text(text, counter=None,
                             "keeper", "expiry",
                             "protected", "sharing",
                             "board", "cushion",
-                            "stripe", "mascot")):
+                            "stripe", "mascot")
+                             or ((_strict or re.search(
+                                 r"\b(?:is|was|equals?)\b",
+                                 _pre.lower()))
+                                 and _v.lower() not in (
+                                     "society", "bello",
+                                     "santa", "mascot")))):
                     continue
             if cond in ("gluedcode", "gluedpwd",
                         "gluedtoken"):
@@ -1699,7 +1858,8 @@ def _redact_secret_text(text, counter=None,
 def _public_copy(v, counter=None, depth=0, _memo=None,
                  _exempt=False, _ctx=None,
                  _identity=False, _scope=None,
-                 _name=False, _name_ok=True):
+                 _name=False, _name_ok=True,
+                 _free=False):
     """Deep copy for public dict surfaces: every string
     (keys included) secret-redacted, containers copied
     so callers never hold state references, junk types
@@ -1740,11 +1900,15 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
         # visible to everyone, not just the actor.
         if _identity:
             _snap = _REDACT_TOTAL[0]
-            _clean = _redact_secret_text(t) == t
+            _clean = _redact_secret_text(
+                t, _strict=_free) == t
             _REDACT_TOTAL[0] = _snap
             if _scope == "dm" or _name_shaped(t)                     or _clean:
                 return t
-        return _redact_secret_text(t, counter)
+        return _redact_secret_text(
+            t, counter,
+            _strict=(_free and not _name)
+            or (_identity and _scope == "group"))
     if v is None or type(v) is bool or type(v) is int:
         return v
     if type(v) is float:
@@ -1752,7 +1916,7 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
             else "[named: non-finite number]"
     if isinstance(v, (dict, list, tuple, set, frozenset)):
         mk = (id(v), _exempt, _ctx, _identity, _scope,
-              _name_ok)
+              _name_ok, _free)
         if mk in _memo:
             _hit = _memo[mk]
             if type(_hit) is dict and type(
@@ -1792,7 +1956,9 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
                     if kk not in ("secret_redactions",
                                   "redactions_inner"):
                         kk = _redact_secret_text(
-                            kk, counter, _key=True)
+                            kk, counter,
+                            _key=not _free,
+                            _strict=_free)
                 elif k is None or type(k) in (bool, int):
                     kk = k
                 else:
@@ -1829,7 +1995,25 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
                         "alliances", "clans", "players",
                         "history", "ledger", "buttons",
                         "params", "payload",
-                        "clan_rows_page"))
+                        "clan_rows_page"),
+                    (_free or (type(kk) is str
+                               and kk.strip().lower() in (
+                        "detail", "bridge", "note",
+                        "notes", "memo", "text",
+                        "description", "message",
+                        "body", "content",
+                        "settled_how", "history",
+                        "label", "title", "reason",
+                        "summary", "error", "caption",
+                        "comment", "bio", "motto",
+                        "payload")))
+                    and not (kk in (
+                        "clan", "name", "canonical_id",
+                        "player", "actor", "target",
+                        "item", "resolved_clan",
+                        "clan_name", "display_name",
+                        "leader", "alliance")
+                        and type(x) is str))
             if len(items) > 1024:
                 tk = "_truncated_keys"
                 while tk in out:
@@ -1852,7 +2036,8 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
             out = [_public_copy(x, counter, depth + 1,
                                 _memo, _exempt,
                                 _scope=_scope,
-                                _name_ok=_name_ok)
+                                _name_ok=_name_ok,
+                                _free=_free)
                    for x in sorted(v, key=repr)[:1024]]
             _memo[mk] = out
             return out
@@ -1862,7 +2047,8 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
             out.append(_public_copy(
                 x, counter, depth + 1, _memo, _exempt,
                 "button" if _ctx == "buttons" else None,
-                _scope=_scope, _name_ok=_name_ok))
+                _scope=_scope, _name_ok=_name_ok,
+                _free=_free))
         if len(v) > 1024:
             out.append({"_truncated_items": len(v) - 1024})
         if isinstance(v, tuple):
@@ -6704,12 +6890,12 @@ def _pub_str(v, default=""):
     return v if type(v) is str else default
 
 
-def _pub_text(v, default=""):
+def _pub_text(v, default="", _strict=False):
     """Output free text: exact str, secret-shaped values
     redacted never echoed (legit names render).  Internal
     lookup keys stay raw via _pub_str; only emitted
     fields pass here."""
-    return _redact_secret_text(v) \
+    return _redact_secret_text(v, _strict=_strict) \
         if type(v) is str else default
 
 
@@ -6730,6 +6916,8 @@ def _corrupt_summary(rows, scope="filtered_pre_query_pre_page",
                      for f in r["corrupt_fields"]
                      if type(f) is str})
     return {"corrupt_rows": len(bad),
+            "corrupt_rows_total": max(len(rows),
+                                      len(bad)),
             "corrupt_fields": fields,
             "corrupt_scope": scope,
             "corrupt_naming": "builder_corrupt_fields",
@@ -6860,24 +7048,27 @@ def _history_public(e):
               "op_id"):
         v = e.get(f)
         if type(v) is str:
-            out[f] = _redact_secret_text(v, _counter)
+            out[f] = _redact_secret_text(
+                v, _counter, _strict=f != "player")
         else:
             out[f] = ""
             if f in e:
                 bad.append(f)
     _bridge = e.get("bridge")
     if type(_bridge) is dict:
-        out["bridge"] = _public_copy(_bridge, _counter)
+        out["bridge"] = _public_copy(
+            _bridge, _counter, _free=True)
     elif type(_bridge) is str:
         out["bridge"] = _redact_secret_text(
-            _bridge, _counter)
+            _bridge, _counter, _strict=True)
     else:
         out["bridge"] = {}
         if "bridge" in e:
             bad.append("bridge")
     detail = e.get("detail", {})
     if type(detail) is dict:
-        out["detail"] = _public_copy(detail, _counter)
+        out["detail"] = _public_copy(
+            detail, _counter, _free=True)
         if _counter[0]:
             out["secret_redactions"] = _counter[0]
     else:
@@ -6957,7 +7148,7 @@ def _war_clan_public(state, key, clan):
     return out
 
 
-def _door_summary(action, store_path):
+def _door_summary(action, store_path, clan_name=""):
     _st = {}
     try:
         if store_path and _store_path(
@@ -6967,6 +7158,7 @@ def _door_summary(action, store_path):
         _st = {"_corrupt": True}
     if type(_st) is not dict or _st.get("_corrupt"):
         _bad = {"corrupt_rows": 1,
+                "corrupt_rows_total": 1,
                 "corrupt_fields": ["record"],
                 "corrupt_scope": "store_unreadable",
                 "corrupt_naming":
@@ -6976,9 +7168,18 @@ def _door_summary(action, store_path):
         return ({"clan_" + k: v
                  for k, v in _bad.items()}
                 if action == "ranked_board" else _bad)
-    return (_ranked_clan_summary(_st)
+    _ck = None
+    if clan_name and str(clan_name).strip():
+        try:
+            _ck, _amb = _resolve_clan_key(
+                _st, str(clan_name))
+            if _amb:
+                _ck = None
+        except Exception:
+            _ck = None
+    return (_ranked_clan_summary(_st, _ck)
             if action == "ranked_board"
-            else _war_clan_summary(_st))
+            else _war_clan_summary(_st, _ck))
 
 
 def _ranked_clan_summary(state, bkey=None):
@@ -6995,6 +7196,8 @@ def _ranked_clan_summary(state, bkey=None):
     return {"clan_" + k: v for k, v in
             _corrupt_summary(
                 rows,
+                scope=("filtered_clan_pre_query_pre_page" if bkey
+                       else "global_all_clans_pre_query_pre_page"),
                 policy="door_refuses_record_junk"
             ).items()}
 
@@ -7008,7 +7211,10 @@ def _war_clan_summary(state, ckey=None):
     rows = [_war_clan_public(state, k, c)
             for k, c in items]
     return _corrupt_summary(
-        rows, policy="door_refuses_record_junk")
+        rows,
+        scope=("filtered_clan_pre_query_pre_page" if ckey
+               else "global_all_clans_pre_query_pre_page"),
+        policy="door_refuses_record_junk")
 
 
 def _clan_public(state: dict[str, Any], clan: dict[str, Any],
@@ -7097,7 +7303,8 @@ def _war_public(state: dict[str, Any], war: dict[str, Any],
            "winner": (_pub_clan_name(state, w["winner"])
                       if _is_str(w.get("winner"))
                       and w["winner"] else None),
-           "settled_how": _pub_text(w.get("settled_how"))
+           "settled_how": _pub_text(
+            w.get("settled_how"), _strict=True)
            or None,
            "hash": _pub_text(w.get("hash")) or None,
            "real_money": False}
@@ -9389,7 +9596,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
             _r = {**_params, "action": action}
             if action in ("ranked_board", "war_board"):
                 _r.update(_door_summary(
-                    action, store_path))
+                    action, store_path, clan))
             return _r
         page, limit = _params
     else:
@@ -9455,7 +9662,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 "secret-shaped input refused, not echoed")
             if action in ("ranked_board", "war_board"):
                 return {**_e, **_door_summary(
-                    action, store_path)}
+                    action, store_path, clan)}
             return _e
     if action not in ("ux_plan", "ux_tap_host", "tap",
                       "suggest") \
@@ -9469,7 +9676,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                   "not echoed")
         if action in ("ranked_board", "war_board"):
             return {**_e, **_door_summary(
-                action, store_path)}
+                action, store_path, clan)}
         return _e
     for _raw in (kind, sort, symbol, country,
                  symbols if isinstance(symbols, str) else ""):
@@ -9484,7 +9691,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 "secret-shaped input refused, not echoed")
             if action in ("ranked_board", "war_board"):
                 return {**_e, **_door_summary(
-                    action, store_path)}
+                    action, store_path, clan)}
             return _e
     if action in ("units", "vehicles", "armoury",
                   "movement", "rewards", "next_actions"):
@@ -10316,6 +10523,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     "clan_" + k: v for k, v in
                     _corrupt_summary(
                         _clan_all,
+                        scope=("filtered_clan_pre_query_"
+                               "pre_page" if _bkey else
+                               "global_all_clans_pre_"
+                               "query_pre_page"),
                         policy="door_refuses_record_junk"
                     ).items()}
                 if any(type(_ck) is not str or
@@ -10500,9 +10711,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     _k1, _a1 = _resolve_clan_key(state, clan)
                     _k2, _a2 = _resolve_clan_key(state, item)
                     if _a1 or _a2 or _k1 != _k2:
-                        return _err("bad_input",
-                                    "clan/item name "
-                                    "different clans")
+                        _e = _err("bad_input",
+                                  "clan/item name "
+                                  "different clans")
+                        return {**_e,
+                                **_war_clan_summary(state)} \
+                            if action == "war_board" else _e
                 if str(_lname or "").strip():
                     ckey, _amb = _resolve_clan_key(
                         state, _lname)
@@ -10560,6 +10774,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
                             "— named"),
                             **_corrupt_summary(
                                 rows,
+                                scope=("filtered_clan_"
+                                       "pre_query_pre_page"
+                                       if ckey else
+                                       "global_all_clans_"
+                                       "pre_query_pre_page"),
                                 policy="door_refuses_"
                                        "record_junk"),
                             "corrupt_refused": True}
@@ -10568,6 +10787,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                              r["clan"]))
                     _csum = _corrupt_summary(
                         rows,
+                        scope=("filtered_clan_pre_query_"
+                               "pre_page" if ckey else
+                               "global_all_clans_pre_"
+                               "query_pre_page"),
                         policy="door_refuses_record_junk")
                     rows, meta = _page(rows, query, page, limit)
                     if meta.get('ok') is False:
