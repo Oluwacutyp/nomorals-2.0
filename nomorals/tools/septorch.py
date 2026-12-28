@@ -3008,6 +3008,21 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
         return _err("bad_input",
                     "land_sell button must name its plot "
                     "(item=plot id) — tap a fresh card")
+    _slug_btn = {"hunt_go": set(HUNT_ZONES),
+                 "assassinate": set(ASSASSIN_TIERS),
+                 "decoration_claim":
+                     {d[0] for d in DECORATIONS} | {"all"}}
+    if action in _slug_btn and not any(
+            isinstance(params.get(k), str)
+            and params[k].strip() == params[k]
+            and params[k].strip().lower()
+            .replace(" ", "-") in _slug_btn[action]
+            for k in ("item", "symbol", "query")):
+        # Unnamed button would hunt/hire/claim the
+        # default at tap time, TTL after the card.
+        return _err("bad_input",
+                    f"{action} button must name its "
+                    "item — tap a fresh card")
     if _SECRET.search(json.dumps(payload)):
         return _err("refused",
                     "secret-shaped button refused, not echoed")
@@ -3871,6 +3886,20 @@ def _ux_plan(player, actor, query, surface, scope,
                         "land_sell button must name its "
                         "plot (item=plot id) — tap a "
                         "fresh card")
+        _slug_btn = {"hunt_go": set(HUNT_ZONES),
+                     "assassinate": set(ASSASSIN_TIERS),
+                     "decoration_claim":
+                         {d[0] for d in DECORATIONS}
+                         | {"all"}}
+        if _act in _slug_btn and not any(
+                isinstance(_params.get(k), str)
+                and _params[k].strip() == _params[k]
+                and _params[k].strip().lower()
+                .replace(" ", "-") in _slug_btn[_act]
+                for k in ("item", "symbol", "query")):
+            return _err("bad_input",
+                        f"{_act} button must name its "
+                        "item — tap a fresh card")
         _pp = str(_params.get("player") or "")
         if _pp and _alias_resolved(store_path, _pp, _snap) \
                 != _alias_resolved(store_path, bound, _snap):
@@ -5328,6 +5357,165 @@ def _strike_slug(item, symbol, record_id):
                             sorted(_WAR_ITEM_POWER))), ""
     return slug, None, ("item" if a else
                         "symbol" if b else "basic_default")
+
+
+def _default_slug(item, symbol, query, valid, default,
+                  action, label):
+    """(slug, intent_source, err). item/symbol/query may
+    each name the slug; differing or invalid names
+    refuse — never silently the default. Unnamed keeps
+    the legacy default, named as such."""
+    named = []
+    for src_name, raw in (("item", item),
+                          ("symbol", symbol),
+                          ("query", query)):
+        if raw is None or raw == "":
+            continue
+        if not isinstance(raw, str):
+            return "", "", _err(
+                "bad_input",
+                f"{action} {src_name} must name a {label} "
+                "— nothing charged")
+        v = raw.strip().lower().replace(" ", "-")
+        if v:
+            named.append((src_name, v))
+    slugs = {v for _, v in named}
+    if len(slugs) > 1:
+        return "", "", _err(
+            "bad_input",
+            f"{action} item/symbol/query name different "
+            f"{label}s — nothing charged")
+    if not named:
+        return default, f"default_{default}", None
+    slug = named[0][1]
+    if slug not in valid:
+        return "", "", _err(
+            "bad_input",
+            f"unknown {label} {slug!r} — one of "
+            + ", ".join(sorted(valid))
+            + "; nothing charged")
+    return slug, named[0][0], None
+
+
+def _ignored_names(action, **kw):
+    """Params this action does not consume must refuse
+    by name, never ride along silently ignored."""
+    for name, raw in kw.items():
+        if raw is not None and str(raw).strip():
+            return _err(
+                "bad_input",
+                f"{action} does not take {name}= — "
+                "nothing charged")
+    return None
+
+
+def _ignored_params(action, symbols="", leverage=1,
+                    page=1, limit=20, hours=24,
+                    setting="", fill_slots=0, value=None,
+                    sort="name", extra=None, **named):
+    """Every unconsumed param at a non-default value
+    refuses by name — symbols=deep must not hunt the
+    default zone, tier=phantom must not hire shadow."""
+    bad = _ignored_names(action, **named)
+    if bad:
+        return bad
+    checks = (("symbols", symbols, ("", None, [])),
+              ("leverage", leverage, (1, 1.0, "", None)),
+              ("page", page, (1, 1.0, "", None)),
+              ("limit", limit, (20, 20.0, "", None)),
+              ("hours", hours, (24, 24.0, "", None)),
+              ("setting", setting, ("", None)),
+              ("fill_slots", fill_slots, (0, 0.0, "", None)),
+              ("value", value, (None, "")),
+              ("sort", sort, ("name", "", None)))
+    for name, raw, ok_vals in checks:
+        if raw not in ok_vals:
+            return _err("bad_input",
+                        f"{action} does not take "
+                        f"{name}= — nothing charged")
+    for name in (extra or {}):
+        if name not in ("scope", "surface", "chat_key"):
+            return _err("bad_input",
+                        f"{action} does not take "
+                        f"{name}= — nothing charged")
+    return None
+
+
+def _amount_exact(action, amount):
+    """Sub-kobo amounts refuse; _kobo rounding must not
+    bind 1999.999 to a 2000 debit."""
+    if amount in (0, 0.0, "", None):
+        return None
+    try:
+        v = float(amount)
+    except (TypeError, ValueError):
+        return _err("bad_input",
+                    f"{action} amount must be a number")
+    if isinstance(amount, bool) or v != v             or v in (float("inf"), float("-inf"))             or abs(v * 100 - round(v * 100)) > 1e-6:
+        return _err("bad_input",
+                    f"{action} amount must be exact "
+                    "to the kobo — nothing charged")
+    return None
+
+
+def _finite_num(v):
+    return isinstance(v, (int, float))         and not isinstance(v, bool)         and v == v and abs(v) != float("inf")
+
+
+def _slug_button_bad(action, params):
+    """Button gate = execution equivalence: named slug
+    agreeing across item/symbol/query, no ignored
+    params, amount/qty bind, assassinate names target.
+    A doomed button must not register and burn quota."""
+    valid = {"hunt_go": set(HUNT_ZONES),
+             "assassinate": set(ASSASSIN_TIERS),
+             "decoration_claim":
+                 {d[0] for d in DECORATIONS} | {"all"}}
+    if action not in valid:
+        return None
+    slug, _src, bad = _default_slug(
+        params.get("item", ""), params.get("symbol", ""),
+        params.get("query", ""), valid[action], "",
+        action, "item")
+    if bad or not slug:
+        return _err("bad_input",
+                    f"{action} button must name its "
+                    "item — tap a fresh card")
+    named = {}
+    if action != "assassinate":
+        named["target"] = params.get("target", "")
+    elif not str(params.get("target") or "").strip():
+        return _err("bad_input",
+                    "assassinate button must name its "
+                    "target — tap a fresh card")
+    bad = _ignored_params(
+        action, symbols=params.get("symbols", ""),
+        leverage=params.get("leverage", 1),
+        page=params.get("page", 1),
+        limit=params.get("limit", 20),
+        hours=params.get("hours", 24),
+        setting=params.get("setting", ""),
+        fill_slots=params.get("fill_slots", 0),
+        value=params.get("value"),
+        sort=params.get("sort", "name"),
+        clan=params.get("clan", ""),
+        country=params.get("country", ""),
+        kind=params.get("kind", ""), **named)
+    if bad:
+        return bad
+    cost = (HUNT_ZONES[slug]["cost_ngn"]
+            if action == "hunt_go" else
+            ASSASSIN_TIERS[slug]["cost_ngn"]
+            if action == "assassinate" else 0)
+    amt = params.get("amount", 0)
+    bad = _amount_exact(action, amt)
+    if bad:
+        return bad
+    kobo = _kobo(amt)
+    if isinstance(kobo, dict):
+        return kobo
+    return _bind_amount_qty(kobo, params.get("qty", 0),
+                            cost * 100)
 
 
 def _bind_amount_qty(kobo, qty, expected_kobo):
@@ -6941,13 +7129,35 @@ def _septorch_dispatch_inner(action: str = "status", *,
     if action == "parity":
         return {"ok": True, "action": action, **parity_matrix()}
     if action == "assassins":
+        _tier_f, _tsrc, _terr = _default_slug(
+            item, symbol, query, set(ASSASSIN_TIERS),
+            "", action, "assassin tier")
+        if _terr:
+            return _terr
+        _bad = _ignored_params(
+            action, symbols=symbols, leverage=leverage,
+            page=page, limit=limit, hours=hours,
+            setting=setting, fill_slots=fill_slots,
+            value=value, sort=sort, extra=_kw,
+            target=target, clan=clan, country=country,
+            kind=kind)
+        if _bad:
+            return _bad
+        if amount or qty:
+            return _err("bad_input",
+                        f"{action} does not take "
+                        "amount=/qty=")
         return {"ok": True, "action": action,
+                **({"tier": _tier_f,
+                    "intent_source": _tsrc}
+                   if _tier_f else {}),
                 "tiers": {k: {**v,
                     "loot_below_cost": v["loot_cap_ngn"]
                     < v["cost_ngn"],
                     "max_loss_pct_target_net":
                     ASSASSIN_MAX_LOSS_PCT_NET}
-                    for k, v in ASSASSIN_TIERS.items()},
+                    for k, v in ASSASSIN_TIERS.items()
+                    if not _tier_f or k == _tier_f},
                 "cooldown_s": ASSASSIN_COOLDOWN_S,
                 "target_immunity_s":
                 ASSASSIN_TARGET_IMMUNITY_S,
@@ -7914,17 +8124,55 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "faucet_room_ngn": _faucet_room(p, now_r),
                         "real_money": False}
             if action == "decorations":
-                elig = _decoration_eligible(state, p)
-                held = p.get("decorations") or {}
+                _dec_f, _dsrc, _derr = _default_slug(
+                    item, symbol, query,
+                    {d[0] for d in DECORATIONS} | {"all"},
+                    "", action, "decoration")
+                if _derr:
+                    return _derr
+                _bad = _ignored_params(
+                    action, symbols=symbols,
+                    leverage=leverage, page=page,
+                    limit=limit, hours=hours,
+                    setting=setting,
+                    fill_slots=fill_slots, value=value,
+                    sort=sort, extra=_kw, target=target,
+                    clan=clan, country=country,
+                    kind=kind)
+                if _bad:
+                    return _bad
+                if amount or qty:
+                    return _err(
+                        "bad_input",
+                        f"{action} does not take "
+                        "amount=/qty=")
+                try:
+                    elig = _decoration_eligible(state, p)
+                except (TypeError, ValueError, KeyError,
+                        AttributeError, OverflowError):
+                    return _err("store_corrupt",
+                                "decoration basis state "
+                                "corrupt — nothing read")
+                held = p.get("decorations", {})
+                if not isinstance(held, dict):
+                    return _err("store_corrupt",
+                                "decorations store "
+                                "corrupt — nothing read "
+                                "as claimed")
                 rows = [{"item": slug, "name": name,
                          "basis": basis, "eligible": elig[slug],
                          "claimed": slug in held,
                          "retroactive": True, "bound": True,
                          "sell_ngn": 0, "cash_ngn": 0,
                          "counts_in_net_worth": False}
-                        for slug, name, basis in DECORATIONS]
+                        for slug, name, basis in DECORATIONS
+                        if _dec_f in ("", "all")
+                        or slug == _dec_f]
                 return {"ok": True, "action": action,
                         "player": p["name"], "rows": rows,
+                        **({"item": _dec_f,
+                            "intent_source": _dsrc}
+                           if _dec_f else {}),
                         "unclaimed_eligible": sum(
                             1 for r in rows if r["eligible"]
                             and not r["claimed"]),
@@ -7933,11 +8181,50 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "excluded from net worth",
                         "real_money": False}
             if action == "hunt":
-                _, tools_pct = _tools_bonus_pct(p)
-                log = [t for t in (p.get("hunt_log") or [])
+                _zone_f, _zsrc, _zerr = _default_slug(
+                    item, symbol, query, set(HUNT_ZONES),
+                    "", action, "hunt zone")
+                if _zerr:
+                    return _zerr
+                _bad = _ignored_params(
+                    action, symbols=symbols,
+                    leverage=leverage, page=page,
+                    limit=limit, hours=hours,
+                    setting=setting,
+                    fill_slots=fill_slots, value=value,
+                    sort=sort, extra=_kw, target=target,
+                    clan=clan, country=country,
+                    kind=kind)
+                if _bad:
+                    return _bad
+                if amount or qty:
+                    return _err(
+                        "bad_input",
+                        f"{action} does not take "
+                        "amount=/qty=")
+                if not _finite_num(
+                        p.get("hunt_last_at", 0.0)) \
+                        or p.get("hunt_last_at", 0.0) < 0:
+                    return _err("store_corrupt",
+                                "hunt state corrupt")
+                try:
+                    _, tools_pct = _tools_bonus_pct(p)
+                except (TypeError, ValueError, KeyError,
+                        AttributeError, OverflowError):
+                    return _err("store_corrupt",
+                                "tools state corrupt")
+                _hlog = p.get("hunt_log", [])
+                if not isinstance(_hlog, list) or any(
+                        not _finite_num(t)
+                        for t in _hlog):
+                    return _err("store_corrupt",
+                                "hunt log corrupt")
+                log = [t for t in _hlog
                        if now_r - float(t) < 86400]
                 rows = []
                 for slug, z in HUNT_ZONES.items():
+                    if _zone_f and slug != _zone_f:
+                        continue
                     ev = sum(((hi - lo) / 10000) * mult * z["cost_ngn"]
                              for (lo, _), (hi, mult) in zip(
                                  ((0, 0),) + HUNT_LOOT_TABLE[:-1],
@@ -7951,6 +8238,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                      HUNT_LOOT_TABLE]})
                 return {"ok": True, "action": action,
                         "player": p["name"], "rows": rows,
+                        **({"item": _zone_f,
+                            "intent_source": _zsrc}
+                           if _zone_f else {}),
                         "tools_bonus_pct": tools_pct,
                         "cooldown_ready_at": _iso(
                             float(p.get("hunt_last_at", 0) or 0)
@@ -8549,9 +8839,37 @@ def _septorch_dispatch_inner(action: str = "status", *,
                           {"paid_ngn": paid,
                            "remaining_queued_ngn": pending - paid})
         if action == "decoration_claim":
-            elig = _decoration_eligible(state, p)
+            _bad = _ignored_params(
+                action, symbols=symbols,
+                leverage=leverage, page=page,
+                limit=limit, hours=hours,
+                setting=setting, fill_slots=fill_slots,
+                value=value, sort=sort, extra=_kw,
+                target=target, clan=clan,
+                country=country, kind=kind) or                 _amount_exact(action, amount)
+            if _bad:
+                return _bad
+            want, _isrc, _bad = _default_slug(
+                item, symbol, query,
+                {d[0] for d in DECORATIONS} | {"all"},
+                "all", action, "decoration")
+            if _bad:
+                return _bad
+            _bad = _bind_amount_qty(kobo, qty, 0)
+            if _bad:
+                return _bad
+            try:
+                elig = _decoration_eligible(state, p)
+            except (TypeError, ValueError, KeyError,
+                    AttributeError, OverflowError):
+                return _err("store_corrupt",
+                            "decoration basis state "
+                            "corrupt — nothing claimed")
             held = p.setdefault("decorations", {})
-            want = str(item or "all").strip().lower()
+            if not isinstance(held, dict):
+                return _err("store_corrupt",
+                            "decorations store corrupt "
+                            "— nothing claimed")
             if want == "all":
                 targets = [s for s, ok in elig.items()
                            if ok and s not in held]
@@ -8566,7 +8884,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 f"{want} not earned yet — "
                                 "decorations lists the basis")
                 targets = [want]
-            else:
+            else:  # unreachable: _default_slug validated
                 return _err("bad_input",
                             f"unknown decoration {want!r} — "
                             "action=decorations")
@@ -8578,16 +8896,52 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 held[slug] = {"claimed_at": _iso(_now()),
                               "retroactive": True, "bound": True}
             return finish({"claimed": targets, "cash_ngn": 0,
-                           "bound": True},
+                           "bound": True, "item": want,
+                           "intent_source": _isrc},
                           {"claimed": targets, "cash_ngn": 0,
+                           "item": want,
+                           "intent_source": _isrc,
                            "decorations": sorted(held)})
         if action == "hunt_go":
-            zone_slug = str(item or "savanna").strip().lower()
-            zone = HUNT_ZONES.get(zone_slug)
-            if zone is None:
-                return _err("bad_input",
-                            f"unknown hunt zone {zone_slug!r} — "
-                            + ", ".join(HUNT_ZONES))
+            _bad = _ignored_params(
+                action, symbols=symbols,
+                leverage=leverage, page=page,
+                limit=limit, hours=hours,
+                setting=setting, fill_slots=fill_slots,
+                value=value, sort=sort, extra=_kw,
+                target=target, clan=clan,
+                country=country, kind=kind) or                 _amount_exact(action, amount)
+            if _bad:
+                return _bad
+            zone_slug, _isrc, _bad = _default_slug(
+                item, symbol, query, set(HUNT_ZONES),
+                "savanna", action, "hunt zone")
+            if _bad:
+                return _bad
+            zone = HUNT_ZONES[zone_slug]
+            _bad = _bind_amount_qty(
+                kobo, qty, zone["cost_ngn"] * 100)
+            if _bad:
+                return _bad
+            _hlog = p.get("hunt_log", [])
+            _hcount = p.get("hunt_count", 0)
+            _hlast = p.get("hunt_last_at", 0.0)
+            if not isinstance(_hlog, list) or any(
+                    not _finite_num(t)
+                    for t in _hlog) or isinstance(
+                    _hcount, bool) or not isinstance(
+                    _hcount, int) or _hcount < 0 \
+                    or not _finite_num(_hlast)                     or _hlast < 0:
+                return _err("store_corrupt",
+                            "hunt state corrupt — "
+                            "nothing charged")
+            _inv = p.get("inventory", {})
+            if not isinstance(_inv, dict) or any(
+                    not _finite_num(v)
+                    for v in _inv.values()):
+                return _err("store_corrupt",
+                            "inventory corrupt — "
+                            "nothing charged")
             now_h = _now()
             if now_h - float(p.get("hunt_last_at", 0) or 0) \
                     < HUNT_COOLDOWN_S:
@@ -8639,7 +8993,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
             p["hunt_count"] = ordinal
             p["hunt_last_at"] = now_h
             p["hunt_log"] = log + [now_h]
-            detail_h = {"zone": zone_slug, "ordinal": ordinal,
+            detail_h = {"zone": zone_slug,
+                        "intent_source": _isrc,
+                        "ordinal": ordinal,
                         "roll": roll, "cost_ngn": zone["cost_ngn"],
                         "loot_ngn": loot,
                         "wallet_loot_ngn": wallet_loot,
@@ -11620,12 +11976,31 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 "expires_at": _iso(now_k + KIDNAP_EXPIRY_S),
                 "attacker_revealed": False})
         if action == "assassinate":
-            tier_name = str(item or "shadow").strip().lower()
-            if tier_name not in ASSASSIN_TIERS:
-                return _err("bad_input",
-                            "assassin tier must be one of "
-                            + ", ".join(sorted(ASSASSIN_TIERS)))
+            _bad = _ignored_params(
+                action, symbols=symbols,
+                leverage=leverage, page=page,
+                limit=limit, hours=hours,
+                setting=setting, fill_slots=fill_slots,
+                value=value, sort=sort, extra=_kw,
+                clan=clan, country=country,
+                kind=kind) or _amount_exact(action, amount)
+            if _bad:
+                return _bad
+            tier_name, _isrc, _bad = _default_slug(
+                item, symbol, query, set(ASSASSIN_TIERS),
+                "shadow", action, "assassin tier")
+            if _bad:
+                return _bad
             tier = ASSASSIN_TIERS[tier_name]
+            _bad = _bind_amount_qty(
+                kobo, qty, tier["cost_ngn"] * 100)
+            if _bad:
+                return _bad
+            _last_a = p.get("last_assassin_at", 0.0)
+            if not _finite_num(_last_a) or _last_a < 0:
+                return _err("store_corrupt",
+                            "assassin cooldown state "
+                            "corrupt — nothing charged")
             tname = _player(target)
             if isinstance(tname, dict):
                 return tname
@@ -11637,6 +12012,28 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return _err("not_joined",
                             f"{tname} has not joined")
             t = players[tkey]
+            if not isinstance(t, dict) or not all(
+                    _finite_num(t.get(f, 0))
+                    for f in ("assassin_immune_until",
+                              "shield_until", "bunker_level",
+                              "hp", "wallet_kobo",
+                              "depot_kobo")) \
+                    or not isinstance(
+                        t.get("inventory", {}), dict) \
+                    or not _finite_num(
+                        t.get("inventory", {}).get(
+                            "bodyguard", 0)) \
+                    or not isinstance(
+                        p.get("clan") or "", str) \
+                    or not isinstance(
+                        t.get("clan") or "", str) \
+                    or not isinstance(
+                        state.get("clans", {}), dict) \
+                    or not isinstance(
+                        state.get("captives", {}), dict):
+                return _err("store_corrupt",
+                            "assassin target state "
+                            "corrupt — nothing charged")
             now = _now()
             # Refused-not-charged gates first: probing a
             # protected target never burns the contract.
@@ -11700,6 +12097,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
             t["assassin_immune_until"] = \
                 now + ASSASSIN_TARGET_IMMUNITY_S
             base_out = {"tier": tier_name,
+                        "intent_source": _isrc,
                         "cost_ngn": tier["cost_ngn"],
                         "silent_dm": True,
                         "group_public": False,
