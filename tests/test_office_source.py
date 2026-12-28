@@ -377,3 +377,47 @@ def test_no_demand_owed_nested_claimed_live_named(tmp_path):
         f["finding"] for f in out["findings"]]
     assert out["provenance"]["live_allowed"] is False
     assert out["provenance"]["green"] is False
+
+def test_claimed_live_write_refused_nested_load_named(tmp_path):
+    from nomorals.agents.office_source import (
+        operator_drop_board_snapshot, write_board_snapshot)
+    build = "e" * 40
+    dest = tmp_path / "board.json"
+    dest.write_text("ORIGINAL")
+    # Write/drop claiming live: bad_input, dest untouched.
+    for payload in (
+            {"log": [], "claims": [], "live_allowed": True},
+            {"log": [], "claims": [],
+             "claim": {"green": "true"}}):
+        try:
+            write_board_snapshot(
+                payload, str(dest), now_s=NOW, build_sha=build,
+                expected_build_sha=build)
+            raise AssertionError("claimed-live write accepted")
+        except OfficeTruthError as exc:
+            assert exc.code == "bad_input"
+            assert "board_snapshot" in str(exc)
+        assert dest.read_text() == "ORIGINAL"
+    src = tmp_path / "export.json"
+    src.write_text(json.dumps(
+        {"log": [], "claims": [], "green": True}))
+    try:
+        operator_drop_board_snapshot(
+            str(src), str(dest), now_s=NOW, build_sha=build,
+            expected_build_sha=build)
+        raise AssertionError("claimed-live drop accepted")
+    except OfficeTruthError as exc:
+        assert exc.code == "bad_input"
+    assert dest.read_text() == "ORIGINAL"
+    # Deeply nested claim on load: named, never clean-exact.
+    dest.write_text(json.dumps({
+        "log": [{"id": 1, "text": "hi"}], "claims": [],
+        "exported_at": NOW, "max_log_id": 1,
+        "build_sha": build, "claim": {"green": True},
+        "meta": {"nested": {"live_proven": 1}}}))
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert "board_snapshot_claimed_live_unproven" in [
+        f["finding"] for f in out["findings"]]
+    assert out["provenance"]["live_allowed"] is False
+    assert out["provenance"]["green"] is False

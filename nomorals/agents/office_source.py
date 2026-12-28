@@ -105,19 +105,37 @@ def _owed(expected, stamped):
 
 
 def _claimed_live(data):
-    """Claimed live/green top-level or nested provenance."""
-    scopes = [data]
-    prov = data.get("provenance")
-    if isinstance(prov, Mapping):
-        scopes.append(prov)
-    for scope in scopes:
-        for key in ("live_allowed", "green", "live_proven",
-                    "live"):
-            value = scope.get(key)
-            if value is True or value == 1 and not isinstance(
-                    value, bool) or isinstance(value, str) \
-                    and value.strip().lower() == "true":
-                return True
+    """Claimed live/green anywhere nested, bounded search.
+
+    A snapshot/export can never claim its own live/green proof,
+    however deeply the claim is buried (``claim{green:True}``,
+    ``meta{nested{live_proven:1}}``).  Iterative with a node
+    budget and cycle guard, so garbage nesting cannot hang or
+    crash the door; truthy means True / 1 / "true" only.
+    """
+    keys = ("live_allowed", "green", "live_proven", "live")
+    stack = [(data, 0)]
+    seen = set()
+    budget = 10000
+    while stack and budget > 0:
+        node, depth = stack.pop()
+        budget -= 1
+        if isinstance(node, Mapping):
+            if id(node) in seen or depth > 8:
+                continue
+            seen.add(id(node))
+            for key in keys:
+                value = node.get(key)
+                if value is True or value == 1 and not isinstance(
+                        value, bool) or isinstance(value, str) \
+                        and value.strip().lower() == "true":
+                    return True
+            stack.extend((v, depth + 1) for v in node.values())
+        elif isinstance(node, (list, tuple)):
+            if id(node) in seen or depth > 8:
+                continue
+            seen.add(id(node))
+            stack.extend((v, depth + 1) for v in node)
     return False
 
 
@@ -398,6 +416,12 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
         payload = payload["data"]
     if not isinstance(payload, Mapping):
         raise _bad("board_snapshot", "payload must be an object")
+    if _claimed_live(payload):
+        # Refuse before any mutation: a drop claiming its own
+        # live/green proof is garbage, never silently stripped
+        # into a clean ok.
+        raise _bad("board_snapshot",
+                   "claimed live/green unproven, refused")
     log = payload.get("log", payload.get("board_log"))
     claims = payload.get("claims", payload.get("board_claims", []))
     if not isinstance(log, list) or not isinstance(claims, list):
