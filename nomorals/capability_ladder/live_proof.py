@@ -713,7 +713,10 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "affirmative", "🟢🟢", "✅✅", "✔✔",
                 "green✅", "all green", "ci green", "green light",
                 "🟢✅", "all systems go", "shipped", "live now",
-                "all clear", "fully green", "checks passed"))
+                "all clear", "fully green", "checks passed",
+                "good to go", "ready to launch", "ship it",
+                "all good", "no blockers", "in production",
+                "serving traffic", "rollout complete"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -727,7 +730,7 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                     except Exception: k = ""
                 k = unicodedata.normalize("NFKC", str(k).strip())
                 k = k.translate(str.maketrans(
-                    "аеорсхуАВЕКМНОРСТХεορνχΑΒΕΗΙΚΜΝΟΡΤΧ", "aeopcxyABEKMHOPCTXeopvxABEHIKMNOPTX"))
+                    "аеорсхуАВЕКМНОРСТХεορνχΑΒΕΗΙΚΜΝΟΡΤΧασς", "aeopcxyABEKMHOPCTXeopvxABEHIKMNOPTXass"))
                 k = re.sub(r"[\u200b-\u200d\ufeff]", "", k)
                 k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", k)
                 k = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", k)
@@ -773,7 +776,18 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "pipeline_complete", "deployment_complete",
                         "in_prod", "prod_ready", "all_checks_ok",
                         "ci_ok", "deployment_success", "gone_live",
-                        "fully_live", "totally_green") for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
+                        "fully_live", "totally_green", "good_to_go",
+                        "ready_for_launch", "ready_to_launch", "cleared_for_launch",
+                        "launch_cleared", "all_good", "ready_to_go",
+                        "cleared_to_launch", "ship_it", "send_it",
+                        "rollout_complete", "rollout_done", "released",
+                        "in_the_wild", "public_live", "customer_live",
+                        "serving_traffic", "traffic_live",
+                        "health_green", "all_healthy", "no_blockers",
+                        "blockers_clear", "gate_passed", "gates_passed",
+                        "gate_green", "promotion_ready",
+                        "promoted_to_prod", "ci_all_green",
+                        "everything_ok") for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple, set, frozenset)):

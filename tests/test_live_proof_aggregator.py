@@ -343,7 +343,32 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "all clear"}, {"green": "fully green"},
                  {"green": "checks passed"},
                  {"gree\u03bd": True}, {"g\u03c1een": True},
-                 {"meta": {"allSystemsGo": True}}):
+                 {"meta": {"allSystemsGo": True}},
+                 {"good_to_go": True}, {"ready_for_launch": True},
+                 {"cleared_for_launch": True},
+                 {"launch_cleared": True}, {"all_good": True},
+                 {"ready_to_go": True}, {"cleared_to_launch": True},
+                 {"ship_it": True}, {"send_it": True},
+                 {"rollout_complete": True}, {"rollout_done": True},
+                 {"released": True}, {"in_the_wild": True},
+                 {"public_live": True}, {"customer_live": True},
+                 {"serving_traffic": True}, {"traffic_live": True},
+                 {"health_green": True}, {"all_healthy": True},
+                 {"no_blockers": True}, {"blockers_clear": True},
+                 {"gate_passed": True}, {"gates_passed": True},
+                 {"gate_green": True}, {"promotion_ready": True},
+                 {"promoted_to_prod": True}, {"ci_all_green": True},
+                 {"everything_ok": True}, {"green": "good to go"},
+                 {"green": "ready to launch"}, {"green": "ship it"},
+                 {"green": "all good"}, {"green": "no blockers"},
+                 {"green": "in production"},
+                 {"green": "serving traffic"},
+                 {"green": "rollout complete"},
+                 {"l\u03b1unch_ready": True},
+                 {"\u03b1ll_systems_go": True},
+                 {"all_\u03c3ystems_go": True},
+                 {"meta": {"readyToLaunch": True}},
+                 {"claims": [["good_to_go", True]]}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])
