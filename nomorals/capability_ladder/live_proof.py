@@ -705,7 +705,11 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
         return value is True or (isinstance(value, (int, float))
                 and not isinstance(value, bool) and value > 0) or (
             isinstance(value, str)
-            and value.strip().lower().replace("\ufe0f", "").strip("!.") in (
+            and (lambda _v: _v if any(c.isalnum() for c in _v)
+                 else value.strip().lower().replace("\ufe0f", "").strip("!."))(
+                re.sub(r"\s+", " ", re.sub(
+                    r"[\U0001f680\u2705\U0001f7e2\U0001f7e9\u2714\u2611\U0001f44d\U0001f49a\U0001f44c\U0001f197\U0001f4af]+",
+                    " ", value.strip().lower().replace("\ufe0f", ""))).strip(" !.")) in (
                 "true", "yes", "y", "t", "on", "1", "✓", "✔",
                 "✅", "🟢", "🟩", "🟩🟩", "☑", "👍", "💚", "👌", "🆗", "💯", "🚀", "green", "live", "complete", "ready",
                 "passed", "pass", "success", "successful", "succeeded", "ok",
@@ -716,7 +720,12 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "all clear", "fully green", "checks passed",
                 "good to go", "ready to launch", "ship it",
                 "all good", "no blockers", "in production",
-                "serving traffic", "rollout complete"))
+                "serving traffic", "rollout complete",
+                "cleared for release", "safe to ship",
+                "approved for production", "open for business",
+                "generally available", "serving customers",
+                "zero issues", "qa passed", "signed off",
+                "ready for production"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -787,7 +796,28 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "blockers_clear", "gate_passed", "gates_passed",
                         "gate_green", "promotion_ready",
                         "promoted_to_prod", "ci_all_green",
-                        "everything_ok") for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
+                        "everything_ok", "cleared_for_release",
+                        "release_cleared", "production_approved",
+                        "approved_for_production", "safe_to_ship",
+                        "safe_to_deploy", "deployment_approved",
+                        "rollout_approved", "launch_approved",
+                        "traffic_enabled", "accepting_customers",
+                        "open_for_business", "publicly_available",
+                        "generally_available", "ga_ready",
+                        "production_deployed", "deployed_to_prod",
+                        "live_on_prod", "serving_customers",
+                        "zero_issues", "issue_free", "no_issues",
+                        "all_checks_pass", "test_suite_passed",
+                        "build_succeeded", "ci_succeeded",
+                        "pipeline_succeeded", "workflow_succeeded",
+                        "verification_complete", "validation_complete",
+                        "qa_passed", "qa_approved", "signoff_complete",
+                        "signed_off", "approved_to_ship",
+                        "approved_for_launch", "cleared_to_ship",
+                        "cleared_to_deploy", "ready_for_production",
+                        "ready_for_release", "prod_deployed",
+                        "customers_served", "live_for_customers")
+                        for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple, set, frozenset)):
