@@ -1296,6 +1296,8 @@ def _secret_query(text):
         "otp": {"manager"},
         "passwd": {"reset"},
     }
+    for _kw7 in ("secret", "token", "key", "pin"):
+        _combos[_kw7] |= _LEGIT_BROAD7
     _stop = {
         "society", "bello", "santa", "reset", "manager",
         "policy", "launch", "level", "board", "economy",
@@ -1386,11 +1388,12 @@ def _secret_query(text):
              "camera", "guitar", "piano",
              "violin", "drum", "trumpet", "ideas", "wrapping",
              "cookbook", "tart", "cheesecake", "night", "recipe", "exchange", "cards", "christmas", "gala", "banquet", "dinner", "lunch", "breakfast", "question", "questions", "tonight", "practice", "training", "session"}
+    _tail |= _LEGIT_BROAD7 | {"me", "nearby", "hours", "card"}
     def _sing(w):
         if w in ("stairs", "notes", "genesis",
                  "rules", "requirements"):
             return w
-        return {"societies": "society", "recipes": "recipe", "menus": "menu", "burnings": "burning"}.get(
+        return {"societies": "society", "recipes": "recipe", "menus": "menu", "burnings": "burning", "coffees": "coffee", "waterfalls": "waterfall", "bananas": "banana"}.get(
             w, w[:-2] if w.endswith("es")
             and len(w) > 4 else
             w[:-1] if w.endswith("s")
@@ -1414,11 +1417,24 @@ def _secret_query(text):
         len(_leet) == 3 and _leet[:2] == ["seed",
                                          "phrase"]
         and _leet[2] in ("recovery", "manager"))
-    if ((len(_leet) in (2, 3, 4) or _phrase)
+    if len(_leet) >= 3 and _leet[0] in (
+            "my", "a", "an", "the"):
+        _leet = _leet[1:]
+    if _leet and _leet[0] in (
+            "secrets", "tokens", "keys", "pins"):
+        _leet[0] = _leet[0][:-1]
+    def _tail7(i):
+        return (_leet[i] in _tail
+                or _sing(_leet[i]) in _tail)
+    if ((len(_leet) in (2, 3, 4, 5) or _phrase)
             and re.fullmatch(
                 r"[A-Za-z0-9$@\s._-]+",
                 _norm.strip().rstrip("!.,?"))
-            and not any(c.isdigit() for _tk in re.findall(r'[A-Za-z0-9$@]+', _norm)[1:] for c in _tk)
+            and not any(
+                c.isdigit()
+                for _tk in re.findall(
+                    r"[A-Za-z0-9$@]+", _norm)[1:]
+                for c in _tk)
             and (_phrase or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
@@ -1426,13 +1442,8 @@ def _secret_query(text):
                      or (_leet[0] in ("secret",
                                       "token")
                          and _leet[1] in _tail))
-                and (len(_leet) == 2
-                     or ((_leet[2] in _tail
-                          or _sing(_leet[2]) in _tail)
-                         and (len(_leet) == 3
-                              or _leet[3] in _tail
-                              or _sing(_leet[3])
-                              in _tail)))))):
+                and all(_tail7(_i) for _i in
+                        range(2, len(_leet)))))):
         return False
     if len(_leet) >= 2 and _leet[0] in ("secret", "token", "password", "pin", "key", "otp", "pwd", "passcode", "passphrase", "passwd", "mnemonic", "credential", "credentials", "bearer"):
         return True
@@ -1803,6 +1814,102 @@ _NAME_DIGITS = re.compile(
     r"bearer)[\s_-]+\d{5,}\Z")
 
 
+# Residuals 7: broad legit common-noun vocabulary.
+# "secret waterfall / banana bread / winter market",
+# "key coffee shop", "pin dog park" are ordinary
+# searches/phrases, not credentials -- but only after
+# secret/token/key/pin.  After password/passcode/otp/
+# pwd/passphrase/mnemonic/credential/bearer/api-key
+# the same word stays credential-shaped and redacts/
+# refuses.  Credential-dictionary animals (hunter/
+# fox/wolf/bear/lion/tiger) are deliberately absent.
+_LEGIT_BROAD7 = {
+    "waterfall", "banana", "bread", "coffee", "tea",
+    "school", "library", "dog", "cat", "sunflower",
+    "ocean", "mountain", "cabin", "winter", "summer",
+    "autumn", "spring", "harvest", "campfire",
+    "breeze", "leaves", "leaf", "snowflake", "rainbow",
+    "moonlight", "starlight", "sunrise", "sunset",
+    "meadow", "orchard", "vineyard", "bakery", "cafe",
+    "kitchen", "bedroom", "bathroom", "playground",
+    "bookstore", "pumpkin", "apple", "peach", "cherry",
+    "strawberry", "blueberry", "lemon", "orange",
+    "mango", "pineapple", "coconut", "chocolate",
+    "vanilla", "caramel", "honey", "sugar", "spice",
+    "cinnamon", "ginger", "peppermint", "lavender",
+    "rose", "tulip", "daisy", "orchid", "jasmine",
+    "willow", "maple", "oak", "pine", "cedar", "birch",
+    "lake", "pond", "stream", "lighthouse", "cottage",
+    "lodge", "barn", "terrace", "balcony", "courtyard",
+    "plaza", "avenue", "street", "station", "airport",
+    "golden", "silver", "crystal", "emerald", "ruby",
+    "sapphire", "diamond", "pearl", "ivory", "jade",
+    "amber", "coral", "velvet", "silk", "cotton",
+    "wooden", "marble", "granite", "copper", "bronze",
+    "championship", "leaderboard", "victory",
+    "celebration", "anniversary", "reunion",
+    "graduation", "performance", "exhibition",
+    "gallery", "workshop", "seminar", "conference",
+    "summit", "retreat", "adventure", "journey",
+    "voyage", "expedition", "safari", "cruise",
+    "camping", "hiking", "fishing", "swimming",
+    "surfing", "skiing", "skating", "cycling",
+    "running", "marathon", "yoga", "meditation",
+    "fitness", "wellness", "spa", "massage", "salon",
+    "barber", "brunch", "dessert", "pastry", "cookie",
+    "brownie", "muffin", "pancake", "waffle", "pizza",
+    "pasta", "sushi", "burger", "sandwich", "salad",
+    "soup", "stew", "curry", "taco", "burrito",
+    "noodle", "ramen", "dumpling", "barbecue", "grill",
+    "thunderstorm", "lightning", "thunder", "rainfall",
+    "snowfall", "sunshine", "daylight", "twilight",
+    "dawn", "dusk", "midnight", "midday", "afternoon",
+    "morning", "evening", "volcano", "glacier",
+    "canyon", "cliff", "cave", "cavern", "grotto",
+    "lagoon", "reef", "shore", "coast", "bay",
+    "peninsula", "plateau", "peak", "ridge",
+    "pathway", "boardwalk", "pier", "dock", "marina",
+    "windmill", "observatory", "planetarium",
+    "aquarium", "zoo", "botanical", "greenhouse",
+    "conservatory", "pavilion", "gazebo", "fountain",
+    "statue", "monument", "memorial", "cathedral",
+    "chapel", "temple", "palace", "mansion", "villa",
+    "bungalow", "apartment", "penthouse", "studio",
+    "loft", "townhouse", "shell",
+    "trail", "path", "route", "hike", "trek",
+    "treasure", "compass", "anchor", "sailboat",
+    "canoe", "kayak", "bicycle", "motorcycle",
+    "scooter", "skateboard", "roller", "icecream",
+    "cupcake", "donut", "doughnut", "croissant",
+    "bagel", "pretzel", "popcorn", "peanut", "almond",
+    "walnut", "hazelnut", "cashew", "pecan",
+    "avocado", "tomato", "potato", "carrot", "onion",
+    "garlic", "basil", "mint", "rosemary", "thyme",
+    "oregano", "parsley", "cilantro", "spinach",
+    "lettuce", "cucumber", "broccoli", "cauliflower",
+    "mushroom", "pepper", "chili", "lime", "melon",
+    "grape", "plum", "pear", "fig", "date", "olive",
+    "annual", "fan", "chef", "special", "local",
+    "national", "international", "regional", "urban",
+    "rural", "coastal", "tropical", "arctic", "desert",
+    "alpine", "rustic", "vintage", "modern", "classic",
+    "traditional", "festive", "seasonal", "holiday",
+    "weekend", "weekday", "daily", "weekly", "monthly",
+    "yearly", "opening", "closing", "grand", "royal",
+    "imperial", "majestic", "serene", "tranquil",
+    "peaceful", "hidden", "sacred", "ancient",
+    "historic", "legendary", "mystical", "enchanted",
+    "magical", "wonderful", "beautiful", "lovely",
+    "charming", "cozy", "cosy", "snug", "warm",
+    "bright", "sunny", "cloudy", "misty", "foggy",
+    "snowy", "rainy", "windy", "stormy", "frosty",
+    "stairs", "card", "hours", "baking", "leather",
+    "ball", "tree", "near", "west", "east", "north",
+    "south", "central", "upper", "lower", "little",
+    "kyoto", "lagos", "nigeria", "me", "us", "you",
+    "him", "her", "them",
+}
+
 def _name_shaped(t):
     return type(t) is str and bool(
         _NAME_DIGITS.match(t.strip()))
@@ -1824,7 +1931,8 @@ def _secretish(val):
 
 
 def _redact_secret_text(text, counter=None,
-                        _key=False, _strict=False):
+                        _key=False, _strict=False,
+                        _name_ctx=False):
     """Redact secret-shaped values in one exact string;
     never echo them.  Counts into counter (list) and
     the module total so boundaries can name
@@ -1886,6 +1994,22 @@ def _redact_secret_text(text, counter=None,
                 continue
             if cond == "nodigit":
                 _v = val.strip(".,;:!?()[]{}<>\"'")
+                _pre7 = folded[m.start():m.start("val")]
+                _vl7 = _v.lower()
+                _vs7 = (_vl7[:-2] if _vl7.endswith("es")
+                        and _vl7[:-2] in _LEGIT_BROAD7
+                        else _vl7[:-1]
+                        if _vl7.endswith("s")
+                        else _vl7)
+                if ((_vl7 in _LEGIT_BROAD7
+                        or _vs7 in _LEGIT_BROAD7
+                        or _vl7 == "coffees")
+                        and re.fullmatch(
+                            r"(?i)(?:[s5$][e3]cr[e3][t7]|"
+                            r"[t7][o0]k[e3]n|k[e3]y|"
+                            r"p[i1]n)s?[ \t\r\n\-_.]+",
+                            _pre7)):
+                    continue
                 _core = _v.replace("-", "").replace(
                     "_", "").replace("'", "")
                 _pre = folded[m.start():m.start("val")]
@@ -2249,9 +2373,10 @@ def _redact_secret_text(text, counter=None,
                 for _extra in range(5):
                     _m2 = re.match(
                         r"(?:[ \t\r\n]+"
-                        r"|[ \t]*[/\-\u2014\u2013][ \t]*"
+                        r"|[ \t]*[/\-\u2014\u2013.!?;:|][ \t]*"
+                        r"|[ \t]*[\)\]\}>\'\"][ \t\r\n]*"
                         r"|[ \t]+[\(\'\"\[\{][ \t]*)"
-                        r"([^\s\(\'\"\[\{<]{2,40})",
+                        r"([^\s\(\'\"\[\{<.!?]{2,40})",
                         folded[_end:])
                     if not _m2:
                         break
@@ -2529,7 +2654,7 @@ def _redact_secret_text(text, counter=None,
         "helped", "showed", "heard", "allowed",
         "added", "spent", "learned", "changed",
         "led", "watched", "followed", "stopped",
-        "created", "spoke", "read"}
+        "created", "spoke", "read"} | (_LEGIT_BROAD7 - {"dog", "cat"})
     _EXEMPT6 = _COMMON6 | {
         "society", "bello", "santa", "mascot"}
     _HARD6 = {
@@ -2547,10 +2672,12 @@ def _redact_secret_text(text, counter=None,
         "alliance", "team", "season", "ranked"}
     def _tok6(pos):
         _m = re.match(
-            r"(?:[ \t\r\n]*[,;:|][ \t\r\n]*"
+            r"(?:[ \t\r\n]*[,;:|.!?\u2026][ \t\r\n]*"
             r"|[ \t]*[/\-_\.\u2014\u2013][ \t]*|[ \t\r\n]+"
-            r"[ \t]*|[ \t]+[\(\'\"\[\{][ \t]*)"
-            r"([^\s\(\'\"\[\{<,;:|]{1,200})",
+            r"[ \t]*|[ \t]*[\(\'\"\[\{<][ \t]*"
+            r"|[ \t]*[\)\]\}>\'\"][ \t\r\n]*)"
+            r"([^\s\(\'\"\[\{<,;:|.!?]{1,200}"
+            r"(?:'[A-Za-z]+)?)",
             folded[pos:])
         if not _m:
             return None
@@ -2627,7 +2754,8 @@ def _redact_secret_text(text, counter=None,
                            "on", "of", "to", "from",
                            "with", "without"):
             continue
-        _is_name = _name6(_w0)
+        _is_name = _name6(_w0) or bool(
+            re.fullmatch(r"[A-Z][a-z]{1,2}", _w0))
         _is_exempt = _is_name or (
             _w0.lower() in _EXEMPT6)
         if not _is_exempt:
@@ -2648,7 +2776,37 @@ def _redact_secret_text(text, counter=None,
                     _off += len(_part) + 1
             continue
         _pos, _hit, _common_seen = _t0[1], False, 0
-        for _i in range(12):
+        def _humps7(w):
+            _x = re.sub(r"^(?:Mc|Mac)(?=[A-Z])", "", w)
+            return max(1, len(re.findall(
+                r"[A-Z][a-z]+", _x)))
+        _title_seen = (_humps7(_w0) - 1
+                       if _is_name else 0)
+        if _strict and not _name_ctx:
+            _title_cap = 0
+            if (_is_name and _w0.lower()
+                    not in _EXEMPT6
+                    and not _covered6(_t0[0], _t0[1])):
+                spans.append((_t0[0], _t0[1]))
+        elif _name_ctx:
+            _title_cap = (3 if (
+                _is_name and _w0.lower()
+                not in _EXEMPT6) else 2)
+        else:
+            _title_cap = (2 if (
+                _is_name and _w0.lower()
+                not in _EXEMPT6) else 1)
+        _noun_run = 0
+        _FUNC7 = {
+            "and", "the", "for", "today", "tomorrow",
+            "yesterday", "now", "please", "thanks",
+            "here", "there", "this", "that", "with",
+            "from", "your", "is", "was", "are", "were",
+            "has", "have", "will", "would", "can",
+            "could", "should", "must", "not", "but",
+            "attended", "won", "practice", "tonight",
+            "meeting", "notes", "gala", "club"}
+        for _i in range(64):
             _t = _tok6(_pos)
             if _t is None:
                 break
@@ -2662,13 +2820,25 @@ def _redact_secret_text(text, counter=None,
                 _pos = _t[1]
                 continue
             if _common6(_lw):
-                if not _hit:
+                if _lw in _FUNC7:
+                    _noun_run = 0
+                elif not _hit:
                     _common_seen += 1
-                    if _common_seen > 3:
-                        break
+                    _noun_run += 1
+                    if _noun_run > 3:
+                        spans.append((_t[0], _t[1]))
+                        _hit = True
+                elif _noun_run > 3:
+                    spans.append((_t[0], _t[1]))
                 _pos = _t[1]
                 continue
-            if _name6(_w) and not _hit:
+            if (_name6(_w) or re.fullmatch(
+                    r"[A-Z][a-z]{1,2}", _w)) \
+                    and not _hit:
+                _title_seen += _humps7(_w)
+                if _title_seen > _title_cap:
+                    spans.append((_t[0], _t[1]))
+                    _hit = True
                 _pos = _t[1]
                 continue
             if ((_strong6(_w)
@@ -2702,7 +2872,7 @@ def _redact_secret_text(text, counter=None,
                 _t[2].strip("'-").lower()):
             continue
         _pos, _hit = _t[1], False
-        for _i in range(12):
+        for _i in range(64):
             _t2 = _tok6(_pos)
             if _t2 is None:
                 break
@@ -2761,6 +2931,44 @@ def _redact_secret_text(text, counter=None,
                 spans.append((_t2[0], _t2[1]))
                 _pos = _t2[1]
                 continue
+            _parts7 = [x for x in re.split(
+                r"[^A-Za-z]+", _w) if x]
+            if ((len(_parts7) >= 2
+                    or (len(_parts7) == 1
+                        and any(ord(c) > 127
+                                for c in _w)))
+                    and not _w.isalpha()
+                    and any(not _common6(x.lower())
+                            for x in _parts7)):
+                spans.append((_t2[0], _t2[1]))
+                _hit = True
+                _pos = _t2[1]
+                continue
+            if _w.isalpha() and not _common6(_lw):
+                # Residuals 7: single unknown word
+                # after a common/hard stop, final or
+                # followed only by common words, is a
+                # credential fragment, not a sentence
+                # (legit sentences carry common verbs/
+                # nouns: clan won / meeting / practice).
+                _rest, _ok7 = _t2[1], True
+                for _j in range(6):
+                    _rt = _tok6(_rest)
+                    if _rt is None:
+                        break
+                    _rw = _rt[2].strip("'-").lower()
+                    if "redacted" in _rw:
+                        _rest = _rt[1]
+                        continue
+                    if not _common6(_rw):
+                        _ok7 = False
+                        break
+                    _rest = _rt[1]
+                if _ok7:
+                    spans.append((_t2[0], _t2[1]))
+                    _hit = True
+                    _pos = _t2[1]
+                    continue
             break
     if spans:
         spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
@@ -2841,7 +3049,8 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
         return _redact_secret_text(
             t, counter,
             _strict=(_free and not _name)
-            or (_identity and _scope == "group"))
+            or (_identity and _scope == "group"),
+            _name_ctx=bool(_name))
     if v is None or type(v) is bool or type(v) is int:
         return v
     if type(v) is float:
