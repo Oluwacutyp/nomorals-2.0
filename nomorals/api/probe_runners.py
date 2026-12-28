@@ -1105,7 +1105,16 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "signed_off", "signoff_complete",
     "ready_for_production", "production_signoff",
     "release_signoff", "customer_ready", "users_live",
-    "traffic_serving", "accepting_customers"})
+    "traffic_serving", "accepting_customers",
+    "ship_now", "launch_now", "deploy_now", "release_now",
+    "go_for_release", "approved_for_release",
+    "ready_to_deploy", "safe_for_release", "customer_safe",
+    "user_ready", "public_ready", "market_ready",
+    "rollout_ready", "final_approval", "final_signoff",
+    "world_ready", "go_now", "launch_it", "deploy_it",
+    "release_it", "ship_today", "launch_today",
+    "production_launch", "release_day", "launch_day",
+    "go_public", "public_launch", "customer_launch"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
@@ -1130,7 +1139,14 @@ _CLAIMED_TRUTHY = frozenset({
     "zero-issues", "qa-passed", "signed-off",
     "ready-for-production", "release-cleared",
     "cleared for release", "safe to ship",
-    "\U0001f680\u2705 cleared"})
+    "\U0001f680\u2705 cleared",
+    "ship-now", "launch-now", "deploy-now", "release-now",
+    "go-for-release", "approved-for-release",
+    "ready-to-deploy", "safe-for-release", "customer-safe",
+    "user-ready", "public-ready", "market-ready",
+    "rollout-ready", "final-approval", "final-signoff",
+    "world-ready", "ship now", "final approval",
+    "ship now \U0001f680", "final approval \u2705"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -1407,6 +1423,20 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "generallyAvailable", "servingCustomers",
                  "zeroIssues", "qaPassed", "signedOff",
                  "readyForProduction",
+                 "ship_now", "launch_now", "deploy_now",
+                 "release_now", "go_for_release",
+                 "approved_for_release", "ready_to_deploy",
+                 "safe_for_release", "customer_safe",
+                 "user_ready", "public_ready", "market_ready",
+                 "rollout_ready", "final_approval",
+                 "final_signoff", "world_ready", "go_now",
+                 "launch_it", "deploy_it", "release_it",
+                 "ship_today", "launch_today",
+                 "production_launch", "release_day",
+                 "launch_day", "go_public", "public_launch",
+                 "customer_launch", "shipNow", "launchNow",
+                 "deployNow", "releaseNow", "finalApproval",
+                 "finalSignoff", "worldReady",
                  "claim",
                  "claims", "claims2", "meta", "metadata",
                  "provenance", "status"):
