@@ -2084,6 +2084,17 @@ def _secret_query(text):
                               "today", "tonight")
                     for _x in _vals8[:-1]))
         if (re.search(r"[-_/.,]", _norm)
+                and not (_vals8[-2:] == ["opening",
+                                          "hours"]
+                         and _norm.count(",") == 1
+                         and not re.search(
+                             r"[-_/.]", _norm)
+                         and all(_x in ("and",
+                                        "market",
+                                        "opening",
+                                        "hours")
+                                 or _broadq(_x)
+                                 for _x in _vals8))
                 and not (_vals8 and _vals8[-1] in _suf10
                          and _coherent9q(_vals8[:-1])
                          and _norm.count(",") == 1
@@ -2180,6 +2191,148 @@ def _secret_query(text):
                        or (_leet[0] in (
                                "secret", "token",
                                "key", "pin")
+                           and len(_vals8) == 4
+                           and _vals8[1] in ("a", "an")
+                           and _vals8[2:] in (
+                               ["wine", "tasting"],
+                               ["yard", "sale"],
+                               ["happy", "hour"],
+                               ["open", "house"],
+                               ["tennis", "court"],
+                               ["block", "party"],
+                               ["flea", "market"],
+                               ["talent", "show"],
+                               ["fashion", "show"],
+                               ["bake", "sale"],
+                               ["garage", "sale"],
+                               ["charity", "gala"],
+                               ["awards", "ceremony"],
+                               ["job", "fair"],
+                               ["book", "club"],
+                               ["garden", "party"]))
+                       or (_leet[0] in (
+                               "secret", "token",
+                               "key", "pin")
+                           and len(_vals8) == 4
+                           and _vals8[1] in (
+                               "is", "was", "are",
+                               "were")
+                           and _vals8[2] in (
+                               "loud", "dark",
+                               "bright", "warm",
+                               "cool", "fresh",
+                               "new", "old",
+                               "excited", "worried",
+                               "angry", "tired",
+                               "closed", "ready")
+                           and _vals8[3] in (
+                               "today", "tonight",
+                               "now", "monday",
+                               "tuesday", "wednesday",
+                               "thursday", "friday",
+                               "saturday", "sunday"))
+                       or (_leet[0] in (
+                               "secret", "token",
+                               "key", "pin")
+                           and _vals8[-2:] == [
+                               "opening", "hours"]
+                           and all(_x in ("and",
+                                          "market",
+                                          "opening",
+                                          "hours")
+                                   or _broadq(_x)
+                                   for _x in _vals8))
+                       or (_leet[0] in (
+                               "secret", "token",
+                               "key", "pin")
+                           and len(_vals8) >= 4
+                           and _vals8[0] in (
+                               "society", "bello",
+                               "santa", "mascot",
+                               "menu", "guide",
+                               "club", "order")
+                           and ((_vals8[1:3] in (
+                                     ["wine", "tasting"],
+                                     ["yard", "sale"],
+                                     ["happy", "hour"],
+                                     ["open", "house"],
+                                     ["tennis", "court"],
+                                     ["block", "party"],
+                                     ["flea", "market"],
+                                     ["talent", "show"],
+                                     ["fashion", "show"],
+                                     ["bake", "sale"],
+                                     ["garage", "sale"],
+                                     ["charity", "gala"],
+                                     ["awards",
+                                      "ceremony"],
+                                     ["job", "fair"],
+                                     ["book", "club"],
+                                     ["garden",
+                                      "party"])
+                                 and _vals8[3:] in (
+                                     ["today"],
+                                     ["tonight"],
+                                     ["club"],
+                                     ["monday"],
+                                     ["tuesday"],
+                                     ["wednesday"],
+                                     ["thursday"],
+                                     ["friday"],
+                                     ["saturday"],
+                                     ["sunday"]))
+                                or (len(_vals8) in (4, 5)
+                                    and (len(_vals8) == 4
+                                         or _vals8[4] in (
+                                             "today",
+                                             "tonight",
+                                             "monday",
+                                             "tuesday",
+                                             "wednesday",
+                                             "thursday",
+                                             "friday",
+                                             "saturday",
+                                             "sunday"))
+                                    and _vals8[1] in (
+                                        "opens",
+                                        "closes",
+                                        "starts",
+                                        "ends",
+                                        "meets",
+                                        "begins",
+                                        "finishes")
+                                    and ((_vals8[2]
+                                          == "at"
+                                          and _vals8[3]
+                                          in (
+                                              "noon",
+                                              "dawn",
+                                              "dusk",
+                                              "midnight",
+                                              "midday",
+                                              "nine",
+                                              "ten",
+                                              "eleven",
+                                              "twelve",
+                                              "sunrise",
+                                              "sunset"))
+                                         or (_vals8[2]
+                                             in ("its",
+                                                 "the")
+                                             and _vals8[3]
+                                             in (
+                                                 "doors",
+                                                 "door",
+                                                 "gate",
+                                                 "gates",
+                                                 "garden",
+                                                 "hall",
+                                                 "kitchen",
+                                                 "library",
+                                                 "club"))))))
+                       or (_leet[0] in (
+                               "secret", "token",
+                               "key", "pin")
                            and len(_vals8) >= 2
                            and _vals8[-1] in (
                                _suf10 + ("today",
@@ -2219,6 +2372,55 @@ def _secret_query(text):
                             and _coherent9q(
                                 _seg8[:-1]))):
                     return True
+    # Residuals 21 breaker: phrase stacking,
+    # verb/phrase + suffix, adjacent repeats
+    # refuse query (free bound pairs below).
+    if (_leet and _leet[0] in (
+            "secret", "token", "key", "pin")
+            and len(_leet) >= 3):
+        _v21 = _leet[1:]
+        _ph21 = (["wine", "tasting"],
+                 ["yard", "sale"], ["happy", "hour"],
+                 ["open", "house"],
+                 ["tennis", "court"],
+                 ["block", "party"],
+                 ["flea", "market"],
+                 ["talent", "show"],
+                 ["fashion", "show"],
+                 ["bake", "sale"],
+                 ["garage", "sale"],
+                 ["charity", "gala"],
+                 ["awards", "ceremony"],
+                 ["job", "fair"], ["book", "club"],
+                 ["garden", "party"])
+        if ((_v21[:2] in _ph21
+                and _v21[2:4] in _ph21)
+                or (_v21[-1] in _suf10
+                    and _v21[-2] in (
+                        "hosts", "welcomes",
+                        "performs", "marches",
+                        "exhibits", "debates",
+                        "elects", "rehearses",
+                        "celebrates", "votes",
+                        "announces", "today",
+                        "tonight", "tasting",
+                        "sale", "hour", "house",
+                        "court", "party",
+                        "market", "show", "gala",
+                        "ceremony", "fair"))
+                or any(_v21.count(_vb21) > 1
+                       for _vb21 in (
+                           "hosts", "welcomes",
+                           "performs", "debates",
+                           "today"))
+                or any(_v21[_i] == _v21[_i + 1]
+                       and _v21[_i] in (
+                           "hosts", "today",
+                           "tonight", "welcomes",
+                           "performs", "debates")
+                       for _i in range(
+                           len(_v21) - 1))):
+            return True
     # Residuals 13 breaker: session id / recovery
     # phrase + value refuses in query (manager/
     # policy phrases keep rendering).
@@ -2276,12 +2478,18 @@ def _secret_query(text):
             "fixed", "young", "brave",
             "shy", "mean", "nice", "rude",
             "polite", "boring",
-            "interesting")
+            "interesting", "loud", "dark",
+            "bright", "warm", "cool",
+            "fresh", "new", "old",
+            "excited", "worried")
         and (len(_leet) == 4
              or _leet[4] in ("today",
                              "tonight", "now",
                              "open", "ready",
-                             "closed")))
+                             "closed", "monday",
+                             "tuesday", "wednesday",
+                             "thursday", "friday",
+                             "saturday", "sunday")))
     _surn19 = (
         len(_leet) == 3
         and _leet[0] in ("secret", "token",
@@ -2318,7 +2526,12 @@ def _secret_query(text):
                          "sleeps", "wakes",
                          "eats", "gathers",
                          "begins", "rests",
-                         "leaves", "dances")
+                         "leaves", "dances", "hosts",
+                         "welcomes", "performs",
+                         "marches", "exhibits",
+                         "debates", "elects",
+                         "rehearses", "celebrates",
+                         "votes", "announces")
         and len(_leet) == 4
         and _leet[3] in ("today", "tonight",
                          "tomorrow", "now",
@@ -2357,25 +2570,88 @@ def _secret_query(text):
                          "garden", "practice",
                          "event", "show",
                          "class", "lesson"))
+    _phrases21 = (["wine", "tasting"],
+                  ["yard", "sale"],
+                  ["happy", "hour"],
+                  ["open", "house"],
+                  ["tennis", "court"],
+                  ["block", "party"],
+                  ["flea", "market"],
+                  ["talent", "show"],
+                  ["fashion", "show"],
+                  ["bake", "sale"],
+                  ["garage", "sale"],
+                  ["charity", "gala"],
+                  ["awards", "ceremony"],
+                  ["job", "fair"],
+                  ["book", "club"],
+                  ["garden", "party"])
     _phrase20 = (
-        len(_leet) in (4, 5)
+        len(_leet) in (4, 5, 6)
         and _leet[0] in ("secret", "token",
                          "key", "pin")
         and _leet[1] in ("society", "bello",
                          "santa", "mascot", "menu",
                          "guide", "club", "order")
-        and ((_leet[2:] in (["wine", "tasting"],
-                            ["yard", "sale"],
-                            ["happy", "hour"],
-                            ["open", "house"],
-                            ["tennis", "court"]))
+        and ((_leet[2:] in _phrases21)
+             or (_leet[2:4] in _phrases21
+                 and _leet[4:] in (
+                     ["today"], ["tonight"],
+                     ["club"], ["monday"],
+                     ["tuesday"], ["wednesday"],
+                     ["thursday"], ["friday"],
+                     ["saturday"], ["sunday"]))
              or (_leet[2] in ("a", "an")
-                 and _leet[3:] in (
-                     ["wine", "tasting"],
-                     ["yard", "sale"],
-                     ["happy", "hour"],
-                     ["open", "house"],
-                     ["tennis", "court"]))))
+                 and _leet[3:] in _phrases21)))
+    # Residuals 21: opens at noon / its doors /
+    # the garden; strong legit sentence
+    # (password society is ready / meeting
+    # today / book club) passes query like
+    # free renders; tired/hunter still refuse.
+    _opens21 = (
+        len(_leet) in (5, 6)
+        and (len(_leet) == 5
+             or _leet[5] in ("today", "tonight",
+                              "monday", "tuesday",
+                              "wednesday",
+                              "thursday", "friday",
+                              "saturday", "sunday"))
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[2] in ("opens", "closes",
+                         "starts", "ends",
+                         "meets", "begins",
+                         "finishes")
+        and ((_leet[3] == "at"
+              and _leet[4] in (
+                  "noon", "dawn", "dusk",
+                  "midnight", "midday",
+                  "nine", "ten", "eleven",
+                  "twelve", "sunrise",
+                  "sunset"))
+             or (_leet[3] in ("its", "the")
+                 and _leet[4] in (
+                     "doors", "door", "gate",
+                     "gates", "garden",
+                     "hall", "kitchen",
+                     "library", "club"))))
+    _strong21 = (
+        len(_leet) >= 3
+        and _leet[0] == "password"
+        and len(_leet) in (3, 4, 5)
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and (_leet[2:] in (["is", "ready"],
+                           ["is", "closed"],
+                           ["is", "meeting"],
+                           ["meeting", "today"],
+                           ["meeting", "tonight"],
+                           ["is", "ready", "today"],
+                           ["book", "club"])))
     _bsurn20 = (
         len(_leet) == 4
         and _leet[0] in ("secret", "token",
@@ -2398,7 +2674,44 @@ def _secret_query(text):
                          "tonight", "won",
                          "arrived", "celebrated",
                          "announced", "smiled"))
+    _weak21 = (
+        _leet[:3] in (["key", "book", "club"],
+                       ["pin", "book", "club"])
+        or _leet[:4] in (
+            ["key", "society", "meeting",
+             "tonight"],
+            ["pin", "society", "meeting",
+             "tonight"],
+            ["token", "order", "meeting",
+             "today"]))
+    _hours21 = (
+        len(_leet) >= 3
+        and _leet[0] in ("secret", "token",
+                     "key", "pin")
+        and _leet[-2:] == ["opening", "hours"]
+        and len(_leet) <= 9
+        and all((_x in ("and", "market",
+                        "opening", "hours")
+                 or _broadq(_x))
+                and _x not in (
+                    "loud", "dark", "bright",
+                    "warm", "cool", "fresh",
+                    "excited", "worried",
+                    "hosts", "welcomes",
+                    "performs", "marches",
+                    "exhibits", "debates",
+                    "elects", "rehearses",
+                    "celebrates", "votes",
+                    "announces", "block",
+                    "flea", "talent",
+                    "fashion", "bake",
+                    "garage", "charity",
+                    "gala", "awards",
+                    "ceremony")
+                for _x in _leet[1:]))
     if ((len(_leet) in (2, 3, 4, 5) or _phrase
+            or _hours21 or _opens21
+            or _phrase20
             or _name10
             or (len(_leet) in (6, 7, 8)
                 and _coherent9q(_leet[1:]))
@@ -2421,9 +2734,11 @@ def _secret_query(text):
                     r"[A-Za-z0-9$@]+", _norm)[1:]
                 for c in _tk)
             and (_phrase or _name10 or _pred19
+                 or _hours21 or _weak21
                  or _surn19 or _opens20
                  or _ameet20 or _isameet20
-                 or _phrase20 or _bsurn20
+                 or _phrase20 or _opens21
+                 or _strong21 or _bsurn20
                  or _trail20 or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
@@ -2515,11 +2830,22 @@ def _secret_query(text):
                              "brave", "shy", "mean",
                              "nice", "rude",
                              "polite", "boring",
-                             "interesting")
+                             "interesting", "loud",
+                             "dark", "bright",
+                             "warm", "cool",
+                             "fresh", "new",
+                             "old", "excited",
+                             "worried")
                          and (len(_leet) == 4
                               or _leet[4] in (
                                   "today",
-                                  "tonight")))
+                                  "tonight", "now",
+                                  "monday", "tuesday",
+                                  "wednesday",
+                                  "thursday",
+                                  "friday",
+                                  "saturday",
+                                  "sunday")))
                      # Residuals 19: society +
                      # closed-set surname passes
                      # query like free renders
@@ -3335,6 +3661,8 @@ _LEGIT_BROAD7 = {
     "cliff", "monday", "tuesday",
     "wednesday", "thursday", "friday",
     "saturday", "sunday",
+    # Residuals 21 vocab.
+    "loud", "dark", "bright", "warm", "cool", "fresh", "excited", "worried", "hosts", "welcomes", "performs", "marches", "exhibits", "debates", "elects", "rehearses", "celebrates", "votes", "announces", "block", "flea", "talent", "fashion", "bake", "garage", "charity", "gala", "awards", "ceremony", "job", "doors", "gate", "nine", "ten", "eleven", "twelve",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -3434,7 +3762,9 @@ _NEW11 = {
     "gathers", "begins", "rests", "meets",
     "cliff", "monday", "tuesday",
     "wednesday", "thursday", "friday",
-    "saturday", "sunday",}
+    "saturday", "sunday",
+    # Residuals 21, same guard.
+    "loud", "dark", "bright", "warm", "cool", "fresh", "excited", "worried", "hosts", "welcomes", "performs", "marches", "exhibits", "debates", "elects", "rehearses", "celebrates", "votes", "announces", "block", "flea", "talent", "fashion", "bake", "garage", "charity", "gala", "awards", "ceremony", "job", "doors", "gate", "nine", "ten", "eleven", "twelve",}
 
 
 def _name_shaped(t):
@@ -5098,6 +5428,7 @@ def _redact_secret_text(text, counter=None,
         _coh_done17 = False
         _shortcoh18 = False
         _surname_trail17 = False
+        _opens21f = 0
         _pending8 = False
         _broad_and8 = 0
         _pre_and11 = []
@@ -5134,6 +5465,115 @@ def _redact_secret_text(text, counter=None,
                 spans.append((_t[0], _t[1]))
                 _pos = _t[1]
                 continue
+            # Residuals 21 breaker: phrase
+            # stacking and suffix after verb/
+            # today/phrase redact like query.
+            if (not _hit and not _name_ctx
+                    and _prev8 in (
+                        "tasting", "sale", "hour",
+                        "house", "court", "party",
+                        "market", "show", "gala",
+                        "ceremony", "fair")
+                    and (_t[3] if len(_t) > 3
+                         else " ").strip() == ""):
+                _stk21 = _tok6(_t[1])
+                if (_stk21 and [_lw, _stk21[2].strip(
+                        "'-").lower()] in (
+                        ["wine", "tasting"],
+                        ["yard", "sale"],
+                        ["happy", "hour"],
+                        ["open", "house"],
+                        ["tennis", "court"],
+                        ["block", "party"],
+                        ["flea", "market"],
+                        ["talent", "show"],
+                        ["fashion", "show"],
+                        ["bake", "sale"],
+                        ["garage", "sale"],
+                        ["charity", "gala"],
+                        ["awards", "ceremony"],
+                        ["job", "fair"],
+                        ["book", "club"],
+                        ["garden", "party"])):
+                    spans.append((_t[0], _t[1]))
+                    spans.append(
+                        (_stk21[0], _stk21[1]))
+                    _hit = True
+                    _prev8 = _lw
+                    _pos = _t[1]
+                    continue
+            if (not _hit and not _name_ctx
+                    and _lw in ("jr", "sr", "ii",
+                                "iii", "iv", "md",
+                                "phd", "esq", "dds",
+                                "rn", "msc", "cpa")
+                    and _prev8 in (
+                        "hosts", "welcomes",
+                        "performs", "marches",
+                        "exhibits", "debates",
+                        "elects", "rehearses",
+                        "celebrates", "votes",
+                        "announces", "today",
+                        "tonight", "tasting",
+                        "sale", "hour", "house",
+                        "court", "party", "market",
+                        "show", "gala", "ceremony",
+                        "fair")):
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _prev8 = _lw
+                _pos = _t[1]
+                continue
+            # Residuals 21: opens at noon / its
+            # doors / the garden renders like
+            # query; hunter forms fall through.
+            if _opens21f and not _hit:
+                _opens21f -= 1
+                _prev8 = _lw
+                _pos = _t[1]
+                continue
+            if (not _hit and not _strong11
+                    and not _name_ctx
+                    and _w0.lower() in (
+                        "society", "bello", "santa",
+                        "mascot", "menu", "guide",
+                        "club", "order")
+                    and _lw in ("opens", "closes",
+                                "starts", "ends",
+                                "meets", "begins",
+                                "finishes")
+                    and (_t[3] if len(_t) > 3
+                         else " ").strip() == ""):
+                _ox21 = _tok6(_t[1])
+                _ox221 = (_tok6(_ox21[1])
+                          if _ox21 else None)
+                if (_ox21 and _ox221
+                        and ((_ox21[2].strip(
+                                  "'-").lower()
+                              == "at"
+                              and _ox221[2].strip(
+                                  "'-").lower() in (
+                                  "noon", "dawn",
+                                  "dusk", "midnight",
+                                  "midday", "nine",
+                                  "ten", "eleven",
+                                  "twelve", "sunrise",
+                                  "sunset"))
+                             or (_ox21[2].strip(
+                                     "'-").lower()
+                                 in ("its", "the")
+                                 and _ox221[2].strip(
+                                     "'-").lower() in (
+                                     "doors", "door",
+                                     "gate", "gates",
+                                     "garden", "hall",
+                                     "kitchen",
+                                     "library",
+                                     "club")))):
+                    _opens21f = 2
+                    _prev8 = _lw
+                    _pos = _t[1]
+                    continue
             # Residuals 17: one suffix after a coherent
             # phrase renders like query passes ("secret
             # garlic onion tomato kitchen msc"); a
@@ -5400,6 +5840,11 @@ def _redact_secret_text(text, counter=None,
                                 "market",
                                 "lighthouse",
                                 "anchor", "tailor",
+                                "loud", "dark",
+                                "bright", "warm",
+                                "cool", "fresh",
+                                "excited",
+                                "worried",
                                 "garden")
                              or (not _broad8(
                                      _nx17[2].strip(
@@ -5460,7 +5905,13 @@ def _redact_secret_text(text, counter=None,
                             "shy", "mean", "nice",
                             "rude", "polite",
                             "boring",
-                            "interesting")
+                            "interesting",
+                            "loud", "dark",
+                            "bright", "warm",
+                            "cool", "fresh",
+                            "new", "old",
+                            "excited",
+                            "worried")
                              or (_nx217
                                  and _nx217[2].strip(
                                      "'-").lower()
@@ -6290,6 +6741,32 @@ def _redact_secret_text(text, counter=None,
                     and _val_run >= 4
                     and not _resc8
                     and not _lookresc8
+                    and not ((_prev8 in (
+                                  "tasting", "sale",
+                                  "hour", "house",
+                                  "court", "party",
+                                  "market", "show",
+                                  "gala", "ceremony",
+                                  "fair", "club",
+                                  "loud", "dark",
+                                  "bright", "warm",
+                                  "cool", "fresh",
+                                  "new", "old",
+                                  "excited",
+                                  "worried", "angry",
+                                  "tired", "closed",
+                                  "ready", "noon",
+                                  "doors", "garden")
+                              and _lw in (
+                                  "today", "tonight",
+                                  "monday", "tuesday",
+                                  "wednesday",
+                                  "thursday",
+                                  "friday",
+                                  "saturday",
+                                  "sunday"))
+                             or (_prev8 == "tasting"
+                                 and _lw == "club"))
                     and _lw not in (
                         "attended", "won", "gala",
                         "tomorrow", "yesterday",

@@ -40,7 +40,8 @@ class Residuals19(unittest.TestCase):
                   "secret society is ready hunter"):
             self.assertTrue(Q(t), t)
             self.assertIn("[redacted]", R(t), t)
-        self.assertTrue(Q("password society is ready"))
+        # residuals21 supersedes: strong legit sentence passes like free renders
+        self.assertFalse(Q("password society is ready"))
 
     def test_surname_set_expanded(self):
         for t in ("secret society is james",
