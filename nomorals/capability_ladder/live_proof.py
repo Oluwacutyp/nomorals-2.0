@@ -725,7 +725,10 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "approved for production", "open for business",
                 "generally available", "serving customers",
                 "zero issues", "qa passed", "signed off",
-                "ready for production"))
+                "ready for production", "thumbs up",
+                "go live now", "launch now", "deploy now",
+                "release now", "ship now", "ready to deploy",
+                "ready to release", "final approval"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -816,7 +819,24 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "approved_for_launch", "cleared_to_ship",
                         "cleared_to_deploy", "ready_for_production",
                         "ready_for_release", "prod_deployed",
-                        "customers_served", "live_for_customers")
+                        "customers_served", "live_for_customers",
+                        "thumbs_up", "go_live_now", "launch_now",
+                        "deploy_now", "release_now", "ship_now",
+                        "production_go", "release_go", "launch_go",
+                        "deploy_go", "go_for_release", "go_for_deploy",
+                        "go_for_production", "approved_for_release",
+                        "approved_for_deploy", "ready_to_deploy",
+                        "ready_to_release", "ready_to_go_live",
+                        "safe_for_release", "safe_for_launch",
+                        "safe_for_customers", "customer_safe",
+                        "user_ready", "users_ready", "public_ready",
+                        "market_ready", "rollout_ready",
+                        "deployment_go", "prod_go", "final_approval",
+                        "final_signoff", "release_signoff",
+                        "production_signoff", "launch_signoff",
+                        "go_decision", "launch_decision",
+                        "rollout_go", "traffic_go", "customer_go",
+                        "public_go", "world_ready")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
