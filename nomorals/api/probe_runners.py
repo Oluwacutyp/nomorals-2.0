@@ -1050,6 +1050,44 @@ class _RaisingAttr:
 _RAISING_ATTR = _RaisingAttr()
 
 
+_CLAIMED_LIVE_KEYS = frozenset({
+    "live_allowed", "live", "green", "ready", "live_proven"})
+_CLAIMED_TRUTHY = frozenset({"true", "yes", "1", "on"})
+
+
+def _claimed_live(value: Any, depth: int = 0) -> bool:
+    """Bounded recursive claimed-live detection, no echo."""
+    if depth > 4:
+        return False
+    if isinstance(value, Mapping):
+        try:
+            items = list(value.items())[:64]
+        except Exception:  # noqa: BLE001
+            return False
+        for key, item in items:
+            if isinstance(key, str) \
+                    and key.strip().lower() in _CLAIMED_LIVE_KEYS \
+                    and _claimed_truthy(item):
+                return True
+            if _claimed_live(item, depth + 1):
+                return True
+        return False
+    if isinstance(value, (list, tuple)):
+        return any(_claimed_live(item, depth + 1)
+                   for item in list(value)[:64])
+    return False
+
+
+def _claimed_truthy(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, (int, float)) \
+            and not isinstance(value, bool):
+        return value == 1
+    return isinstance(value, str) \
+        and value.strip().lower() in _CLAIMED_TRUTHY
+
+
 def _media_build(context: Any, env: Mapping[str, str] | None,
                  expected_build: Any) -> dict[str, Any]:
     """Exact build identity for operator attachment.
@@ -1063,7 +1101,7 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
     mismatch/unconfigured/invalid are named, never a silent
     pass.  No exact demand names ``owed`` (ready alone never
     proves the demanded head) and a context claiming
-    live/green/ready is ``media_claimed_live_unproven``.
+    live/green/ready (incl. nested/truthy) is\n    ``media_claimed_live_unproven``.
     This report never mints live/green.
     """
     environ = os.environ if env is None else env
@@ -1094,15 +1132,16 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                 findings.append(f"bad_input:{name}")
     status = ("configured" if build else
               "invalid" if findings else "unconfigured")
-    for attr in ("live_allowed", "live", "green", "ready"):
+    for attr in ("live_allowed", "live", "green", "ready",
+                 "live_proven", "claim", "claims", "meta",
+                 "metadata", "provenance", "status"):
         present, raw = _safe_attr(context, attr)
         if not present:
             continue
         if raw is _RAISING_ATTR:
             findings.append(f"bad_input:context.{attr}")
-        elif raw is True or raw == 1 or (
-                isinstance(raw, str)
-                and raw.strip().lower() in ("true", "yes")):
+        elif (attr in _CLAIMED_LIVE_KEYS
+              and _claimed_truthy(raw)) or _claimed_live(raw):
             if "media_claimed_live_unproven" not in findings:
                 findings.append("media_claimed_live_unproven")
     expected = expected_build.strip() \

@@ -266,7 +266,11 @@ class MediaOperatorAttachTests(unittest.TestCase):
         self.assertIn("build_sha_unconfigured_owed",
                       unstamped["owed"])
         for claimed in ({"live_allowed": True},
-                        {"green": "true"}, {"ready": 1}):
+                        {"green": "true"}, {"ready": 1},
+                        {"claim": {"green": True}},
+                        {"meta": {"nested": {"live_proven": 1}}},
+                        {"live_proven": True}, {"green": "1"},
+                        {"ready": "on"}):
             ctx2 = types.SimpleNamespace(**claimed)
             refused = attach_media_backends(
                 ctx2, _backends(),
