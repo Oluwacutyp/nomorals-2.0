@@ -1388,8 +1388,13 @@ def _secret_query(text):
              "camera", "guitar", "piano",
              "violin", "drum", "trumpet", "ideas", "wrapping",
              "cookbook", "tart", "cheesecake", "night", "recipe", "exchange", "cards", "christmas", "gala", "banquet", "dinner", "lunch", "breakfast", "question", "questions", "tonight", "practice", "training", "session"}
-    _tail |= _LEGIT_BROAD7 | {"me", "nearby", "hours", "card"}
+    _tail |= _LEGIT_BROAD7 | {"me", "nearby", "hours", "card", "and",
+             "keeper", "lesson", "lessons", "workshop",
+             "studio", "teacher", "instructor", "plan",
+             "plans", "schedule", "calendar"}
     def _sing(w):
+        if w in _LEGIT_BROAD7:
+            return w
         if w in ("stairs", "notes", "genesis",
                  "rules", "requirements"):
             return w
@@ -1426,6 +1431,76 @@ def _secret_query(text):
     def _tail7(i):
         return (_leet[i] in _tail
                 or _sing(_leet[i]) in _tail)
+    # Residuals 8: broad dictionary sequence bound.
+    # >=2 broad + >=4 value tokens refuses unless the
+    # final word is a collocational tail rescue
+    # (opening hours / recipe card / party tonight /
+    # coffee shop) with <=2 broad before it.  "and"
+    # segments reset ("banana bread and coffee"
+    # passes).  Separator chains of >=3 broad refuse.
+    _RESCUE8Q = {
+        "hours": {"opening"}, "card": {"recipe"},
+        "tonight": {"party", "market", "garden"},
+        "book": {"recipe", "coffee"},
+        "shop": {"coffee", "tea", "book", "gift"},
+        "garden": {"spring", "winter", "botanical",
+                   "rose"},
+        "party": {"garden", "birthday", "christmas",
+                  "dinner"},
+        "club": {"fan", "book", "coffee", "jazz"},
+        "class": {"pottery", "calligraphy", "art",
+                  "dance", "ballet", "cooking"},
+        "workshop": {"origami", "pottery",
+                     "woodworking", "painting"},
+        "recipe": {"banana", "bread", "coffee",
+                   "cake"},
+        "lesson": {"violin", "piano", "guitar",
+                   "pottery", "ballet"},
+        "keeper": {"lighthouse"},
+        "studio": {"pottery", "art", "dance", "yoga"},
+        "near": {"shop", "market", "park"},
+        "me": {"near"},
+        "teacher": {"pottery", "violin", "art"},
+        "instructor": {"yoga", "pottery", "art"},
+        "gallery": {"art"}, "museum": {"art"},
+        "festival": {"music", "food", "film", "jazz"},
+        "bakery": {"sourdough"}, "cafe": {"coffee"},
+        "kitchen": {"coffee"}}
+    def _broadq(w):
+        return (w in _LEGIT_BROAD7
+                or _sing(w) in _LEGIT_BROAD7)
+    if _leet and _leet[0] in (
+            "secret", "token", "key", "pin"):
+        _vals8 = _leet[1:]
+        if (re.search(r"[-_/]", _norm)
+                and sum(1 for _w8 in _vals8
+                        if _broadq(_w8)) >= 3):
+            return True
+        _segs8, _cur8 = [], []
+        for _w8 in _vals8:
+            if _w8 == "and":
+                _segs8.append(_cur8); _cur8 = []
+            else:
+                _cur8.append(_w8)
+        _segs8.append(_cur8)
+        for _i8, _seg8 in enumerate(_segs8):
+            if (len(_seg8) == 1 and _i8 > 0
+                    and _sing(_seg8[0]) in _RESCUE8Q
+                    and sum(1 for _w8 in _segs8[_i8 - 1]
+                            if _broadq(_w8)) >= 2):
+                return True
+            if len(_seg8) >= 4:
+                _bc8 = sum(1 for _w8 in _seg8
+                           if _broadq(_w8))
+                _last8 = _sing(_seg8[-1])
+                _prev8 = _sing(_seg8[-2])
+                _resc8 = (
+                    _last8 in _RESCUE8Q
+                    and _prev8 in _RESCUE8Q[_last8]
+                    and sum(1 for _w8 in _seg8[:-1]
+                            if _broadq(_w8)) <= 2)
+                if _bc8 >= 2 and not _resc8:
+                    return True
     if ((len(_leet) in (2, 3, 4, 5) or _phrase)
             and re.fullmatch(
                 r"[A-Za-z0-9$@\s._-]+",
@@ -1908,6 +1983,72 @@ _LEGIT_BROAD7 = {
     "south", "central", "upper", "lower", "little",
     "kyoto", "lagos", "nigeria", "me", "us", "you",
     "him", "her", "them",
+    # Residuals 8: hobbies, crafts, professions,
+    # foods, places, non-classic animals.  Classic
+    # credential-dictionary animals (hunter/fox/wolf/
+    # bear/lion/tiger) stay absent by design.
+    "pottery", "origami", "calligraphy", "knitting",
+    "crochet", "quilting", "woodworking", "ceramic",
+    "porcelain", "embroidery", "weaving", "tapestry",
+    "mosaic", "fresco", "mural", "sculpture",
+    "photography", "astronomy", "geology", "botany",
+    "zoology", "archaeology", "birdwatching",
+    "stargazing", "kayaking", "canoeing", "climbing",
+    "bouldering", "geocaching", "orienteering",
+    "archery", "fencing", "judo", "karate",
+    "taekwondo", "aikido", "capoeira", "parkour",
+    "gymnastics", "acrobatics", "juggling",
+    "snowboarding", "skateboarding", "surfboard",
+    "paddleboard", "windsurfing", "paragliding",
+    "skydiving", "locksmith", "beekeeper",
+    "bookbinder", "glassblower", "blacksmith",
+    "silversmith", "goldsmith", "watchmaker",
+    "clockmaker", "shoemaker", "tailor", "milliner",
+    "cobbler", "cartographer", "calligrapher",
+    "illustrator", "animator", "sculptor", "painter",
+    "poet", "novelist", "playwright", "composer",
+    "conductor", "violinist", "cellist", "pianist",
+    "guitarist", "drummer", "singer", "dancer",
+    "choreographer", "architect", "engineer",
+    "surveyor", "geologist", "botanist", "zoologist",
+    "astronomer", "archaeologist", "historian",
+    "librarian", "archivist", "curator", "florist",
+    "gardener", "arborist", "vintner", "brewer",
+    "distiller", "baker", "chocolatier", "barista",
+    "sourdough", "baguette", "focaccia", "ciabatta",
+    "brioche", "scone", "crumpet", "crepe",
+    "galette", "quiche", "frittata", "omelette",
+    "shakshuka", "ratatouille", "gazpacho",
+    "minestrone", "risotto", "paella", "jambalaya",
+    "gumbo", "biryani", "pilaf", "couscous",
+    "tabbouleh", "falafel", "hummus", "tzatziki",
+    "quokka", "axolotl", "pangolin", "narwhal",
+    "capybara", "alpaca", "llama", "donkey", "goat",
+    "sheep", "chicken", "duck", "goose", "penguin",
+    "flamingo", "peacock", "turtle", "frog",
+    "butterfly", "dragonfly", "firefly", "ladybug",
+    "snail", "octopus", "jellyfish", "seahorse",
+    "starfish", "arboretum", "apiary", "aviary",
+    "terrarium", "monastery", "abbey", "basilica",
+    "pagoda", "shrine", "fortress", "citadel",
+    "drawbridge", "moat", "turret", "spire", "dome",
+    "archway", "colonnade", "rotunda", "atrium",
+    "cloister", "cello", "flute", "clarinet",
+    "saxophone", "banjo", "ukulele", "harmonica",
+    "accordion", "lesson", "lessons", "workshop",
+    "studio", "teacher", "instructor", "keeper",
+    "plan", "plans", "schedule", "calendar",
+    "ballet", "opera", "jazz", "painting", "drawing",
+    "sewing", "cooking", "dancing", "singing",
+    "dance", "art", "music", "poetry", "prose",
+    "fiction", "novel", "drama", "comedy", "tragedy",
+    "romance", "mystery", "thriller", "horror",
+    "fantasy", "science", "geography", "mathematics",
+    "physics", "chemistry", "biology", "philosophy",
+    "psychology", "sociology", "economics",
+    "politics", "literature", "language", "grammar",
+    "vocabulary", "spelling", "reading", "writing",
+    "speaking", "listening", "house",
 }
 
 def _name_shaped(t):
@@ -2672,9 +2813,10 @@ def _redact_secret_text(text, counter=None,
         "alliance", "team", "season", "ranked"}
     def _tok6(pos):
         _m = re.match(
-            r"(?:[ \t\r\n]*[,;:|.!?\u2026][ \t\r\n]*"
+            r"(?:[ \t\r\n]*[,;:|.!?\u2026]+[ \t\r\n]*"
             r"|[ \t]*[/\-_\.\u2014\u2013][ \t]*|[ \t\r\n]+"
-            r"[ \t]*|[ \t]*[\(\'\"\[\{<][ \t]*"
+            r"|(?:[ \t]*[\(\)\[\]\{\}<>'\"`]+)+[ \t]*"
+            r"|[ \t]*[\(\'\"\[\{<][ \t]*"
             r"|[ \t]*[\)\]\}>\'\"][ \t\r\n]*)"
             r"([^\s\(\'\"\[\{<,;:|.!?]{1,200}"
             r"(?:'[A-Za-z]+)?)",
@@ -2682,11 +2824,11 @@ def _redact_secret_text(text, counter=None,
         if not _m:
             return None
         _raw = _m.group(1).rstrip(".,;:!?)]}>'\"")
-        if not _raw or not any(
-                c.isalnum() for c in _raw):
+        if not _raw:
             return None
         return (pos + _m.start(1),
-                pos + _m.start(1) + len(_raw), _raw)
+                pos + _m.start(1) + len(_raw), _raw,
+                folded[pos:pos + _m.start(1)])
     def _name6(w):
         if any(c in w for c in "_/—–."):
             return False
@@ -2733,9 +2875,46 @@ def _redact_secret_text(text, counter=None,
         return any(a < _b and _a < b
                    for _a, _b in spans)
     # (a) trailing after exempt first word
+    _RESCUE8 = {
+        "hours": {"opening"}, "card": {"recipe"},
+        "tonight": {"party", "market", "garden"},
+        "book": {"recipe", "coffee"},
+        "shop": {"coffee", "tea", "book", "gift"},
+        "garden": {"spring", "winter", "botanical",
+                   "rose"},
+        "party": {"garden", "birthday", "christmas",
+                  "dinner"},
+        "club": {"fan", "book", "coffee", "jazz"},
+        "class": {"pottery", "calligraphy", "art",
+                  "dance", "ballet", "cooking"},
+        "workshop": {"origami", "pottery",
+                     "woodworking", "painting"},
+        "recipe": {"banana", "bread", "coffee",
+                   "cake"},
+        "lesson": {"violin", "piano", "guitar",
+                   "pottery", "ballet"},
+        "keeper": {"lighthouse"},
+        "studio": {"pottery", "art", "dance", "yoga"},
+        "near": {"shop", "market", "park"},
+        "me": {"near"},
+        "teacher": {"pottery", "violin", "art"},
+        "instructor": {"yoga", "pottery", "art"},
+        "gallery": {"art"}, "museum": {"art"},
+        "festival": {"music", "food", "film", "jazz"},
+        "bakery": {"sourdough"}, "cafe": {"coffee"},
+        "kitchen": {"coffee"}}
+    def _broad8(w):
+        return (w in _LEGIT_BROAD7
+                or (w.endswith("es")
+                    and w[:-2] in _LEGIT_BROAD7)
+                or (w.endswith("s")
+                    and w[:-1] in _LEGIT_BROAD7))
     for _km in re.finditer(
-            r"(?<![A-Za-z0-9])" + _SECRET_KW
-            + r"[ \t]+", folded, re.I):
+            r"(?:[\[({<\"'`*【«]+[ \t]*)?"
+            + _SECRET_KW
+            + r"(?:[ \t]*[\]\)}>\"'`*】»]+)?"
+            + r"(?:\s+|(?=[A-Z]))",
+            folded, re.I):
         _t0 = _tok6(_km.end() - 1)
         if _t0 is None or _covered6(_t0[0], _t0[1]):
             continue
@@ -2757,9 +2936,26 @@ def _redact_secret_text(text, counter=None,
         _is_name = _name6(_w0) or bool(
             re.fullmatch(r"[A-Z][a-z]{1,2}", _w0))
         _is_exempt = _is_name or (
-            _w0.lower() in _EXEMPT6)
+            _w0.lower() in _EXEMPT6
+            or _common6(_w0.lower()))
+        _bracket8 = any(
+            c in folded[_km.start():_t0[0]]
+            for c in "[](){}<>\"'`*【】«»\n\t\r")
+        # Residuals 8: hyphen chain of 3+ Title parts
+        # is a passphrase chain, not a double name
+        # ("Hunter-Fox-Wolf" redacts Wolf; "Hunter-Fox"
+        # / "Mary-Jane" render; name fields render).
+        if _is_name and "-" in _w0:
+            _hp = _w0.split("-")
+            if len(_hp) >= 3 and all(
+                    _name6(_x) or re.fullmatch(
+                        r"[A-Z][a-z]{1,2}", _x)
+                    for _x in _hp):
+                _off8 = sum(len(_x) + 1
+                            for _x in _hp[:2])
+                spans.append((_t0[0] + _off8, _t0[1]))
         if not _is_exempt:
-            _parts = re.split(r"[-_/—–]",
+            _parts = re.split(r"[-_/\\—–]",
                               _w0)
             if len(_parts) > 1 and (
                     _name6(_parts[0])
@@ -2796,7 +2992,18 @@ def _redact_secret_text(text, counter=None,
             _title_cap = (2 if (
                 _is_name and _w0.lower()
                 not in _EXEMPT6) else 1)
+        if _bracket8:
+            _title_cap = 0
+            if (_is_name and _w0.lower()
+                    not in _EXEMPT6
+                    and not _covered6(_t0[0], _t0[1])):
+                spans.append((_t0[0], _t0[1]))
         _noun_run = 0
+        _broad_run = 1 if _broad8(_w0.lower()) else 0
+        _val_run = 1
+        _pending8 = False
+        _broad_and8 = 0
+        _prev8 = _w0.lower()
         _FUNC7 = {
             "and", "the", "for", "today", "tomorrow",
             "yesterday", "now", "please", "thanks",
@@ -2819,9 +3026,185 @@ def _redact_secret_text(text, counter=None,
                 _hit = True
                 _pos = _t[1]
                 continue
+            # Residuals 8: list/chain cues inside the
+            # cap (comma/semicolon/pipe/newline/tab/
+            # column spaces) are a credential list, not
+            # a name ("Hunter, Fox, Wolf" redacts Fox/
+            # Wolf; a following verb/func word renders
+            # the appositive: "Society, Hunter
+            # attended").  Broad-sequence bound: 4th
+            # broad-vocab token redacts.
+            _sep8 = _t[3] if len(_t) > 3 else " "
+            # Format lines are not credential lists:
+            # a new line starting a keyword/emoji field,
+            # or any new line after a hit, ends the scan.
+            if "\n" in _sep8 and (
+                    _hit or _lw in (
+                        "secret", "token", "password",
+                        "key", "pin", "otp", "passcode",
+                        "passphrase", "credential",
+                        "credentials", "mnemonic",
+                        "bearer")
+                    or not any(c.isalnum()
+                               for c in _w)):
+                break
+            if not any(c.isalnum() for c in _w):
+                _pending8 = True
+                _pos = _t[1]
+                continue
+            _list8 = _pending8 or _sep8 not in (" ", "")
+            # Colon/period/paren/quote after a combo or
+            # broad first word is format/sentence shape
+            # ("Token Bello: Gold", "Secret Society
+            # (Gold)"), not a credential list; after a
+            # bare name it is a list ("Hunter: Fox").
+            if (_list8 and not _pending8
+                    and not (_is_name and _w0.lower()
+                             not in _EXEMPT6)
+                    and all(c in " :.()[]{}<>\"'`"
+                            for c in _sep8)):
+                _list8 = False
+            _pending8 = False
+            if (_hit and (_broad8(_lw)
+                    or _common6(_lw))
+                    and _lw not in (
+                        "attended", "won", "meeting",
+                        "practice", "tonight", "today",
+                        "tomorrow", "yesterday", "gala",
+                        "club", "recipe", "card",
+                        "hours", "book", "shop",
+                        "garden", "party", "class",
+                        "workshop", "near", "me",
+                        "clan", "clans", "player",
+                        "players", "guild", "alliance",
+                        "team", "season", "ranked",
+                        "announced", "celebrated",
+                        "arrived", "smiled", "and",
+                        "the", "for", "is", "was",
+                        "are", "were", "has", "have",
+                        "will", "would", "can",
+                        "could", "should", "must",
+                        "not", "but", "with", "from",
+                        "your", "this", "that",
+                        "here", "there", "please",
+                        "thanks", "now")):
+                spans.append((_t[0], _t[1]))
+                _pos = _t[1]
+                continue
+            if not _hit:
+                _val_run += 1
+            if _broad8(_lw) and not _hit:
+                _broad_run += 1
+            _sing8 = (_lw[:-1] if _lw.endswith("s")
+                      and _lw[:-1] in _LEGIT_BROAD7
+                      else _lw)
+            _resc8 = (
+                _sing8 in _RESCUE8
+                and _prev8 in _RESCUE8[_sing8]
+                and _broad_run
+                - (1 if _broad8(_lw) else 0) <= 2)
+            _nxb8 = _tok6(_t[1])
+            _nwb8 = (_nxb8[2].strip("'-").lower()
+                     if _nxb8 else "")
+            _singn8 = (_nwb8[:-1]
+                       if _nwb8.endswith("s")
+                       and _nwb8[:-1] in _LEGIT_BROAD7
+                       else _nwb8)
+            _lookresc8 = (
+                _singn8 in _RESCUE8
+                and _lw in _RESCUE8[_singn8])
+            if (not _hit and _broad_and8 >= 2
+                    and _val_run == 2
+                    and _sing8 in _RESCUE8
+                    and _nxb8 is None):
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _pos = _t[1]
+                continue
+            if (not _hit and _broad_run >= 2
+                    and _val_run >= 4
+                    and not _resc8
+                    and not _lookresc8
+                    and _lw not in (
+                        "attended", "won", "meeting",
+                        "practice", "gala", "today",
+                        "tomorrow", "yesterday",
+                        "and", "the", "for", "is",
+                        "was", "are", "were", "has",
+                        "have", "will", "would",
+                        "can", "could", "should",
+                        "must", "not", "but", "with",
+                        "from", "your", "this",
+                        "that", "here", "there",
+                        "please", "thanks", "now",
+                        "clan", "clans", "player",
+                        "players", "guild", "team",
+                        "season", "ranked")):
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _pos = _t[1]
+                continue
+            if _list8 and (
+                    _name6(_w) or _broad8(_lw)
+                    or (_w.isalpha()
+                        and not _common6(_lw))):
+                _nx8 = _tok6(_t[1])
+                _nw8 = (_nx8[2].strip("'-").lower()
+                        if _nx8 else "")
+                if _nx8 is not None:
+                    _nx28 = _tok6(_nx8[1])
+                    _nw28 = (
+                        _nx28[2].strip("'-").lower()
+                        if _nx28 else "")
+                    if _nw28 in (
+                            "recipe", "card", "hours",
+                            "book", "shop", "class",
+                            "workshop", "lesson"):
+                        _nw8 = "attended"
+                if _nw8 not in (
+                        "attended", "won", "meeting",
+                        "practice", "tonight", "today",
+                        "tomorrow", "yesterday",
+                        "announced", "celebrated",
+                        "arrived", "smiled", "tastes",
+                        "and", "is", "was", "for",
+                        "with", "the", "or", "but",
+                        "if", "when", "than", "then",
+                        "so", "as", "at", "by", "in",
+                        "on", "of", "to", "from",
+                        "without", "here", "there",
+                        "are", "were", "has", "have",
+                        "will", "would", "can",
+                        "could", "should", "must",
+                        "not", "shop"):
+                    spans.append((_t[0], _t[1]))
+                    _hit = True
+                    _pos = _t[1]
+                    continue
             if _common6(_lw):
+                if _lw == "and":
+                    _broad_and8 = _broad_run
+                    _broad_run = 0
+                    _val_run = 1
+                    _noun_run = -1
+                    _common_seen = 0
+                    _scan8, _sp8 = [], _t[1]
+                    for _j8 in range(4):
+                        _st8 = _tok6(_sp8)
+                        if _st8 is None:
+                            break
+                        _scan8.append(
+                            _st8[2].strip("'-").lower())
+                        _sp8 = _st8[1]
+                    if any(_x8 in (
+                            "attended", "won", "arrived",
+                            "celebrated", "smiled", "is",
+                            "was", "are", "were")
+                           for _x8 in _scan8):
+                        _title_seen = 0
+                _prev8 = _lw
                 if _lw in _FUNC7:
-                    _noun_run = 0
+                    _noun_run = -1 if _lw == "and" else 0
                 elif not _hit:
                     _common_seen += 1
                     _noun_run += 1
@@ -2832,6 +3215,7 @@ def _redact_secret_text(text, counter=None,
                     spans.append((_t[0], _t[1]))
                 _pos = _t[1]
                 continue
+            _prev8 = _lw
             if (_name6(_w) or re.fullmatch(
                     r"[A-Z][a-z]{1,2}", _w)) \
                     and not _hit:
@@ -2864,13 +3248,126 @@ def _redact_secret_text(text, counter=None,
                 continue
             break
     # (b) hard-stop trailing after redacted credential
+    _EVENT8 = {
+        "championship", "leaderboard", "victory",
+        "celebration", "anniversary", "reunion",
+        "graduation", "performance", "exhibition",
+        "gallery", "workshop", "seminar", "conference",
+        "summit", "retreat", "adventure", "journey",
+        "voyage", "expedition", "safari", "cruise",
+        "market", "shop", "garden", "party", "club",
+        "class", "lesson", "lessons", "studio",
+        "keeper", "teacher", "instructor", "recipe",
+        "card", "hours", "book", "trailhead",
+        "bakery", "cafe", "kitchen", "library",
+        "museum", "school", "park", "beach", "forest",
+        "mountain", "lake", "river", "island",
+        "castle", "tower", "bridge", "station",
+        "airport", "plaza", "avenue", "street",
+        "cottage", "lodge", "barn", "terrace",
+        "balcony", "courtyard", "pavilion", "gazebo",
+        "fountain", "statue", "monument", "cathedral",
+        "chapel", "temple", "palace", "mansion",
+        "villa", "house", "home"}
     for _a, _b in list(spans):
         _t = _tok6(_b)
         if _t is None:
             continue
+        if _covered6(_t[0], _t[1]):
+            _p8, _seq8 = _t[1], []
+            for _j8 in range(8):
+                _st8 = _tok6(_p8)
+                if _st8 is None:
+                    break
+                _seq8.append(_st8)
+                _p8 = _st8[1]
+            for _st8 in _seq8:
+                _w8 = _st8[2].strip("'-")
+                _sep8 = (_st8[3]
+                         if len(_st8) > 3 else " ")
+                if (_sep8 not in (" ", "")
+                        and _w8.isalpha()
+                        and not _common6(_w8.lower())
+                        and not _covered6(
+                            _st8[0], _st8[1])):
+                    spans.append((_st8[0], _st8[1]))
+            continue
         if not _common6(
                 _t[2].strip("'-").lower()):
             continue
+        # Residuals 8: broad noun(s) alone after the
+        # hard stop are a credential fragment, not a
+        # sentence ("clan banana" / "clan banana
+        # bread" redact; event/place nouns and
+        # func/tail continuations render: "clan
+        # championship", "clan banana today",
+        # "clan banana bread recipe").
+        _seq8, _p8 = [], _t[1]
+        for _j8 in range(8):
+            _st8 = _tok6(_p8)
+            if _st8 is None:
+                break
+            if not any(c.isalnum()
+                       for c in _st8[2]):
+                _p8 = _st8[1]
+                continue
+            _seq8.append(_st8)
+            _p8 = _st8[1]
+        if _seq8 and not any(
+                c in (_seq8[0][3]
+                      if len(_seq8[0]) > 3 else "")
+                for c in ".!?"):
+            _sw8 = [_x[2].strip("'-").lower()
+                    for _x in _seq8]
+            # broad sequence at start (skip leading
+            # event/place word, then broad sequence)
+            _off8 = 1 if (
+                _sw8[0] in _EVENT8
+                and len(_sw8) > 1
+                and _broad8(_sw8[1])) else 0
+            _run8 = []
+            for _k8 in range(_off8, len(_seq8)):
+                if _broad8(_sw8[_k8]):
+                    _run8.append(_k8)
+                else:
+                    break
+            if _run8 and not _covered6(
+                    _seq8[_run8[0]][0],
+                    _seq8[_run8[0]][1]):
+                _last8 = _sw8[_run8[-1]]
+                _singl8 = (
+                    _last8[:-1]
+                    if _last8.endswith("s")
+                    and _last8[:-1] in _LEGIT_BROAD7
+                    else _last8)
+                _prevl8 = (
+                    _sw8[_run8[-2]]
+                    if len(_run8) >= 2 else "")
+                _resc8 = (
+                    _singl8 in _RESCUE8
+                    and _prevl8 in _RESCUE8[_singl8]
+                    and len(_run8) <= 3)
+                _tail8 = (
+                    _run8[-1] + 1 < len(_seq8)
+                    and _sw8[_run8[-1] + 1] in (
+                        "recipe", "today", "tonight",
+                        "tomorrow", "yesterday",
+                        "attended", "won", "meeting",
+                        "practice", "and", "is",
+                        "was", "for", "with", "the"))
+                if (not _resc8 and not _tail8
+                        and not (
+                            len(_run8) == 1
+                            and _off8 == 0
+                            and _sw8[0] in _EVENT8)):
+                    for _k8 in _run8:
+                        if _sw8[_k8] in _EVENT8 and (
+                                _k8 == _run8[-1]
+                                and len(_run8) == 1):
+                            continue
+                        spans.append(
+                            (_seq8[_k8][0],
+                             _seq8[_k8][1]))
         _pos, _hit = _t[1], False
         for _i in range(64):
             _t2 = _tok6(_pos)
