@@ -693,25 +693,30 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
     protected = {h.lower() for h in open_pr_heads} | {head}
     if not isinstance(runs, (list, tuple)):
         return bad("runs")
-    def _claimed(value):
-        # Truthy/nested claimed green/live is unproven assertion,
-        # never evidence: True, 1, "true", or nested claim maps.
+    def _truthy(value):
+        return value is True or (isinstance(value, int)
+                and not isinstance(value, bool) and value == 1) or (
+            isinstance(value, str)
+            and value.strip().lower() in ("true", "yes", "on", "1",
+                                          "green", "live", "complete",
+                                          "ready"))
+    def _claimed(value, depth=0):
+        # Recursive bounded claimed green/live anywhere in the run
+        # record (meta/status/claim-like nesting, ready/live keys,
+        # truthy on/1) is unproven assertion, never evidence.
+        if depth > 6:
+            return False
         if isinstance(value, Mapping):
-            return any((str(k).lower() in ("live_allowed", "green",
-                        "live_proven", "exact_ci_complete")
-                        and _claimed(v)) or _claimed(v)
+            return any((str(k).lower() in ("live_allowed", "live",
+                        "green", "live_proven", "exact_ci_complete",
+                        "ready") and _truthy(v))
+                       or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple)):
-            return any(_claimed(v) for v in value)
-        return value is True or value == 1 or (
-            isinstance(value, str)
-            and value.strip().lower() in ("true", "yes", "green",
-                                          "live", "complete"))
+            return any(_claimed(v, depth + 1) for v in value)
+        return False
     for r in runs:
-        if not isinstance(r, Mapping) or any(
-                _claimed(r.get(k)) for k in
-                ("live_allowed", "green", "live_proven",
-                 "exact_ci_complete", "claim", "claims")):
+        if not isinstance(r, Mapping) or _claimed(r):
             return bad("runs")
         rid = r.get("id")
         if rid is not None and (isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0):

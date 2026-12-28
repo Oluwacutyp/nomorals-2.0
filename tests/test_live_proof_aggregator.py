@@ -245,7 +245,13 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
     assert done["owed"] == [] and done["green"] is False
     for over in ({"green": "true"}, {"live_allowed": 1},
                  {"claim": {"green": True}},
-                 {"claims": [{"live_proven": "yes"}]}):
+                 {"claims": [{"live_proven": "yes"}]},
+                 {"meta": {"green": True}},
+                 {"meta": {"nested": {"live_allowed": "yes"}}},
+                 {"claims2": [{"ready": True}]},
+                 {"green": "on"}, {"green": "1"},
+                 {"ready": "on"}, {"live_proven": "on"},
+                 {"meta": {"ready": "true"}}):
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD,
             runs=[run(8, "e" * 40, **over)])
