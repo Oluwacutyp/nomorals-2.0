@@ -744,7 +744,12 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "permanently live", "irreversible launch",
                 "final state live", "steady state live",
                 "locked in live", "perpetual live",
-                "infinite launch"))
+                "infinite launch", "reality live",
+                "existence ready", "dimension live",
+                "timeline complete", "spacetime live",
+                "void live", "quantum live", "absolute live",
+                "ultimate live", "supreme live",
+                "transcendent live", "beyond live"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -895,7 +900,19 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "eternity_ready", "forever_ready",
                         "permanent_launch", "irreversible_complete",
                         "finality_complete", "multiverse_ready",
-                        "omniverse_live")
+                        "omniverse_live", "reality_live",
+                        "existence_ready", "dimension_live",
+                        "timeline_complete", "spacetime_live",
+                        "void_live", "quantum_live", "absolute_live",
+                        "ultimate_live", "supreme_live",
+                        "transcendent_live", "beyond_live",
+                        "meta_live", "hyper_live", "ultra_live",
+                        "reality_ready", "existence_live",
+                        "dimension_ready", "timeline_live",
+                        "spacetime_ready", "absolute_ready",
+                        "ultimate_ready", "supreme_ready",
+                        "transcendent_ready", "beyond_ready",
+                        "meta_ready", "hyper_ready", "ultra_ready")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
