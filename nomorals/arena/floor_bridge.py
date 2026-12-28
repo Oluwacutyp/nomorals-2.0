@@ -1,4 +1,4 @@
-"""Runtime bridge bind for the Septorch floor (wave9).
+"""Runtime bridge bind for the Devon living floor (wave9).
 
 Wave8 built the floor's bridge consumer + anti handlers against
 an abstract executor; nothing bound it to the live WhatsApp

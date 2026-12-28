@@ -166,7 +166,7 @@ from __future__ import annotations
 #: 1222 after merge_gate (536/545/558 wiring door,
 #: declared needs_brain=False, graph author-declared;
 #: direct-main, measured exact tree eb7ba593 + slice).
-TOOL_CENSUS = 1223
+TOOL_CENSUS = 1223  # settings/rename: septorch->living_economy, count unchanged
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise

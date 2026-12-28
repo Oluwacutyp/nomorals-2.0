@@ -18522,7 +18522,7 @@ class PartnerRuntime(
                     "arena_floor_purge4h",
                     "arena_floor_tagnotadmin",
                     "arena_floor_warnings",
-                    "arena_floor_septorchai",
+                    "arena_floor_devonai",
                     "arena_floor_play",
                     "arena_floor_leave",
                     "arena_floor_season",
@@ -19819,7 +19819,7 @@ class PartnerRuntime(
                 getattr(message, "sender_id", "") or ""):
             return None
         # wave7: bare dot-commands (.heist lagos, .mod x,
-        # .travel rivers) route into the Septorch floor on
+        # .travel rivers) route into the Devon living floor on
         # every surface, WA bridge included.  Only exact floor
         # verbs claim; ordinary chat flows on untouched.
         if text.startswith("."):

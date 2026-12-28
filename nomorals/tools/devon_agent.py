@@ -196,57 +196,54 @@ _WRITE_ACTIONS = frozenset({
     "settings_set", "link_begin", "link_redeem",
     "link_unlink", "link_restamp",
 })
-#: Unified settings, have-all by default: every surface is ON for
-#: a new user — commands, economy, gang (clan), federation
-#: (alliance), UX buttons, instant feedback, quote context,
-#: daily brief, anticipatory, silent DM, group redaction. The
-#: user turns any of them off (or back on, or resets) per user;
-#: turning one off never removes the command surface itself —
-#: commands stay, the preference is honoured where it applies.
-#: Same keys/defaults as the septorch organ's per-player
-#: settings, so one vocabulary governs both surfaces.
-SETTINGS_DEFAULTS = {
-    "commands": True,
-    "economy": True,
-    "gang": True,
-    "federation": True,
-    "gang_invites": True,
-    "federation_invites": True,
-    "ux_buttons": True,
-    "instant_feedback": True,
-    "quote_context": True,
-    "daily_brief": True,
-    "anticipatory": True,
-    "silent_dm": True,
-    "group_redaction": True,
-}
-_SETTING_ALIASES = {
-    "clan": "gang", "clans": "gang", "house": "gang",
-    "houses": "gang", "alliance": "federation",
-    "alliances": "federation", "buttons": "ux_buttons",
-    "feedback": "instant_feedback", "quote": "quote_context",
-    "brief": "daily_brief", "dm": "silent_dm",
-    "redaction": "group_redaction",
-}
+#: Unified settings — ONE organ (devon_settings) governs every
+#: surface: same keys/defaults/store as the living economy,
+#: have-all ON by default for every user (commands, economy,
+#: gang (clan), federation (alliance), UX buttons, instant
+#: feedback, quote context, daily brief, anticipatory, silent
+#: DM, group redaction). A choice made here is honoured there
+#: (economy=off pauses living-economy participation,
+#: group_redaction=off shows the user's own detail in group
+#: cards) and vice versa. Turning one off never removes the
+#: command surface itself — commands stay.
+try:
+    from . import devon_settings as _ds
+except ImportError:  # standalone file load (no package)
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location(
+        "devon_settings",
+        Path(__file__).with_name("devon_settings.py"))
+    _ds = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_ds)
+
+SETTINGS_DEFAULTS = _ds.SETTINGS_DEFAULTS
+_SETTING_ALIASES = _ds.SETTING_ALIASES
 
 
 def _settings_of(rec: dict[str, Any]) -> dict[str, bool]:
     """Current settings: have-all defaults overlaid with this
     user's explicit choices. Unknown stored keys are dropped,
     never surfaced; a stored non-bool never flips a default."""
-    out = dict(SETTINGS_DEFAULTS)
-    stored = rec.get("settings") if isinstance(rec, dict) else None
-    if isinstance(stored, dict):
-        for key, val in stored.items():
-            if key in out and isinstance(val, bool):
-                out[key] = val
-    return out
+    return _ds.settings_of(rec)
 
 
 def _setting_key(raw: str) -> str:
-    key = str(raw or "").strip().lower().replace("-", "_")
-    key = key.replace(" ", "_")
-    return _SETTING_ALIASES.get(key, key)
+    return _ds.setting_key(raw)
+
+
+def _sync_owner_settings(rec: dict[str, Any], owner: str,
+                         store_path: str = "",
+                         settings_store_path: str = "",
+                         ) -> dict[str, bool]:
+    """Mirror the shared settings record into this owner rec;
+    legacy per-owner choices seed the shared record once."""
+    _cur, explicit = _ds.sync_settings(
+        owner, rec.get("settings"),
+        organ_store_path=store_path,
+        settings_store_path=settings_store_path)
+    rec["settings"] = dict(explicit)
+    return _cur
+
 _SECRET_RE = re.compile(
     r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
@@ -823,6 +820,7 @@ def devon_agent(action: str = "status", owner: str = "",
                 account: str = "", present: bool | None = None,
                 target: str = "",
                 store_path: str = "",
+                settings_store_path: str = "",
                 transport: Callable[..., Any] | None = None,
                 brain: Callable[[str], str] | None = None,
                 ) -> dict[str, Any]:
@@ -871,6 +869,8 @@ def devon_agent(action: str = "status", owner: str = "",
                     "your tools", "call me Ada",
                     "who am I", "onboard me", "settings",
                     "turn off gang", "turn on federation",
+                    "turn off economy",
+                    "turn off group redaction",
                     "reset settings"]}
     if action == "tools":
         return {"ok": True, "action": "tools",
@@ -1332,6 +1332,8 @@ def devon_agent(action: str = "status", owner: str = "",
         path = _store_path(store_path)
         store = _load(path)
         rec_owner = _owner(store, owner)
+        _sync_owner_settings(rec_owner, owner, store_path,
+                             settings_store_path)
         now = time.time()
 
         fingerprint = _sha(_canon({
@@ -1746,6 +1748,9 @@ def devon_agent(action: str = "status", owner: str = "",
             want = str(text or "").strip().lower()
             if raw_key in ("reset", "defaults", "all") or \
                     want == "reset":
+                _ds.reset_settings(
+                    owner, organ_store_path=store_path,
+                    settings_store_path=settings_store_path)
                 rec_owner["settings"] = {}
                 return commit(
                     action, {"owner": owner, "reset": True},
@@ -1768,10 +1773,11 @@ def devon_agent(action: str = "status", owner: str = "",
                 return _err("bad_input",
                             "settings_set needs on/off "
                             "(present true/false or text on/off)")
-            stored = rec_owner.setdefault("settings", {})
-            if not isinstance(stored, dict):
-                stored = rec_owner["settings"] = {}
-            stored[raw_key] = value
+            _cur, _explicit = _ds.write_setting(
+                owner, raw_key, value,
+                organ_store_path=store_path,
+                settings_store_path=settings_store_path)
+            rec_owner["settings"] = dict(_explicit)
             return commit(
                 action, {"owner": owner, "setting": raw_key,
                          "value": value},
@@ -1784,7 +1790,8 @@ def devon_agent(action: str = "status", owner: str = "",
             if isinstance(clean, dict):
                 return clean
             reply = _chat_route(clean, owner, scope, store_path,
-                                transport, brain)
+                                transport, brain,
+                                settings_store_path)
             rec_owner = _owner(_load(path), owner) \
                 if False else rec_owner
             # Reload: routed writes saved through their own commit.
@@ -1811,12 +1818,15 @@ def _chat_route(text: str, owner: str, scope: str,
                 store_path: str,
                 transport: Callable[..., Any] | None,
                 brain: Callable[[str], str] | None,
+                settings_store_path: str = "",
                 ) -> dict[str, Any]:
     low = text.lower().strip()
     def run(routed: str, reply: str, **kw: Any) -> dict[str, Any]:
-        result = devon_agent(action=routed, owner=owner, scope=scope,
-                             store_path=store_path,
-                             transport=transport, **kw)
+        result = devon_agent(
+            action=routed, owner=owner, scope=scope,
+            store_path=store_path,
+            settings_store_path=settings_store_path,
+            transport=transport, **kw)
         return {"routed_action": routed, "reply": reply,
                 "result": result, "router": "deterministic"}
     for pat, fld in (

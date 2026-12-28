@@ -1,4 +1,4 @@
-"""Real free feed sources for the Septorch floor (wave7).
+"""Real free feed sources for the Devon living floor (wave7).
 
 Every kind reads a real free source over HTTPS — no key, no
 invented data.  A dead/unreachable source returns None and the

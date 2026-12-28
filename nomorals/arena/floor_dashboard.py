@@ -1,4 +1,4 @@
-"""Dashboard web surface for the Septorch floor (wave9).
+"""Dashboard web surface for the Devon living floor (wave9).
 
 Septorch has septorch.tech/dashboard; Devon had only the chat
 card.  This is the web twin over the same real floor state:

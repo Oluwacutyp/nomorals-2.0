@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ORGANS = ["nomorals/arena/septorch_floor.py",
-          "nomorals/tools/septorch.py"]
+ORGANS = ["nomorals/arena/living_floor.py",
+          "nomorals/tools/living_economy.py"]
 
 
 def _literals(path):
@@ -23,7 +23,7 @@ class DevonNamesTests(unittest.TestCase):
             self.assertEqual(hits, [], organ)
 
     def test_dynamic_help_says_devon(self):
-        from nomorals.arena.septorch_floor import dynamic_help
+        from nomorals.arena.living_floor import dynamic_help
         help_text = dynamic_help()
         self.assertIn("Devon help", help_text)
         self.assertNotIn("Septorch", help_text)
@@ -34,6 +34,22 @@ class DevonNamesTests(unittest.TestCase):
         self.assertIn("Septorch", doc)
         self.assertIn("Expiry", doc)
         self.assertIn("docs only", doc)
+
+    def test_primary_names_are_devon_legacy_hidden_alias(self):
+        # Module/endpoint/tool/plain primaries carry Devon
+        # names; benchmark spellings survive only as hidden
+        # aliases resolving to the same primary.
+        from nomorals.api.devon_endpoints import (
+            LEGACY_ROUTE_ALIASES, ROUTES)
+        paths = {t for _m, t, _n in ROUTES}
+        self.assertIn("/v1/devon/living-economy", paths)
+        self.assertNotIn("/v1/devon/septorch", paths)
+        self.assertEqual(
+            LEGACY_ROUTE_ALIASES[("GET", "/v1/devon/septorch")],
+            "devon_living_economy")
+        from nomorals.arena.living_floor import FLOOR_COMMANDS
+        self.assertIn("devonai", FLOOR_COMMANDS)
+        self.assertNotIn("septorchai", FLOOR_COMMANDS)
 
     def test_garbage_seed_would_go_red(self):
         # Seed-fault shape: the literal scan must catch a

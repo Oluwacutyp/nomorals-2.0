@@ -173,11 +173,13 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # self_evolving_dev, composition, expansion_planner and
 # scene_kernel from the registry module list (first stands;
 # tool set and hash unchanged by that removal).
+# Settings/rename 2026-12-28: septorch -> living_economy exactly
+# (1223, count unchanged), hash measured register_builtins.
 # Office door 2026-12-27: +office exactly (1222 -> 1223),
 # hash recomputed measured register_builtins (0 failed,
 # duplicates []); needs-brain hash unchanged (declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "1220b878ebd22f809578cd63383ac90e1c377625248b58aa5f048e89da2a199d")
+    "bd8c87805d2420ed4cb0f921c48081c7f7a97d61b9c5ae678a5c55344ef087eb")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 

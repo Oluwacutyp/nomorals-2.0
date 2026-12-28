@@ -3057,7 +3057,7 @@ class RuntimeProvisionMixin:
     def _floor_bridge_route(self, message: Any, platform: str,
                             chat_key: str, svc: dict) -> Any:
         """Wave9 live intake: call_offer/channel/status/group
-        events into the Septorch floor's anti handlers, bound
+        events into the Devon living floor's anti handlers, bound
         to the WhatsApp adapter.  Sticky owner stop (registry)
         and degraded brain (brain_gate) make it observe-only
         inside route_bridge_event.  Failure-isolated: a floor
@@ -3070,7 +3070,7 @@ class RuntimeProvisionMixin:
                 return None
             from ...arena.binding import resolve_arena
             from ...arena.floor_bridge import bind_runtime_bridge
-            from ...arena.septorch_floor import Floor
+            from ...arena.living_floor import Floor
             engine = resolve_arena(self.context)
             floor = Floor(engine.data_dir, economy=engine.economy)
             gate = (getattr(self.context, "extras", None)

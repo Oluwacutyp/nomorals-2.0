@@ -67,10 +67,6 @@ HEALTH_PROBES = 3
 
 # Low-radius organs whose declarative parameters may hot-patch.
 LOW_ORGANS = {
-    "septorch": {"quantity_cap": 10, "page_size": 10,
-                 "timeout_ms": 5000,
-                 "message": "Welcome to the Living Atlas",
-                 "greeting": "Hello"},
     "devon_agent": {"quantity_cap": 5, "page_size": 20,
                     "timeout_ms": 8000,
                     "message": "Devon here", "greeting": "Hello"},
@@ -79,6 +75,9 @@ LOW_ORGANS = {
                        "message": "Living economy",
                        "greeting": "Hello"},
 }
+#: Pre-rename organ names -> Devon name (alias migration;
+#: tickets/stores naming the old organ land on the same one).
+ORGAN_ALIASES = {"septorch": "living_economy"}
 # High-radius targets: never hot-patch, whatever the ticket says.
 HIGH_TARGETS = frozenset({
     "registry", "census", "policy", "auth", "identity", "secret",
@@ -151,6 +150,23 @@ def _load(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text())
         if isinstance(data, dict) and "organs" in data:
+            organs = data["organs"]
+            for legacy, current in ORGAN_ALIASES.items():
+                if legacy in organs:
+                    old = organs.pop(legacy)
+                    cur = organs.get(current)
+                    if cur is None or int(
+                            old.get("generation", 0)) > int(
+                            cur.get("generation", 0)):
+                        organs[current] = old
+            for name, params in LOW_ORGANS.items():
+                organs.setdefault(name, {
+                    "generation": 1, "params": dict(params),
+                    "history": []})
+            for t in (data.get("tickets") or {}).values():
+                if isinstance(t, dict):
+                    t["organ"] = ORGAN_ALIASES.get(
+                        t.get("organ"), t.get("organ"))
             return data
     except (OSError, ValueError):
         pass
@@ -274,6 +290,8 @@ def hot_patch(action: str = "status", user: str = "",
               op_id: str = "", store_path: str = "",
               confirm: Any = False) -> dict[str, Any]:
     action = str(action or "status").strip().lower()
+    organ = ORGAN_ALIASES.get(str(organ or "").strip().lower(),
+                              organ)
     if action not in HOT_PATCH_ACTIONS:
         return _err("bad_input", f"unknown action {action!r}",
                     actions=list(HOT_PATCH_ACTIONS))
@@ -683,7 +701,7 @@ def _benchmark() -> dict[str, Any]:
         def run(**kw):
             return hot_patch(store_path=sp, **kw)
 
-        t = run(action="ticket", user="ada", organ="septorch",
+        t = run(action="ticket", user="ada", organ="living_economy",
                 symptom="bulk quantity x50 blocked by cap",
                 requirement={"quantity": 50}, op_id="b1")
         tid = t["ticket_id"]
@@ -724,7 +742,7 @@ def _benchmark() -> dict[str, Any]:
                               ticket_id=t2["ticket_id"])
                           .get("ok") is False))
         # secret in patch refused no echo
-        t3 = run(action="ticket", user="ada", organ="septorch",
+        t3 = run(action="ticket", user="ada", organ="living_economy",
                  symptom="message wording", op_id="b6")
         run(action="propose", ticket_id=t3["ticket_id"],
             patch=[{"param": "message",

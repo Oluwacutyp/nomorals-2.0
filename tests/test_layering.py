@@ -673,7 +673,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.card_arena": 5,    # card-game surface over AniList catalog rung + local store
     "nomorals.tools.composition": 5,   # planner surface over graph declarations + live registry
     "nomorals.tools.planetary_observatory": 5,  # Earth-systems surface over USGS/Open-Meteo/GBIF rungs
-    "nomorals.tools.septorch": 5,      # Septorch game surface over market rungs + local store
+    "nomorals.tools.living_economy": 5,  # Devon Living Economy surface over market rungs + local store
     "nomorals.tools.devon_canary": 5,  # judge-sabotage canary surface over local sealed-artifact store
     "nomorals.tools.devon_agent": 5,  # personal-agent surface over owner store + GitHub connector
     "nomorals.tools.route_place_chem": 5,    # routing/places/chemistry surface over OSM/OSRM/PubChem rungs + local tables

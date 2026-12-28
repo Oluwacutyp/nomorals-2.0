@@ -845,7 +845,7 @@ def _is_command_text(text: str) -> bool:
         # wave7: bare floor dot-commands typed as-him promote
         # like slash commands (real bridge shape, LID-safe)
         try:
-            from ...arena.septorch_floor import parse_floor_text
+            from ...arena.living_floor import parse_floor_text
             return parse_floor_text(stripped) is not None
         except Exception as exc:  # noqa: BLE001
             record_failure(
