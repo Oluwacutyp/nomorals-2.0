@@ -1170,7 +1170,8 @@ def _secret_query(text):
         for t in re.findall(r"[A-Za-z0-9$@]+",
                             _norm.lower())]
     _combos = {
-        "secret": {"society", "santa", "garden",
+        "secret": {"society", "santa", "bello",
+                   "mascot", "garden",
                    "menu", "door", "room", "level",
                    "world", "city", "island",
                    "castle", "tower", "gate", "hall",
@@ -1216,7 +1217,8 @@ def _secret_query(text):
              "bottle", "camera", "guitar",
              "piano", "violin", "drum",
              "christmas", "dinner", "lunch", "breakfast", "gala", "banquet", "menus"},
-        "token": {"bello", "launch", "economy",
+        "token": {"bello", "society", "mascot",
+                  "launch", "economy",
                   "burn", "burning", "supply",
                   "governance", "utility", "sale",
                   "presale", "launchpad", "migration",
@@ -1402,7 +1404,8 @@ def _secret_query(text):
              "recital", "habitat", "sanctuary",
              "depot", "farm", "storm", "forecast",
              "toolbox", "workbench",
-             "board", "road", "race"}
+             "board", "road", "race", "pool",
+             "track", "theater", "theatre"}
     def _sing(w):
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
@@ -1458,7 +1461,8 @@ def _secret_query(text):
     # non-broad name tokens (particles allowed), then
     # optional suffix; chosen first word still refuses.
     _suf10 = ("jr", "sr", "ii", "iii", "iv", "md",
-              "phd", "esq", "dds", "rn")
+              "phd", "esq", "dds", "rn",
+              "msc", "cpa")
     _leet10 = [_x.strip(",.") for _x in _leet
                if _x.strip(",.")]
     _mid10 = _leet10[2:-1] if (
@@ -1619,7 +1623,9 @@ def _secret_query(text):
                    {"trail", "park", "garden",
                     "beach", "festival", "camp",
                     "hike", "museum", "market",
-                    "fair", "show", "party"}),
+                    "fair", "show", "party",
+                    "forest", "lake", "river",
+                    "mountain"}),
         "profession": ({"dentist", "doctor",
                         "nurse", "surgeon",
                         "pharmacist", "therapist",
@@ -1824,7 +1830,7 @@ def _secret_query(text):
                      "fishing", "trout", "bass",
                      "catfish", "perch",
                      "pike", "tackle", "hook",
-                     "lure", "casting", "salmon"},
+                     "lure", "casting", "salmon", "river"},
                     {"lake", "river",
                      "harbor", "marina",
                      "festival", "party"}),
@@ -1840,6 +1846,66 @@ def _secret_query(text):
                     {"road", "trail", "race",
                      "shop", "festival",
                      "party"}),
+        # Residuals 14: swimming, running,
+        # photography, theater, geography,
+        # reading, celebration.  Tails pool/
+        # track/theater kept out of broad.
+        "swimming": ({"swim", "goggles", "lane",
+                      "stroke", "freestyle",
+                      "backstroke", "swimming"},
+                     {"pool", "beach", "class",
+                      "lesson", "festival",
+                      "party"}),
+        "running": ({"sprint", "relay", "hurdle",
+                     "jogging", "marathon",
+                     "running"},
+                    {"track", "race", "trail",
+                     "park", "festival",
+                     "party"}),
+        "photography": ({"camera", "lens",
+                         "tripod", "aperture",
+                         "shutter", "portrait",
+                         "landscape",
+                         "photography"},
+                        {"studio", "gallery",
+                         "class", "workshop",
+                         "festival", "show"}),
+        "theater": ({"actor", "actress", "stage",
+                     "curtain", "rehearsal",
+                     "monologue"},
+                    {"theater", "theatre",
+                     "festival", "class",
+                     "show"}),
+        "geography": ({"map", "compass", "globe",
+                       "atlas", "continent",
+                       "latitude", "longitude",
+                       "hemisphere"},
+                      {"class", "school",
+                       "library", "museum",
+                       "festival", "atlas"}),
+        "reading": ({"novel", "chapter", "author",
+                     "bookmark", "story", "poem",
+                     "bookshelf"},
+                    {"library", "bookstore",
+                     "club", "class",
+                     "festival"}),
+        "celebration": ({"birthday", "candle",
+                         "balloon", "confetti",
+                         "streamer", "ribbon"},
+                        {"party", "festival",
+                         "market", "fair",
+                         "show"}),
+        "pets": ({"dog", "cat", "rabbit",
+                  "hamster", "puppy", "kitten"},
+                 {"home", "house", "garden",
+                  "park", "festival", "party",
+                  "show"}),
+        "seasonal": ({"autumn", "harvest",
+                      "pumpkin", "winter",
+                      "summer", "spring"},
+                     {"festival", "party",
+                      "market", "fair", "show",
+                      "garden"}),
         "gardening": ({"seed", "soil",
                        "compost", "watering",
                        "shovel", "rake", "hoe",
@@ -1864,7 +1930,7 @@ def _secret_query(text):
                   and len(_prev) >= 3
                   and all(_x in _words
                           for _x in _prev))
-                 or (_prev[0] in ("society", "menu",
+                 or (_prev[0] in ("society", "bello", "menu",
                                   "guide", "club",
                                   "order", "santa",
                                   "mascot")
@@ -1961,6 +2027,16 @@ def _secret_query(text):
     # Residuals 13 breaker: session id / recovery
     # phrase + value refuses in query (manager/
     # policy phrases keep rendering).
+    if (len(_leet) >= 4
+            and (_leet[:2] in (["seed", "phrase"],
+                               ["recovery", "phrase"])
+                 or _leet[0] == "mnemonic")
+            and _leet[2] not in ("manager",
+                                 "policy", "vault",
+                                 "holder")
+            and not (_leet[2] == "recovery"
+                     and len(_leet) <= 4)):
+        return True
     if (len(_leet) >= 3
             and _leet[:2] in (["session", "id"],
                               ["recovery", "phrase"])
@@ -2074,9 +2150,45 @@ _SECRET_PATTERNS = [
         r"[\"']?\s*[:=]\s*(?P<val>[^\s\"',}\]]+)", re.I),
      None),
     (re.compile(
-        r"\b(?:seed[\s_-]?phrase|mnemonic|"
-        r"recovery[\s_-]?phrase)(?:\s*[:=]\s*|\s+)"
-        r"(?P<val>(?:[A-Za-z]{2,}\s+){2,}[A-Za-z]{2,})",
+        r"\b(?:seed\s*phrase|mnemonic|"
+        r"recovery\s*phrase)"
+        r"(?:\s*[:=,;|]\s*|\s+)"
+        r"(?P<val>(?:[A-Za-z]{2,}"
+        r"[\s\-_/.,;:+&|]+){2,}[A-Za-z]{2,})",
+        re.I), None),
+    # Residuals 14 breaker: strong keyword +
+    # common-head coherent phrase (camera/map/
+    # birthday/dog...) redacts whole; and/comma
+    # chains after strong keywords redact whole;
+    # hunter/attended/suffix tail after a broad
+    # phrase and suffix head redact.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:password|passphrase|"
+        r"passcode|passwd|pwd|otp|api[\s_-]?key|"
+        r"access[\s_-]?token|private[\s_-]?key|"
+        r"secret[\s_-]?key|mnemonic|credential|"
+        r"credentials|bearer)\s+"
+        r"(?P<val>(?:camera|map|birthday|dog|cat|"
+        r"stage|story|chapter|actor|swim|sprint)"
+        r"(?:[\s,;]+[A-Za-z]{2,}){2,})",
+        re.I), None),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:password|passphrase|"
+        r"passcode|passwd|pwd|otp|api[\s_-]?key)"
+        r"[\s,;|]+(?P<val>[A-Za-z]{2,}"
+        r"(?:\s*(?:,|;|\||\band\b)\s*"
+        r"[A-Za-z]{2,}){2,})",
+        re.I), None),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:secret|token)\s+"
+        r"(?:[A-Za-z]{2,}\s+){3,}"
+        r"(?P<val>hunter|attended|msc|cpa|ma)"
+        r"(?![A-Za-z])",
+        re.I), None),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:secret|token)\s+"
+        r"(?P<val>(?:msc|cpa|ma)"
+        r"(?:\s+[A-Za-z]{2,}){3,})",
         re.I), None),
     (re.compile(
         r"\b(?:authorization\s*[:=]\s*(?:bearer|basic)|"
@@ -2671,6 +2783,9 @@ _LEGIT_BROAD7 = {
     "bolt", "jeans", "tshirt", "handbag", "skirt", "trousers", "socks",
     "moon", "star", "sun", "earth", "rain", "snow", "wind", "rice",
     "bean", "corn", "sneakers", "coat", "level",
+    # Residuals 14 new broad words; tails pool/
+    # track/theater/party/beach kept out.
+    "swim", "goggles", "lane", "stroke", "freestyle", "backstroke", "sprint", "relay", "hurdle", "jogging", "camera", "lens", "tripod", "aperture", "shutter", "portrait", "landscape", "actor", "actress", "stage", "rehearsal", "monologue", "map", "globe", "atlas", "continent", "latitude", "longitude", "hemisphere", "chapter", "author", "bookmark", "story", "poem", "birthday", "balloon", "confetti", "streamer", "rabbit", "hamster", "puppy", "kitten",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -2719,7 +2834,9 @@ _NEW11 = {
     "bee", "ant", "beetle", "spider", "drill", "saw", "nail", "screw",
     "bolt", "jeans", "tshirt", "handbag", "skirt", "trousers", "socks",
     "moon", "star", "sun", "earth", "rain", "snow", "wind", "rice",
-    "bean", "corn", "sneakers", "coat", "level",}
+    "bean", "corn", "sneakers", "coat", "level",
+    # Residuals 14, same strong-keyword guard.
+    "swim", "goggles", "lane", "stroke", "freestyle", "backstroke", "sprint", "relay", "hurdle", "jogging", "camera", "lens", "tripod", "aperture", "shutter", "portrait", "landscape", "actor", "actress", "stage", "rehearsal", "monologue", "map", "globe", "atlas", "continent", "latitude", "longitude", "hemisphere", "chapter", "author", "bookmark", "story", "poem", "birthday", "balloon", "confetti", "streamer", "rabbit", "hamster", "puppy", "kitten",}
 
 
 def _name_shaped(t):
@@ -3726,7 +3843,9 @@ def _redact_secret_text(text, counter=None,
                    {"trail", "park", "garden",
                     "beach", "festival", "camp",
                     "hike", "museum", "market",
-                    "fair", "show", "party"}),
+                    "fair", "show", "party",
+                    "forest", "lake", "river",
+                    "mountain"}),
         "profession": ({"dentist", "doctor",
                         "nurse", "surgeon",
                         "pharmacist", "therapist",
@@ -3931,7 +4050,7 @@ def _redact_secret_text(text, counter=None,
                      "fishing", "trout", "bass",
                      "catfish", "perch",
                      "pike", "tackle", "hook",
-                     "lure", "casting", "salmon"},
+                     "lure", "casting", "salmon", "river"},
                     {"lake", "river",
                      "harbor", "marina",
                      "festival", "party"}),
@@ -3947,6 +4066,66 @@ def _redact_secret_text(text, counter=None,
                     {"road", "trail", "race",
                      "shop", "festival",
                      "party"}),
+        # Residuals 14: swimming, running,
+        # photography, theater, geography,
+        # reading, celebration.  Tails pool/
+        # track/theater kept out of broad.
+        "swimming": ({"swim", "goggles", "lane",
+                      "stroke", "freestyle",
+                      "backstroke", "swimming"},
+                     {"pool", "beach", "class",
+                      "lesson", "festival",
+                      "party"}),
+        "running": ({"sprint", "relay", "hurdle",
+                     "jogging", "marathon",
+                     "running"},
+                    {"track", "race", "trail",
+                     "park", "festival",
+                     "party"}),
+        "photography": ({"camera", "lens",
+                         "tripod", "aperture",
+                         "shutter", "portrait",
+                         "landscape",
+                         "photography"},
+                        {"studio", "gallery",
+                         "class", "workshop",
+                         "festival", "show"}),
+        "theater": ({"actor", "actress", "stage",
+                     "curtain", "rehearsal",
+                     "monologue"},
+                    {"theater", "theatre",
+                     "festival", "class",
+                     "show"}),
+        "geography": ({"map", "compass", "globe",
+                       "atlas", "continent",
+                       "latitude", "longitude",
+                       "hemisphere"},
+                      {"class", "school",
+                       "library", "museum",
+                       "festival", "atlas"}),
+        "reading": ({"novel", "chapter", "author",
+                     "bookmark", "story", "poem",
+                     "bookshelf"},
+                    {"library", "bookstore",
+                     "club", "class",
+                     "festival"}),
+        "celebration": ({"birthday", "candle",
+                         "balloon", "confetti",
+                         "streamer", "ribbon"},
+                        {"party", "festival",
+                         "market", "fair",
+                         "show"}),
+        "pets": ({"dog", "cat", "rabbit",
+                  "hamster", "puppy", "kitten"},
+                 {"home", "house", "garden",
+                  "park", "festival", "party",
+                  "show"}),
+        "seasonal": ({"autumn", "harvest",
+                      "pumpkin", "winter",
+                      "summer", "spring"},
+                     {"festival", "party",
+                      "market", "fair", "show",
+                      "garden"}),
         "gardening": ({"seed", "soil",
                        "compost", "watering",
                        "shovel", "rake", "hoe",
@@ -3981,8 +4160,9 @@ def _redact_secret_text(text, counter=None,
                                  "farm", "zoo", "storm",
                                  "forecast", "toolbox",
                                  "workbench", "board",
-                                 "road", "race",
-                                 "camp")):
+                                 "road", "race", "pool",
+                                 "track", "theater",
+                                 "theatre", "camp")):
                 return _c
         return w
     for _km in re.finditer(
@@ -4275,7 +4455,7 @@ def _redact_secret_text(text, counter=None,
             if (_list8 and not _pending8
                     and not (_is_name and _w0.lower()
                              not in _EXEMPT6)
-                    and all(c in " :.()[]{}<>\"'`"
+                    and all(c in " \t:.()[]{}<>\"'`"
                             for c in _sep8)):
                 _list8 = False
             _pending8 = False
@@ -4302,10 +4482,12 @@ def _redact_secret_text(text, counter=None,
                         and _lw in (
                             "jr", "sr", "ii", "iii",
                             "iv", "md", "phd", "esq",
-                            "dds", "rn"))):
+                            "dds", "rn", "msc",
+                            "cpa"))):
                 if _lw in ("jr", "sr", "ii", "iii",
                            "iv", "md", "phd", "esq",
-                           "dds", "rn") and (
+                           "dds", "rn", "msc",
+                           "cpa") and (
                         _name_seq9 or (
                             _w0.lower() in _EXEMPT6
                             and not _broad8(
