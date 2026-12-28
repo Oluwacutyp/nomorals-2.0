@@ -8179,8 +8179,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
         players = state["players"]
         if action == "join":
             if key in players:
+                # already_joined is a successful write-door
+                # outcome: receipt + op record, never a
+                # bare ok that leaves op_id reusable for a
+                # different payload.
+                rec = _receipt(
+                    state, key, action,
+                    {"already_joined": True}, op_id, fp)
+                _save(path, state)
                 return {"ok": True, "action": action,
-                        "already_joined": True,
+                        "already_joined": True, **rec,
                         **_public(players[key], state)}
             players[key] = _new_player(name)
             rec = _receipt(state, key, action,
@@ -10779,11 +10787,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "entrant clan only — "
                                 "not your tournament")
                 if t["status"] == "settled":
-                    return {"ok": True, "action": action,
-                            "already_settled": True,
-                            "tournament":
-                            _tourney_public(state, t),
-                            **_public(p, state)}
+                    return finish(
+                        {"tourney_id": t["id"],
+                         "intent_source": _tisrc,
+                         "already_settled": True,
+                         "status": "settled"},
+                        {"already_settled": True,
+                         "tournament":
+                         _tourney_public(state, t)})
                 if not _advance_tourney(state, t):
                     return _err("refused", "no match expired "
                                 "yet — bracket still running")
@@ -11105,10 +11116,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     {"duel": _duel_public(state, d)})
             if action == "ranked_settle":
                 if d["status"] == "settled":
-                    return {"ok": True, "action": action,
-                            "already_settled": True,
-                            "duel": _duel_public(state, d),
-                            **_public(p, state)}
+                    return finish(
+                        {"duel_id": d["id"],
+                         "intent_source": _disrc,
+                         "already_settled": True,
+                         "status": "settled",
+                         "winner": d.get("winner")},
+                        {"already_settled": True,
+                         "duel": _duel_public(state, d)})
                 if d["status"] != "active":
                     return _err("refused", f"duel is "
                                 f"{d['status']}")
@@ -11343,16 +11358,21 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "only the rally clan or its "
                                 "federation allies can join")
                 if key in r["participants"]:
-                    return {"ok": True, "action": action,
-                            "already_joined": True,
-                            "rally": _rally_public(r),
-                            **_public(p, state)}
+                    return finish(
+                        {"rally_id": r["id"],
+                         "intent_source": "named",
+                         "already_joined": True,
+                         "participants":
+                         len(r["participants"])},
+                        {"already_joined": True,
+                         "rally": _rally_public(r)})
                 if key in (state.get("captives", {}) or {}):
                     return _err("refused",
                                 "captive cannot joint clash")
                 r["participants"].append(key)
                 return finish(
                     {"rally_id": r["id"],
+                     "intent_source": "named",
                      "participants": len(r["participants"])},
                     {"rally": _rally_public(r)})
             _bad = _records_corrupt(
@@ -11632,10 +11652,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     {"war": _war_public(state, war)})
             if action == "war_settle":
                 if war["status"] == "settled":
-                    return {"ok": True, "action": action,
-                            "already_settled": True,
-                            "war": _war_public(state, war),
-                            **_public(p, state)}
+                    return finish(
+                        {"war_id": war["id"],
+                         "intent_source": _wisrc,
+                         "already_settled": True,
+                         "status": "settled",
+                         "winner": war.get("winner")},
+                        {"already_settled": True,
+                         "war": _war_public(state, war)})
                 if war["status"] != "active":
                     return _err("refused", f"war is "
                                 f"{war['status']}")
