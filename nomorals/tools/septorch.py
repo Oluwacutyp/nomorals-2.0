@@ -1158,6 +1158,17 @@ def _secret_query(text):
         c for c in unicodedata.normalize("NFD", _norm)
         if not unicodedata.combining(c))
     _norm = _norm.translate(_SECRET_CONFUSABLES)
+    # Residuals 15: Title appositive renders in free
+    # text ("Secret Society, Hunter attended"), so
+    # query passes it too; lowercase twin refuses.
+    if re.fullmatch(
+            r"\s*(?:Secret|Token)\s+"
+            r"(?:Society|Mascot|Bello|Santa|[A-Z][a-z]+),\s+"
+            r"[A-Z][a-z]+(?:\s+and\s+[A-Z][a-z]+)?"
+            r"\s+(?:attended|won|arrived|celebrated|"
+            r"announced|smiled)\.?\s*",
+            _norm):
+        return False
     # Legit whole-query phrases: keyword + stoplisted
     # word (Secret Society / Token Bello / token launch
     # / pin board / password reset), optionally + a
@@ -1390,7 +1401,7 @@ def _secret_query(text):
              "camera", "guitar", "piano",
              "violin", "drum", "trumpet", "ideas", "wrapping",
              "cookbook", "tart", "cheesecake", "night", "recipe", "exchange", "cards", "christmas", "gala", "banquet", "dinner", "lunch", "breakfast", "question", "questions", "tonight", "practice", "training", "session"}
-    _tail |= _LEGIT_BROAD7 | {"me", "nearby", "hours", "card", "and",
+    _tail |= _LEGIT_BROAD7 | {"me", "nearby", "hours", "card", "and", "society", "bello", "santa", "mascot",
              "jr", "sr", "ii", "iii", "iv", "md", "phd",
              "stop", "lounge", "alley", "boots",
              "racket", "dorm", "dormitory", "rental",
@@ -1548,7 +1559,7 @@ def _secret_query(text):
         return (w in _LEGIT_BROAD7
                 or _sing(w) in _LEGIT_BROAD7)
     _CAT9Q = {
-        "craft": ({"pottery", "origami", "calligraphy",
+        "craft": ({"craft", "pottery", "origami", "calligraphy",
                    "knitting", "crochet", "quilting",
                    "painting", "drawing", "sculpture",
                    "photography", "embroidery",
@@ -1557,7 +1568,7 @@ def _secret_query(text):
                   {"gallery", "class", "workshop",
                    "studio", "lesson", "festival",
                    "museum", "teacher", "instructor",
-                   "market", "fair", "show"}),
+                   "market", "fair", "show", "loom"}),
         "music": ({"ballet", "opera", "jazz", "violin",
                    "cello", "flute", "piano", "guitar",
                    "dance", "dancing", "singing",
@@ -1572,7 +1583,7 @@ def _secret_query(text):
                   {"festival", "lesson", "class",
                    "concert", "studio", "teacher",
                    "instructor", "school", "recital"}),
-        "food": ({"sourdough", "baguette", "brioche",
+        "food": ({"food", "sourdough", "baguette", "brioche",
                   "banana", "bread", "coffee", "cake",
                   "tea", "chocolate", "vanilla",
                   "cinnamon", "ginger", "honey",
@@ -1588,7 +1599,7 @@ def _secret_query(text):
                  {"bakery", "cafe", "kitchen",
                   "recipe", "book", "shop", "cake",
                   "market", "festival"}),
-        "sport": ({"football", "basketball", "tennis",
+        "sport": ({"sport", "football", "basketball", "tennis",
                    "golf", "hockey", "rugby", "cricket",
                    "volleyball", "badminton", "boxing",
                    "wrestling", "diving", "rowing",
@@ -1605,7 +1616,7 @@ def _secret_query(text):
                    "league", "championship", "club",
                    "class", "lesson", "school"}),
 
-        "nature": ({"river", "mountain", "forest",
+        "nature": ({"nature", "river", "mountain", "forest",
                     "lake", "ocean", "meadow",
                     "valley", "canyon", "cliff",
                     "waterfall", "rainbow",
@@ -1626,7 +1637,7 @@ def _secret_query(text):
                     "fair", "show", "party",
                     "forest", "lake", "river",
                     "mountain"}),
-        "profession": ({"dentist", "doctor",
+        "profession": ({"profession", "dentist", "doctor",
                         "nurse", "surgeon",
                         "pharmacist", "therapist",
                         "counselor", "engineer",
@@ -1644,7 +1655,7 @@ def _secret_query(text):
                         "studio", "workshop",
                         "market", "fair", "show",
                         "festival", "conference"}),
-        "home": ({"kitchen", "bedroom",
+        "home": ({"home", "kitchen", "bedroom",
                   "bathroom", "garden",
                   "terrace", "balcony",
                   "courtyard", "cottage",
@@ -1660,7 +1671,7 @@ def _secret_query(text):
                   "fair", "party", "garden",
                   "house", "home", "cottage",
                   "festival"}),
-        "animal": ({"elephant", "giraffe", "zebra",
+        "animal": ({"animal", "elephant", "giraffe", "zebra",
                     "hippo", "rhino", "panda",
                     "koala", "kangaroo", "gorilla",
                     "lemur", "otter", "beaver",
@@ -1682,7 +1693,7 @@ def _secret_query(text):
                     "festival", "party", "show",
                     "museum", "garden", "forest",
                     "ocean", "beach"}),
-        "transport": ({"train", "plane", "boat",
+        "transport": ({"transport", "train", "plane", "boat",
                        "ship", "ferry", "tram",
                        "subway", "helicopter",
                        "rocket", "bus", "bicycle",
@@ -1692,7 +1703,7 @@ def _secret_query(text):
                        "harbor", "depot", "tour",
                        "museum", "festival",
                        "show", "party"}),
-        "subject": ({"algebra", "geometry",
+        "subject": ({"subject", "algebra", "geometry",
                      "calculus", "trigonometry",
                      "arithmetic", "civics",
                      "biology", "chemistry",
@@ -1729,7 +1740,7 @@ def _secret_query(text):
                     {"kitchen", "garden", "market",
                      "recipe", "class", "workshop",
                      "festival"}),
-        "weather": ({"thunder", "lightning",
+        "weather": ({"weather", "thunder", "lightning",
                      "rainfall", "snowfall",
                      "sunshine", "twilight",
                      "dawn", "dusk", "stormy",
@@ -1740,7 +1751,7 @@ def _secret_query(text):
                     {"storm", "forecast",
                      "festival", "party", "show",
                      "market", "fair"}),
-        "space": ({"comet", "asteroid", "meteor",
+        "space": ({"space", "comet", "asteroid", "meteor",
                    "planet", "orbit", "galaxy",
                    "nebula", "eclipse",
                    "solstice", "equinox",
@@ -1750,7 +1761,7 @@ def _secret_query(text):
                   {"observatory", "planetarium",
                    "museum", "festival", "show",
                    "party"}),
-        "clothing": ({"jacket", "sweater", "scarf",
+        "clothing": ({"clothing", "jacket", "sweater", "scarf",
                       "gloves", "mittens", "boots",
                       "shoes", "hat", "dress",
                       "shirt", "costume", "outfit",
@@ -1764,7 +1775,7 @@ def _secret_query(text):
                      {"shop", "store", "market",
                       "festival", "show", "party",
                       "wardrobe", "closet"}),
-        "tools": ({"hammer", "wrench",
+        "tools": ({"tool", "hammer", "wrench",
                    "screwdriver", "pliers",
                    "chisel", "mallet", "plier",
                    "drill", "saw", "nail",
@@ -1776,7 +1787,7 @@ def _secret_query(text):
         # baking, games, fishing, wellness,
         # cycling.  Credential animals absent;
         # tails board/road/race kept out of broad.
-        "outdoors": ({"tent", "lantern",
+        "outdoors": ({"outdoor", "tent", "lantern",
                       "hammock", "campfire",
                       "backpack", "compass",
                       "camping", "hiking", "sleeping",
@@ -1786,7 +1797,7 @@ def _secret_query(text):
                       "mountain", "park",
                       "festival", "party",
                       "campsite"}),
-        "garden": ({"rose", "tulip", "daisy",
+        "garden": ({"garden", "rose", "tulip", "daisy",
                     "orchid", "jasmine",
                     "sunflower", "lavender",
                     "hydrangea", "peony",
@@ -1800,7 +1811,7 @@ def _secret_query(text):
                    {"garden", "greenhouse",
                     "market", "fair", "show",
                     "festival"}),
-        "art": ({"canvas", "easel", "palette",
+        "art": ({"art", "canvas", "easel", "palette",
                  "sketchbook", "charcoal",
                  "watercolor", "acrylic",
                  "brush", "painting",
@@ -1818,7 +1829,7 @@ def _secret_query(text):
                     "recipe", "class",
                     "market", "festival",
                     "oven"}),
-        "games": ({"chess", "pawn", "knight",
+        "games": ({"game", "chess", "pawn", "knight",
                    "bishop", "rook",
                    "checkers", "domino"},
                   {"board", "club",
@@ -1830,11 +1841,11 @@ def _secret_query(text):
                      "fishing", "trout", "bass",
                      "catfish", "perch",
                      "pike", "tackle", "hook",
-                     "lure", "casting", "salmon", "river"},
-                    {"lake", "river",
+                     "lure", "casting", "salmon", "river", "lake"},
+                    {"lake", "river", "forest", "beach",
                      "harbor", "marina",
                      "festival", "party"}),
-        "wellness": ({"yoga", "mat", "stretch",
+        "wellness": ({"wellness", "yoga", "mat", "stretch",
                       "breathing", "pilates",
                       "meditation"},
                      {"studio", "class",
@@ -1870,43 +1881,43 @@ def _secret_query(text):
                         {"studio", "gallery",
                          "class", "workshop",
                          "festival", "show"}),
-        "theater": ({"actor", "actress", "stage",
+        "theater": ({"theater", "actor", "actress", "stage",
                      "curtain", "rehearsal",
                      "monologue"},
-                    {"theater", "theatre",
-                     "festival", "class",
+                    {"theater", "theatre", "curtain",
+                     "stage", "festival", "class",
                      "show"}),
-        "geography": ({"map", "compass", "globe",
+        "geography": ({"geography", "map", "compass", "globe",
                        "atlas", "continent",
                        "latitude", "longitude",
                        "hemisphere"},
                       {"class", "school",
                        "library", "museum",
                        "festival", "atlas"}),
-        "reading": ({"novel", "chapter", "author",
+        "reading": ({"reading", "novel", "chapter", "author",
                      "bookmark", "story", "poem",
                      "bookshelf"},
                     {"library", "bookstore",
                      "club", "class",
                      "festival"}),
-        "celebration": ({"birthday", "candle",
+        "celebration": ({"celebration", "birthday", "candle",
                          "balloon", "confetti",
                          "streamer", "ribbon"},
                         {"party", "festival",
                          "market", "fair",
                          "show"}),
-        "pets": ({"dog", "cat", "rabbit",
+        "pets": ({"pet", "dog", "cat", "rabbit",
                   "hamster", "puppy", "kitten"},
                  {"home", "house", "garden",
                   "park", "festival", "party",
                   "show"}),
-        "seasonal": ({"autumn", "harvest",
+        "seasonal": ({"seasonal", "autumn", "harvest",
                       "pumpkin", "winter",
                       "summer", "spring"},
                      {"festival", "party",
                       "market", "fair", "show",
                       "garden"}),
-        "gardening": ({"seed", "soil",
+        "gardening": ({"gardening", "seed", "soil",
                        "compost", "watering",
                        "shovel", "rake", "hoe",
                        "pruning", "planting",
@@ -1917,6 +1928,39 @@ def _secret_query(text):
                       {"garden", "greenhouse",
                        "market", "fair",
                        "show", "festival"}),
+        # Residuals 15: dance, textile, birding,
+        # wintersport, boardgames, classroom.
+        "dance": ({"dance", "ballet", "salsa",
+                   "tango", "waltz", "rhythm"},
+                  {"studio", "class", "festival",
+                   "show", "party"}),
+        "textile": ({"textile", "quilting",
+                     "embroidery", "tapestry",
+                     "weaving", "knitting",
+                     "crochet"},
+                    {"loom", "workshop", "market",
+                     "fair", "show", "studio"}),
+        "birding": ({"birding", "birdwatching",
+                     "robin", "sparrow", "finch",
+                     "eagle", "owl", "hawk"},
+                    {"forest", "garden", "park",
+                     "sanctuary", "festival"}),
+        "wintersport": ({"wintersport", "skiing",
+                         "skating", "snowboarding",
+                         "sledding"},
+                        {"snow", "mountain",
+                         "festival", "party"}),
+        "boardgames": ({"boardgame", "chess",
+                        "domino", "checkers",
+                        "pawn", "knight"},
+                       {"board", "club",
+                        "tournament", "party",
+                        "festival"}),
+        "classroom": ({"classroom", "algebra",
+                       "geometry", "calculus",
+                       "biology", "chemistry"},
+                      {"textbook", "school",
+                       "class", "library"}),
     }
     def _coherent9q(seg):
         seg = [_x for _x in seg if _x != "and"]
@@ -1937,7 +1981,17 @@ def _secret_query(text):
                      and len(set(_prev[1:]))
                      == len(_prev[1:]) >= 2
                      and all(_x in _words
-                             for _x in _prev[1:])))
+                             for _x in _prev[1:]))
+                 or (len(_prev) >= 4
+                     and _prev[0] in ("society", "bello",
+                                      "santa", "mascot")
+                     and _prev[1] in ("society", "bello",
+                                      "santa", "mascot")
+                     and _prev[0] != _prev[1]
+                     and len(set(_prev[2:]))
+                     == len(_prev[2:]) >= 2
+                     and all(_x in _words
+                             for _x in _prev[2:])))
             for _words, _tails in _CAT9Q.values())
     if _leet and _leet[0] in (
             "secret", "token", "key", "pin",
@@ -2169,7 +2223,15 @@ _SECRET_PATTERNS = [
         r"secret[\s_-]?key|mnemonic|credential|"
         r"credentials|bearer)\s+"
         r"(?P<val>(?:camera|map|birthday|dog|cat|"
-        r"stage|story|chapter|actor|swim|sprint)"
+        r"stage|story|chapter|actor|swim|sprint|"
+        r"boardgames?|dance|textile|birding|"
+        r"wintersport|classroom|theater|craft|"
+        r"food|sport|nature|animal|transport|"
+        r"subject|weather|space|clothing|tools|"
+        r"outdoors|games|pets|seasonal|"
+        r"celebration|reading|geography|garden|"
+        r"art|music|profession|home|wellness|"
+        r"gardening)"
         r"(?:[\s,;]+[A-Za-z]{2,}){2,})",
         re.I), None),
     (re.compile(
@@ -2786,6 +2848,8 @@ _LEGIT_BROAD7 = {
     # Residuals 14 new broad words; tails pool/
     # track/theater/party/beach kept out.
     "swim", "goggles", "lane", "stroke", "freestyle", "backstroke", "sprint", "relay", "hurdle", "jogging", "camera", "lens", "tripod", "aperture", "shutter", "portrait", "landscape", "actor", "actress", "stage", "rehearsal", "monologue", "map", "globe", "atlas", "continent", "latitude", "longitude", "hemisphere", "chapter", "author", "bookmark", "story", "poem", "birthday", "balloon", "confetti", "streamer", "rabbit", "hamster", "puppy", "kitten",
+    # Residuals 15 category heads + closed vocab.
+    "theater", "pet", "craft", "food", "sport", "nature", "profession", "home", "animal", "transport", "subject", "weather", "space", "clothing", "tool", "outdoor", "game", "textile", "birding", "wintersport", "boardgame", "classroom", "salsa", "tango", "waltz", "rhythm", "loom", "sledding", "garden", "gardening",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -2836,7 +2900,9 @@ _NEW11 = {
     "moon", "star", "sun", "earth", "rain", "snow", "wind", "rice",
     "bean", "corn", "sneakers", "coat", "level",
     # Residuals 14, same strong-keyword guard.
-    "swim", "goggles", "lane", "stroke", "freestyle", "backstroke", "sprint", "relay", "hurdle", "jogging", "camera", "lens", "tripod", "aperture", "shutter", "portrait", "landscape", "actor", "actress", "stage", "rehearsal", "monologue", "map", "globe", "atlas", "continent", "latitude", "longitude", "hemisphere", "chapter", "author", "bookmark", "story", "poem", "birthday", "balloon", "confetti", "streamer", "rabbit", "hamster", "puppy", "kitten",}
+    "swim", "goggles", "lane", "stroke", "freestyle", "backstroke", "sprint", "relay", "hurdle", "jogging", "camera", "lens", "tripod", "aperture", "shutter", "portrait", "landscape", "actor", "actress", "stage", "rehearsal", "monologue", "map", "globe", "atlas", "continent", "latitude", "longitude", "hemisphere", "chapter", "author", "bookmark", "story", "poem", "birthday", "balloon", "confetti", "streamer", "rabbit", "hamster", "puppy", "kitten",
+    # Residuals 15, same strong-keyword guard.
+    "theater", "pet", "craft", "food", "sport", "nature", "profession", "home", "animal", "transport", "subject", "weather", "space", "clothing", "tool", "outdoor", "game", "textile", "birding", "wintersport", "boardgame", "classroom", "salsa", "tango", "waltz", "rhythm", "loom", "sledding", "garden", "gardening", "art", "music", "dance", "geography", "reading", "celebration", "seasonal", "fishing", "cycling", "swimming", "running", "photography", "dog", "cat", "board",}
 
 
 def _name_shaped(t):
@@ -3620,7 +3686,7 @@ def _redact_secret_text(text, counter=None,
         "created", "spoke", "read", "storm",
         "forecast", "toolbox", "workbench",
         "recital", "habitat", "sanctuary",
-        "depot"} | (_LEGIT_BROAD7 - {"dog", "cat"})
+        "depot"} | _LEGIT_BROAD7
     _EXEMPT6 = _COMMON6 | {
         "society", "bello", "santa", "mascot"}
     _HARD6 = {
@@ -3768,7 +3834,7 @@ def _redact_secret_text(text, counter=None,
                 or (w.endswith("s")
                     and w[:-1] in _LEGIT_BROAD7))
     _CAT9 = {
-        "craft": ({"pottery", "origami", "calligraphy",
+        "craft": ({"craft", "pottery", "origami", "calligraphy",
                    "knitting", "crochet", "quilting",
                    "painting", "drawing", "sculpture",
                    "photography", "embroidery",
@@ -3777,7 +3843,7 @@ def _redact_secret_text(text, counter=None,
                   {"gallery", "class", "workshop",
                    "studio", "lesson", "festival",
                    "museum", "teacher", "instructor",
-                   "market", "fair", "show"}),
+                   "market", "fair", "show", "loom"}),
         "music": ({"ballet", "opera", "jazz", "violin",
                    "cello", "flute", "piano", "guitar",
                    "dance", "dancing", "singing",
@@ -3792,7 +3858,7 @@ def _redact_secret_text(text, counter=None,
                   {"festival", "lesson", "class",
                    "concert", "studio", "teacher",
                    "instructor", "school", "recital"}),
-        "food": ({"sourdough", "baguette", "brioche",
+        "food": ({"food", "sourdough", "baguette", "brioche",
                   "banana", "bread", "coffee", "cake",
                   "tea", "chocolate", "vanilla",
                   "cinnamon", "ginger", "honey",
@@ -3808,7 +3874,7 @@ def _redact_secret_text(text, counter=None,
                  {"bakery", "cafe", "kitchen",
                   "recipe", "book", "shop", "cake",
                   "market", "festival"}),
-        "sport": ({"football", "basketball", "tennis",
+        "sport": ({"sport", "football", "basketball", "tennis",
                    "golf", "hockey", "rugby", "cricket",
                    "volleyball", "badminton", "boxing",
                    "wrestling", "diving", "rowing",
@@ -3825,7 +3891,7 @@ def _redact_secret_text(text, counter=None,
                    "league", "championship", "club",
                    "class", "lesson", "school"}),
 
-        "nature": ({"river", "mountain", "forest",
+        "nature": ({"nature", "river", "mountain", "forest",
                     "lake", "ocean", "meadow",
                     "valley", "canyon", "cliff",
                     "waterfall", "rainbow",
@@ -3846,7 +3912,7 @@ def _redact_secret_text(text, counter=None,
                     "fair", "show", "party",
                     "forest", "lake", "river",
                     "mountain"}),
-        "profession": ({"dentist", "doctor",
+        "profession": ({"profession", "dentist", "doctor",
                         "nurse", "surgeon",
                         "pharmacist", "therapist",
                         "counselor", "engineer",
@@ -3864,7 +3930,7 @@ def _redact_secret_text(text, counter=None,
                         "studio", "workshop",
                         "market", "fair", "show",
                         "festival", "conference"}),
-        "home": ({"kitchen", "bedroom",
+        "home": ({"home", "kitchen", "bedroom",
                   "bathroom", "garden",
                   "terrace", "balcony",
                   "courtyard", "cottage",
@@ -3880,7 +3946,7 @@ def _redact_secret_text(text, counter=None,
                   "fair", "party", "garden",
                   "house", "home", "cottage",
                   "festival"}),
-        "animal": ({"elephant", "giraffe", "zebra",
+        "animal": ({"animal", "elephant", "giraffe", "zebra",
                     "hippo", "rhino", "panda",
                     "koala", "kangaroo", "gorilla",
                     "lemur", "otter", "beaver",
@@ -3902,7 +3968,7 @@ def _redact_secret_text(text, counter=None,
                     "festival", "party", "show",
                     "museum", "garden", "forest",
                     "ocean", "beach"}),
-        "transport": ({"train", "plane", "boat",
+        "transport": ({"transport", "train", "plane", "boat",
                        "ship", "ferry", "tram",
                        "subway", "helicopter",
                        "rocket", "bus", "bicycle",
@@ -3912,7 +3978,7 @@ def _redact_secret_text(text, counter=None,
                        "harbor", "depot", "tour",
                        "museum", "festival",
                        "show", "party"}),
-        "subject": ({"algebra", "geometry",
+        "subject": ({"subject", "algebra", "geometry",
                      "calculus", "trigonometry",
                      "arithmetic", "civics",
                      "biology", "chemistry",
@@ -3949,7 +4015,7 @@ def _redact_secret_text(text, counter=None,
                     {"kitchen", "garden", "market",
                      "recipe", "class", "workshop",
                      "festival"}),
-        "weather": ({"thunder", "lightning",
+        "weather": ({"weather", "thunder", "lightning",
                      "rainfall", "snowfall",
                      "sunshine", "twilight",
                      "dawn", "dusk", "stormy",
@@ -3960,7 +4026,7 @@ def _redact_secret_text(text, counter=None,
                     {"storm", "forecast",
                      "festival", "party", "show",
                      "market", "fair"}),
-        "space": ({"comet", "asteroid", "meteor",
+        "space": ({"space", "comet", "asteroid", "meteor",
                    "planet", "orbit", "galaxy",
                    "nebula", "eclipse",
                    "solstice", "equinox",
@@ -3970,7 +4036,7 @@ def _redact_secret_text(text, counter=None,
                   {"observatory", "planetarium",
                    "museum", "festival", "show",
                    "party"}),
-        "clothing": ({"jacket", "sweater", "scarf",
+        "clothing": ({"clothing", "jacket", "sweater", "scarf",
                       "gloves", "mittens", "boots",
                       "shoes", "hat", "dress",
                       "shirt", "costume", "outfit",
@@ -3984,7 +4050,7 @@ def _redact_secret_text(text, counter=None,
                      {"shop", "store", "market",
                       "festival", "show", "party",
                       "wardrobe", "closet"}),
-        "tools": ({"hammer", "wrench",
+        "tools": ({"tool", "hammer", "wrench",
                    "screwdriver", "pliers",
                    "chisel", "mallet", "plier",
                    "drill", "saw", "nail",
@@ -3996,7 +4062,7 @@ def _redact_secret_text(text, counter=None,
         # baking, games, fishing, wellness,
         # cycling.  Credential animals absent;
         # tails board/road/race kept out of broad.
-        "outdoors": ({"tent", "lantern",
+        "outdoors": ({"outdoor", "tent", "lantern",
                       "hammock", "campfire",
                       "backpack", "compass",
                       "camping", "hiking", "sleeping",
@@ -4006,7 +4072,7 @@ def _redact_secret_text(text, counter=None,
                       "mountain", "park",
                       "festival", "party",
                       "campsite"}),
-        "garden": ({"rose", "tulip", "daisy",
+        "garden": ({"garden", "rose", "tulip", "daisy",
                     "orchid", "jasmine",
                     "sunflower", "lavender",
                     "hydrangea", "peony",
@@ -4020,7 +4086,7 @@ def _redact_secret_text(text, counter=None,
                    {"garden", "greenhouse",
                     "market", "fair", "show",
                     "festival"}),
-        "art": ({"canvas", "easel", "palette",
+        "art": ({"art", "canvas", "easel", "palette",
                  "sketchbook", "charcoal",
                  "watercolor", "acrylic",
                  "brush", "painting",
@@ -4038,7 +4104,7 @@ def _redact_secret_text(text, counter=None,
                     "recipe", "class",
                     "market", "festival",
                     "oven"}),
-        "games": ({"chess", "pawn", "knight",
+        "games": ({"game", "chess", "pawn", "knight",
                    "bishop", "rook",
                    "checkers", "domino"},
                   {"board", "club",
@@ -4050,11 +4116,11 @@ def _redact_secret_text(text, counter=None,
                      "fishing", "trout", "bass",
                      "catfish", "perch",
                      "pike", "tackle", "hook",
-                     "lure", "casting", "salmon", "river"},
-                    {"lake", "river",
+                     "lure", "casting", "salmon", "river", "lake"},
+                    {"lake", "river", "forest", "beach",
                      "harbor", "marina",
                      "festival", "party"}),
-        "wellness": ({"yoga", "mat", "stretch",
+        "wellness": ({"wellness", "yoga", "mat", "stretch",
                       "breathing", "pilates",
                       "meditation"},
                      {"studio", "class",
@@ -4090,43 +4156,43 @@ def _redact_secret_text(text, counter=None,
                         {"studio", "gallery",
                          "class", "workshop",
                          "festival", "show"}),
-        "theater": ({"actor", "actress", "stage",
+        "theater": ({"theater", "actor", "actress", "stage",
                      "curtain", "rehearsal",
                      "monologue"},
-                    {"theater", "theatre",
-                     "festival", "class",
+                    {"theater", "theatre", "curtain",
+                     "stage", "festival", "class",
                      "show"}),
-        "geography": ({"map", "compass", "globe",
+        "geography": ({"geography", "map", "compass", "globe",
                        "atlas", "continent",
                        "latitude", "longitude",
                        "hemisphere"},
                       {"class", "school",
                        "library", "museum",
                        "festival", "atlas"}),
-        "reading": ({"novel", "chapter", "author",
+        "reading": ({"reading", "novel", "chapter", "author",
                      "bookmark", "story", "poem",
                      "bookshelf"},
                     {"library", "bookstore",
                      "club", "class",
                      "festival"}),
-        "celebration": ({"birthday", "candle",
+        "celebration": ({"celebration", "birthday", "candle",
                          "balloon", "confetti",
                          "streamer", "ribbon"},
                         {"party", "festival",
                          "market", "fair",
                          "show"}),
-        "pets": ({"dog", "cat", "rabbit",
+        "pets": ({"pet", "dog", "cat", "rabbit",
                   "hamster", "puppy", "kitten"},
                  {"home", "house", "garden",
                   "park", "festival", "party",
                   "show"}),
-        "seasonal": ({"autumn", "harvest",
+        "seasonal": ({"seasonal", "autumn", "harvest",
                       "pumpkin", "winter",
                       "summer", "spring"},
                      {"festival", "party",
                       "market", "fair", "show",
                       "garden"}),
-        "gardening": ({"seed", "soil",
+        "gardening": ({"gardening", "seed", "soil",
                        "compost", "watering",
                        "shovel", "rake", "hoe",
                        "pruning", "planting",
@@ -4137,6 +4203,39 @@ def _redact_secret_text(text, counter=None,
                       {"garden", "greenhouse",
                        "market", "fair",
                        "show", "festival"}),
+        # Residuals 15: dance, textile, birding,
+        # wintersport, boardgames, classroom.
+        "dance": ({"dance", "ballet", "salsa",
+                   "tango", "waltz", "rhythm"},
+                  {"studio", "class", "festival",
+                   "show", "party"}),
+        "textile": ({"textile", "quilting",
+                     "embroidery", "tapestry",
+                     "weaving", "knitting",
+                     "crochet"},
+                    {"loom", "workshop", "market",
+                     "fair", "show", "studio"}),
+        "birding": ({"birding", "birdwatching",
+                     "robin", "sparrow", "finch",
+                     "eagle", "owl", "hawk"},
+                    {"forest", "garden", "park",
+                     "sanctuary", "festival"}),
+        "wintersport": ({"wintersport", "skiing",
+                         "skating", "snowboarding",
+                         "sledding"},
+                        {"snow", "mountain",
+                         "festival", "party"}),
+        "boardgames": ({"boardgame", "chess",
+                        "domino", "checkers",
+                        "pawn", "knight"},
+                       {"board", "club",
+                        "tournament", "party",
+                        "festival"}),
+        "classroom": ({"classroom", "algebra",
+                       "geometry", "calculus",
+                       "biology", "chemistry"},
+                      {"textbook", "school",
+                       "class", "library"}),
     }
     def _sing9(w):
         for _c in (w[:-3] + "y" if w.endswith("ies")
@@ -4220,6 +4319,17 @@ def _redact_secret_text(text, counter=None,
                 "bearer", "apikey", "accesstoken",
                 "authtoken", "privatekey",
                 "secretkey", "sessionid"))
+        # Residuals 15: strong keyword + single
+        # common/guarded first word redacts like
+        # query refuses ("password birthday/camera/
+        # dog"); legit combos (history/reset/
+        # manager) and name fields render.
+        if (_strong11 and not _name_ctx
+                and _sing9(_w0.lower())
+                in (_NEW11 - {"history"})
+                and not _covered6(_t0[0], _t0[1])):
+            spans.append((_t0[0], _t0[1]))
+            _comma_hit13 = True
         # Residuals 13: comma/semicolon directly
         # after a strong keyword is a credential
         # list shape, not a sentence ("password,
@@ -4388,6 +4498,24 @@ def _redact_secret_text(text, counter=None,
                 spans.append((_t[0], _t[1]))
                 _pos = _t[1]
                 continue
+            if (not _hit and not _name_ctx
+                    and _w0.lower() in (
+                        "society", "bello", "santa",
+                        "mascot")
+                    and _lw in (
+                        "society", "bello", "santa",
+                        "mascot")
+                    and _lw != _w0.lower()
+                    and _val_run <= 2
+                    and (_t[3] if len(_t) > 3
+                         else " ").strip() == ""):
+                # Residuals 15: stacked coherent
+                # prefixes ("secret society bello
+                # tent lantern forest") render like
+                # query; hunter after still redacts.
+                _prev8 = _lw
+                _pos = _t[1]
+                continue
             if (_strong11 and not _name_ctx
                     and _sing9(_lw) in _NEW11):
                 spans.append((_t[0], _t[1]))
@@ -4455,7 +4583,7 @@ def _redact_secret_text(text, counter=None,
             if (_list8 and not _pending8
                     and not (_is_name and _w0.lower()
                              not in _EXEMPT6)
-                    and all(c in " \t:.()[]{}<>\"'`"
+                    and all(c in " \t\r\n:.()[]{}<>\"'`"
                             for c in _sep8)):
                 _list8 = False
             _pending8 = False
