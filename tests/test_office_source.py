@@ -475,7 +475,26 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
             {"log": [], "claims": [], "green": "affirmative"},
             {"log": [], "claims": [], "meta": {"ciGreen": True}},
             {"log": [], "claims": [],
-             "s": frozenset([("ciGreen", True)])}):
+             "s": frozenset([("ciGreen", True)])},
+            {"log": [], "claims": [], b"green": True},
+            {"log": [], "claims": [], b"live": True},
+            {"log": [], "claims": [], "ci_green_status": True},
+            {"log": [], "claims": [], "is_ci_green": True},
+            {"log": [], "claims": [], "green_ci": True},
+            {"log": [], "claims": [], "all_checks_green": True},
+            {"log": [], "claims": [], "checks_green": True},
+            {"log": [], "claims": [], "build_passed": True},
+            {"log": [], "claims": [], "merge_ready": True},
+            {"log": [], "claims": [], "release_ready": True},
+            {"log": [], "claims": [], "production_ready": True},
+            {"log": [], "claims": [], "green": "\u2705"},
+            {"log": [], "claims": [], "green": "\U0001f7e2"},
+            {"log": [], "claims": [], "green": ["true"]},
+            {"log": [], "claims": [], "green": 2},
+            {"log": [], "claims": [],
+             "meta": {"ci_green_status": True}},
+            {"log": [], "claims": [],
+             "s": frozenset([("ci_green_status", True)])}):
         try:
             write_board_snapshot(
                 payload, str(dest), now_s=NOW, build_sha=build,
@@ -487,7 +506,7 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
     dest.write_text(json.dumps({
         "log": [{"id": 1, "text": "hi"}], "claims": [],
         "exported_at": NOW, "max_log_id": 1,
-        "build_sha": build, "ciGreen": True,
+        "build_sha": build, "ci_green_status": True,
         "meta": deep}))
     out = load_board_snapshot(
         str(dest), now_s=NOW, expected_build_sha=build)

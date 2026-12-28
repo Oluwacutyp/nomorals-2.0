@@ -112,7 +112,8 @@ def _claimed_live(data):
     (``ci_green``/``passed``/``live_ready``), hyphen/space keys
     (``live-proven``, ``live allowed``), camelCase keys
     (``ciGreen``, ``liveNow``), truthy variants
-    (``"passed"``/``"ok"``/``"t"``/check-mark/bytes), deep nesting,
+    (``"passed"``/``"ok"``/``"t"``/check-mark/bytes/emoji/list/
+    positive-number), bytes/suffixed keys, deep nesting,
     and set/pair-shaped claims all count.  Iterative with a node
     budget and cycle guard, so garbage nesting cannot hang or
     crash the door.
@@ -123,13 +124,18 @@ def _claimed_live(data):
             "verified", "proven", "complete", "ok", "done",
             "live_ready", "is_green", "all_passed",
             "checks_passed", "ci_passed", "build_green",
-            "is_live", "live_now", "ship_ready", "deploy_ready"}
+            "is_live", "live_now", "ship_ready", "deploy_ready",
+            "ci_green_status", "is_ci_green", "green_ci",
+            "all_checks_green", "checks_green", "build_passed",
+            "merge_ready", "release_ready", "production_ready"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
-              "affirmative"}
+              "affirmative", "\u2705", "\U0001f7e2"}
 
     def norm(key):
+        if isinstance(key, bytes):
+            key = key.decode("ascii", "ignore")
         if not isinstance(key, str):
             return None
         camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
@@ -138,10 +144,12 @@ def _claimed_live(data):
                       camel.lower()).strip("_")
 
     def claimed(value):
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return any(claimed(item) for item in value)
         return (value is True
                 or (isinstance(value, (int, float))
                     and not isinstance(value, bool)
-                    and value == 1)
+                    and value == value and 0 < value < float("inf"))
                 or (isinstance(value, (str, bytes))
                     and (value.decode("ascii", "ignore")
                          if isinstance(value, bytes) else value)
