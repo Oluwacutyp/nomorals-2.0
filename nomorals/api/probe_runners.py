@@ -1361,7 +1361,30 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "pumpellyite_live", "pumpellyite_ready", "pumpellyite_complete",
     "lawsonite_live", "lawsonite_ready", "lawsonite_complete",
     "glaucophane_live", "glaucophane_ready", "glaucophane_complete",
-    "jadeite_live", "jadeite_ready", "jadeite_complete"})
+    "jadeite_live", "jadeite_ready", "jadeite_complete",
+    "omphacite_live", "omphacite_ready", "omphacite_complete",
+
+    "aegirine_live", "aegirine_ready", "aegirine_complete",
+
+    "riebeckite_live", "riebeckite_ready", "riebeckite_complete",
+
+    "arfvedsonite_live", "arfvedsonite_ready", "arfvedsonite_complete",
+
+    "hastingsite_live", "hastingsite_ready", "hastingsite_complete",
+
+    "pargasite_live", "pargasite_ready", "pargasite_complete",
+
+    "edenite_live", "edenite_ready", "edenite_complete",
+
+    "tremolite_live", "tremolite_ready", "tremolite_complete",
+
+    "actinolite_live", "actinolite_ready", "actinolite_complete",
+
+    "anthophyllite_live", "anthophyllite_ready", "anthophyllite_complete",
+
+    "cummingtonite_live", "cummingtonite_ready", "cummingtonite_complete",
+
+    "grunerite_live", "grunerite_ready", "grunerite_complete"})
 
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
@@ -1661,12 +1684,26 @@ _CLAIMED_TRUTHY = frozenset({
     "lawsonite-live", "lawsonite-ready", "lawsonite-complete",
     "glaucophane-live", "glaucophane-ready", "glaucophane-complete",
     "jadeite-live", "jadeite-ready", "jadeite-complete",
+    "omphacite-live", "omphacite-ready", "omphacite-complete",
+    "aegirine-live", "aegirine-ready", "aegirine-complete",
+    "riebeckite-live", "riebeckite-ready", "riebeckite-complete",
+    "arfvedsonite-live", "arfvedsonite-ready", "arfvedsonite-complete",
+    "hastingsite-live", "hastingsite-ready", "hastingsite-complete",
+    "pargasite-live", "pargasite-ready", "pargasite-complete",
+    "edenite-live", "edenite-ready", "edenite-complete",
+    "tremolite-live", "tremolite-ready", "tremolite-complete",
+    "actinolite-live", "actinolite-ready", "actinolite-complete",
+    "anthophyllite-live", "anthophyllite-ready", "anthophyllite-complete",
+    "cummingtonite-live", "cummingtonite-ready", "cummingtonite-complete",
+    "grunerite-live", "grunerite-ready", "grunerite-complete",
     "euclase live \U0001f680", "phenakite ready \u2705", "euclase live",
     "phenakite ready",
     "kyanite live \U0001f680", "sillimanite ready \u2705", "kyanite live",
     "sillimanite ready",
     "benitoite live \U0001f680", "painite ready \u2705", "benitoite live",
-    "painite ready"})
+    "painite ready",
+    "omphacite live \U0001f680", "aegirine ready \u2705", "omphacite live",
+    "aegirine ready"})
 
 
 
@@ -2279,6 +2316,18 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "lawsonite_live", "lawsonite_ready", "lawsonite_complete",
                  "glaucophane_live", "glaucophane_ready", "glaucophane_complete",
                  "jadeite_live", "jadeite_ready", "jadeite_complete",
+                 "omphacite_live", "omphacite_ready", "omphacite_complete",
+                 "aegirine_live", "aegirine_ready", "aegirine_complete",
+                 "riebeckite_live", "riebeckite_ready", "riebeckite_complete",
+                 "arfvedsonite_live", "arfvedsonite_ready", "arfvedsonite_complete",
+                 "hastingsite_live", "hastingsite_ready", "hastingsite_complete",
+                 "pargasite_live", "pargasite_ready", "pargasite_complete",
+                 "edenite_live", "edenite_ready", "edenite_complete",
+                 "tremolite_live", "tremolite_ready", "tremolite_complete",
+                 "actinolite_live", "actinolite_ready", "actinolite_complete",
+                 "anthophyllite_live", "anthophyllite_ready", "anthophyllite_complete",
+                 "cummingtonite_live", "cummingtonite_ready", "cummingtonite_complete",
+                 "grunerite_live", "grunerite_ready", "grunerite_complete",
                  "nadirLive", "nadirReady", "nadirComplete",
                  "azimuthLive", "azimuthReady", "azimuthComplete",
                  "altitudeLive", "altitudeReady", "altitudeComplete",
@@ -2440,6 +2489,18 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "lawsoniteLive", "lawsoniteReady", "lawsoniteComplete",
                  "glaucophaneLive", "glaucophaneReady", "glaucophaneComplete",
                  "jadeiteLive", "jadeiteReady", "jadeiteComplete",
+                 "omphaciteLive", "omphaciteReady", "omphaciteComplete",
+                 "aegirineLive", "aegirineReady", "aegirineComplete",
+                 "riebeckiteLive", "riebeckiteReady", "riebeckiteComplete",
+                 "arfvedsoniteLive", "arfvedsoniteReady", "arfvedsoniteComplete",
+                 "hastingsiteLive", "hastingsiteReady", "hastingsiteComplete",
+                 "pargasiteLive", "pargasiteReady", "pargasiteComplete",
+                 "edeniteLive", "edeniteReady", "edeniteComplete",
+                 "tremoliteLive", "tremoliteReady", "tremoliteComplete",
+                 "actinoliteLive", "actinoliteReady", "actinoliteComplete",
+                 "anthophylliteLive", "anthophylliteReady", "anthophylliteComplete",
+                 "cummingtoniteLive", "cummingtoniteReady", "cummingtoniteComplete",
+                 "gruneriteLive", "gruneriteReady", "gruneriteComplete",
                  "universeLive", "cosmosReady", "galaxyLive",
                  "transitionComplete", "handoverComplete",
                  "cutoverComplete",
