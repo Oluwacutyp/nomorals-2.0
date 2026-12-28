@@ -1422,6 +1422,8 @@ def _secret_query(text):
              "camp", "summit", "hiking",
              "court", "pitch"}
     def _sing(w):
+        if w == "hours":
+            return w
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
         if w in ("stairs", "notes", "genesis",
@@ -2063,6 +2065,24 @@ def _secret_query(text):
         # count split parts, strong keywords too
         # ("password history garlic-onion-tomato"
         # / garlic.onion.tomato refuse).
+        _andtrail20 = (
+            _leet[0] in ("secret", "token",
+                         "key", "pin")
+            and len(_vals8) >= 2
+            and _vals8[-1] == "and"
+            and len([_x for _x in _vals8[:-1]
+                     if _x != "and"]) <= 4
+            and len(set(_vals8[:-1]))
+            == len(_vals8[:-1])
+            and all(_x == "and" or _broadq(_x)
+                    or _x in ("society", "bello",
+                              "santa", "mascot",
+                              "menu", "guide",
+                              "club", "order",
+                              "meeting", "party",
+                              "gala", "practice",
+                              "today", "tonight")
+                    for _x in _vals8[:-1]))
         if (re.search(r"[-_/.,]", _norm)
                 and not (_vals8 and _vals8[-1] in _suf10
                          and _coherent9q(_vals8[:-1])
@@ -2106,7 +2126,8 @@ def _secret_query(text):
         if (_vals8 and (_vals8[0] == "and"
                         or (_vals8[-1] == "and"
                             and not _coherent9q(
-                                _vals8[:-1]))
+                                _vals8[:-1])
+                            and not _andtrail20)
                         or any(_vals8[_i8] == "and"
                                and _vals8[_i8 + 1]
                                == "and"
@@ -2121,6 +2142,17 @@ def _secret_query(text):
                 _vals8):
             # fall through to segment bound below
             pass
+        # Residuals 20 breaker: and + surname +
+        # suffix refuses query like free redacts.
+        if any(_vals8[_i20] == "and"
+               and _i20 + 2 < len(_vals8)
+               and _vals8[_i20 + 2] in _suf10
+               and _vals8[_i20 + 1] not in (
+                   "meeting", "party", "gala",
+                   "club", "garden", "practice",
+                   "today", "tonight")
+               for _i20 in range(len(_vals8))):
+            return True
         _segs8, _cur8 = [], []
         for _w8 in _vals8:
             if _w8 == "and":
@@ -2129,7 +2161,22 @@ def _secret_query(text):
                 _cur8.append(_w8)
         _segs8.append(_cur8)
         for _i8, _seg8 in enumerate(
-                [] if (_coherent9q(_vals8)
+                [] if ((_vals8[1:] in (
+                            ["wine", "tasting"],
+                            ["yard", "sale"],
+                            ["happy", "hour"],
+                            ["open", "house"],
+                            ["tennis", "court"])
+                        or (_vals8[1:2] in (
+                                ["a"], ["an"])
+                            and _vals8[2:] in (
+                                ["wine", "tasting"],
+                                ["yard", "sale"],
+                                ["happy", "hour"],
+                                ["open", "house"],
+                                ["tennis",
+                                 "court"])))
+                       or _coherent9q(_vals8)
                        or (_leet[0] in (
                                "secret", "token",
                                "key", "pin")
@@ -2211,7 +2258,25 @@ def _secret_query(text):
             "early", "late", "garden",
             "party", "club", "gala",
             "quiet", "available", "now",
-            "practice")
+            "practice", "angry", "tired",
+            "hungry", "sick", "done",
+            "online", "sleepy", "awake",
+            "present", "absent", "calm",
+            "dead", "sad", "safe", "sure",
+            "certain", "finished", "lost",
+            "found", "visible", "hidden",
+            "public", "private", "local",
+            "funny", "serious", "important",
+            "glad", "proud", "sorry",
+            "afraid", "asleep", "alive",
+            "well", "ill", "thirsty",
+            "healthy", "offline", "global",
+            "digital", "married", "single",
+            "retired", "gone", "broken",
+            "fixed", "young", "brave",
+            "shy", "mean", "nice", "rude",
+            "polite", "boring",
+            "interesting")
         and (len(_leet) == 4
              or _leet[4] in ("today",
                              "tonight", "now",
@@ -2235,6 +2300,104 @@ def _secret_query(text):
             "fields", "abbey",
             "temple", "ready", "open",
             "closed"))
+    _opens20 = (
+        len(_leet) == 4
+        and _leet[0] in ("secret", "token",
+                     "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[2] in ("opens", "closes",
+                         "starts", "ends",
+                         "opened", "closed",
+                         "started", "ended",
+                         "meets", "finishes",
+                         "launches", "arrives",
+                         "returns", "plays",
+                         "sings", "works",
+                         "sleeps", "wakes",
+                         "eats", "gathers",
+                         "begins", "rests",
+                         "leaves", "dances")
+        and len(_leet) == 4
+        and _leet[3] in ("today", "tonight",
+                         "tomorrow", "now",
+                         "monday", "tuesday",
+                         "wednesday", "thursday",
+                         "friday", "saturday",
+                         "sunday"))
+    _ameet20 = (
+        len(_leet) in (4, 5)
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[2] in ("a", "an")
+        and _leet[3] in ("meeting", "party",
+                         "gala", "club",
+                         "garden", "practice",
+                         "event", "show",
+                         "class", "lesson")
+        and (len(_leet) == 4
+             or _leet[4] in ("today",
+                             "tonight")))
+    _isameet20 = (
+        len(_leet) == 5
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[2] in ("is", "was", "are",
+                         "were")
+        and _leet[3] in ("a", "an", "the")
+        and _leet[4] in ("meeting", "party",
+                         "gala", "club",
+                         "garden", "practice",
+                         "event", "show",
+                         "class", "lesson"))
+    _phrase20 = (
+        len(_leet) in (4, 5)
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and ((_leet[2:] in (["wine", "tasting"],
+                            ["yard", "sale"],
+                            ["happy", "hour"],
+                            ["open", "house"],
+                            ["tennis", "court"]))
+             or (_leet[2] in ("a", "an")
+                 and _leet[3:] in (
+                     ["wine", "tasting"],
+                     ["yard", "sale"],
+                     ["happy", "hour"],
+                     ["open", "house"],
+                     ["tennis", "court"]))))
+    _bsurn20 = (
+        len(_leet) == 4
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[3] in _suf10
+        and _leet[2] in _LEGIT_BROAD7)
+    _trail20 = (
+        len(_leet) == 5
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[3] in _suf10
+        and _leet[2].isalpha()
+        and _leet[4] in ("attended", "today",
+                         "tonight", "won",
+                         "arrived", "celebrated",
+                         "announced", "smiled"))
     if ((len(_leet) in (2, 3, 4, 5) or _phrase
             or _name10
             or (len(_leet) in (6, 7, 8)
@@ -2258,7 +2421,10 @@ def _secret_query(text):
                     r"[A-Za-z0-9$@]+", _norm)[1:]
                 for c in _tk)
             and (_phrase or _name10 or _pred19
-                 or _surn19 or (
+                 or _surn19 or _opens20
+                 or _ameet20 or _isameet20
+                 or _phrase20 or _bsurn20
+                 or _trail20 or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
                      in _combos[_leet[0]]
@@ -2321,7 +2487,35 @@ def _secret_query(text):
                              "live", "early",
                              "late", "garden",
                              "party", "club",
-                             "gala", "practice")
+                             "gala", "practice",
+                             "angry", "tired",
+                             "hungry", "sick",
+                             "done", "online",
+                             "sleepy", "awake",
+                             "present", "absent",
+                             "calm", "quiet",
+                             "available", "dead",
+                             "sad", "safe", "sure",
+                             "certain", "finished",
+                             "lost", "found",
+                             "visible", "hidden",
+                             "public", "private",
+                             "local", "funny",
+                             "serious", "important",
+                             "glad", "proud",
+                             "sorry", "afraid",
+                             "asleep", "alive",
+                             "well", "ill",
+                             "thirsty", "healthy",
+                             "offline", "global",
+                             "digital", "married",
+                             "single", "retired",
+                             "gone", "broken",
+                             "fixed", "young",
+                             "brave", "shy", "mean",
+                             "nice", "rude",
+                             "polite", "boring",
+                             "interesting")
                          and (len(_leet) == 4
                               or _leet[4] in (
                                   "today",
@@ -3123,6 +3317,24 @@ _LEGIT_BROAD7 = {
     "enchilada", "kimchi", "pho", "udon",
     "toast", "cereal", "oatmeal",
     "meatball",
+    # Residuals 20 closed vocab + predicates;
+    # strong twins guarded via _NEW11 mirror.
+    "tasting", "yard", "sale", "happy",
+    "hour", "open", "court", "pitch",
+    "noon", "sky", "angry", "tired",
+    "hungry", "sick", "done", "online",
+    "sleepy", "awake", "present", "absent",
+    "calm", "glad", "proud", "sorry",
+    "afraid", "asleep", "alive", "well",
+    "ill", "thirsty", "healthy", "offline",
+    "global", "digital", "married", "single",
+    "retired", "gone", "broken", "fixed",
+    "brave", "shy", "mean", "nice", "rude",
+    "polite", "boring", "interesting",
+    "gathers", "begins", "rests", "meets",
+    "cliff", "monday", "tuesday",
+    "wednesday", "thursday", "friday",
+    "saturday", "sunday",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -3205,7 +3417,24 @@ _NEW11 = {
     "canning", "lasagna", "spaghetti",
     "enchilada", "kimchi", "pho", "udon",
     "toast", "cereal", "oatmeal",
-    "meatball",}
+    "meatball",
+    # Residuals 20, same strong-keyword guard.
+    "tasting", "yard", "sale", "happy",
+    "hour", "open", "court", "pitch",
+    "noon", "sky", "angry", "tired",
+    "hungry", "sick", "done", "online",
+    "sleepy", "awake", "present", "absent",
+    "calm", "glad", "proud", "sorry",
+    "afraid", "asleep", "alive", "well",
+    "ill", "thirsty", "healthy", "offline",
+    "global", "digital", "married", "single",
+    "retired", "gone", "broken", "fixed",
+    "brave", "shy", "mean", "nice", "rude",
+    "polite", "boring", "interesting",
+    "gathers", "begins", "rests", "meets",
+    "cliff", "monday", "tuesday",
+    "wednesday", "thursday", "friday",
+    "saturday", "sunday",}
 
 
 def _name_shaped(t):
@@ -4631,6 +4860,8 @@ def _redact_secret_text(text, counter=None,
                      "class", "lesson"}),
     }
     def _sing9(w):
+        if w == "hours":
+            return w
         for _c in (w[:-3] + "y" if w.endswith("ies")
                    and len(w) > 4 else None,
                    w[:-3] + "ie" if w.endswith("ies")
@@ -4955,34 +5186,138 @@ def _redact_secret_text(text, counter=None,
                     _prev8 = _lw
                     _pos = _t[1]
                     continue
+            # Residuals 20 breaker: surname+suffix
+            # after and / chosen after meeting
+            # redacts ("society and hunter jr",
+            # "is ready and fox jr", "a meeting
+            # hunter"); legit and-party renders.
+            if (not _name_ctx
+                    and _lw == "and"
+                    and (_t[3] if len(_t) > 3
+                         else " ").strip() == ""):
+                _an20 = _tok6(_t[1])
+                _an220 = (_tok6(_an20[1])
+                          if _an20 else None)
+                if (_an20 and _an220
+                        and _an220[2].strip(
+                            "'-").lower() in (
+                            "jr", "sr", "ii",
+                            "iii", "iv", "md",
+                            "phd", "esq", "dds",
+                            "rn", "msc", "cpa")
+                        and _an20[2].strip(
+                            "'-").lower() not in (
+                            "meeting", "party",
+                            "gala", "club",
+                            "garden", "practice",
+                            "today", "tonight")):
+                    spans.append((_an20[0],
+                                  _an20[1]))
+                    spans.append((_an220[0],
+                                  _an220[1]))
+                    _hit = True
+                    _prev8 = _lw
+                    _pos = _t[1]
+                    continue
+            if (not _name_ctx
+                    and _prev8 in ("meeting",
+                                   "party",
+                                   "gala",
+                                   "practice")
+                    and _w.isalpha()
+                    and not _broad8(_lw)
+                    and not _common6(_lw)
+                    and _lw not in _FUNC7
+                    and (_t[3] if len(_t) > 3
+                         else " ").strip() == ""):
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _prev8 = _lw
+                _pos = _t[1]
+                continue
+            # Residuals 20 breaker: a-meeting loop
+            # break swallows trailing chosen word;
+            # redact it at the article token.
+            if (not _name_ctx
+                    and _val_run == 1
+                    and _w0.lower() in (
+                        "society", "bello", "santa",
+                        "mascot", "menu", "guide",
+                        "club", "order")
+                    and _lw in ("a", "an")):
+                _am20 = _tok6(_t[1])
+                _am220 = (_tok6(_am20[1])
+                          if _am20 else None)
+                if (_am20 and _am220
+                        and _am20[2].strip(
+                            "'-").lower() in (
+                            "meeting", "party",
+                            "gala", "practice")):
+                    _amw20 = _am220[2].strip(
+                        "'-").lower()
+                    if (_amw20 == "and"):
+                        _am320 = _tok6(_am220[1])
+                        _am420 = (_tok6(_am320[1])
+                                  if _am320 else None)
+                        if (_am320 and _am420
+                                and _am420[2].strip(
+                                    "'-").lower()
+                                in ("jr", "sr",
+                                    "ii", "iii",
+                                    "iv", "md",
+                                    "phd", "esq",
+                                    "dds", "rn",
+                                    "msc", "cpa")):
+                            spans.append(
+                                (_am320[0],
+                                 _am320[1]))
+                            spans.append(
+                                (_am420[0],
+                                 _am420[1]))
+                            _hit = True
+                    elif (_am220[2].strip(
+                            "'-").isalpha()
+                          and not _broad8(_amw20)
+                          and not _common6(_amw20)
+                          and _amw20 not in _FUNC7
+                          and _amw20 not in (
+                              "today", "tonight")):
+                        spans.append((_am220[0],
+                                      _am220[1]))
+                        _hit = True
             # Residuals 17: function-word surname shape
             # tightens free to query ("secret society
             # is smith jr" redacts smith jr; legit
             # "is meeting today" renders, chosen word
             # + suffix is the credential shape).
             if (not _hit and not _name_ctx
-                    and not _strong11
                     and _val_run == 1
                     and _w0.lower() in (
                         "society", "bello", "santa",
                         "mascot", "menu", "guide",
                         "club", "order")
                     and _lw in ("is", "the", "was",
-                                "are", "were")
+                                "are", "were",
+                                "a", "an", "opens",
+                                "closes", "starts",
+                                "ends")
                     and (_t[3] if len(_t) > 3
                          else " ").strip() == ""):
                 _nx17 = _tok6(_t[1])
                 if (_nx17 and _nx17[2].strip(
-                        "'-").lower() == "the"
+                        "'-").lower() in (
+                            "the", "a", "an")
                         and _lw in ("is", "was", "are",
-                                    "were")):
+                                    "were", "opens",
+                                    "closes", "starts",
+                                    "ends")):
                     _nx17 = _tok6(_nx17[1])
                 _nx217 = (_tok6(_nx17[1])
                           if _nx17 else None)
                 if (_nx17
                         and (_nx17[3] if len(_nx17) > 3
                              else " ").strip() == ""
-                        and _nx17[2].strip("'-").isalpha()
+                        and _nx17[2].strip("'-").isalnum()
                         and (_nx17[2].strip(
                                 "'-").lower() in (
                                 "smith", "baker",
@@ -5003,14 +5338,76 @@ def _redact_secret_text(text, counter=None,
                                 "burns", "fields",
                                 "abbey",
                                 "temple",
-                                "young", "hall")
+                                "young", "hall",
+                                # Residuals 20
+                                # broad-word
+                                # surnames after
+                                # is/a redact like
+                                # query refuses;
+                                # garden stays a
+                                # predicate below.
+                                "amber", "apple",
+                                "bass", "bay",
+                                "cedar", "cherry",
+                                "forest", "harbor",
+                                "maple", "oak",
+                                "olive", "orchard",
+                                "peach", "pearl",
+                                "pine", "pond",
+                                "rain", "rice",
+                                "ruby", "salmon",
+                                "silver", "sky",
+                                "snow", "song",
+                                "spring", "star",
+                                "willow", "tulip",
+                                "daisy", "jasmine",
+                                "lavender",
+                                "honey", "lemon",
+                                "orange", "mango",
+                                "coral", "jade",
+                                "ivory", "velvet",
+                                "marble", "copper",
+                                "bronze", "birch",
+                                "stream", "meadow",
+                                "sunset", "sunrise",
+                                "rainbow", "breeze",
+                                "harvest",
+                                "vineyard",
+                                "cliff", "autumn",
+                                "winter", "summer",
+                                "dawn", "dusk",
+                                "violet", "iris",
+                                "crystal", "diamond",
+                                "emerald",
+                                "sapphire", "valley",
+                                "canyon", "desert",
+                                "island", "ocean",
+                                "wave", "storm",
+                                "thunder",
+                                "lightning", "ice",
+                                "fire", "wind",
+                                "moon", "sun",
+                                "comet", "orbit",
+                                "golden", "granite",
+                                "north", "south",
+                                "east", "central",
+                                "royal", "castle",
+                                "bridge", "tower",
+                                "chapel", "barn",
+                                "farm", "field",
+                                "road", "street",
+                                "avenue", "plaza",
+                                "market",
+                                "lighthouse",
+                                "anchor", "tailor",
+                                "garden")
                              or (not _broad8(
                                      _nx17[2].strip(
                                          "'-").lower())
                                  and not _common6(
                                      _nx17[2].strip(
                                          "'-").lower())))
-                        and _nx17[2].strip(
+                        and (_nx17[2].strip(
                             "'-").lower() not in (
                             "meeting", "garden",
                             "party", "club", "today",
@@ -5030,7 +5427,50 @@ def _redact_secret_text(text, counter=None,
                             "here", "there",
                             "home", "back",
                             "practice",
-                            "tonight", "gala")):
+                            "tonight", "gala",
+                            # Residuals 20
+                            # predicates render.
+                            "angry", "tired",
+                            "hungry", "sick",
+                            "done", "online",
+                            "sleepy", "awake",
+                            "present", "absent",
+                            "calm", "quiet",
+                            "available",
+                            "event", "show",
+                            "class", "lesson",
+                            "dead", "sad", "safe",
+                            "sure", "certain",
+                            "finished", "lost",
+                            "found", "visible",
+                            "hidden", "public",
+                            "private", "local",
+                            "funny", "serious",
+                            "important", "glad",
+                            "proud", "sorry",
+                            "afraid", "asleep",
+                            "alive", "well",
+                            "ill", "thirsty",
+                            "healthy", "offline",
+                            "global", "digital",
+                            "married", "single",
+                            "retired", "gone",
+                            "broken", "fixed",
+                            "young", "brave",
+                            "shy", "mean", "nice",
+                            "rude", "polite",
+                            "boring",
+                            "interesting")
+                             or (_nx217
+                                 and _nx217[2].strip(
+                                     "'-").lower()
+                                 in ("jr", "sr",
+                                     "ii", "iii",
+                                     "iv", "md",
+                                     "phd", "esq",
+                                     "dds", "rn",
+                                     "msc",
+                                     "cpa")))):
                     _suf17 = bool(
                         _nx217
                         and (_nx217[3]
@@ -5131,18 +5571,36 @@ def _redact_secret_text(text, counter=None,
                 continue
             if (not _hit and not _strong11
                     and not _name_ctx
-                    and _val_run == 1
+                    and (_val_run == 1
+                         or (_val_run == 2
+                             and (_t[3]
+                                  if len(_t) > 3
+                                  else " ").strip()
+                             == ","))
                     and _w0.lower() in (
                         "society", "bello", "santa",
                         "mascot", "menu", "guide",
                         "club", "order")
                     and _w.isalpha()
                     and len(_lw) >= 2
-                    and not _broad8(_lw)
+                    and (not _broad8(_lw)
+                         or _lw in _LEGIT_BROAD7)
                     and (not _common6(_lw)
-                         or len(_lw) == 2)
+                         or len(_lw) == 2
+                         or _broad8(_lw)
+                         or _lw in (
+                             "smith", "baker",
+                             "rose", "green",
+                             "hill", "park",
+                             "stone", "river",
+                             "lake", "young",
+                             "hall", "james",
+                             "price", "page",
+                             "black", "bishop",
+                             "knight", "eagle"))
                     and (_t[3] if len(_t) > 3
-                         else " ").strip() == ""):
+                         else " ").strip()
+                    in ("", ",")):
                 _scan16, _sp16 = [_lw], _t[1]
                 for _j16 in range(3):
                     _st16 = _tok6(_sp16)
@@ -5187,7 +5645,9 @@ def _redact_secret_text(text, counter=None,
                         _mid16[-1] == _names16[-1]
                         and all(
                             _x.isalpha()
-                            and not _broad8(_x)
+                            and (not _broad8(_x)
+                                 or _i16 == len(
+                                     _names16) - 1)
                             and (not _common6(_x)
                                  or len(_x) == 2
                                  or _i16 == len(
