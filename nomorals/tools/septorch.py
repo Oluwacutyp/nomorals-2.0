@@ -1171,6 +1171,23 @@ def _secret_query(text):
                             _norm.lower())]
     _combos = {
         "secret": {"society", "santa", "garden",
+                   "menu", "door", "room", "level",
+                   "world", "city", "island",
+                   "castle", "tower", "gate", "hall",
+                   "den", "base", "camp", "fort",
+                   "arena", "club", "house", "shop",
+                   "store", "market", "party",
+                   "event", "show", "quest", "map",
+                   "path", "trail", "chamber",
+                   "tunnel", "bridge",
+                   "stairs", "floor", "attic",
+                   "basement", "cellar", "library",
+                   "archive", "journal", "diary",
+                   "letter", "message", "note",
+                   "notes", "list", "guide", "book",
+                   "story", "tale", "legend", "myth",
+                   "order", "circle", "covenant",
+                   "brotherhood", "sisterhood",
                    "recipe", "sauce", "weapon",
                    "weapons", "history", "meeting",
                    "meetings", "service", "services",
@@ -1179,6 +1196,23 @@ def _secret_query(text):
                    "ingredient", "handshake",
                    "ballot"},
         "token": {"bello", "launch", "economy",
+                  "burn", "burning", "supply",
+                  "governance", "utility", "sale",
+                  "presale", "launchpad", "migration",
+                  "swap", "exchange", "trading",
+                  "mint", "minting", "genesis",
+                  "allocation", "emission",
+                  "inflation", "deflation", "treasury",
+                  "reserve", "liquidity", "pool",
+                  "pools", "farm", "farming", "yield",
+                  "vote", "voting", "proposal",
+                  "forum", "community", "ecosystem",
+                  "network", "protocol", "platform",
+                  "project", "roadmap", "whitepaper",
+                  "audit", "security", "safety",
+                  "recovery", "support", "help",
+                  "guide", "tutorial", "overview",
+                  "summary", "update", "news",
                   "market", "bridge", "wallet",
                   "contract", "standard",
                   "distribution", "bucket", "gating",
@@ -1191,13 +1225,29 @@ def _secret_query(text):
                   "format", "feature", "features",
                   "points", "point"},
         "password": {"reset", "manager", "policy",
+                     "hint", "help", "support",
+                     "guide", "tutorial", "rules",
+                     "requirements", "length",
+                     "format", "history", "age",
+                     "rotation", "generator",
                      "recovery", "strength",
                      "checklist", "phrase", "expiry",
                      "protected", "sharing"},
-        "pin": {"board", "stripe", "cushion"},
+        "pin": {"board", "stripe", "cushion",
+                "lock", "pad", "badge", "button",
+                "collection", "collector", "trading",
+                "game", "map", "location", "drop",
+                "drops", "set", "pack", "case",
+                "holder", "display", "album"},
         "key": {"lime", "holder", "holders",
                 "identity", "handshake", "keeper",
-                "ring"},
+                "ring", "chain", "chains", "card",
+                "cards", "fob", "pad", "lock",
+                "master", "skeleton", "spare",
+                "blank", "cutting", "copy",
+                "duplication", "service", "shop",
+                "store", "maker", "smith",
+                "collection", "set", "pack"},
         "passphrase": {"manager", "reset",
                        "recovery"},
         "passcode": {"manager", "reset", "recovery"},
@@ -1229,14 +1279,45 @@ def _secret_query(text):
              "shop", "shops", "market", "game", "games",
              "board", "room", "house", "club", "team",
              "guild", "alliance", "war", "wars",
-             "season", "ranked", "item", "items"}
+             "season", "ranked", "item", "items",
+             "menu", "guide", "list", "page", "site",
+             "app", "tool", "tools", "center",
+             "centre", "hub", "zone", "area",
+             "world", "city", "town", "village",
+             "island", "castle", "tower", "gate",
+             "door", "hall", "den", "base", "camp",
+             "fort", "arena", "stadium", "meeting",
+             "event", "party", "show", "quest",
+             "map", "store", "service", "services",
+             "support", "help", "news", "update",
+             "overview", "summary", "forum",
+             "community", "network", "platform",
+             "project", "collection", "set",
+             "pack", "case", "album", "display",
+             "today", "screen", "holder",
+             "holders", "question", "cap",
+             "restaurant", "stairs", "notes",
+             "genesis", "rules", "requirements"}
     def _sing(w):
+        if w in ("stairs", "notes", "genesis",
+                 "rules", "requirements"):
+            return w
         return {"societies": "society"}.get(
             w, w[:-2] if w.endswith("es")
             and len(w) > 4 else
             w[:-1] if w.endswith("s")
             and len(w) > 3 else w)
-    _phrase = (
+    _phrase_tail = (
+        len(_leet) == 4 and _leet[3] in _tail and (
+            (_leet[1] == "key"
+             and _leet[0] in ("api", "secret",
+                              "private", "access")
+             and _leet[2] in ("manager", "vault",
+                              "holder", "policy"))
+            or (_leet[:2] == ["seed", "phrase"]
+                and _leet[2] in ("recovery",
+                                 "manager"))))
+    _phrase = _phrase_tail or (
         len(_leet) == 3 and _leet[1] == "key"
         and _leet[0] in ("api", "secret", "private",
                          "access")
@@ -1247,13 +1328,16 @@ def _secret_query(text):
         and _leet[2] in ("recovery", "manager"))
     if ((len(_leet) in (2, 3) or _phrase)
             and re.fullmatch(
-                r"[A-Za-z0-9$@\s._-]+", _norm.strip())
+                r"[A-Za-z0-9$@\s._-]+",
+                _norm.strip().rstrip("!.,?"))
             and not any(c.isdigit() for c in _norm)
             and (_phrase or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
                      in _combos[_leet[0]]
-                     or _leet[1] in _tail)
+                     or (_leet[0] in ("secret",
+                                      "token")
+                         and _leet[1] in _tail))
                 and (len(_leet) == 2
                      or _leet[2] in _tail)))):
         return False
@@ -1748,12 +1832,26 @@ def _redact_secret_text(text, counter=None,
                     or re.search(
                         r"(?:[A-Za-z][\s._-]){2,}",
                         _pre))
+                _name_shape = (
+                    (_core[:1].isupper()
+                     and _core[1:] == _core[1:].lower()
+                     and len(_core) >= 4)
+                    or re.fullmatch(
+                        r"(?:Mc|Mac)[A-Z][a-z]+",
+                        _core)
+                    or re.fullmatch(
+                        r"[A-Z][a-z]+(?:-[A-Z][a-z]+)+",
+                        _v)
+                    or re.fullmatch(
+                        r"[A-Z]'[A-Z][a-z]{2,}", _v)
+                    or re.fullmatch(
+                        r"(?:[A-Z][a-z]{2,}){2,}|"
+                        r"(?:[A-Z][a-z])(?:[A-Z][a-z]{2,})|"
+                        r"(?:[A-Z][a-z]){2}(?:[A-Z][a-z]{2,})"
+                        r"(?:[A-Z][a-z]+)?", _core))
                 if not (4 <= len(_core) <= 15
                         and _core.isalpha()
-                        and not (_core[:1].isupper()
-                                 and _core[1:]
-                                 == _core[1:].lower()
-                                 and len(_core) > 4
+                        and not (_name_shape
                                  and not _explicit)
                         and (_v.lower() not in (
                             "society", "bello", "reset",
@@ -1796,13 +1894,89 @@ def _redact_secret_text(text, counter=None,
                             "keeper", "expiry",
                             "protected", "sharing",
                             "board", "cushion",
-                            "stripe", "mascot")
+                            "stripe", "mascot",
+                            "menu", "door", "room",
+                            "world", "city", "island",
+                            "castle", "tower", "gate",
+                            "hall", "den", "base",
+                            "camp", "fort", "arena",
+                            "club", "house", "shop",
+                            "store", "party", "event",
+                            "show", "quest", "map",
+                            "path", "trail", "chamber",
+                            "tunnel", "stairs", "floor",
+                            "attic", "basement",
+                            "cellar", "library",
+                            "archive", "journal",
+                            "diary", "letter", "message",
+                            "note", "notes", "list",
+                            "guide", "book", "story",
+                            "tale", "legend", "myth",
+                            "order", "circle", "burn",
+                            "burning", "supply",
+                            "governance", "utility",
+                            "sale", "presale",
+                            "launchpad", "migration",
+                            "swap", "exchange",
+                            "trading", "mint", "minting",
+                            "genesis", "allocation",
+                            "emission", "inflation",
+                            "deflation", "treasury",
+                            "reserve", "liquidity",
+                            "pool", "pools", "farm",
+                            "farming", "yield", "vote",
+                            "voting", "proposal",
+                            "forum", "community",
+                            "ecosystem", "network",
+                            "protocol", "platform",
+                            "project", "roadmap",
+                            "whitepaper", "audit",
+                            "security", "safety",
+                            "support", "help",
+                            "tutorial", "overview",
+                            "summary", "update", "news",
+                            "hint", "rules",
+                            "requirements", "age",
+                            "rotation", "generator",
+                            "lock", "pad", "badge",
+                            "button", "collection",
+                            "collector", "location",
+                            "drop", "drops", "set",
+                            "pack", "case", "display",
+                            "album", "chain", "chains",
+                            "card", "cards", "fob",
+                            "master", "skeleton",
+                            "spare", "blank", "cutting",
+                            "copy", "duplication",
+                            "maker", "smith")
                              or ((_strict or re.search(
                                  r"\b(?:is|was|equals?)\b",
                                  _pre.lower()))
                                  and _v.lower() not in (
                                      "society", "bello",
-                                     "santa", "mascot")))):
+                                     "santa", "mascot")
+                                 and not (
+                                     _strict
+                                     and not re.search(
+                                         r"\b(?:is|was|"
+                                         r"equals?)\b|[:=]",
+                                         _pre.lower())
+                                     and _v.lower() in (
+                                         "menu", "door",
+                                         "burning",
+                                         "supply",
+                                         "governance",
+                                         "hint", "lock",
+                                         "chain", "card",
+                                         "master",
+                                         "generator",
+                                         "badge",
+                                         "collection",
+                                         "island",
+                                         "castle",
+                                         "diary",
+                                         "mint", "farm",
+                                         "rules"))))):
                     continue
             if cond in ("gluedcode", "gluedpwd",
                         "gluedtoken"):
@@ -1828,6 +2002,186 @@ def _redact_secret_text(text, counter=None,
                     and _secretish(val)):
                 continue
             spans.append((m.start("val"), m.end("val")))
+            if cond in (None, "nodigit", "shortcode",
+                        "pwdshort", "shortmix",
+                        "secretish", "glued",
+                        "gluedcode", "gluedpwd",
+                        "gluedtoken"):
+                _stop2 = {
+                    "and", "the", "for", "clan",
+                    "clans", "player", "players",
+                    "shop", "shops", "game", "games",
+                    "board", "room", "house", "club",
+                    "team", "guild", "alliance",
+                    "war", "wars", "season", "ranked",
+                    "item", "items", "today",
+                    "tomorrow", "yesterday", "now",
+                    "please", "thanks", "thank",
+                    "here", "there", "this", "that",
+                    "with", "from", "your", "yours",
+                    "mine", "ours", "their",
+                    "theirs", "ourselves", "is",
+                    "was", "are", "were", "has",
+                    "have", "had", "will", "would",
+                    "can", "could", "should", "not",
+                    "but", "all", "any", "one",
+                    "two", "new", "old", "expires",
+                    "expired", "expiry", "reset",
+                    "change", "changed", "update",
+                    "updated", "login", "account",
+                    "entry", "field", "screen",
+                    "manager", "policy", "phrase",
+                    "recovery", "strength",
+                    "required", "invalid", "correct",
+                    "incorrect", "accepted",
+                    "rejected", "created", "check",
+                    "holder", "holders", "based",
+                    "economy", "market", "price",
+                    "prices", "system", "systems",
+                    "value", "values", "number",
+                    "numbers", "length", "format",
+                    "visible", "hidden", "shown",
+                    "prompt", "dialog", "window",
+                    "button", "buttons", "input",
+                    "inputs", "service", "services",
+                    "agent", "agents", "mission",
+                    "garden", "recipe", "sauce",
+                    "weapon", "weapons", "history",
+                    "meeting", "meetings", "feature",
+                    "features", "points", "point",
+                    "launch", "bridge", "wallet",
+                    "contract", "standard",
+                    "distribution", "bucket",
+                    "gating", "vesting", "unlock",
+                    "listing", "airdrop", "staking",
+                    "rewards", "level", "vault",
+                    "handshake", "identity",
+                    "ballot", "ingredient",
+                    "admirer", "keeper", "protected",
+                    "sharing", "cushion", "stripe",
+                    "mascot", "society", "bello",
+                    "santa", "menu", "guide", "list",
+                    "page", "site", "app", "tool",
+                    "tools", "center", "centre",
+                    "hub", "zone", "area", "world",
+                    "city", "town", "village",
+                    "island", "castle", "tower",
+                    "gate", "door", "hall", "den",
+                    "base", "camp", "fort", "arena",
+                    "stadium", "event", "party",
+                    "show", "quest", "map", "store",
+                    "support", "help", "news",
+                    "overview", "summary", "forum",
+                    "community", "network",
+                    "platform", "project",
+                    "collection", "set", "pack",
+                    "case", "album", "display",
+                    "burn", "burning", "supply",
+                    "governance", "utility", "sale",
+                    "presale", "swap", "exchange",
+                    "trading", "mint", "minting",
+                    "treasury", "reserve",
+                    "liquidity", "pool", "pools",
+                    "farm", "farming", "yield",
+                    "vote", "voting", "proposal",
+                    "ecosystem", "protocol",
+                    "roadmap", "audit", "security",
+                    "safety", "tutorial", "hint",
+                    "lock", "pad", "badge", "chain",
+                    "chains", "card", "cards",
+                    "fob", "master", "skeleton",
+                    "spare", "blank", "copy",
+                    "maker", "smith", "again",
+                    "back", "soon", "later", "then",
+                    "when", "where", "what", "who",
+                    "why", "how", "into", "onto",
+                    "over", "under", "about",
+                    "after", "before", "during",
+                    "while", "until", "since",
+                    "because", "though", "although",
+                    "however", "therefore", "thus",
+                    "hence", "also", "just", "only",
+                    "even", "still", "already",
+                    "always", "never", "often",
+                    "sometimes", "maybe", "perhaps",
+                    "really", "actually", "currently",
+                    "very", "quite", "rather",
+                    "pretty", "much", "many", "few",
+                    "more", "most", "less", "least",
+                    "other", "another", "same",
+                    "different", "first", "second",
+                    "third", "last", "next",
+                    "previous", "following",
+                    "above", "below", "between",
+                    "among", "through", "across",
+                    "behind", "beyond", "within",
+                    "without", "against", "toward",
+                    "towards", "upon", "per", "via",
+                    "etc", "eg", "ie", "vs",
+                    "entered", "works", "failed",
+                    "succeeds", "unlocks", "opens",
+                    "revoked", "must", "password",
+                    "token", "secret", "key", "pin",
+                    "otp", "passcode", "passphrase",
+                    "credential", "credentials",
+                    "mnemonic", "bearer", "wrong"}
+                _end = m.end("val")
+                for _extra in range(5):
+                    _m2 = re.match(
+                        r"(?:[ \t\r\n]+"
+                        r"|[ \t]*[/\-\u2014\u2013][ \t]*"
+                        r"|[ \t]+[\(\'\"\[\{][ \t]*)"
+                        r"([^\s\(\'\"\[\{<]{2,40})",
+                        folded[_end:])
+                    if not _m2:
+                        break
+                    _raw2 = _m2.group(1).rstrip(
+                        ".,;:!?)\\]}>'\"")
+                    if len(_raw2) < 2 or not any(
+                            c.isalnum() for c in _raw2):
+                        break
+                    _w2 = _raw2.strip("'-").lower()
+                    _pre_all = folded[
+                        m.start():m.start("val")]
+                    _strong = (
+                        _strict or ":" in _pre_all
+                        or "=" in _pre_all
+                        or re.search(
+                            r"\b(?:is|was|equals?)\b",
+                            _pre_all.lower()))
+                    _hard = {
+                        "and", "the", "for", "today",
+                        "tomorrow", "yesterday", "now",
+                        "please", "thanks", "here",
+                        "there", "this", "that", "with",
+                        "from", "your", "is", "was",
+                        "are", "were", "has", "have",
+                        "will", "would", "can", "could",
+                        "should", "must", "not", "but",
+                        "entered", "works", "failed",
+                        "succeeds", "unlocks", "opens",
+                        "revoked", "password", "token",
+                        "secret", "key", "pin", "otp",
+                        "passcode", "passphrase",
+                        "credential", "credentials",
+                        "mnemonic", "bearer", "expires",
+                        "expired", "reset", "changed",
+                        "updated", "accepted",
+                        "rejected", "correct",
+                        "incorrect", "wrong", "clan",
+                        "clans", "player", "players",
+                        "guild", "alliance", "team",
+                        "season", "ranked"}
+                    if _w2 in _hard:
+                        break
+                    if _w2 in _stop2 and not _strong:
+                        break
+                    spans.append(
+                        (_end + _m2.start(1),
+                         _end + _m2.start(1)
+                         + len(_raw2)))
+                    _end = (_end + _m2.start(1)
+                            + len(_raw2))
             _pos = max(m.end(), m.start() + 1)
     if spans:
         spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
