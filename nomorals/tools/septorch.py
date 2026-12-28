@@ -1401,7 +1401,8 @@ def _secret_query(text):
              "home", "office", "conference",
              "recital", "habitat", "sanctuary",
              "depot", "farm", "storm", "forecast",
-             "toolbox", "workbench"}
+             "toolbox", "workbench",
+             "board", "road", "race"}
     def _sing(w):
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
@@ -1558,7 +1559,12 @@ def _secret_query(text):
                    "dance", "dancing", "singing",
                    "music", "clarinet", "saxophone",
                    "banjo", "ukulele", "harmonica",
-                   "accordion", "drum", "trumpet"},
+                   "accordion", "drum", "trumpet",
+                   "oboe", "bassoon", "harp",
+                   "trombone", "tuba", "horn",
+                   "viola", "organ",
+                   "harpsichord", "mandolin",
+                   "fiddle"},
                   {"festival", "lesson", "class",
                    "concert", "studio", "teacher",
                    "instructor", "school", "recital"}),
@@ -1660,11 +1666,16 @@ def _secret_query(text):
                     "goat", "sheep", "chicken",
                     "duck", "goose", "capybara",
                     "quokka", "axolotl", "pangolin",
-                    "narwhal"},
+                    "narwhal", "robin", "sparrow",
+                    "finch", "eagle", "owl",
+                    "hawk", "whale", "dolphin",
+                    "shark", "bee", "ant",
+                    "beetle", "spider"},
                    {"zoo", "aquarium", "safari",
                     "farm", "sanctuary", "habitat",
                     "festival", "party", "show",
-                    "museum"}),
+                    "museum", "garden", "forest",
+                    "ocean", "beach"}),
         "transport": ({"train", "plane", "boat",
                        "ship", "ferry", "tram",
                        "subway", "helicopter",
@@ -1706,19 +1717,20 @@ def _secret_query(text):
                      "frying", "boiling",
                      "steaming", "simmering",
                      "baking", "cooking", "pan",
-                     "grill"},
+                     "grill", "rice", "bean",
+                     "corn", "soup", "salad",
+                     "sandwich"},
                     {"kitchen", "garden", "market",
                      "recipe", "class", "workshop",
-                     "festival", "roasting",
-                     "grilling", "baking",
-                     "cooking"}),
+                     "festival"}),
         "weather": ({"thunder", "lightning",
                      "rainfall", "snowfall",
                      "sunshine", "twilight",
                      "dawn", "dusk", "stormy",
                      "rainy", "snowy", "windy",
                      "frosty", "cloudy", "misty",
-                     "foggy", "sunny"},
+                     "foggy", "sunny", "rain", "snow",
+                     "wind"},
                     {"storm", "forecast",
                      "festival", "party", "show",
                      "market", "fair"}),
@@ -1727,7 +1739,8 @@ def _secret_query(text):
                    "nebula", "eclipse",
                    "solstice", "equinox",
                    "constellation", "zodiac",
-                   "telescope"},
+                   "telescope", "moon", "star",
+                   "sun", "earth"},
                   {"observatory", "planetarium",
                    "museum", "festival", "show",
                    "party"}),
@@ -1737,16 +1750,107 @@ def _secret_query(text):
                       "shirt", "costume", "outfit",
                       "wardrobe", "closet", "glove",
                       "mitten", "boot", "shoe",
-                      "glasses", "sunglasses"},
+                      "glasses", "sunglasses", "jeans",
+                      "tshirt", "handbag",
+                      "skirt", "trousers",
+                      "socks", "sneakers",
+                      "coat"},
                      {"shop", "store", "market",
                       "festival", "show", "party",
                       "wardrobe", "closet"}),
         "tools": ({"hammer", "wrench",
                    "screwdriver", "pliers",
-                   "chisel", "mallet", "plier"},
+                   "chisel", "mallet", "plier",
+                   "drill", "saw", "nail",
+                   "screw", "bolt", "level"},
                   {"toolbox", "workbench",
                    "workshop", "shop", "store",
                    "market"}),
+        # Residuals 13: outdoors, garden, art,
+        # baking, games, fishing, wellness,
+        # cycling.  Credential animals absent;
+        # tails board/road/race kept out of broad.
+        "outdoors": ({"tent", "lantern",
+                      "hammock", "campfire",
+                      "backpack", "compass",
+                      "camping", "hiking", "sleeping",
+                      "marshmallow", "cooler",
+                      "stove"},
+                     {"forest", "camp", "lake",
+                      "mountain", "park",
+                      "festival", "party",
+                      "campsite"}),
+        "garden": ({"rose", "tulip", "daisy",
+                    "orchid", "jasmine",
+                    "sunflower", "lavender",
+                    "hydrangea", "peony",
+                    "iris", "violet", "pansy",
+                    "marigold", "petunia",
+                    "geranium", "begonia",
+                    "azalea", "camellia",
+                    "magnolia", "hibiscus",
+                    "gardenia", "freesia",
+                    "anemone"},
+                   {"garden", "greenhouse",
+                    "market", "fair", "show",
+                    "festival"}),
+        "art": ({"canvas", "easel", "palette",
+                 "sketchbook", "charcoal",
+                 "watercolor", "acrylic",
+                 "brush", "painting",
+                 "drawing", "sculpture",
+                 "photography"},
+                {"studio", "gallery", "class",
+                 "workshop", "market",
+                 "fair", "show"}),
+        "baking": ({"flour", "sugar", "butter",
+                    "yeast", "dough", "batter",
+                    "frosting", "rolling", "vanilla",
+                    "cinnamon", "honey",
+                    "chocolate", "baking"},
+                   {"kitchen", "bakery",
+                    "recipe", "class",
+                    "market", "festival",
+                    "oven"}),
+        "games": ({"chess", "pawn", "knight",
+                   "bishop", "rook",
+                   "checkers", "domino"},
+                  {"board", "club",
+                   "tournament", "class",
+                   "festival", "party"}),
+        "fishing": ({"rod", "reel", "bait",
+                     "paddle", "kayak",
+                     "canoe", "sailboat",
+                     "fishing", "trout", "bass",
+                     "catfish", "perch",
+                     "pike", "tackle", "hook",
+                     "lure", "casting", "salmon"},
+                    {"lake", "river",
+                     "harbor", "marina",
+                     "festival", "party"}),
+        "wellness": ({"yoga", "mat", "stretch",
+                      "breathing", "pilates",
+                      "meditation"},
+                     {"studio", "class",
+                      "retreat", "festival",
+                      "party"}),
+        "cycling": ({"bicycle", "helmet",
+                     "pedal", "wheel",
+                     "saddle", "cycling"},
+                    {"road", "trail", "race",
+                     "shop", "festival",
+                     "party"}),
+        "gardening": ({"seed", "soil",
+                       "compost", "watering",
+                       "shovel", "rake", "hoe",
+                       "pruning", "planting",
+                       "weeding", "herb",
+                       "vegetable", "fertilizer",
+                       "mulch", "trowel",
+                       "spade"},
+                      {"garden", "greenhouse",
+                       "market", "fair",
+                       "show", "festival"}),
     }
     def _coherent9q(seg):
         seg = [_x for _x in seg if _x != "and"]
@@ -1794,6 +1898,24 @@ def _secret_query(text):
                 "secret", "token", "key", "pin")
                 and _coherent9q(_vals8)):
             return True
+        # Residuals 13 breaker: strong keyword +
+        # 4 broad value words refuses in query too
+        # ("password history banana coffee
+        # winter"); 3 keeps within-bound tradeoff.
+        if (_leet[0] not in (
+                "secret", "token", "key", "pin")
+                and sum(1 for _w8 in _vals8
+                        if _broadq(_w8)) >= 4):
+            return True
+        # Malformed and coherent refuses.
+        if (_vals8 and (_vals8[0] == "and"
+                        or _vals8[-1] == "and"
+                        or any(_vals8[_i8] == "and"
+                               and _vals8[_i8 + 1]
+                               == "and"
+                               for _i8 in range(
+                                   len(_vals8) - 1)))):
+            return True
         if "and" in _vals8 and _coherent9q(_vals8):
             pass
         elif "and" in _vals8 and len(
@@ -1836,6 +1958,16 @@ def _secret_query(text):
                 if (_bc8 >= 2 and not _resc8
                         and not _coherent9q(_seg8)):
                     return True
+    # Residuals 13 breaker: session id / recovery
+    # phrase + value refuses in query (manager/
+    # policy phrases keep rendering).
+    if (len(_leet) >= 3
+            and _leet[:2] in (["session", "id"],
+                              ["recovery", "phrase"])
+            and _leet[2] not in ("manager",
+                                 "policy", "vault",
+                                 "holder")):
+        return True
     if ((len(_leet) in (2, 3, 4, 5) or _phrase
             or _name10
             or (len(_leet) in (6, 7, 8)
@@ -2514,6 +2646,31 @@ _LEGIT_BROAD7 = {
     "hammer", "wrench", "screwdriver", "pliers",
     "chisel", "mallet", "glove", "mitten",
     "boot", "shoe", "plier",
+    # Residuals 13: outdoors, garden flowers,
+    # art supplies, baking, games, fishing,
+    # wellness, cycling.  Tail places (board/
+    # road/race) kept out so bound counts hold.
+    "tent", "lantern", "hammock", "hydrangea", "peony", "iris",
+    "violet", "pansy", "marigold", "petunia", "geranium", "begonia",
+    "azalea", "camellia", "magnolia", "hibiscus", "gardenia",
+    "freesia", "anemone", "canvas", "easel", "palette", "sketchbook",
+    "charcoal", "watercolor", "acrylic", "flour", "yeast", "dough",
+    "batter", "frosting", "chess", "pawn", "knight", "bishop", "rook",
+    "checkers", "domino", "rod", "reel", "bait", "paddle", "mat",
+    "stretch", "breathing", "pilates", "pedal", "wheel", "saddle",
+    # Residuals 13 breaker widen.
+    "seed", "soil", "compost", "watering", "shovel", "rake", "hoe",
+    "pruning", "planting", "weeding", "herb", "vegetable",
+    "fertilizer", "mulch", "trowel", "spade", "tackle", "hook", "lure",
+    "trout", "bass", "catfish", "perch", "pike", "casting", "campsite",
+    "sleeping", "marshmallow", "cooler", "stove", "oven", "rolling",
+    "oboe", "bassoon", "harp", "trombone", "tuba", "horn", "viola",
+    "organ", "harpsichord", "mandolin", "fiddle", "robin", "sparrow",
+    "finch", "eagle", "owl", "hawk", "whale", "dolphin", "shark",
+    "bee", "ant", "beetle", "spider", "drill", "saw", "nail", "screw",
+    "bolt", "jeans", "tshirt", "handbag", "skirt", "trousers", "socks",
+    "moon", "star", "sun", "earth", "rain", "snow", "wind", "rice",
+    "bean", "corn", "sneakers", "coat", "level",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -2541,7 +2698,29 @@ _NEW11 = {
     "hammer", "wrench", "screwdriver", "pliers",
     "chisel", "mallet", "glove", "mitten",
     "boot", "shoe", "plier", "baking",
-    "cooking", "grill"}
+    "cooking", "grill",
+    # Residuals 13 new broad words, same guard.
+    "tent", "lantern", "hammock", "hydrangea", "peony", "iris",
+    "violet", "pansy", "marigold", "petunia", "geranium", "begonia",
+    "azalea", "camellia", "magnolia", "hibiscus", "gardenia",
+    "freesia", "anemone", "canvas", "easel", "palette", "sketchbook",
+    "charcoal", "watercolor", "acrylic", "flour", "yeast", "dough",
+    "batter", "frosting", "chess", "pawn", "knight", "bishop", "rook",
+    "checkers", "domino", "rod", "reel", "bait", "paddle", "mat",
+    "stretch", "breathing", "pilates", "pedal", "wheel", "saddle",
+    "seed", "soil", "compost", "watering", "shovel", "rake", "hoe",
+    "pruning", "planting", "weeding", "herb", "vegetable",
+    "fertilizer", "mulch", "trowel", "spade", "tackle", "hook", "lure",
+    "trout", "bass", "catfish", "perch", "pike", "casting", "campsite",
+    "sleeping", "marshmallow", "cooler", "stove", "oven", "rolling",
+    "oboe", "bassoon", "harp", "trombone", "tuba", "horn", "viola",
+    "organ", "harpsichord", "mandolin", "fiddle", "robin", "sparrow",
+    "finch", "eagle", "owl", "hawk", "whale", "dolphin", "shark",
+    "bee", "ant", "beetle", "spider", "drill", "saw", "nail", "screw",
+    "bolt", "jeans", "tshirt", "handbag", "skirt", "trousers", "socks",
+    "moon", "star", "sun", "earth", "rain", "snow", "wind", "rice",
+    "bean", "corn", "sneakers", "coat", "level",}
+
 
 def _name_shaped(t):
     return type(t) is str and bool(
@@ -3487,7 +3666,12 @@ def _redact_secret_text(text, counter=None,
                    "dance", "dancing", "singing",
                    "music", "clarinet", "saxophone",
                    "banjo", "ukulele", "harmonica",
-                   "accordion", "drum", "trumpet"},
+                   "accordion", "drum", "trumpet",
+                   "oboe", "bassoon", "harp",
+                   "trombone", "tuba", "horn",
+                   "viola", "organ",
+                   "harpsichord", "mandolin",
+                   "fiddle"},
                   {"festival", "lesson", "class",
                    "concert", "studio", "teacher",
                    "instructor", "school", "recital"}),
@@ -3589,11 +3773,16 @@ def _redact_secret_text(text, counter=None,
                     "goat", "sheep", "chicken",
                     "duck", "goose", "capybara",
                     "quokka", "axolotl", "pangolin",
-                    "narwhal"},
+                    "narwhal", "robin", "sparrow",
+                    "finch", "eagle", "owl",
+                    "hawk", "whale", "dolphin",
+                    "shark", "bee", "ant",
+                    "beetle", "spider"},
                    {"zoo", "aquarium", "safari",
                     "farm", "sanctuary", "habitat",
                     "festival", "party", "show",
-                    "museum"}),
+                    "museum", "garden", "forest",
+                    "ocean", "beach"}),
         "transport": ({"train", "plane", "boat",
                        "ship", "ferry", "tram",
                        "subway", "helicopter",
@@ -3635,19 +3824,20 @@ def _redact_secret_text(text, counter=None,
                      "frying", "boiling",
                      "steaming", "simmering",
                      "baking", "cooking", "pan",
-                     "grill"},
+                     "grill", "rice", "bean",
+                     "corn", "soup", "salad",
+                     "sandwich"},
                     {"kitchen", "garden", "market",
                      "recipe", "class", "workshop",
-                     "festival", "roasting",
-                     "grilling", "baking",
-                     "cooking"}),
+                     "festival"}),
         "weather": ({"thunder", "lightning",
                      "rainfall", "snowfall",
                      "sunshine", "twilight",
                      "dawn", "dusk", "stormy",
                      "rainy", "snowy", "windy",
                      "frosty", "cloudy", "misty",
-                     "foggy", "sunny"},
+                     "foggy", "sunny", "rain", "snow",
+                     "wind"},
                     {"storm", "forecast",
                      "festival", "party", "show",
                      "market", "fair"}),
@@ -3656,7 +3846,8 @@ def _redact_secret_text(text, counter=None,
                    "nebula", "eclipse",
                    "solstice", "equinox",
                    "constellation", "zodiac",
-                   "telescope"},
+                   "telescope", "moon", "star",
+                   "sun", "earth"},
                   {"observatory", "planetarium",
                    "museum", "festival", "show",
                    "party"}),
@@ -3666,16 +3857,107 @@ def _redact_secret_text(text, counter=None,
                       "shirt", "costume", "outfit",
                       "wardrobe", "closet", "glove",
                       "mitten", "boot", "shoe",
-                      "glasses", "sunglasses"},
+                      "glasses", "sunglasses", "jeans",
+                      "tshirt", "handbag",
+                      "skirt", "trousers",
+                      "socks", "sneakers",
+                      "coat"},
                      {"shop", "store", "market",
                       "festival", "show", "party",
                       "wardrobe", "closet"}),
         "tools": ({"hammer", "wrench",
                    "screwdriver", "pliers",
-                   "chisel", "mallet", "plier"},
+                   "chisel", "mallet", "plier",
+                   "drill", "saw", "nail",
+                   "screw", "bolt", "level"},
                   {"toolbox", "workbench",
                    "workshop", "shop", "store",
                    "market"}),
+        # Residuals 13: outdoors, garden, art,
+        # baking, games, fishing, wellness,
+        # cycling.  Credential animals absent;
+        # tails board/road/race kept out of broad.
+        "outdoors": ({"tent", "lantern",
+                      "hammock", "campfire",
+                      "backpack", "compass",
+                      "camping", "hiking", "sleeping",
+                      "marshmallow", "cooler",
+                      "stove"},
+                     {"forest", "camp", "lake",
+                      "mountain", "park",
+                      "festival", "party",
+                      "campsite"}),
+        "garden": ({"rose", "tulip", "daisy",
+                    "orchid", "jasmine",
+                    "sunflower", "lavender",
+                    "hydrangea", "peony",
+                    "iris", "violet", "pansy",
+                    "marigold", "petunia",
+                    "geranium", "begonia",
+                    "azalea", "camellia",
+                    "magnolia", "hibiscus",
+                    "gardenia", "freesia",
+                    "anemone"},
+                   {"garden", "greenhouse",
+                    "market", "fair", "show",
+                    "festival"}),
+        "art": ({"canvas", "easel", "palette",
+                 "sketchbook", "charcoal",
+                 "watercolor", "acrylic",
+                 "brush", "painting",
+                 "drawing", "sculpture",
+                 "photography"},
+                {"studio", "gallery", "class",
+                 "workshop", "market",
+                 "fair", "show"}),
+        "baking": ({"flour", "sugar", "butter",
+                    "yeast", "dough", "batter",
+                    "frosting", "rolling", "vanilla",
+                    "cinnamon", "honey",
+                    "chocolate", "baking"},
+                   {"kitchen", "bakery",
+                    "recipe", "class",
+                    "market", "festival",
+                    "oven"}),
+        "games": ({"chess", "pawn", "knight",
+                   "bishop", "rook",
+                   "checkers", "domino"},
+                  {"board", "club",
+                   "tournament", "class",
+                   "festival", "party"}),
+        "fishing": ({"rod", "reel", "bait",
+                     "paddle", "kayak",
+                     "canoe", "sailboat",
+                     "fishing", "trout", "bass",
+                     "catfish", "perch",
+                     "pike", "tackle", "hook",
+                     "lure", "casting", "salmon"},
+                    {"lake", "river",
+                     "harbor", "marina",
+                     "festival", "party"}),
+        "wellness": ({"yoga", "mat", "stretch",
+                      "breathing", "pilates",
+                      "meditation"},
+                     {"studio", "class",
+                      "retreat", "festival",
+                      "party"}),
+        "cycling": ({"bicycle", "helmet",
+                     "pedal", "wheel",
+                     "saddle", "cycling"},
+                    {"road", "trail", "race",
+                     "shop", "festival",
+                     "party"}),
+        "gardening": ({"seed", "soil",
+                       "compost", "watering",
+                       "shovel", "rake", "hoe",
+                       "pruning", "planting",
+                       "weeding", "herb",
+                       "vegetable", "fertilizer",
+                       "mulch", "trowel",
+                       "spade"},
+                      {"garden", "greenhouse",
+                       "market", "fair",
+                       "show", "festival"}),
     }
     def _sing9(w):
         for _c in (w[:-3] + "y" if w.endswith("ies")
@@ -3698,7 +3980,9 @@ def _redact_secret_text(text, counter=None,
                                  "depot", "recital",
                                  "farm", "zoo", "storm",
                                  "forecast", "toolbox",
-                                 "workbench")):
+                                 "workbench", "board",
+                                 "road", "race",
+                                 "camp")):
                 return _c
         return w
     for _km in re.finditer(
@@ -3718,14 +4002,32 @@ def _redact_secret_text(text, counter=None,
                            "were", "has", "have",
                            "had", "will", "would",
                            "can", "could", "should",
-                           "must", "not", "and",
+                           "must", "not",
                            "or", "but", "if", "when",
                            "than", "then", "so",
                            "as", "at", "by", "in",
                            "on", "of", "to", "from",
                            "with", "without"):
             continue
-        _kw_comma9 = "," in _km.group(0)
+        _comma_hit13 = (
+            _w0.lower() == "and"
+            and sum(
+                1 for _j13 in range(4)
+                if _tok6(_t0[1]) is not None
+                and _broad8(_tok6(_t0[1])[2]
+                            .strip("'-").lower()))
+            >= 1
+            and _tok6(_t0[1]) is not None
+            and _tok6(_tok6(_t0[1])[1]) is not None
+            and _broad8(_tok6(_tok6(_t0[1])[1])[2]
+                        .strip("'-").lower())
+            and _tok6(_tok6(_tok6(_t0[1])[1])[1])
+            is not None
+            and _broad8(
+                _tok6(_tok6(_tok6(_t0[1])[1])[1])[2]
+                .strip("'-").lower()))
+        _kw_comma9 = ("," in _km.group(0)
+                      or ";" in _km.group(0))
         _kw11 = re.sub(
             r"[^a-z]", "",
             _km.group(0).lower().translate(
@@ -3738,6 +4040,36 @@ def _redact_secret_text(text, counter=None,
                 "bearer", "apikey", "accesstoken",
                 "authtoken", "privatekey",
                 "secretkey", "sessionid"))
+        # Residuals 13: comma/semicolon directly
+        # after a strong keyword is a credential
+        # list shape, not a sentence ("password,
+        # garlic" redacts; "secret,garlic" and
+        # combo words like reset render).
+        if ((("," in _km.group(0)
+              or ";" in _km.group(0))
+             and (_strong11
+                  or ";" in _km.group(0)
+                  or not (_is_exempt0
+                          if False else
+                          (_w0.lower() in _EXEMPT6
+                           or _common6(
+                               _w0.lower())))))
+                and not _name_ctx
+                and (_broad8(_w0.lower())
+                     or (_w0.isalpha()
+                         and _w0 == _w0.lower()
+                         and not _common6(
+                             _w0.lower())))
+                and not _covered6(_t0[0], _t0[1])
+                and (_tok6(_t0[1]) is None
+                     or _tok6(_t0[1])[2].strip(
+                         "'-").lower() not in (
+                             "attended", "won",
+                             "arrived", "smiled",
+                             "celebrated",
+                             "announced"))):
+            spans.append((_t0[0], _t0[1]))
+            _comma_hit13 = True
         _is_name = _name6(_w0) or bool(
             re.fullmatch(r"[A-Z][a-z]{1,2}", _w0))
         _is_exempt = _is_name or (
@@ -3773,7 +4105,7 @@ def _redact_secret_text(text, counter=None,
                 _off8 = sum(len(_x) + 1
                             for _x in _hp[:2])
                 spans.append((_t0[0] + _off8, _t0[1]))
-        if not _is_exempt:
+        if not _is_exempt and not _comma_hit13:
             _parts = re.split(r"[-_/\\—–]",
                               _w0)
             if len(_parts) > 1 and (
@@ -3789,8 +4121,17 @@ def _redact_secret_text(text, counter=None,
                              _t0[0] + _off
                              + len(_part)))
                     _off += len(_part) + 1
-            continue
-        _pos, _hit, _common_seen = _t0[1], False, 0
+            if (len(_parts) >= 2
+                    and all(_broad8(_p9.lower())
+                            for _p9 in _parts
+                            if _p9)
+                    and not _name_ctx):
+                spans.append((_t0[0], _t0[1]))
+                _comma_hit13 = True
+            else:
+                continue
+        _pos, _hit, _common_seen = (
+            _t0[1], _comma_hit13, 0)
         def _humps7(w):
             _x = re.sub(r"^(?:Mc|Mac)(?=[A-Z])", "", w)
             return max(1, len(re.findall(
@@ -3857,6 +4198,14 @@ def _redact_secret_text(text, counter=None,
                 continue
             if _covered6(_t[0], _t[1]):
                 _hit = True
+                _pos = _t[1]
+                continue
+            if (_hit and not _name_ctx
+                    and _w.isalpha()
+                    and _w == _w.lower()
+                    and not _common6(_lw)
+                    and not _broad8(_lw)):
+                spans.append((_t[0], _t[1]))
                 _pos = _t[1]
                 continue
             if (_strong11 and not _name_ctx
@@ -4074,6 +4423,118 @@ def _redact_secret_text(text, counter=None,
                 _broad_total10 += 1
                 _broad_words9.append(_sing9(_lw))
                 _broad_spans9.append((_t[0], _t[1]))
+            if (_kw_comma9 and not _hit
+                    and not _name_ctx
+                    and _broad_total10 >= 3):
+                # Residuals 13: comma/semicolon
+                # after keyword + 3 broad words is
+                # a separator chain, coherent tail
+                # or not ("secret,banana coffee
+                # winter" redacts whole; 1-2 broad
+                # after secret/token/key/pin render).
+                spans.append((_t0[0], _t0[1]))
+                spans.extend(_broad_spans9)
+                _hit = True
+                _pos = _t[1]
+                continue
+            # Residuals 13 breaker: and-chains do
+            # not reset the broad bound (4th broad
+            # without coherent tail redacts; strong
+            # redacts the phrase head too), Oxford
+            # comma before and is a list, double-and
+            # is malformed, partial separator and
+            # colon/paren chains redact whole.
+            if (not _hit and not _name_ctx
+                    and _pre_and11
+                    and _broad8(_lw)
+                    and _broad_total10 >= 4
+                    and not any(
+                        _sing9(_lw) in _t9
+                        for _w9, _t9
+                        in _CAT9.values())
+                    and _sing9(_lw) not in (
+                        "market", "shop", "festival",
+                        "fair", "show", "party",
+                        "hours", "card", "opening")
+                    and (_tok6(_t[1]) is None
+                         or _tok6(_t[1])[2].strip(
+                             "'-").lower() not in (
+                                 "market", "shop",
+                                 "festival", "fair",
+                                 "show", "party",
+                                 "hours", "card"))):
+                if _strong11:
+                    spans.append((_t0[0], _t0[1]))
+                    spans.extend(_pre_and_spans9)
+                    spans.extend(
+                        _broad_spans9[:-1])
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _pos = _t[1]
+                continue
+            if (not _hit and not _name_ctx
+                    and _lw == "and"
+                    and ("," in _sep8
+                         or ";" in _sep8)
+                    and (_broad_total10 >= 2
+                         or sum(
+                             1 for _j13 in range(3)
+                             if _tok6(_t[1]) is not None
+                             and _broad8(
+                                 _tok6(_t[1])[2]
+                                 .strip("'-")
+                                 .lower()))
+                         >= 1
+                         and _broad_total10 >= 1
+                         and _tok6(_t[1]) is not None
+                         and _tok6(
+                             _tok6(_t[1])[1])
+                         is not None
+                         and _broad8(
+                             _tok6(_tok6(_t[1])[1])[2]
+                             .strip("'-").lower()))):
+                spans.append((_t0[0], _t0[1]))
+                spans.extend(_broad_spans9)
+                _hit = True
+                _pos = _t[1]
+                continue
+            if (not _hit and not _name_ctx
+                    and _lw == "and"
+                    and _prev8 == "and"):
+                spans.append((_t0[0], _t0[1]))
+                spans.extend(_pre_and_spans9)
+                spans.extend(_broad_spans9)
+                _hit = True
+                _pos = _t[1]
+                continue
+            if (not _hit and not _name_ctx
+                    and any(c in _w
+                            for c in "-/.")
+                    and len(re.split(
+                        r"[-/.]", _w)) >= 2
+                    and all(
+                        _broad8(_p9.lower())
+                        or _common6(_p9.lower())
+                        for _p9 in re.split(
+                            r"[-/.]", _w)
+                        if _p9)
+                    and _broad_total10 >= 1):
+                spans.append((_t0[0], _t0[1]))
+                spans.extend(_broad_spans9)
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _pos = _t[1]
+                continue
+            if (not _hit and not _name_ctx
+                    and any(c in _sep8
+                            for c in ":()[]{}<>\"'`")
+                    and _broad_total10 >= 3
+                    and _broad8(_lw)):
+                spans.append((_t0[0], _t0[1]))
+                spans.extend(_broad_spans9)
+                _hit = True
+                _pos = _t[1]
+                continue
             _sing8 = _sing9(_lw)
             _prevcat9 = (
                 _broad_words9[:-1][-4:]
@@ -4261,8 +4722,7 @@ def _redact_secret_text(text, counter=None,
                     and not _resc8
                     and not _lookresc8
                     and _lw not in (
-                        "attended", "won", "meeting",
-                        "practice", "gala", "today",
+                        "attended", "won", "gala",
                         "tomorrow", "yesterday",
                         "and", "the", "for", "is",
                         "was", "are", "were", "has",
@@ -4271,10 +4731,7 @@ def _redact_secret_text(text, counter=None,
                         "must", "not", "but", "with",
                         "from", "your", "this",
                         "that", "here", "there",
-                        "please", "thanks", "now",
-                        "clan", "clans", "player",
-                        "players", "guild", "team",
-                        "season", "ranked")):
+                        "please", "thanks", "now")):
                 # Residuals 12 breaker: strong
                 # keyword + combo + broad phrase
                 # tail must not render the head
