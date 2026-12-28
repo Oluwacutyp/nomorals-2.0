@@ -453,13 +453,23 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "checks_success", "workflow_passed",
     "pipeline_passed", "suite_passed", "verified_live",
     "proven_live", "go_live", "production_live",
-    "release_live"})
+    "release_live",
+    "ci_is_green", "checks_are_green",
+    "all_checks_passed", "workflow_success",
+    "pipeline_success", "ci_success",
+    "checks_complete", "deployment_live",
+    "prod_live", "in_production", "shipped",
+    "deployed", "green_light", "all_clear",
+    "clear_to_ship", "ready_to_ship",
+    "deployment_ready", "release_approved",
+    "fully_green", "tests_green"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
     "verified", "done", "t", "✓", "✔", "passed!",
     "affirmative", "✅", "🟢", "🟩", "✔️", "👍", "💚",
-    "🟩🟩", "👌", "🆗", "💯", "🚀", "succeeded"})
+    "🟩🟩", "👌", "🆗", "💯", "🚀", "succeeded",
+    "🟢🟢", "✅✅", "all green", "checks passed"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -475,7 +485,7 @@ _HOMOGLYPHS = str.maketrans({
     "\u03b1": "a", "\u03b5": "e", "\u03bf": "o",
     "\u03c1": "p", "\u03c4": "t", "\u03c5": "u",
     "\u03c7": "x", "\u03b9": "i", "\u03ba": "k",
-    "\u03bd": "v"})
+    "\u03bd": "n"})
 
 
 def _claimed_key(key: Any) -> str:
@@ -497,6 +507,12 @@ def _claimed_key(key: Any) -> str:
                     .replace("_", " ").split())
 
 
+def _is_claimed_key(key: Any) -> bool:
+    normalized = _claimed_key(key)
+    return normalized in _CLAIMED_LIVE_KEYS or \
+        normalized.replace("v", "n") in _CLAIMED_LIVE_KEYS
+
+
 def _claimed_truthy(value: Any, depth: int = 0) -> bool:
     if value is True:
         return True
@@ -504,6 +520,10 @@ def _claimed_truthy(value: Any, depth: int = 0) -> bool:
         return depth <= 8 and any(
             _claimed_truthy(item, depth + 1)
             for item in list(value)[:64])
+    if isinstance(value, Mapping):
+        return depth <= 8 and any(
+            _claimed_truthy(item, depth + 1)
+            for item in list(value.values())[:64])
     if isinstance(value, (int, float)) \
             and not isinstance(value, bool):
         return value > 0
@@ -530,7 +550,7 @@ def _claimed_live(value: Any, depth: int = 0) -> bool:
         except Exception:  # noqa: BLE001
             return False
         for key, item in items:
-            if _claimed_key(key) in _CLAIMED_LIVE_KEYS \
+            if _is_claimed_key(key) \
                     and _claimed_truthy(item):
                 return True
             if _claimed_live(item, depth + 1):
@@ -538,7 +558,7 @@ def _claimed_live(value: Any, depth: int = 0) -> bool:
         return False
     if isinstance(value, (list, tuple)):
         if len(value) == 2 \
-                and _claimed_key(value[0]) in _CLAIMED_LIVE_KEYS \
+                and _is_claimed_key(value[0]) \
                 and _claimed_truthy(value[1]):
             return True
         return any(_claimed_live(item, depth + 1)
@@ -566,7 +586,7 @@ def _claimed_live(value: Any, depth: int = 0) -> bool:
     except Exception:  # noqa: BLE001
         pass
     for name, item in list(attrs.items())[:64]:
-        if _claimed_key(name) in _CLAIMED_LIVE_KEYS \
+        if _is_claimed_key(name) \
                 and _claimed_truthy(item):
             return True
         if _claimed_live(item, depth + 1):
@@ -619,12 +639,30 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "pipelinePassed", "suitePassed",
                  "verifiedLive", "provenLive", "goLive",
                  "productionLive", "releaseLive",
+                 "ci_is_green", "checks_are_green",
+                 "all_checks_passed", "workflow_success",
+                 "pipeline_success", "ci_success",
+                 "checks_complete", "deployment_live",
+                 "prod_live", "in_production", "shipped",
+                 "deployed", "green_light", "all_clear",
+                 "clear_to_ship", "ready_to_ship",
+                 "deployment_ready", "release_approved",
+                 "fully_green", "tests_green",
+                 "ciIsGreen", "checksAreGreen",
+                 "allChecksPassed", "workflowSuccess",
+                 "pipelineSuccess", "ciSuccess",
+                 "checksComplete", "deploymentLive",
+                 "prodLive", "inProduction",
+                 "greenLight", "allClear",
+                 "clearToShip", "readyToShip",
+                 "deploymentReady", "releaseApproved",
+                 "fullyGreen", "testsGreen",
                  "claim", "claims", "claims2",
                  "meta", "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)
         if raised:
             findings.append(f"bad_input: context.{attr}")
-        elif (_claimed_key(attr) in _CLAIMED_LIVE_KEYS
+        elif (_is_claimed_key(attr)
               and _claimed_truthy(raw)) or _claimed_live(raw):
             if "gateway_claimed_live_unproven" not in findings:
                 findings.append("gateway_claimed_live_unproven")
