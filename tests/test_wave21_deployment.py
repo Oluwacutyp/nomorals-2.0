@@ -772,7 +772,19 @@ def test_gateway_owed_and_claimed_live_named():
                   {"meta": {"a": {"b": {"c": {"d": {"e": {
                       "f": {"green": True}}}}}}}},
                   {"meta": {("green", True)}},
-                  {"meta": {("live_proven", "yes")}}):
+                  {"meta": {("live_proven", "yes")}},
+                  {"ciGreen": True}, {"liveProven": True},
+                  {"exactCiComplete": True}, {"isGreen": True},
+                  {"allPassed": True}, {"checksPassed": True},
+                  {"ciPassed": True}, {"buildGreen": True},
+                  {"is_live": True}, {"liveNow": True},
+                  {"shipReady": True}, {"deployReady": True},
+                  {"green": "t"}, {"green": "✓"},
+                  {"green": "✔"}, {"green": "passed!"},
+                  {"green": b"true"},
+                  {"green": "affirmative"},
+                  {"meta": {"ciGreen": True}},
+                  {"meta": {("liveProven", True)}}):
         ctx = SimpleNamespace(
             build_sha=full, gateway=_Gateway(), **claim)
         claimed = gateway_attachment(
