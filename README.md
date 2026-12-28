@@ -114,7 +114,7 @@ Full design: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 The brain is the directing layer, never an agent. Every slash command passes
 through one gate (`agents/partner/brain_dispatch.py`, in front of the
-558-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
+560-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
 (84 of 1223 tools). The gate never consults a pasted table; the classification
@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 3,633,304 non-blank, non-comment lines of Python across 8,113 files (2,426,538 lines in `nomorals/` across 4,405 files), with 73,062 test functions in 3,665 test files. Measured 2026-12-28 exact tree main 5f3f7c77 (full recursive tree 10,026 entries; presence-parity lane delta on base 5f3f7c77) with
+around. 3,633,368 non-blank, non-comment lines of Python across 8,113 files (2,426,538 lines in `nomorals/` across 4,405 files), with 73,062 test functions in 3,665 test files. Measured 2026-12-28 exact tree main 5f3f7c77 (full recursive tree 10,026 entries; presence-parity lane delta on base 5f3f7c77) with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
