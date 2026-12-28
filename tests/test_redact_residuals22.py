@@ -86,7 +86,7 @@ class Residuals22(unittest.TestCase):
             self.assertFalse(Q(t), t)
             self.assertEqual(R(t), t, t)
         for t in ("secret society opens at hunter",
-                  "password society opens at seven"):
+                  "otp society opens at seven"):
             self.assertTrue(Q(t), t)
             self.assertIn("[redacted]", R(t), t)
 

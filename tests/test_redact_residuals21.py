@@ -39,7 +39,9 @@ class Residuals21(unittest.TestCase):
         for t in ("secret society opens at hunter",
                   "secret society opens its hunter",
                   "secret society opens the hunter jr",
-                  "password society opens at noon"):
+                  # residuals23 supersedes: strong
+                  # opens-at legit now passes
+                  "otp society opens at noon"):
             self.assertTrue(Q(t), t)
             self.assertIn("[redacted]", R(t), t)
 

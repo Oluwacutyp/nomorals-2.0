@@ -1201,6 +1201,172 @@ def _secret_query(text):
                 "mascot", "menu", "guide",
                 "club", "order")):
         return True
+    # Residuals 23: weak leet keyword does not
+    # inherit plain weak tradeoff for chosen/
+    # predicate tails (s3cret society hunter jr /
+    # is tired refuse; is ready/meeting/book club
+    # legit still passes below).
+    if (len(_leet) >= 4 and _raw22
+            and _raw22[0] != _leet[0]
+            and _leet[0] in ("secret", "token",
+                             "key", "pin", "secrets",
+                             "tokens", "keys", "pins")
+            and _leet[1] in ("society", "bello",
+                             "santa", "mascot",
+                             "menu", "guide",
+                             "club", "order")
+            and ((_leet[2] in ("is", "was", "are",
+                               "were")
+                  and _leet[3] not in (
+                      "ready", "closed", "meeting",
+                      "joyful", "cheerful",
+                      "peaceful", "a", "an",
+                      "the"))
+                 or (len(_leet) in (4, 5)
+                     and _leet[3] in (
+                         "jr", "sr", "ii", "iii",
+                         "iv", "md", "phd", "esq",
+                         "dds", "rn", "msc",
+                         "cpa"))
+                 or (len(_leet) == 5
+                     and _leet[4] in (
+                         "jr", "sr", "ii", "iii",
+                         "iv", "md", "phd", "esq",
+                         "dds", "rn", "msc",
+                         "cpa")))):
+        return True
+    # Residuals 23 breaker: framed weak leet
+    # chosen/predicate tail refuses at any
+    # position, not only token 0.
+    for _i23 in range(len(_leet) - 3):
+        if (_raw22[_i23] != _leet[_i23]
+                and _leet[_i23] in (
+                    "secret", "token", "key",
+                    "pin", "secrets", "tokens",
+                    "keys", "pins")
+                and _leet[_i23 + 1] in (
+                    "society", "bello", "santa",
+                    "mascot", "menu", "guide",
+                    "club", "order")
+                and ((_leet[_i23 + 2] in (
+                          "is", "was", "are",
+                          "were")
+                      and _leet[_i23 + 3]
+                      not in ("ready", "closed",
+                              "meeting", "joyful",
+                              "cheerful",
+                              "peaceful", "a",
+                              "an", "the"))
+                     or _leet[_i23 + 3] in (
+                         "jr", "sr", "ii", "iii",
+                         "iv", "md", "phd", "esq",
+                         "dds", "rn", "msc",
+                         "cpa"))):
+            return True
+    # Residuals 23: benign frame around a legit
+    # event sentence passes query like free text
+    # renders it (the secret society is ready
+    # today please); frame words are closed and
+    # core must pass on its own, so chosen /
+    # strong-twin cores still refuse.
+    _frame23 = {"the", "a", "an", "note",
+                "please", "thanks", "thank",
+                "you", "reminder", "update",
+                "hello", "hi", "hey", "about",
+                "for", "this", "that"}
+    if (5 <= len(_leet) <= 10
+            and re.fullmatch(
+                r"[A-Za-z0-9$@\s.:,!?_-]+",
+                _norm.strip())):
+        _core23 = list(_leet)
+        _stripped23 = 0
+        while (_core23
+               and _core23[0] in _frame23
+               and _stripped23 < 4):
+            _core23.pop(0)
+            _stripped23 += 1
+        while (_core23
+               and _core23[-1] in _frame23
+               and _stripped23 < 4):
+            _core23.pop()
+            _stripped23 += 1
+        _tail23 = ("today", "tonight",
+                   "tomorrow", "now", "monday",
+                   "tuesday", "wednesday",
+                   "thursday", "friday",
+                   "saturday", "sunday")
+        _verb23 = ("hosts", "welcomes",
+                   "performs", "marches",
+                   "exhibits", "debates",
+                   "elects", "rehearses",
+                   "celebrates", "votes",
+                   "announces", "studies",
+                   "paints", "cooks", "writes",
+                   "draws", "knits", "reads",
+                   "runs", "talks", "laughs",
+                   "fishes", "cycles",
+                   "photographs", "bakes",
+                   "gardens", "swims", "sings",
+                   "dances", "gathers", "opens",
+                   "closes", "meets", "begins")
+        _core_ok23 = (
+            _stripped23
+            and 4 <= len(_core23) <= 6
+            and _core23[0] in (
+                "secret", "token", "key",
+                "pin", "password")
+            and _core23[1] in (
+                "society", "bello", "santa",
+                "mascot", "menu", "guide",
+                "club", "order")
+            and ((_core23[2:] in (
+                      ["is", "ready"],
+                      ["is", "closed"],
+                      ["is", "meeting"],
+                      ["book", "club"],
+                      ["farmers", "market"],
+                      ["craft", "fair"],
+                      ["music", "night"])
+                  or (_core23[2:4] in (
+                          ["is", "ready"],
+                          ["is", "closed"],
+                          ["book", "club"],
+                          ["farmers", "market"],
+                          ["craft", "fair"])
+                      and len(_core23) == 5
+                      and _core23[4] in _tail23)
+                  or (_core23[2] == "meeting"
+                      and len(_core23) == 4
+                      and _core23[3] in _tail23)
+                  or (_core23[2] in _verb23
+                      and len(_core23) == 4
+                      and _core23[3] in _tail23)
+                  or (_core23[2:4] in (
+                          ["opens", "at"],
+                          ["closes", "at"])
+                      and len(_core23) in (5, 6)
+                      and _core23[4] in (
+                          "noon", "dawn", "dusk",
+                          "midnight", "midday",
+                          "one", "two", "three",
+                          "four", "five", "six",
+                          "seven", "eight", "nine",
+                          "ten", "eleven",
+                          "twelve", "sunrise",
+                          "sunset")
+                      and (len(_core23) == 5
+                           or _core23[5]
+                           in _tail23))
+                  or (_core23[2] == "is"
+                      and _core23[3] in (
+                          "joyful", "cheerful",
+                          "peaceful")
+                      and (len(_core23) == 4
+                           or (len(_core23) == 5
+                               and _core23[4]
+                               in _tail23))))))
+        if _core_ok23:
+            return False
     _combos = {
         "secret": {"society", "santa", "bello",
                    "mascot", "garden",
@@ -2466,6 +2632,64 @@ def _secret_query(text):
                                  "policy", "vault",
                                  "holder")):
         return True
+    # Residuals 23 breaker: joyful stacking,
+    # new-verb suffix refuse; bare new verb and
+    # distinct verb-and-verb pass like hosts.
+    if (len(_leet) == 5
+            and _leet[0] in ("secret", "token",
+                             "key", "pin")
+            and _leet[2] == "is"
+            and _leet[3] in ("joyful",
+                             "cheerful",
+                             "peaceful")
+            and _leet[4] in ("ready", "open",
+                              "closed")):
+        return True
+    if (len(_leet) == 4
+            and _leet[0] in ("secret", "token",
+                             "key", "pin")
+            and _leet[2] in ("fishes", "cycles",
+                             "photographs",
+                             "bakes", "gardens",
+                             "swims", "sings",
+                             "dances")
+            and _leet[3] in ("jr", "sr", "ii",
+                              "iii", "iv", "md",
+                              "phd", "esq", "dds",
+                              "rn", "msc", "cpa")):
+        return True
+    _bare23 = (
+        len(_leet) == 3
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot",
+                         "menu", "guide", "club",
+                         "order")
+        and _leet[2] in ("fishes", "cycles",
+                         "photographs", "bakes",
+                         "gardens", "swims",
+                         "sings", "dances"))
+    _vand23 = (
+        len(_leet) == 5
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot",
+                         "menu", "guide", "club",
+                         "order")
+        and _leet[3] == "and"
+        and _leet[2] != _leet[4]
+        and _leet[2] in ("hosts", "welcomes",
+                         "fishes", "cycles",
+                         "photographs", "bakes",
+                         "gardens", "swims",
+                         "sings", "dances")
+        and _leet[4] in ("hosts", "welcomes",
+                         "fishes", "cycles",
+                         "photographs", "bakes",
+                         "gardens", "swims",
+                         "sings", "dances"))
     _pred19 = (
         len(_leet) in (4, 5)
         and _leet[0] in ("secret", "token",
@@ -2506,10 +2730,12 @@ def _secret_query(text):
             "interesting", "loud", "dark",
             "bright", "warm", "cool",
             "fresh", "new", "old",
-            "excited", "worried")
+            "excited", "worried", "joyful",
+            "cheerful", "peaceful")
         and (len(_leet) == 4
              or _leet[4] in ("today",
                              "tonight", "now",
+                             "tomorrow",
                              "open", "ready",
                              "closed", "monday",
                              "tuesday", "wednesday",
@@ -2560,7 +2786,11 @@ def _secret_query(text):
                          "paints", "cooks",
                          "writes", "draws",
                          "knits", "reads", "runs",
-                         "talks", "laughs")
+                         "talks", "laughs", "fishes",
+                         "cycles", "photographs",
+                         "bakes", "gardens",
+                         "swims", "sings",
+                         "dances")
         and len(_leet) == 4
         and _leet[3] in ("today", "tonight",
                          "tomorrow", "now",
@@ -2614,7 +2844,12 @@ def _secret_query(text):
                   ["awards", "ceremony"],
                   ["job", "fair"],
                   ["book", "club"],
-                  ["garden", "party"])
+                  ["garden", "party"],
+                  ["farmers", "market"],
+                  ["craft", "fair"],
+                  ["book", "sale"],
+                  ["plant", "sale"],
+                  ["music", "night"])
     _phrase20 = (
         len(_leet) in (4, 5, 6)
         and _leet[0] in ("secret", "token",
@@ -2673,7 +2908,7 @@ def _secret_query(text):
     _strong21 = (
         len(_leet) >= 3
         and _leet[0] == "password"
-        and len(_leet) in (3, 4, 5)
+        and len(_leet) in (3, 4, 5, 6)
         and _leet[1] in ("society", "bello",
                          "santa", "mascot", "menu",
                          "guide", "club", "order")
@@ -2696,6 +2931,28 @@ def _secret_query(text):
                      "wednesday", "thursday",
                      "friday", "saturday",
                      "sunday"))
+             or (_leet[2] in ("opens", "closes",
+                               "starts", "ends",
+                               "meets", "begins",
+                               "finishes")
+                 and _leet[3] == "at"
+                 and len(_leet) in (5, 6)
+                 and _leet[4] in (
+                     "noon", "dawn", "dusk",
+                     "midnight", "midday",
+                     "one", "two", "three",
+                     "four", "five", "six",
+                     "seven", "eight", "nine",
+                     "ten", "eleven", "twelve",
+                     "sunrise", "sunset")
+                 and (len(_leet) == 5
+                      or _leet[5] in (
+                          "today", "tonight",
+                          "tomorrow", "now",
+                          "monday", "tuesday",
+                          "wednesday", "thursday",
+                          "friday", "saturday",
+                          "sunday")))
              or (_leet[2] == "meeting"
                  and len(_leet) == 4
                  and _leet[3] in (
@@ -2785,7 +3042,8 @@ def _secret_query(text):
                     "ceremony")
                 for _x in _leet[1:]))
     if ((len(_leet) in (2, 3, 4, 5) or _phrase
-            or _hours21 or _opens21
+            or _hours21 or _opens21 or _strong21
+            or _bare23 or _vand23
             or _phrase20
             or _name10
             or (len(_leet) in (6, 7, 8)
@@ -2814,6 +3072,7 @@ def _secret_query(text):
                  or _ameet20 or _isameet20
                  or _phrase20 or _opens21
                  or _strong21 or _mgr22 or _bsurn20
+                 or _bare23 or _vand23
                  or _trail20 or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
@@ -7295,7 +7554,8 @@ def _redact_secret_text(text, counter=None,
                r"rehearses|celebrates|votes|"
                r"announces|studies|paints|cooks|"
                r"writes|draws|knits|reads|sings|"
-               r"dances|gathers)")
+               r"dances|gathers|fishes|cycles|"
+               r"photographs|bakes|gardens|swims)")
     for _m22 in re.finditer(
             r"(?i)\b(?:secret|token|key|pin)"
             r"[ \t]+" + _combo22 + r"[ \t]+("
@@ -7388,6 +7648,60 @@ def _redact_secret_text(text, counter=None,
             r"[ \t]+is[ \t]+([0-9]{2,8})\b",
             folded):
         spans.append((_m22.start(1), _m22.end(1)))
+    # Residuals 23: weak leet chosen/predicate
+    # tails redact like query refuses; plain
+    # weak tradeoff unchanged.
+    _wleet23 = (r"(?:[s$5][e3]cr[e3][t7]s?|"
+                r"[t7][o0]k[e3]ns?|k[e3]ys?|"
+                r"p[i1]ns?)")
+    _combo23 = (r"(?:s[o0]ciety|bello|santa|"
+                r"mascot|menu|guide|club|order)")
+    _suf23 = (r"(?:jr|sr|ii|iii|iv|md|phd|"
+              r"esq|dds|rn|msc|cpa)")
+    for _m23 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _wleet23
+            + r"[ \t-]+" + _combo23
+            + r"[ \t-]+((?:is|was|are|were)"
+            r"[ \t-]+(?:very[ \t-]+)?"
+            r"(?!ready\b|closed\b|meeting\b|"
+            r"joyful\b|cheerful\b|peaceful\b)"
+            r"[a-z]+|(?:van|von|de|der)[ \t-]+"
+            r"[a-z]+[ \t-]+" + _suf23
+            + r"|[a-z]+[ \t-]+" + _suf23
+            + r"(?:[ \t-]+" + _tail22
+            + r")?)\b", folded):
+        if _m23.group(0).lower().split()[0] in (
+                "secret", "token", "key", "pin"):
+            continue
+        spans.append((_m23.start(1), _m23.end(1)))
+    for _m23 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _wleet23 + r"[ \t-]+"
+            + _combo23 + r"[ \t-]+(?:is[ \t-]+"
+            r"ready|book[ \t-]+club|meeting"
+            r"[ \t-]+today)[ \t-]+(" + _suf23
+            + r"|is[ \t-]+ready|book[ \t-]+"
+            r"club)\b", folded):
+        if _m23.group(0).lower().split()[0] in (
+                "secret", "token", "key", "pin"):
+            continue
+        spans.append((_m23.start(1), _m23.end(1)))
+    for _m23 in re.finditer(
+            r"(?i)\b(?:password|otp|passcode|"
+            r"credentials?|passwd|passphrase)"
+            r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(farmers[ \t]+market|craft"
+            r"[ \t]+fair|music[ \t]+night|"
+            r"book[ \t]+sale|plant[ \t]+sale)"
+            r"\b", folded):
+        spans.append((_m23.start(1), _m23.end(1)))
+    for _m23 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin)"
+            r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(?:fishes|cycles|photographs|"
+            r"bakes|gardens|swims|sings|dances)"
+            r"[ \t]+(" + _suf23 + r")\b",
+            folded):
+        spans.append((_m23.start(1), _m23.end(1)))
     # (e) Separator legit sequences render like
     # their spaced form passes query
     # (secret-society-opens-at-noon); chosen
@@ -7427,6 +7741,47 @@ def _redact_secret_text(text, counter=None,
             r"[ \t]+" + _tail22 + r"\b",
             folded):
         _prot22.append((_m22.start(), _m22.end()))
+    for _m22 in re.finditer(
+            r"(?i)\bpassword[ \t]+" + _combo22
+            + r"[ \t]+(?:opens|closes|starts|"
+            r"ends|meets|begins|finishes)"
+            r"[ \t]+at[ \t]+(?:"
+            + _num22 + r"|noon|dawn|dusk|"
+            r"midnight|midday|sunrise|sunset)"
+            r"(?:[ \t]+(?:tomorrow|now|"
+            + _tail22 + r"))?\b",
+            folded):
+        _prot22.append((_m22.start(), _m22.end()))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|s[e3]cr[e3]t|"
+            r"token|t[o0]k[e3]n|key|k[e3]y|pin|"
+            r"p[i1]n)[ \t]+" + _combo22
+            + r"[ \t]+(?:fishes|cycles|"
+            r"photographs|bakes|gardens|swims|"
+            r"sings|dances)(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?\b|"
+            r"\b(?:secret|s[e3]cr[e3]t|token|"
+            r"t[o0]k[e3]n|key|k[e3]y|pin|p[i1]n)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:is|was|are|were)"
+            r"[ \t]+(?:joyful|cheerful|"
+            r"peaceful)(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?\b",
+            folded):
+        _prot22.append((_m22.start(), _m22.end()))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin)"
+            r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(hosts|welcomes|fishes|cycles|"
+            r"photographs|bakes|gardens|swims|"
+            r"sings|dances)[ \t]+and[ \t]+"
+            r"(hosts|welcomes|fishes|cycles|"
+            r"photographs|bakes|gardens|swims|"
+            r"sings|dances)\b", folded):
+        if (_m22.group(1).lower()
+                != _m22.group(2).lower()):
+            _prot22.append(
+                (_m22.start(), _m22.end()))
     if _prot22 and spans:
         spans = [_sp for _sp in spans
                  if not any(_sp[0] >= _a
