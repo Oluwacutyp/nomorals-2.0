@@ -78,7 +78,8 @@ nomorals/native/.native-build-state.json
 *.enc
 *.part*
 cache/
-llm/
+# Anchored: a bare llm/ also ignored NEW source under nomorals/llm/
+/llm/
 temp/
 *.lock
 *.sock

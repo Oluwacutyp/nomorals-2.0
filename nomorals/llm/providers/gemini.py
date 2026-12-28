@@ -65,9 +65,10 @@ class GeminiProvider(OpenAICompatProvider):
         max_retries: int = 3,
         **kwargs: Any,
     ) -> None:
-        key = api_key or next(
-            (os.environ[name] for name in GEMINI_KEY_ENV_NAMES
-             if os.environ.get(name)), "")
+        from ..provider_keys import resolve_provider_key
+
+        key = resolve_provider_key(
+            "gemini", settings_key=api_key).value
         # Embeddings need a dedicated model id on Google's endpoint;
         # walking chat models to /embeddings always failed.
         kwargs.setdefault(

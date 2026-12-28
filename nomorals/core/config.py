@@ -235,6 +235,12 @@ class LLMSettings:
     # with allow_mock_fallback=True to use the scripted mock.
     provider: str = ""
     fallback_chain: list[str] = field(default_factory=list)
+    #: Keyed-provider auto-inclusion (NM_LLM_AUTO_INCLUDE_KEYED):
+    #: "default" appends every keyed provider with a resolved key
+    #: (Groq, Gemini, ...) after the explicit chain, "off" keeps
+    #: the explicit chain only, a comma list ("groq,gemini") names
+    #: exactly those.  Resolution lives in llm/provider_keys.py.
+    auto_include_keyed: str = "default"
     active_model: str = ""
     #: Daily LLM spend cap USD (NM_DAILY_BUDGET_USD in .env or env).
     #: 0 = not configured: spendable providers are budget-gated,
@@ -2434,6 +2440,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_ADAPTIVE_BUDGET_MIN_CONTEXT_TOKENS": "adaptive_budget.min_context_tokens",
     "NM_LLM_PROVIDER": "llm.provider",
     "NM_LLM_FALLBACK_CHAIN": "llm.fallback_chain",
+    "NM_LLM_AUTO_INCLUDE_KEYED": "llm.auto_include_keyed",
     "NM_GROQ_API_KEY": "llm.groq_api_key",
     "NM_GROQ_MODEL": "llm.groq_model",
     "NM_GROQ_MODELS": "llm.groq_models",

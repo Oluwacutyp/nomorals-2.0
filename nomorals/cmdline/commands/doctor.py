@@ -23,6 +23,31 @@ from ...version import __version__
 from ..emit import _emit
 
 
+def _model_provider_rows(settings: Any) -> list[dict[str, Any]]:
+    """Keyed-provider catalog rows for doctor (offline, no key values).
+
+    State is the unified inclusion vocabulary: ``value`` =
+    explicitly chained, ``default`` = auto-included by a resolved
+    key, ``off`` = key present but the mode excludes it,
+    ``unavailable`` = no key (reason names the env vars).  The same
+    rows back the settings/registry surfacing — one catalog, every
+    surface (``llm/provider_keys.py``).
+    """
+    from ...llm.provider_keys import (
+        provider_catalog_rows,
+        settings_keys_from_llm,
+    )
+
+    llm = getattr(settings, "llm", None)
+    explicit = [getattr(llm, "provider", ""),
+                *(getattr(llm, "fallback_chain", None) or [])]
+    return provider_catalog_rows(
+        explicit=explicit,
+        mode=getattr(llm, "auto_include_keyed", "default"),
+        settings_keys=settings_keys_from_llm(llm),
+    )
+
+
 def _sparks_live_ledger(settings: Any) -> Any:
     """The real delivery-identity ledger, opened READ-ONLY.
 
@@ -270,6 +295,15 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
                "config_keys": _status if _status is not None
                else {"error": _status_error}}
     payload["disk"] = _disk if _disk is not None else {"error": _disk_error}
+    # Keyed model providers: which auto-join the live chain, which
+    # are explicitly chained, which have no key (and which env var
+    # would fix it).  Observational — a missing optional key is
+    # never a doctor failure.
+    try:
+        _model_rows = _model_provider_rows(settings)
+    except Exception as exc:  # noqa: BLE001 - doctor must always report
+        _model_rows = [{"error": f"{type(exc).__name__}: {exc}"}]
+    payload["model_providers"] = _model_rows
     # RE organ engine availability: the capability matrix is
     # probe-executed for the built-in inspectors — a parser that
     # cannot parse its own probe reports unavailable, never assumed.
@@ -358,6 +392,17 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
         print("\nconfig keys:")
         print(f"  ✗ check failed — {_status_error} "
               "(counted as a hard failure: an unrun check is not a pass)")
+    print("\nmodel providers (keyed):")
+    for _row in _model_rows:
+        if "error" in _row:
+            print(f"  ✗ catalog failed — {_row['error']}")
+            continue
+        _mark = "✓" if _row["available"] else "✗"
+        _classes = ",".join(_row["classes"]) or "-"
+        print(f"  {_mark} {_row['provider']}: {_row['state']}"
+              f" · {_row['default_model'] or '-'} · {_classes}"
+              + (f" · key via {_row['source']}" if _row["source"]
+                 else f" · {_row['unavailable_reason']}"))
     print("\npairing page rungs:")
     if _pairing_rungs:
         for _rung in _pairing_rungs:

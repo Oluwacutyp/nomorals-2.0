@@ -83,11 +83,10 @@ class GroqProvider(OpenAICompatProvider):
         max_retries: int = 3,
         **kwargs: Any,
     ) -> None:
-        key = (
-            api_key
-            or os.environ.get("GROQ_API_KEY", "")
-            or os.environ.get("NM_GROQ_API_KEY", "")
-        )
+        from ..provider_keys import resolve_provider_key
+
+        key = resolve_provider_key(
+            "groq", settings_key=api_key).value
         # Heal a truncated configured id (e.g. "openai/gpt-oss-120"
         # missing its trailing "b") to the live roster id *before* the
         # first attempt — the truncated id 400s on every call.

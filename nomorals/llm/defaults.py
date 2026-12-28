@@ -84,9 +84,21 @@ class ProviderSpec:
         self.api_key_pool = list(api_key_pool or [])
 
     def available(self) -> bool:
-        """Keyed providers are only usable when their key exists."""
-        return not self.env_keys or any(
-            os.environ.get(name) for name in self.env_keys)
+        """Keyed providers are only usable when their key exists.
+
+        Resolution is the single point in ``llm/provider_keys.py``
+        (registry env names: bare vendor name + ``NM_`` twin +
+        aliases), so the defaults ladder and the settings chain can
+        never disagree about whether a key is present.
+        """
+        if not self.env_keys:
+            return True
+        from .provider_keys import resolve_provider_key
+
+        resolved = resolve_provider_key(self.kind)
+        if resolved.env_names:
+            return resolved.present
+        return any(os.environ.get(name) for name in self.env_keys)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -224,6 +236,7 @@ def specs_from_env() -> list[ProviderSpec]:
             kwargs={"model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
                     **_models_kwarg("GROQ_MODELS")},
             context_len=131072, env_key="GROQ_API_KEY",
+            env_keys=("GROQ_API_KEY", "NM_GROQ_API_KEY"),
         ),
     ]
     return [s for s in specs if s.available()]

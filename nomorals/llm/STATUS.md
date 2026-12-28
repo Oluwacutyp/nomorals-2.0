@@ -41,3 +41,8 @@ render_status_markdown; print(render_status_markdown())"`
 - Aliases are registry data too: agents/context.py's settings
   chain canonicalizes kinds through this registry instead of
   carrying its own alias sets.
+- Live-wire: keyed providers auto-join the settings chain when
+  a key resolves (llm/provider_keys.py — settings value, then
+  this registry's env names; llm.auto_include_keyed is
+  default|off|comma-list). Doctor surfaces the same catalog
+  rows (value/default/off/unavailable, no key values).

@@ -31,10 +31,15 @@ __all__ = ["AgentContext", "build_context", "build_router",
 
 _log = get_logger(__name__)
 
-#: Provider kinds whose only credential source is the environment (no
-#: LLMSettings field carries their key).  build_router skips them
-#: quietly when no key is set; the env names themselves come from each
-#: provider's registry spec (``ProviderSpec.auth.env_keys``, Wave 4).
+#: Keyed cloud kinds build_router skips quietly when no key resolves
+#: (a provider that can only 401 at call time adds noise, not value).
+#: Resolution itself is the single point in ``llm/provider_keys.py``
+#: — settings value, then the registry spec's env names (bare vendor
+#: name, ``NM_`` twin, aliases) — so a bare ``GROQ_API_KEY`` and a
+#: settings-held Gemini key both count, everywhere.
+_KEY_GATED_KINDS = frozenset(
+    {"anthropic", "gemini", "deepseek", "groq", "openrouter", "venice"})
+#: Back-compat alias (older imports/tests name the env-only set).
 _ENV_KEYED_KINDS = frozenset({"anthropic", "gemini", "deepseek"})
 
 
@@ -839,13 +844,24 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
     setup wizard (``nm setup``) rebuilds the router after writing new
     credentials, and partner-runtime hot-swaps use it for live model changes.
     """
-    from ..llm.providers import build_provider, canonical_kind, get_provider_spec
+    from ..llm.provider_keys import (
+        auto_include_kinds,
+        resolve_provider_key,
+        settings_keys_from_llm,
+    )
+    from ..llm.providers import build_provider, canonical_kind
     from ..llm.router import LLMRouter, daily_budget_from_env
 
     if db is not None:
         # a live /model switch (or `nm models --set-provider`) beats .env
         _apply_provider_override(db, settings)
     llm = settings.llm
+    _held_keys = settings_keys_from_llm(llm)
+
+    def resolved_key(kind: str) -> str:
+        """The one resolution point: settings, then env names."""
+        return resolve_provider_key(
+            kind, settings_key=_held_keys.get(kind, "")).value
 
     def kwargs_for(kind: str) -> dict[str, Any]:
         # Kinds canonicalize through the provider registry (Wave 4):
@@ -875,7 +891,7 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
             kwargs: dict[str, Any] = {
                 **common,
                 "base_url": llm.groq_base_url,
-                "api_key": llm.groq_api_key,
+                "api_key": resolved_key("groq"),
                 "model": llm.groq_model,
             }
             # NM_GROQ_MODELS: the operator's ordered in-provider fallback
@@ -889,7 +905,7 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
             kwargs = {
                 **common,
                 "base_url": llm.openrouter_base_url,
-                "api_key": llm.openrouter_api_key,
+                "api_key": resolved_key("openrouter"),
                 "model": llm.openrouter_model,
                 # OpenRouter asks apps to identify themselves; harmless, helps
                 # with their abuse handling and analytics.
@@ -906,7 +922,7 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
             kwargs = {
                 **common,
                 "base_url": llm.venice_base_url,
-                "api_key": llm.venice_api_key,
+                "api_key": resolved_key("venice"),
                 "model": llm.venice_model,
             }
             venice_fallbacks = _split_models(llm.venice_models)
@@ -931,7 +947,7 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
         if kind in {"anthropic", "gemini", "deepseek"}:
             # Settings fields first (live /keys set syncs them), env
             # fallback inside each provider when unset.
-            _key = getattr(llm, f"{kind}_api_key", "")
+            _key = resolved_key(kind)
             _model = getattr(llm, f"{kind}_model", "")
             _kw = {**common}
             if _key:
@@ -985,29 +1001,20 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
     def add(kind: str, *, primary: bool = False) -> None:
         if kind in registered:
             return
-        # Keyed cloud fallbacks with no key configured are skipped quietly —
-        # a provider that can only fail at call time just adds noise to the
-        # failover chain. Set the key and it registers on next boot.
-        if kind == "groq" and not llm.groq_api_key:
-            _log.info("skipping groq fallback: NM_GROQ_API_KEY not set")
-            return
-        if kind == "openrouter" and not llm.openrouter_api_key:
-            _log.info("skipping openrouter fallback: NM_OPENROUTER_API_KEY not set")
-            return
-        if kind == "venice" and not llm.venice_api_key:
-            _log.info("skipping venice fallback: NM_VENICE_API_KEY not set")
-            return
-        # Same rule for the providers whose keys live only in the env
-        # (no LLMSettings field): no key → skip quietly, never register
-        # a provider that can only 401 at call time.  The env names are
-        # the registry spec's auth shape (Wave 4) — data, not a second
-        # hardcoded table here.
-        _spec = get_provider_spec(kind)
-        if _spec is not None and _spec.id in _ENV_KEYED_KINDS:
-            env_names = _spec.auth.env_keys
-            if env_names and not any(os.environ.get(n) for n in env_names):
-                _log.info("skipping %s fallback: %s not set",
-                          kind, env_names[0])
+        # Keyed cloud providers with no resolved key are skipped
+        # quietly — a provider that can only 401 at call time adds
+        # noise to the failover chain, not value.  One resolution
+        # point (llm/provider_keys.py): settings value, then the
+        # registry env names.  Set the key and it registers on next
+        # boot — and, by default, auto-joins the chain below even
+        # when the operator never named it in the fallback chain.
+        canonical = canonical_kind(kind) or str(kind).strip().lower()
+        if canonical in _KEY_GATED_KINDS:
+            resolved = resolve_provider_key(
+                canonical, settings_key=_held_keys.get(canonical, ""))
+            if not resolved.present:
+                _log.info("skipping %s fallback: %s",
+                          canonical, resolved.unavailable_reason())
                 return
         try:
             router.add(build_provider(kind, **kwargs_for(kind)), primary=primary, name=kind)
@@ -1031,6 +1038,22 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
     add(llm.provider, primary=not local_model)
     for fallback in llm.fallback_chain:
         add(fallback)
+    # Live-wire: keyed providers with a resolved key auto-join after
+    # the explicit chain (llm.auto_include_keyed: default | off |
+    # comma list).  Setting GROQ_API_KEY / GEMINI_API_KEY /
+    # GOOGLE_API_KEY is enough — no chain edit, no restart-time
+    # surprise beyond the next boot.  Explicit choices always win:
+    # auto-inclusion only appends fallbacks in ladder order.
+    _explicit = [llm.provider, *(llm.fallback_chain or [])]
+    if local_model:
+        _explicit.append("llama_cpp")
+    for kind in auto_include_kinds(
+            explicit=_explicit,
+            mode=getattr(llm, "auto_include_keyed", "default"),
+            settings_keys=_held_keys):
+        _log.info("auto-including keyed provider %s "
+                  "(key resolved; llm.auto_include_keyed)", kind)
+        add(kind)
     if not router.providers():
         # The mock fallback (load_settings fell back for an empty
         # provider, or the operator set provider=mock explicitly) is
