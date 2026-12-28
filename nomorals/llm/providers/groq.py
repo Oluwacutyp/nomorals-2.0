@@ -45,13 +45,17 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 #: provider heals onto this roster automatically (see _fallback_models).
 GROQ_FREE_MODELS: tuple[dict[str, Any], ...] = (
     {"id": "openai/gpt-oss-120b", "context": 131072, "requests_per_day": 1000,
-     "tokens_per_day": 200000, "notes": "120B open model; strongest free-tier chat"},
+     "tokens_per_day": 200000, "classes": ("chat", "planning", "long-context"),
+     "notes": "120B open model; strongest free-tier chat"},
     {"id": "openai/gpt-oss-20b", "context": 131072, "requests_per_day": 1000,
-     "tokens_per_day": 200000, "notes": "20B; cheap/fast free-tier default"},
+     "tokens_per_day": 200000, "classes": ("chat", "fast", "long-context"),
+     "notes": "20B; cheap/fast free-tier default"},
     {"id": "qwen/qwen3.6-27b", "context": 131072, "requests_per_day": 1000,
-     "tokens_per_day": 200000, "notes": "27B Qwen; strong multilingual"},
+     "tokens_per_day": 200000, "classes": ("chat", "fast", "long-context"),
+     "notes": "27B Qwen; strong multilingual"},
     {"id": "qwen/qwen3.8-27b", "context": 131042, "requests_per_day": 1000,
-     "tokens_per_day": 200000, "notes": "27B Qwen preview"},
+     "tokens_per_day": 200000, "classes": ("chat", "fast", "vision"),
+     "notes": "27B Qwen preview"},
 )
 
 
@@ -63,6 +67,9 @@ class GroqProvider(OpenAICompatProvider):
     # (llama-4-scout retired 2026-07; qwen3.8-27b is Groq's current
     # multimodal id — env-overridable, docs-verified not live).
     declared_capabilities = frozenset({"chat", "complete", "stream", "tools"})
+    key_env_names = ("GROQ_API_KEY", "NM_GROQ_API_KEY")
+    requires_api_key = True
+    roster_table = GROQ_FREE_MODELS
 
     def __init__(
         self,

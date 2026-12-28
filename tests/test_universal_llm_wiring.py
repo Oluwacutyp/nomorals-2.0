@@ -180,7 +180,10 @@ class BrokerSyncTests(unittest.TestCase):
 class RouterFailoverTests(unittest.TestCase):
     def test_failover_across_new_providers(self):
         ollama = build_provider("ollama", model="llama3.1", max_retries=1)
-        groq = build_provider("groq", model="openai/gpt-oss-20b", max_retries=1)
+        # Fake key: Groq is honestly unavailable without one
+        # (no-key-no-call), so the failover fixture must carry one.
+        groq = build_provider("groq", model="openai/gpt-oss-20b",
+                              api_key="fake-test-key", max_retries=1)
 
         class BoomHttp:
             def post_json(self, url, payload, **kw):

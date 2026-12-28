@@ -5,7 +5,8 @@ Google documents OpenAI compatibility for the Gemini Developer API
 ``https://generativelanguage.googleapis.com/v1beta/openai/`` serves the
 standard ``/v1/chat/completions`` shape with a normal ``Bearer
 <API-key>`` header. This subclasses :class:`OpenAICompatProvider` and
-only pins the Gemini-specific parts: base URL, ``GEMINI_API_KEY`` env
+only pins the Gemini-specific parts: base URL, ``GEMINI_API_KEY`` /
+``GOOGLE_API_KEY`` env
 default, and capability set.
 
 The same key also drives the ``google_flow`` connector (Veo video) —
@@ -19,15 +20,28 @@ from typing import Any
 
 from .openai_compat import OpenAICompatProvider
 
-__all__ = ["GEMINI_BASE_URL", "GEMINI_MODELS", "GeminiProvider"]
+__all__ = ["GEMINI_BASE_URL", "GEMINI_KEY_ENV_NAMES", "GEMINI_MODELS", "GeminiProvider"]
 
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 GEMINI_MODELS: tuple[dict[str, Any], ...] = (
-    {"id": "gemini-2.5-flash", "notes": "fast + cheap; strong default"},
-    {"id": "gemini-2.5-pro", "notes": "strongest reasoning"},
-    {"id": "gemini-2.0-flash", "notes": "previous-gen fast fallback"},
+    {"id": "gemini-2.5-flash", "context": 1048576,
+     "classes": ("chat", "fast", "long-context", "vision"),
+     "notes": "fast + cheap; strong default"},
+    {"id": "gemini-2.5-pro", "context": 1048576,
+     "classes": ("chat", "planning", "long-context", "vision"),
+     "notes": "strongest reasoning"},
+    {"id": "gemini-2.0-flash", "context": 1048576,
+     "classes": ("chat", "fast", "long-context", "vision"),
+     "notes": "previous-gen fast fallback"},
+)
+
+#: Env var NAMES the key resolves from, in order (never values).
+#: GOOGLE_API_KEY is Google's own name for the same AI Studio key.
+GEMINI_KEY_ENV_NAMES = (
+    "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "NM_GEMINI_API_KEY", "NM_GOOGLE_API_KEY",
 )
 
 
@@ -37,6 +51,9 @@ class GeminiProvider(OpenAICompatProvider):
     name = "gemini"
     declared_capabilities = frozenset(
         {"chat", "complete", "stream", "tools", "vision"})
+    key_env_names = GEMINI_KEY_ENV_NAMES
+    requires_api_key = True
+    roster_table = GEMINI_MODELS
 
     def __init__(
         self,
@@ -48,11 +65,9 @@ class GeminiProvider(OpenAICompatProvider):
         max_retries: int = 3,
         **kwargs: Any,
     ) -> None:
-        key = (
-            api_key
-            or os.environ.get("GEMINI_API_KEY", "")
-            or os.environ.get("NM_GEMINI_API_KEY", "")
-        )
+        key = api_key or next(
+            (os.environ[name] for name in GEMINI_KEY_ENV_NAMES
+             if os.environ.get(name)), "")
         # Embeddings need a dedicated model id on Google's endpoint;
         # walking chat models to /embeddings always failed.
         kwargs.setdefault(

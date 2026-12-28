@@ -5155,7 +5155,9 @@ class RuntimeMetaMixin:
                                     or os.environ.get("NM_ANTHROPIC_API_KEY"))
                     if provider == "gemini":
                         return bool(os.environ.get("GEMINI_API_KEY")
-                                    or os.environ.get("NM_GEMINI_API_KEY"))
+                                    or os.environ.get("GOOGLE_API_KEY")
+                                    or os.environ.get("NM_GEMINI_API_KEY")
+                                    or os.environ.get("NM_GOOGLE_API_KEY"))
                     if provider == "deepseek":
                         return bool(os.environ.get("DEEPSEEK_API_KEY")
                                     or os.environ.get("NM_DEEPSEEK_API_KEY"))

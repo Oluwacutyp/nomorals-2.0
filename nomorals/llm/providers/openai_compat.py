@@ -174,6 +174,17 @@ class OpenAICompatProvider(LLMProvider):
     #: claim embed). ``stream``/``tools`` ride the shared wire code.
     declared_capabilities: frozenset[str] = frozenset(
         {"chat", "complete", "stream", "tools"})
+    #: Env var NAMES a keyed subclass resolves its key from (never values).
+    #: Empty = keyless/local endpoint; no honesty gate applies.
+    key_env_names: tuple[str, ...] = ()
+    #: Keyed cloud subclasses (Groq, Gemini) set this: no key, no call —
+    #: a direct call raises naming the env vars instead of sending an
+    #: unauthenticated request that can only 401.
+    requires_api_key: bool = False
+    #: Offline roster table ({"id", "context", "classes", ...} dicts) a
+    #: subclass pins for model_cards()/catalog() enrichment. The live
+    #: catalog stays the source of truth; this only annotates it.
+    roster_table: tuple[dict[str, Any], ...] = ()
 
     def __init__(
         self,
@@ -308,6 +319,135 @@ class OpenAICompatProvider(LLMProvider):
             caps.add("vision")
         return caps
 
+    # ── key honesty + dynamic discovery (keyed subclasses) ─────────────
+    @property
+    def available(self) -> bool:
+        """True when this provider can actually be called right now."""
+        return not self.requires_api_key or bool(self.api_key)
+
+    def unavailable_reason(self) -> str:
+        """Plain no-key sentence naming env vars, or "" when available.
+
+        "unauthorized" is deliberate: the failure taxonomy
+        (llm/failures.py) classifies a missing key as AUTH
+        (non-transient, park the provider) instead of UNKNOWN.
+        """
+        if self.available:
+            return ""
+        names = " or ".join(self.key_env_names) or "an API key"
+        return (f"{self.name}: unauthorized — no API key configured — "
+                f"set {names}")
+
+    def _require_key(self) -> None:
+        """Raise the plain no-key error before any HTTP is attempted."""
+        if not self.available:
+            raise ProviderError(self.unavailable_reason(),
+                                details={"http_status": 401})
+
+    def _roster_entry(self, model_id: str) -> dict[str, Any]:
+        bare = model_id.removeprefix("models/")
+        for entry in self.roster_table:
+            if entry.get("id") in (model_id, bare):
+                return entry
+        return {}
+
+    @staticmethod
+    def _infer_classes(model_id: str, context: int = 0) -> list[str]:
+        """Model classes for a live id the roster table doesn't know.
+
+        Classes are routing metadata — chat / planning / fast /
+        long-context — inferred from the id's own shape, never a
+        closed list: a newly released model still gets classified.
+        Non-chat ids (speech, embeddings, guard/moderation) get no
+        chat class, so discovery never routes chat work to them.
+        """
+        low = model_id.lower()
+        if any(h in low for h in ("whisper", "embedding", "embed",
+                                  "orpheus", "prompt-guard",
+                                  "safeguard", "tts", "imagen",
+                                  "veo")):
+            return ["embed"] if "embed" in low else []
+        classes = ["chat"]
+        if any(h in low for h in ("flash", "instant", "mini", "20b",
+                                  "8b", "lite", "turbo", "nano")):
+            classes.append("fast")
+        if any(h in low for h in ("pro", "120b", "70b", "large",
+                                  "opus", "ultra")):
+            classes.append("planning")
+        if context >= 131072 or "gemini" in low:
+            classes.append("long-context")
+        return classes
+
+    def model_cards(self) -> list[dict[str, Any]]:
+        """Offline roster cards with class metadata (no network)."""
+        cards = []
+        for entry in self.roster_table:
+            model_id = str(entry.get("id") or "")
+            if not model_id:
+                continue
+            context = int(entry.get("context") or 0)
+            cards.append({
+                "id": model_id,
+                "provider": self.name,
+                "classes": list(entry.get("classes")
+                                or self._infer_classes(model_id, context)),
+                "context": context,
+                "available": self.available,
+                "notes": entry.get("notes", ""),
+            })
+        return cards
+
+    def catalog(self) -> list[dict[str, Any]]:
+        """Live model discovery (``GET {base_url}/models``).
+
+        Always queried fresh — providers add/retire ids often, so a
+        cached roster is a stale roster. Each live id is enriched
+        with roster metadata when known and class-inferred when not.
+        """
+        self._require_key()
+        try:
+            raw = self.http.get(f"{self.base_url}/models",
+                                timeout=min(30.0, self.timeout))
+        except Exception as exc:  # noqa: BLE001 - normalise errors
+            error = classify(exc)
+            raise ProviderError(
+                f"{self.name} catalog fetch failed: {error.message}",
+                retryable=error.retryable,
+            ) from exc
+        data = raw.json()
+        models = (data or {}).get("data") if isinstance(data, dict) else None
+        if not isinstance(models, list):
+            raise ProviderError(
+                f"{self.name} catalog returned an unexpected shape")
+        cards = []
+        for item in models:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            model_id = str(item["id"])
+            entry = self._roster_entry(model_id)
+            context = int(entry.get("context")
+                          or item.get("context_window")
+                          or item.get("context_length") or 0)
+            if not context and "gemini" in model_id.lower() \
+                    and "embed" not in model_id.lower():
+                context = 1048576
+            cards.append({
+                "id": model_id,
+                "provider": self.name,
+                "classes": list(entry.get("classes")
+                                or self._infer_classes(model_id, context)),
+                "context": context,
+                "available": self.available,
+                "owned_by": item.get("owned_by", ""),
+                "notes": entry.get("notes", ""),
+            })
+        return cards
+
+    def discover_models(self) -> list[str]:
+        """Live chat-capable model ids, in catalog order."""
+        return [c["id"] for c in self.catalog()
+                if "chat" in c["classes"]]
+
     def health(self) -> bool:
         return self.health_detail()[0]
 
@@ -320,6 +460,8 @@ class OpenAICompatProvider(LLMProvider):
         (e.g. ``401: Invalid API Key``) so ``/providers`` can tell the
         owner *why* the provider is dead instead of a bare \"failed\".
         """
+        if not self.available:
+            return False, self.unavailable_reason()
         try:
             budget = min(10.0, self.timeout)
             if timeout is not None:
@@ -437,6 +579,7 @@ class OpenAICompatProvider(LLMProvider):
     def chat(
         self, messages: Sequence[Message], params: SamplingParams | None = None, **kw: Any
     ) -> LLMResponse:
+        self._require_key()
         started = time.perf_counter()
         messages = validate_messages(messages, who="openai_compat.chat")
         sampling = (params or SamplingParams()).clamped()
@@ -587,6 +730,7 @@ class OpenAICompatProvider(LLMProvider):
         once text flows, a mid-stream failure is reported on the chunk
         (partial text stands) instead of silently restarting elsewhere.
         """
+        self._require_key()
         started = time.perf_counter()
         messages = validate_messages(messages, who="openai_compat.chat_stream")
         sampling = (params or SamplingParams()).clamped()
@@ -637,6 +781,7 @@ class OpenAICompatProvider(LLMProvider):
 
 
     def embed(self, texts: Sequence[str], *, model: str = "", **kw: Any) -> list[list[float]]:
+        self._require_key()
         inputs = list(texts)
         # An explicit ``model`` is the caller's word for this call: a
         # one-model chain. Otherwise embeddings walk the same roster
@@ -691,6 +836,7 @@ class OpenAICompatProvider(LLMProvider):
         self, image: bytes, prompt: str = "", params: SamplingParams | None = None, **kw: Any
     ) -> LLMResponse:
         """Send an image through the chat endpoint using the data-URL convention."""
+        self._require_key()
         encoded = base64.b64encode(image).decode("ascii")
         mime = kw.pop("mime", "image/png")
         req_timeout = kw.pop("timeout", None)

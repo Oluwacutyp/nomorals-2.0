@@ -61,6 +61,7 @@ class ProviderSpec:
         cost_per_1k: float = 0.0,
         context_len: int = 0,
         env_key: str = "",
+        env_keys: tuple[str, ...] = (),
         owner: bool = False,
         api_key_pool: list[str] | None = None,
     ) -> None:
@@ -71,6 +72,9 @@ class ProviderSpec:
         self.cost_per_1k = cost_per_1k
         self.context_len = context_len
         self.env_key = env_key
+        #: Alternative env var NAMES for the same key (Gemini:
+        #: GEMINI_API_KEY / GOOGLE_API_KEY) — any one present counts.
+        self.env_keys = tuple(env_keys) or ((env_key,) if env_key else ())
         #: The operator's own model — the broker prefers owner cards whenever
         #: one can serve.
         self.owner = owner
@@ -81,7 +85,8 @@ class ProviderSpec:
 
     def available(self) -> bool:
         """Keyed providers are only usable when their key exists."""
-        return not self.env_key or bool(os.environ.get(self.env_key))
+        return not self.env_keys or any(
+            os.environ.get(name) for name in self.env_keys)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -102,7 +107,8 @@ CARD_HINTS: dict[str, dict[str, Any]] = {
     "ollama": {"local": True, "cost_per_1k": 0.0},
     "llama_cpp": {"local": True, "cost_per_1k": 0.0, "owner": True},
     "codebeast": {"local": False, "cost_per_1k": 0.0, "owner": True},
-    "groq": {"local": False, "cost_per_1k": 0.0, "context_len": 131072},
+    "groq": {"local": False, "cost_per_1k": 0.0, "context_len": 131072,
+             "tags": ("fast", "planning", "long-context")},
     "openrouter": {"local": False, "cost_per_1k": 0.0},
     "hf_serverless": {"local": False, "cost_per_1k": 0.0},
     "deepseek": {"local": False, "cost_per_1k": 0.00014, "context_len": 65536},
@@ -110,7 +116,8 @@ CARD_HINTS: dict[str, dict[str, Any]] = {
     # 2 Mini, per Venice's docs 2026-11-24) — per-model pricing varies,
     # and any free allowance lives on the owner's Venice account.
     "venice": {"local": False, "cost_per_1k": 0.00012},
-    "gemini": {"local": False, "cost_per_1k": 0.0003, "context_len": 1048576},
+    "gemini": {"local": False, "cost_per_1k": 0.0003, "context_len": 1048576,
+               "tags": ("fast", "planning", "long-context")},
     "anthropic": {"local": False, "cost_per_1k": 0.003, "context_len": 200000},
 }
 
@@ -204,6 +211,8 @@ def specs_from_env() -> list[ProviderSpec]:
             "gemini", "gemini",
             kwargs={"model": os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")},
             context_len=1048576, env_key="GEMINI_API_KEY",
+            env_keys=("GEMINI_API_KEY", "GOOGLE_API_KEY",
+                      "NM_GEMINI_API_KEY", "NM_GOOGLE_API_KEY"),
         ),
         ProviderSpec(
             "anthropic", "anthropic",
@@ -313,6 +322,8 @@ def sync_broker_cards(broker: Any, router: Any,
             card.cost_per_1k = float(hint["cost_per_1k"])
         if hint.get("context_len") and not card.context_len:
             card.context_len = int(hint["context_len"])
+        if hint.get("tags"):
+            card.tags = frozenset(set(card.tags) | set(hint["tags"]))
         if "owner" in hint:
             card.owner = bool(hint["owner"])
         broker.register(card)

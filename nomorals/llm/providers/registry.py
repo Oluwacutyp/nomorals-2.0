@@ -453,10 +453,16 @@ register_provider_spec(ProviderSpec(
     models_hook="module:GROQ_FREE_MODELS",
     notes="Free tier; the operator models env (GROQ_MODELS on the "
           "defaults chain, NM_GROQ_MODELS via settings) overrides the "
-          "walk roster via the fallback_models constructor kwarg.",
+          "walk roster via the fallback_models constructor kwarg. "
+          "Classes: chat/planning (gpt-oss-120b), chat/fast "
+          "(gpt-oss-20b); live discovery via catalog(). No key, no "
+          "call: direct calls raise naming GROQ_API_KEY.",
     verification=Verification(
-        status="live", when="2026-11-04",
-        how="live production traffic (2026-11-04 failover incident, tests/test_llm_ladderfix.py); roster verified against live /v1/models probes (Oct 2026)",
+        status="live", when="2026-12-28",
+        how="live /models + chat completion via the Groq connector "
+            "(openai/gpt-oss-20b replied; roster incl. gpt-oss-120b/20b, "
+            "qwen3.8-27b, whisper-large-v3); earlier live traffic "
+            "2026-11-04 (tests/test_llm_ladderfix.py)",
     ),
 ))
 
@@ -500,12 +506,23 @@ register_provider_spec(ProviderSpec(
     class_name="GeminiProvider",
     transport="http-openai",
     auth=AuthSpec(kind="bearer",
-                  env_keys=("GEMINI_API_KEY", "NM_GEMINI_API_KEY"),
+                  env_keys=("GEMINI_API_KEY", "GOOGLE_API_KEY",
+                            "NM_GEMINI_API_KEY", "NM_GOOGLE_API_KEY"),
                   kwarg="api_key"),
     capabilities=frozenset({"chat", "complete", "stream", "tools", "vision", "embed"}),
     default_model="gemini-2.5-flash",
     default_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     models_hook="module:GEMINI_MODELS",
+    notes="Classes: chat/fast/long-context (2.5-flash), "
+          "chat/planning/long-context (2.5-pro); live discovery via "
+          "catalog(). Key resolves from GEMINI_API_KEY or "
+          "GOOGLE_API_KEY; no key, no call.",
+    verification=Verification(
+        status="docs", when="2026-12-28",
+        how="OpenAI-compat endpoint + env names verified against "
+            "Google docs (providers/gemini.py); no live call recorded "
+            "— no Gemini connector/key on this box",
+    ),
 ))
 
 register_provider_spec(ProviderSpec(
