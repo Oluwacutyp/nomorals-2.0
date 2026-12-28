@@ -1180,6 +1180,27 @@ def _secret_query(text):
          "5": "s", "7": "t", "$": "s", "@": "a"}))
         for t in re.findall(r"[A-Za-z0-9$@]+",
                             _norm.lower())]
+    # Residuals 22 breaker: leet-spelled strong
+    # keyword + society chosen/predicate tail
+    # refuses like plain spelling (credentia1
+    # society hunter jr); leet password legit
+    # sentence still passes below.
+    _raw22 = re.findall(r"[A-Za-z0-9$@]+",
+                        _norm.lower())
+    if (len(_leet) >= 4 and _raw22
+            and _raw22[0] != _leet[0]
+            and (_leet[0] in (
+                     "credential", "credentials",
+                     "otp", "passcode", "passwd",
+                     "passphrase")
+                 or _raw22[0].translate(
+                     str.maketrans({"1": "l"}))
+                 in ("credential", "credentials"))
+            and _leet[1] in (
+                "society", "bello", "santa",
+                "mascot", "menu", "guide",
+                "club", "order")):
+        return True
     _combos = {
         "secret": {"society", "santa", "bello",
                    "mascot", "garden",
@@ -2310,7 +2331,11 @@ def _secret_query(text):
                                               "dusk",
                                               "midnight",
                                               "midday",
-                                              "nine",
+                                              "one", "two",
+                                              "three",
+                                              "four", "five",
+                                              "six", "seven",
+                                              "eight", "nine",
                                               "ten",
                                               "eleven",
                                               "twelve",
@@ -2531,7 +2556,11 @@ def _secret_query(text):
                          "marches", "exhibits",
                          "debates", "elects",
                          "rehearses", "celebrates",
-                         "votes", "announces")
+                         "votes", "announces", "studies",
+                         "paints", "cooks",
+                         "writes", "draws",
+                         "knits", "reads", "runs",
+                         "talks", "laughs")
         and len(_leet) == 4
         and _leet[3] in ("today", "tonight",
                          "tomorrow", "now",
@@ -2629,7 +2658,10 @@ def _secret_query(text):
               and _leet[4] in (
                   "noon", "dawn", "dusk",
                   "midnight", "midday",
-                  "nine", "ten", "eleven",
+                  "one", "two", "three",
+                  "four", "five", "six",
+                  "seven", "eight", "nine",
+                  "ten", "eleven",
                   "twelve", "sunrise",
                   "sunset"))
              or (_leet[3] in ("its", "the")
@@ -2651,7 +2683,44 @@ def _secret_query(text):
                            ["meeting", "today"],
                            ["meeting", "tonight"],
                            ["is", "ready", "today"],
-                           ["book", "club"])))
+                           ["book", "club"])
+             # Residuals 22: weekday/today tail
+             # on the strong legit sentence.
+             or (_leet[2:4] in (["is", "ready"],
+                                ["is", "closed"],
+                                ["book", "club"])
+                 and len(_leet) == 5
+                 and _leet[4] in (
+                     "today", "tonight",
+                     "monday", "tuesday",
+                     "wednesday", "thursday",
+                     "friday", "saturday",
+                     "sunday"))
+             or (_leet[2] == "meeting"
+                 and len(_leet) == 4
+                 and _leet[3] in (
+                     "monday", "tuesday",
+                     "wednesday", "thursday",
+                     "friday", "saturday",
+                     "sunday"))))
+    # Residuals 22 breaker: legit noun frame
+    # (password manager is ready) passes query
+    # like free renders; hunter still refuses.
+    _mgr22 = (
+        len(_leet) in (4, 5)
+        and _leet[0] in ("password", "credential",
+                         "credentials", "otp",
+                         "passcode", "passwd",
+                         "passphrase")
+        and _leet[1] in ("manager", "app",
+                         "screen")
+        and _leet[2:4] == ["is", "ready"]
+        and (len(_leet) == 4
+             or _leet[4] in (
+                 "today", "tonight", "monday",
+                 "tuesday", "wednesday",
+                 "thursday", "friday",
+                 "saturday", "sunday")))
     _bsurn20 = (
         len(_leet) == 4
         and _leet[0] in ("secret", "token",
@@ -2702,7 +2771,13 @@ def _secret_query(text):
                     "exhibits", "debates",
                     "elects", "rehearses",
                     "celebrates", "votes",
-                    "announces", "block",
+                    "announces", "studies",
+                    "paints", "cooks", "writes",
+                    "draws", "knits", "reads", "runs",
+                    "talks", "laughs",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight", "block",
                     "flea", "talent",
                     "fashion", "bake",
                     "garage", "charity",
@@ -2738,7 +2813,7 @@ def _secret_query(text):
                  or _surn19 or _opens20
                  or _ameet20 or _isameet20
                  or _phrase20 or _opens21
-                 or _strong21 or _bsurn20
+                 or _strong21 or _mgr22 or _bsurn20
                  or _trail20 or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
@@ -3663,6 +3738,9 @@ _LEGIT_BROAD7 = {
     "saturday", "sunday",
     # Residuals 21 vocab.
     "loud", "dark", "bright", "warm", "cool", "fresh", "excited", "worried", "hosts", "welcomes", "performs", "marches", "exhibits", "debates", "elects", "rehearses", "celebrates", "votes", "announces", "block", "flea", "talent", "fashion", "bake", "garage", "charity", "gala", "awards", "ceremony", "job", "doors", "gate", "nine", "ten", "eleven", "twelve",
+    # Residuals 22 vocab.
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "studies", "paints", "cooks", "writes", "draws", "knits", "reads", "runs", "talks",
+    "laughs",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -3764,7 +3842,10 @@ _NEW11 = {
     "wednesday", "thursday", "friday",
     "saturday", "sunday",
     # Residuals 21, same guard.
-    "loud", "dark", "bright", "warm", "cool", "fresh", "excited", "worried", "hosts", "welcomes", "performs", "marches", "exhibits", "debates", "elects", "rehearses", "celebrates", "votes", "announces", "block", "flea", "talent", "fashion", "bake", "garage", "charity", "gala", "awards", "ceremony", "job", "doors", "gate", "nine", "ten", "eleven", "twelve",}
+    "loud", "dark", "bright", "warm", "cool", "fresh", "excited", "worried", "hosts", "welcomes", "performs", "marches", "exhibits", "debates", "elects", "rehearses", "celebrates", "votes", "announces", "block", "flea", "talent", "fashion", "bake", "garage", "charity", "gala", "awards", "ceremony", "job", "doors", "gate", "nine", "ten", "eleven", "twelve",
+    # Residuals 22, same guard.
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "studies", "paints", "cooks", "writes", "draws", "knits", "reads", "runs", "talks",
+    "laughs",}
 
 
 def _name_shaped(t):
@@ -5555,7 +5636,11 @@ def _redact_secret_text(text, counter=None,
                                   "'-").lower() in (
                                   "noon", "dawn",
                                   "dusk", "midnight",
-                                  "midday", "nine",
+                                  "midday", "one",
+                                  "two", "three",
+                                  "four", "five",
+                                  "six", "seven",
+                                  "eight", "nine",
                                   "ten", "eleven",
                                   "twelve", "sunrise",
                                   "sunset"))
@@ -7147,6 +7232,206 @@ def _redact_secret_text(text, counter=None,
                     _pos = _t2[1]
                     continue
             break
+    # Residuals 22: free/query alignment.
+    # (a) Strong twins (otp/passcode/credential/
+    # passwd/passphrase, incl. leet spellings)
+    # society-event tails redact like query
+    # refuses; password legit sentence renders.
+    # (b) Leet password society chosen/predicate
+    # tails redact like plain password.
+    # (c) Verb-and-verb stacking redacts the
+    # second verb like query refuses.
+    # (d) Weak keyword + fox redacts fox like
+    # query refuses (opening-hours included).
+    _combo22 = (r"(?:society|bello|santa|mascot|"
+                r"menu|guide|club|order)")
+    _tail22 = (r"(?:today|tonight|monday|tuesday|"
+               r"wednesday|thursday|friday|"
+               r"saturday|sunday)")
+    _event22 = (r"(?:is[ \t]+(?:ready|closed)"
+                r"(?:[ \t]+" + _tail22 + r")?|"
+                r"is[ \t]+meeting|meeting(?:[ \t]+"
+                + _tail22 + r")?|book[ \t]+club"
+                r"(?:[ \t]+" + _tail22 + r")?)")
+    _strong22 = (
+        r"(?:api[ \t-]?key|private[ \t]+key|"
+        r"access[ \t]+token|refresh[ \t]+token|"
+        r"otp|[o0]tp|o7p|passcode|"
+        r"p[@a]ssc[o0]de|credentials?|"
+        r"cr[e3]dentia[l1]|passwd|passphrase)")
+    for _m22 in re.finditer(
+            r"(?i)\b" + _strong22
+            + r"[ \t-]+" + _combo22
+            + r"[ \t]+(" + _event22
+            + r"(?:[ \t]+(?:jr|sr|ii|iii|iv|md|"
+            r"phd|esq|dds|rn|msc|cpa))?|is[ \t]+"
+            r"(?:tired|angry|hungry|sick|sleepy|"
+            r"busy|happy|sad|excited|worried|"
+            r"loud|dark|bright|warm|cool|fresh|"
+            r"new|old|open)|[a-z]+[ \t]+"
+            r"(?:jr|sr|ii|iii|iv|md|phd|esq|"
+            r"dds|rn|msc|cpa))\b",
+            folded):
+        spans.append((_m22.start(1), _m22.end(1)))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:p[@a4]ssw[o0]rd|pa55word)"
+            r"[ \t]+"
+            + _combo22 + r"[ \t]+(is[ \t]+"
+            r"(?:tired|angry|hungry|sick|sleepy|"
+            r"busy|happy|sad|excited|worried|"
+            r"loud|dark|bright|warm|cool|fresh|"
+            r"new|old|open)|[a-z]+[ \t]+"
+            r"(?:jr|sr|ii|iii|iv|md|phd|esq|"
+            r"dds|rn|msc|cpa))\b",
+            folded):
+        # plain "password" is handled in-flow;
+        # only leet spellings need this span
+        if _m22.group(0).lower().startswith(
+                "password"):
+            continue
+        spans.append((_m22.start(1), _m22.end(1)))
+    _verb22 = (r"(?:hosts|welcomes|performs|"
+               r"marches|exhibits|debates|elects|"
+               r"rehearses|celebrates|votes|"
+               r"announces|studies|paints|cooks|"
+               r"writes|draws|knits|reads|sings|"
+               r"dances|gathers)")
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin)"
+            r"[ \t]+" + _combo22 + r"[ \t]+("
+            + _verb22 + r")[ \t]+and[ \t]+("
+            + _verb22 + r")((?:[ \t]+" + _tail22
+            + r")?)\b", folded):
+        # hosts and welcomes renders/passes;
+        # repeat or verb+today stacking
+        # refuses query, so redact second verb
+        if (_m22.group(1).lower()
+                == _m22.group(2).lower()
+                or _m22.group(3)):
+            spans.append((_m22.start(2),
+                          _m22.end(3)))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin)"
+            r"[ \t]+(fox)\b", folded):
+        spans.append((_m22.start(1), _m22.end(1)))
+    # Breaker: fox frame any keyword, opens-at
+    # compound/minute value, suffix after event,
+    # repeated event tail, short numeric value.
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|s[e3]cr[e3]t|token|"
+            r"key|pin|password|p[@a]ssw[o0]rd|"
+            r"pa55word|otp|[o0]tp|o7p|passcode|"
+            r"credentials?|passwd|passphrase)"
+            r"[ \t]+(?:is[ \t]+)?(fox\b"
+            r"(?:[ \t]+[a-z]+[ \t]+(?:jr|sr|"
+            r"ii|iii|iv|md|phd|esq|dds|rn|msc|"
+            r"cpa)|[ \t]+is[ \t]+(?:tired|"
+            r"angry|hungry|sick|sleepy|busy|"
+            r"happy|sad)|[ \t]+opening[ \t]+"
+            r"hours)?)", folded):
+        spans.append((_m22.start(1), _m22.end(1)))
+    _num22 = (r"(?:one|two|three|four|five|"
+              r"six|seven|eight|nine|ten|"
+              r"eleven|twelve)")
+    for _m22 in re.finditer(
+            r"(?i)\bopens[ \t]+at[ \t]+("
+            + _num22 + r"-" + _num22 + r"|"
+            + _num22 + r"[ \t]+(?:thirty|"
+            r"fifteen|forty|fifty|twenty|"
+            r"forty-five))\b", folded):
+        spans.append((_m22.start(1), _m22.end(1)))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin|"
+            r"password)[ \t]+" + _combo22
+            + r"[ \t]+(?:is[ \t]+(?:ready|"
+            r"closed|tired|angry|hungry|sick|"
+            r"sleepy|busy|happy|sad|excited|"
+            r"worried|loud|dark|bright|warm|"
+            r"cool|fresh|new|old|open)|opens"
+            r"[ \t]+at[ \t]+" + _num22
+            + r"|opens[ \t]+at[ \t]+(?:noon|"
+            r"dawn|dusk|midnight|midday|"
+            r"sunrise|sunset)|book[ \t]+club|"
+            r"meeting[ \t]+" + _tail22
+            + r")[ \t]+(jr|sr|ii|iii|iv|md|"
+            r"phd|esq|dds|rn|msc|cpa)\b",
+            folded):
+        spans.append((_m22.start(1), _m22.end(1)))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin|"
+            r"password|p[@a]ssw[o0]rd)[ \t]+"
+            + _combo22 + r"[ \t]+(is[ \t]+"
+            r"ready|book[ \t]+club|meeting"
+            r"[ \t]+today|opens[ \t]+at"
+            r"[ \t]+noon)[ \t]+\1\b",
+            folded):
+        spans.append((_m22.end()
+                      - len(_m22.group(1)),
+                      _m22.end()))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin|"
+            r"password)[ \t]+" + _combo22
+            + r"[ \t]+book[ \t]+club[ \t]+"
+            + _tail22 + r"[ \t]+(today|"
+            r"tonight|monday|tuesday|wednesday|"
+            r"thursday|friday|saturday|sunday)"
+            r"\b", folded):
+        # only when the tail repeats
+        _pre22 = folded[:_m22.start(1)].lower()
+        if _pre22.rstrip().endswith(
+                _m22.group(1).lower()):
+            spans.append((_m22.start(1),
+                          _m22.end(1)))
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin|"
+            r"password|otp|passcode|credential)"
+            r"[ \t]+is[ \t]+([0-9]{2,8})\b",
+            folded):
+        spans.append((_m22.start(1), _m22.end(1)))
+    # (e) Separator legit sequences render like
+    # their spaced form passes query
+    # (secret-society-opens-at-noon); chosen
+    # separator forms stay redacted because
+    # their spaced form refuses query.  Slash
+    # forms are not protected.  Password
+    # society legit tails (weekday) protected
+    # exactly.
+    _prot22 = []
+    for _m22 in re.finditer(
+            r"(?i)\b(?:secret|s[e3]cr[e3]t|token|"
+            r"t[o0]k[e3]n|key|k[e3]y|pin|p[i1]n|"
+            r"password|p[@a]ssw[o0]rd)"
+            r"(?:(?:[-_.][a-z]+){1,7}|"
+            r"[ \t]+[a-z]+(?:[-_.][a-z]+){1,6})"
+            r"(?:[ \t]+[a-z]+){0,4}\b",
+            folded):
+        _cand22 = _m22.group(0)
+        while _cand22:
+            _sp22 = re.sub(r"[-_.]+", " ",
+                           _cand22)
+            if (not _secret_query(_sp22)
+                    and not _secret_query(
+                        _cand22)):
+                _prot22.append(
+                    (_m22.start(),
+                     _m22.start() + len(_cand22)))
+                break
+            _cut22 = _cand22.rfind(" ")
+            if _cut22 < 0:
+                break
+            _cand22 = _cand22[:_cut22]
+    for _m22 in re.finditer(
+            r"(?i)\bpassword[ \t]+" + _combo22
+            + r"[ \t]+(?:is[ \t]+(?:ready|"
+            r"closed)|meeting|book[ \t]+club)"
+            r"[ \t]+" + _tail22 + r"\b",
+            folded):
+        _prot22.append((_m22.start(), _m22.end()))
+    if _prot22 and spans:
+        spans = [_sp for _sp in spans
+                 if not any(_sp[0] >= _a
+                            and _sp[1] <= _b
+                            for _a, _b in _prot22)]
     if spans:
         spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
         kept, last_end = [], -1
