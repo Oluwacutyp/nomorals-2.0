@@ -1400,14 +1400,15 @@ def _secret_query(text):
              "camp", "hike", "tour", "house",
              "home", "office", "conference",
              "recital", "habitat", "sanctuary",
-             "depot", "farm"}
+             "depot", "farm", "storm", "forecast",
+             "toolbox", "workbench"}
     def _sing(w):
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
         if w in ("stairs", "notes", "genesis",
                  "rules", "requirements"):
             return w
-        _m = {"societies": "society", "recipes": "recipe", "menus": "menu", "burnings": "burning", "coffees": "coffee", "waterfalls": "waterfall", "bananas": "banana"}
+        _m = {"societies": "society", "recipes": "recipe", "menus": "menu", "burnings": "burning", "coffees": "coffee", "waterfalls": "waterfall", "bananas": "banana", "scarves": "scarf", "nebulae": "nebula"}
         if w in _m:
             return _m[w]
         for _c in (w[:-3] + "y" if w.endswith("ies")
@@ -1689,6 +1690,63 @@ def _secret_query(text):
                     {"class", "school", "lesson",
                      "teacher", "textbook",
                      "festival", "show"}),
+        # Residuals 12: cooking, weather, space,
+        # clothing, tools.  Credential-shaped words
+        # stay absent; tail places (storm/forecast/
+        # toolbox/workbench) kept out of broad.
+        "cooking": ({"garlic", "onion", "tomato",
+                     "basil", "oregano", "thyme",
+                     "rosemary", "parsley",
+                     "cilantro", "spinach",
+                     "lettuce", "cucumber",
+                     "broccoli", "cauliflower",
+                     "mushroom", "pepper", "chili",
+                     "avocado", "potato", "carrot",
+                     "roasting", "grilling",
+                     "frying", "boiling",
+                     "steaming", "simmering",
+                     "baking", "cooking", "pan",
+                     "grill"},
+                    {"kitchen", "garden", "market",
+                     "recipe", "class", "workshop",
+                     "festival", "roasting",
+                     "grilling", "baking",
+                     "cooking"}),
+        "weather": ({"thunder", "lightning",
+                     "rainfall", "snowfall",
+                     "sunshine", "twilight",
+                     "dawn", "dusk", "stormy",
+                     "rainy", "snowy", "windy",
+                     "frosty", "cloudy", "misty",
+                     "foggy", "sunny"},
+                    {"storm", "forecast",
+                     "festival", "party", "show",
+                     "market", "fair"}),
+        "space": ({"comet", "asteroid", "meteor",
+                   "planet", "orbit", "galaxy",
+                   "nebula", "eclipse",
+                   "solstice", "equinox",
+                   "constellation", "zodiac",
+                   "telescope"},
+                  {"observatory", "planetarium",
+                   "museum", "festival", "show",
+                   "party"}),
+        "clothing": ({"jacket", "sweater", "scarf",
+                      "gloves", "mittens", "boots",
+                      "shoes", "hat", "dress",
+                      "shirt", "costume", "outfit",
+                      "wardrobe", "closet", "glove",
+                      "mitten", "boot", "shoe",
+                      "glasses", "sunglasses"},
+                     {"shop", "store", "market",
+                      "festival", "show", "party",
+                      "wardrobe", "closet"}),
+        "tools": ({"hammer", "wrench",
+                   "screwdriver", "pliers",
+                   "chisel", "mallet", "plier"},
+                  {"toolbox", "workbench",
+                   "workshop", "shop", "store",
+                   "market"}),
     }
     def _coherent9q(seg):
         seg = [_x for _x in seg if _x != "and"]
@@ -1712,11 +1770,29 @@ def _secret_query(text):
                              for _x in _prev[1:])))
             for _words, _tails in _CAT9Q.values())
     if _leet and _leet[0] in (
-            "secret", "token", "key", "pin"):
+            "secret", "token", "key", "pin",
+            "password", "passphrase", "passcode",
+            "otp", "pwd", "credential",
+            "credentials", "mnemonic", "bearer"):
         _vals8 = _leet[1:]
+        # Residuals 12 breaker: separator chains
+        # count split parts, strong keywords too
+        # ("password history garlic-onion-tomato"
+        # / garlic.onion.tomato refuse).
         if (re.search(r"[-_/.,]", _norm)
-                and sum(1 for _w8 in _vals8
-                        if _broadq(_w8)) >= 3):
+                and sum(
+                    1 for _w8 in re.split(
+                        r"[-_/.,\s]+",
+                        " ".join(_vals8))
+                    if _w8 and _broadq(_w8)) >= 3):
+            return True
+        # Strong keyword + coherent phrase tail
+        # refuses ("password guide garlic onion
+        # tomato kitchen"); 2-word tails keep the
+        # within-bound tradeoff.
+        if (_leet[0] not in (
+                "secret", "token", "key", "pin")
+                and _coherent9q(_vals8)):
             return True
         if "and" in _vals8 and _coherent9q(_vals8):
             pass
@@ -1734,7 +1810,11 @@ def _secret_query(text):
                 _cur8.append(_w8)
         _segs8.append(_cur8)
         for _i8, _seg8 in enumerate(
-                [] if _coherent9q(_vals8) else _segs8):
+                [] if (_coherent9q(_vals8)
+                       or _leet[0] not in (
+                           "secret", "token",
+                           "key", "pin"))
+                else _segs8):
             if (len(_seg8) == 1 and _i8 > 0
                     and _sing(_seg8[0]) in _RESCUE8Q
                     and sum(1 for _w8 in _segs8[_i8 - 1]
@@ -2419,6 +2499,21 @@ _LEGIT_BROAD7 = {
     "calculus", "trigonometry", "arithmetic",
     "civics", "soccer", "lacrosse", "handball",
     "helmet", "textbook", "history",
+    # Residuals 12: cooking verbs (roasting twin
+    # of baking), space, clothing, tools.  Tail
+    # places (storm/forecast/toolbox/workbench)
+    # kept out so bound counts do not shift.
+    "roasting", "grilling", "frying", "boiling", "pan",
+    "steaming", "simmering", "comet", "asteroid",
+    "meteor", "planet", "orbit", "galaxy",
+    "nebula", "eclipse", "solstice", "equinox",
+    "constellation", "zodiac", "telescope",
+    "jacket", "sweater", "scarf", "gloves",
+    "mittens", "shoes", "hat", "dress", "shirt",
+    "costume", "outfit", "wardrobe", "closet",
+    "hammer", "wrench", "screwdriver", "pliers",
+    "chisel", "mallet", "glove", "mitten",
+    "boot", "shoe", "plier",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -2433,7 +2528,20 @@ _NEW11 = {
     "helicopter", "rocket", "algebra", "geometry",
     "calculus", "trigonometry", "arithmetic",
     "civics", "soccer", "lacrosse", "handball",
-    "helmet", "textbook", "history"}
+    "helmet", "textbook", "history",
+    # Residuals 12 new broad words, same guard.
+    "roasting", "grilling", "frying", "boiling", "pan",
+    "steaming", "simmering", "comet", "asteroid",
+    "meteor", "planet", "orbit", "galaxy",
+    "nebula", "eclipse", "solstice", "equinox",
+    "constellation", "zodiac", "telescope",
+    "jacket", "sweater", "scarf", "gloves",
+    "mittens", "shoes", "hat", "dress", "shirt",
+    "costume", "outfit", "wardrobe", "closet",
+    "hammer", "wrench", "screwdriver", "pliers",
+    "chisel", "mallet", "glove", "mitten",
+    "boot", "shoe", "plier", "baking",
+    "cooking", "grill"}
 
 def _name_shaped(t):
     return type(t) is str and bool(
@@ -2529,6 +2637,14 @@ def _redact_secret_text(text, counter=None,
                         if _vl7.endswith("ies")
                         and _vl7[:-3] + "ie"
                         in _LEGIT_BROAD7
+                        else _vl7[:-2] + "a"
+                        if _vl7.endswith("ae")
+                        and _vl7[:-2] + "a"
+                        in _LEGIT_BROAD7
+                        else _vl7[:-3] + "f"
+                        if _vl7.endswith("ves")
+                        and _vl7[:-3] + "f"
+                        in _LEGIT_BROAD7
                         else _vl7[:-2]
                         if _vl7.endswith("es")
                         and _vl7[:-2] in _LEGIT_BROAD7
@@ -2540,7 +2656,17 @@ def _redact_secret_text(text, counter=None,
                         or _vl7 in ("party", "story",
                                     "valley", "class",
                                     "parties", "stories",
-                                    "valleys", "classes")
+                                    "valleys", "classes",
+                                    "storm", "forecast",
+                                    "toolbox", "workbench",
+                                    "recital", "habitat",
+                                    "sanctuary", "depot",
+                                    "storms", "forecasts",
+                                    "toolboxes",
+                                    "workbenches",
+                                    "recitals", "habitats",
+                                    "sanctuaries",
+                                    "depots")
                         or _vl7 == "coffees")
                         and re.fullmatch(
                             r"(?i)(?:[s5$][e3]cr[e3][t7]|"
@@ -3195,7 +3321,10 @@ def _redact_secret_text(text, counter=None,
         "helped", "showed", "heard", "allowed",
         "added", "spent", "learned", "changed",
         "led", "watched", "followed", "stopped",
-        "created", "spoke", "read"} | (_LEGIT_BROAD7 - {"dog", "cat"})
+        "created", "spoke", "read", "storm",
+        "forecast", "toolbox", "workbench",
+        "recital", "habitat", "sanctuary",
+        "depot"} | (_LEGIT_BROAD7 - {"dog", "cat"})
     _EXEMPT6 = _COMMON6 | {
         "society", "bello", "santa", "mascot"}
     _HARD6 = {
@@ -3272,7 +3401,11 @@ def _redact_secret_text(text, counter=None,
                 or (w.endswith("s")
                     and w[:-1] in _COMMON6)
                 or (w.endswith("es")
-                    and w[:-2] in _COMMON6))
+                    and w[:-2] in _COMMON6)
+                or (w.endswith("ves")
+                    and w[:-3] + "f" in _COMMON6)
+                or (w.endswith("ae")
+                    and w[:-2] + "a" in _COMMON6))
     def _covered6(a, b):
         return any(a < _b and _a < b
                    for _a, _b in spans)
@@ -3330,6 +3463,12 @@ def _redact_secret_text(text, counter=None,
                          or w[:-3] + "y" in _RESCUE8))
                 or (w.endswith("es")
                     and w[:-2] in _LEGIT_BROAD7)
+                or (w.endswith("ves")
+                    and w[:-3] + "f"
+                    in _LEGIT_BROAD7)
+                or (w.endswith("ae")
+                    and w[:-2] + "a"
+                    in _LEGIT_BROAD7)
                 or (w.endswith("s")
                     and w[:-1] in _LEGIT_BROAD7))
     _CAT9 = {
@@ -3480,6 +3619,63 @@ def _redact_secret_text(text, counter=None,
                     {"class", "school", "lesson",
                      "teacher", "textbook",
                      "festival", "show"}),
+        # Residuals 12: cooking, weather, space,
+        # clothing, tools.  Credential-shaped words
+        # stay absent; tail places (storm/forecast/
+        # toolbox/workbench) kept out of broad.
+        "cooking": ({"garlic", "onion", "tomato",
+                     "basil", "oregano", "thyme",
+                     "rosemary", "parsley",
+                     "cilantro", "spinach",
+                     "lettuce", "cucumber",
+                     "broccoli", "cauliflower",
+                     "mushroom", "pepper", "chili",
+                     "avocado", "potato", "carrot",
+                     "roasting", "grilling",
+                     "frying", "boiling",
+                     "steaming", "simmering",
+                     "baking", "cooking", "pan",
+                     "grill"},
+                    {"kitchen", "garden", "market",
+                     "recipe", "class", "workshop",
+                     "festival", "roasting",
+                     "grilling", "baking",
+                     "cooking"}),
+        "weather": ({"thunder", "lightning",
+                     "rainfall", "snowfall",
+                     "sunshine", "twilight",
+                     "dawn", "dusk", "stormy",
+                     "rainy", "snowy", "windy",
+                     "frosty", "cloudy", "misty",
+                     "foggy", "sunny"},
+                    {"storm", "forecast",
+                     "festival", "party", "show",
+                     "market", "fair"}),
+        "space": ({"comet", "asteroid", "meteor",
+                   "planet", "orbit", "galaxy",
+                   "nebula", "eclipse",
+                   "solstice", "equinox",
+                   "constellation", "zodiac",
+                   "telescope"},
+                  {"observatory", "planetarium",
+                   "museum", "festival", "show",
+                   "party"}),
+        "clothing": ({"jacket", "sweater", "scarf",
+                      "gloves", "mittens", "boots",
+                      "shoes", "hat", "dress",
+                      "shirt", "costume", "outfit",
+                      "wardrobe", "closet", "glove",
+                      "mitten", "boot", "shoe",
+                      "glasses", "sunglasses"},
+                     {"shop", "store", "market",
+                      "festival", "show", "party",
+                      "wardrobe", "closet"}),
+        "tools": ({"hammer", "wrench",
+                   "screwdriver", "pliers",
+                   "chisel", "mallet", "plier"},
+                  {"toolbox", "workbench",
+                   "workshop", "shop", "store",
+                   "market"}),
     }
     def _sing9(w):
         for _c in (w[:-3] + "y" if w.endswith("ies")
@@ -3489,6 +3685,10 @@ def _redact_secret_text(text, counter=None,
                    w[:-1] if w.endswith("s")
                    and len(w) > 3 else None,
                    w[:-2] if w.endswith("es")
+                   and len(w) > 4 else None,
+                   w[:-3] + "f" if w.endswith("ves")
+                   and len(w) > 4 else None,
+                   w[:-2] + "a" if w.endswith("ae")
                    and len(w) > 4 else None):
             if _c and (_c in _LEGIT_BROAD7
                        or _c in _RESCUE8
@@ -3496,14 +3696,16 @@ def _redact_secret_text(text, counter=None,
                                  "valley", "class",
                                  "habitat", "sanctuary",
                                  "depot", "recital",
-                                 "farm", "zoo")):
+                                 "farm", "zoo", "storm",
+                                 "forecast", "toolbox",
+                                 "workbench")):
                 return _c
         return w
     for _km in re.finditer(
             r"(?:[\[({<\"'`*【«]+[ \t]*)?"
             + _SECRET_KW
             + r"(?:[ \t]*[\]\)}>\"'`*】»]+)?"
-            + r"(?:\s+|(?=[A-Z]))",
+            + r"(?:\s+|[,;]\s*|(?=[A-Z]))",
             folded, re.I):
         _t0 = _tok6(_km.end() - 1)
         if _t0 is None or _covered6(_t0[0], _t0[1]):
@@ -3523,6 +3725,7 @@ def _redact_secret_text(text, counter=None,
                            "on", "of", "to", "from",
                            "with", "without"):
             continue
+        _kw_comma9 = "," in _km.group(0)
         _kw11 = re.sub(
             r"[^a-z]", "",
             _km.group(0).lower().translate(
@@ -3620,6 +3823,7 @@ def _redact_secret_text(text, counter=None,
         _broad_run = 1 if _broad8(_w0.lower()) else 0
         _broad_words9 = ([_sing9(_w0.lower())]
                          if _broad8(_w0.lower()) else [])
+        _broad_spans9 = []
         _suffix9 = False
         _initial9 = False
         _particle_groups9 = 0
@@ -3630,6 +3834,7 @@ def _redact_secret_text(text, counter=None,
         _pending8 = False
         _broad_and8 = 0
         _pre_and11 = []
+        _pre_and_spans9 = []
         _broad_total10 = _broad_run
         _prev8 = _w0.lower()
         _FUNC7 = {
@@ -3868,11 +4073,23 @@ def _redact_secret_text(text, counter=None,
                 _broad_run += 1
                 _broad_total10 += 1
                 _broad_words9.append(_sing9(_lw))
+                _broad_spans9.append((_t[0], _t[1]))
             _sing8 = _sing9(_lw)
             _prevcat9 = (
                 _broad_words9[:-1][-4:]
                 if _broad8(_lw)
                 else _broad_words9[:4])
+            if (_w0.lower() in (
+                    "history", "society", "menu",
+                    "guide", "club", "order",
+                    "santa", "mascot", "bello",
+                    "manager", "reset", "policy",
+                    "launch", "board", "lime")
+                    and _sing9(_w0.lower())
+                    in _prevcat9):
+                _prevcat9 = list(_prevcat9)
+                _prevcat9.remove(
+                    _sing9(_w0.lower()))
             _resc8 = (
                 _sing8 in _RESCUE8
                 and _prev8 in _RESCUE8[_sing8]
@@ -3906,15 +4123,24 @@ def _redact_secret_text(text, counter=None,
                     _sing8 in _tails9
                     and len(set(
                         _pre_and11
-                        + _broad_words9)) in (3, 4)
+                        + [_x9 for _x9
+                           in _broad_words9
+                           if _x9 != _sing8]))
+                    in (3, 4)
                     and len(set(
                         _pre_and11
-                        + _broad_words9))
+                        + [_x9 for _x9
+                           in _broad_words9
+                           if _x9 != _sing8]))
                     == len(_pre_and11
-                           + _broad_words9)
+                           + [_x9 for _x9
+                              in _broad_words9
+                              if _x9 != _sing8])
                     and all(_x9 in _words9 for _x9
                             in _pre_and11
-                            + _broad_words9)
+                            + [_x9 for _x9
+                               in _broad_words9
+                               if _x9 != _sing8])
                     for _words9, _tails9
                     in _CAT9.values()))
             _nxb8 = _tok6(_t[1])
@@ -3954,9 +4180,77 @@ def _redact_secret_text(text, counter=None,
                             _broad_words9)
                     for _words9, _tails9
                     in _CAT9.values()))
+            # Residuals 12 breaker: strong keyword
+            # + coherent phrase tail, and repeat /
+            # cross-category and-tails, redact the
+            # whole phrase; separator chain tokens
+            # after a combo redact whole.
+            _all9 = (
+                _pre_and11
+                + [_x9 for _x9 in _broad_words9
+                   if _x9 != _sing8])
+            if (_w0.lower() in (
+                    "history", "society", "menu",
+                    "guide", "club", "order",
+                    "santa", "mascot", "bello",
+                    "manager", "reset", "policy",
+                    "launch", "board", "lime")
+                    and _sing9(_w0.lower()) in _all9):
+                _all9 = list(_all9)
+                _all9.remove(_sing9(_w0.lower()))
+            _coh9 = (
+                len(_all9) in (3, 4)
+                and len(set(_all9)) == len(_all9)
+                and any(
+                    _sing8 in _tails9
+                    and all(_x9 in _words9
+                            for _x9 in _all9)
+                    for _words9, _tails9
+                    in _CAT9.values()))
+            if (not _hit and not _name_ctx
+                    and len(_all9) >= 3
+                    and any(_sing8 in _tails9
+                            for _words9, _tails9
+                            in _CAT9.values())
+                    and ((_strong11 and _coh9)
+                         or (_pre_and11
+                             and not _coh9
+                             # generic tails (market/
+                             # shop/festival) keep the
+                             # and-segment sentence
+                             # tradeoff; specific
+                             # tails (kitchen/zoo)
+                             # do not launder repeats
+                             # or cross-category words
+                             and sum(
+                                 1 for _w9, _t9
+                                 in _CAT9.values()
+                                 if _sing8 in _t9)
+                             <= 3))):
+                spans.extend(_pre_and_spans9)
+                spans.extend(_broad_spans9)
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _pos = _t[1]
+                continue
+            if (not _hit and not _name_ctx
+                    and ("-" in _w or "/" in _w)
+                    and len(re.split(
+                        r"[-/]", _w)) >= 3
+                    and sum(
+                        1 for _p9 in re.split(
+                            r"[-/]", _w)
+                        if _broad8(_p9.lower())
+                        or _common6(
+                            _p9.lower())) >= 2):
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _pos = _t[1]
+                continue
             if (not _hit and _broad_and8 >= 2
                     and _val_run == 2
                     and _sing8 in _RESCUE8
+                    and not _resc8
                     and _nxb8 is None):
                 spans.append((_t[0], _t[1]))
                 _hit = True
@@ -3981,6 +4275,15 @@ def _redact_secret_text(text, counter=None,
                         "clan", "clans", "player",
                         "players", "guild", "team",
                         "season", "ranked")):
+                # Residuals 12 breaker: strong
+                # keyword + combo + broad phrase
+                # tail must not render the head
+                # of the phrase ("password
+                # history garlic onion tomato
+                # kitchen" redacts garlic on).
+                if _strong11 and not _name_ctx:
+                    spans.extend(
+                        _broad_spans9[:-1])
                 spans.append((_t[0], _t[1]))
                 _hit = True
                 _pos = _t[1]
@@ -4018,6 +4321,15 @@ def _redact_secret_text(text, counter=None,
                         "will", "would", "can",
                         "could", "should", "must",
                         "not", "shop"):
+                    if ((_strong11 or _kw_comma9)
+                            and not _name_ctx):
+                        spans.extend(
+                            _broad_spans9[:-1])
+                        if (_kw_comma9
+                                and _broad8(
+                                    _w0.lower())):
+                            spans.append(
+                                (_t0[0], _t0[1]))
                     spans.append((_t[0], _t[1]))
                     _hit = True
                     _pos = _t[1]
@@ -4027,10 +4339,20 @@ def _redact_secret_text(text, counter=None,
                 _in_particle9 = False
                 if _lw == "and":
                     _broad_and8 = _broad_run
-                    if not _pre_and11:
-                        _pre_and11 = list(
-                            _broad_words9)
+                    # Residuals 12: accumulate
+                    # across every "and" so
+                    # "violin and cello and flute
+                    # recital(s)" rescues like
+                    # query; distinct/category
+                    # checks below still gate.
+                    _pre_and11 = (
+                        _pre_and11
+                        + list(_broad_words9))
+                    _pre_and_spans9 = (
+                        _pre_and_spans9
+                        + list(_broad_spans9))
                     _broad_words9 = []
+                    _broad_spans9 = []
                     _broad_run = 0
                     _val_run = 1
                     _noun_run = -1
