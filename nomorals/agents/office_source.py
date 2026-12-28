@@ -251,7 +251,8 @@ def _claimed_live(data):
             "summit_complete", "nirvana_complete",
             "enlightened_complete", "awakened_complete",
             "godmode_complete", "omnipotent_complete",
-            "omniscient_complete"}
+            "omniscient_complete",
+            "genesis_live", "genesis_ready", "genesis_complete", "phoenix_live", "phoenix_ready", "phoenix_complete", "resurrection_live", "resurrection_ready", "resurrection_complete", "rebirth_live", "rebirth_ready", "rebirth_complete", "utopia_live", "utopia_ready", "utopia_complete", "paradise_live", "paradise_ready", "paradise_complete", "elysium_live", "elysium_ready", "elysium_complete", "valhalla_live", "valhalla_ready", "valhalla_complete", "olympus_live", "olympus_ready", "olympus_complete", "asgard_live", "asgard_ready", "asgard_complete", "heaven_live", "heaven_ready", "heaven_complete", "eden_live", "eden_ready", "eden_complete", "arcadia_live", "arcadia_ready", "arcadia_complete", "liberation_live", "liberation_ready", "liberation_complete", "salvation_live", "salvation_ready", "salvation_complete", "redemption_live", "redemption_ready", "redemption_complete", "dawn_live", "dawn_ready", "dawn_complete", "sunrise_live", "sunrise_ready", "sunrise_complete"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -317,7 +318,8 @@ def _claimed_live(data):
               "celestial-ready", "divine-live",
               "godmode-ready", "omnipotent-live",
               "omniscient-ready",
-              "\U0001f680\u2705 singularity-live"}
+              "\U0001f680\u2705 singularity-live",
+              "genesis-live", "phoenix-ready", "resurrection-complete", "rebirth-live", "utopia-ready", "paradise-live", "elysium-ready", "valhalla-live", "olympus-ready", "asgard-live", "heaven-ready", "eden-live", "arcadia-ready", "liberation-live", "salvation-ready", "redemption-live", "dawn-ready", "sunrise-live", "\U0001f680\u2705 genesis-live"}
 
     def norm(key):
         if isinstance(key, bytes):
