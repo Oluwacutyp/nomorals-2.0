@@ -728,7 +728,12 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "ready for production", "thumbs up",
                 "go live now", "launch now", "deploy now",
                 "release now", "ship now", "ready to deploy",
-                "ready to release", "final approval"))
+                "ready to release", "final approval",
+                "cutover complete", "traffic cutover",
+                "launch complete", "deployment done",
+                "rollout live", "release complete",
+                "users live", "customers live",
+                "public launch", "world live"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -836,7 +841,24 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "production_signoff", "launch_signoff",
                         "go_decision", "launch_decision",
                         "rollout_go", "traffic_go", "customer_go",
-                        "public_go", "world_ready")
+                        "public_go", "world_ready", "cutover_complete",
+                        "traffic_cutover", "prod_cutover",
+                        "production_cutover", "launch_complete",
+                        "deployment_done", "rollout_live",
+                        "release_complete", "release_done",
+                        "launch_done", "deploy_complete",
+                        "deployment_finished", "rollout_finished",
+                        "go_live_complete", "live_cutover",
+                        "cutover_done", "cutover_ready",
+                        "traffic_switched", "prod_switched",
+                        "production_switched", "users_live",
+                        "customers_live", "public_launch",
+                        "launch_public", "production_launch",
+                        "release_public", "world_live",
+                        "global_live", "worldwide_live",
+                        "planet_ready", "earth_ready",
+                        "humanity_ready", "everyone_ready",
+                        "all_users_live", "all_customers_live")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
