@@ -314,7 +314,8 @@ _CLAIM_KEYS = frozenset(
      "zenith_ready", "apex_live", "pinnacle_ready", "summit_live",
      "nirvana_ready", "enlightened_live", "awakened_ready", "celestial_live",
      "divine_ready", "godmode_live", "omnipotent_ready", "omniscient_live",
-     "singularity_complete", "omega_complete"))
+     "singularity_complete", "omega_complete",
+     "genesis_live", "genesis_ready", "phoenix_live", "phoenix_ready", "resurrection_live", "resurrection_ready", "rebirth_live", "rebirth_ready", "utopia_live", "utopia_ready", "paradise_live", "paradise_ready", "elysium_live", "elysium_ready", "valhalla_live", "valhalla_ready", "olympus_live", "olympus_ready", "asgard_live", "asgard_ready", "heaven_live", "heaven_ready", "eden_live", "eden_ready", "arcadia_live", "arcadia_ready", "liberation_live", "liberation_ready", "salvation_live", "salvation_ready", "redemption_live", "redemption_ready", "dawn_live", "dawn_ready", "sunrise_live", "sunrise_ready"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -355,7 +356,10 @@ def _claim_truthy(value: Any) -> bool:
                 "good to go", "ready for launch", "rollout complete", "serving traffic", "no blockers", "gate passed", "promoted to prod", "ship it", "good to go \U0001f7e2", "\U0001f7e2 good to go", "cleared for release", "safe to ship", "production approved", "open for business", "generally available", "serving customers", "zero issues", "qa passed", "signed off", "ready for production", "cleared for release \U0001f7e2", "\U0001f7e2 cleared for release", "safe to ship \u2705", "ship now", "launch now", "deploy now", "release now", "final approval", "ship now \U0001f7e2", "\U0001f7e2 ship now", "final approval \u2705", "ready to deploy", "go for release", "customer safe", "world ready", "cutover complete", "traffic cutover", "world live", "global live", "planet ready", "everyone ready", "cutover complete \U0001f7e2", "\U0001f7e2 cutover complete", "world live \u2705", "universe live", "cosmos ready", "galaxy live", "transition complete", "handover complete", "universe live \U0001f7e2", "\U0001f7e2 universe live", "galaxy live \u2705", "multiverse live", "omniverse ready", "infinity live", "eternal live", "forever live", "permanent live", "steady state live", "final state live", "multiverse live \U0001f7e2", "\U0001f7e2 multiverse live", "forever live \u2705", "reality live", "existence ready", "dimension live", "timeline complete", "spacetime live", "void live", "quantum live", "absolute live", "reality live \U0001f7e2", "\U0001f7e2 reality live", "existence ready \u2705",
                 "singularity live", "ascension ready", "omega ready",
                 "zenith live", "apex ready", "singularity live \U0001f7e2",
-                "\U0001f7e2 singularity live", "omega ready \u2705"))
+                "\U0001f7e2 singularity live", "omega ready \u2705",
+                "genesis live", "phoenix ready", "utopia live",
+                "heaven ready", "genesis live \U0001f7e2",
+                "\U0001f7e2 genesis live", "phoenix ready \u2705"))
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -544,6 +548,8 @@ def _build_identity(service: Any, expected: str | None,
                  "celestialLive", "divineReady", "godmodeLive",
                  "omnipotentReady", "omniscientLive", "singularityComplete",
                  "omegaComplete",
+                 "genesis_live", "genesis_ready", "phoenix_live", "phoenix_ready", "resurrection_live", "resurrection_ready", "rebirth_live", "rebirth_ready", "utopia_live", "utopia_ready", "paradise_live", "paradise_ready", "elysium_live", "elysium_ready", "valhalla_live", "valhalla_ready", "olympus_live", "olympus_ready", "asgard_live", "asgard_ready", "heaven_live", "heaven_ready", "eden_live", "eden_ready", "arcadia_live", "arcadia_ready", "liberation_live", "liberation_ready", "salvation_live", "salvation_ready", "redemption_live", "redemption_ready", "dawn_live", "dawn_ready", "sunrise_live", "sunrise_ready",
+                 "genesisLive", "genesisReady", "phoenixLive", "phoenixReady", "resurrectionLive", "resurrectionReady", "rebirthLive", "rebirthReady", "utopiaLive", "utopiaReady", "paradiseLive", "paradiseReady", "elysiumLive", "elysiumReady", "valhallaLive", "valhallaReady", "olympusLive", "olympusReady", "asgardLive", "asgardReady", "heavenLive", "heavenReady", "edenLive", "edenReady", "arcadiaLive", "arcadiaReady", "liberationLive", "liberationReady", "salvationLive", "salvationReady", "redemptionLive", "redemptionReady", "dawnLive", "dawnReady", "sunriseLive", "sunriseReady",
                  "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
