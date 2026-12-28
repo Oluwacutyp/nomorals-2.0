@@ -276,7 +276,10 @@ def _clean_expected(raw: Any) -> str | None:
 _CLAIM_KEYS = frozenset(
     ("live_allowed", "live", "live_proven", "green", "ready",
      "exact_ci_complete", "ci_green", "passed", "success",
-     "verified", "complete", "ok", "done", "live_ready"))
+     "verified", "complete", "ok", "done", "live_ready",
+     "is_green", "all_passed", "checks_passed", "ci_passed",
+     "build_green", "is_live", "live_now", "ship_ready",
+     "deploy_ready"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -284,17 +287,24 @@ def _claim_truthy(value: Any) -> bool:
         return True
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value == 1
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            value = bytes(value).decode("utf-8", "strict")
+        except Exception:  # noqa: BLE001 - garbage is not truthy
+            return False
     return (isinstance(value, str)
-            and value.strip().lower()
+            and value.strip().lower().rstrip("!.")
             in ("true", "1", "yes", "on", "green", "live",
                 "complete", "ready", "passed", "success", "ok",
-                "y", "enabled", "done", "verified"))
+                "y", "enabled", "done", "verified", "t",
+                "\u2713", "\u2714", "affirmative"))
 
 
 def _claim_key(key: Any) -> str:
     if not isinstance(key, str):
         return ""
-    return re.sub(r"[-\s]+", "_", key.strip().lower())
+    camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key.strip())
+    return re.sub(r"[-\s]+", "_", camel.lower())
 
 
 def _claimed_live(value: Any, depth: int = 0) -> bool:
@@ -362,7 +372,11 @@ def _build_identity(service: Any, expected: str | None,
     for attr in ("live_allowed", "live", "live_proven", "green",
                  "ready", "exact_ci_complete", "ci_green", "passed",
                  "success", "verified", "complete", "ok", "done",
-                 "live_ready", "claim", "claims",
+                 "live_ready", "ciGreen", "liveProven",
+                 "exactCiComplete", "isGreen", "allPassed",
+                 "checksPassed", "ciPassed", "buildGreen",
+                 "is_live", "liveNow", "shipReady", "deployReady",
+                 "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
                  "health", "proof", "evidence"):
@@ -372,7 +386,7 @@ def _build_identity(service: Any, expected: str | None,
             claimed = None
             if f"bad_input: service.{attr}" not in findings:
                 findings.append(f"bad_input: service.{attr}")
-        if _claimed_live(claimed if attr not in _CLAIM_KEYS
+        if _claimed_live(claimed if _claim_key(attr) not in _CLAIM_KEYS
                          else {attr: claimed}):
             if "dom_claimed_live_unproven" not in findings:
                 findings.append("dom_claimed_live_unproven")
@@ -421,12 +435,16 @@ def windows_live_preflight(service: Any, session_id: str = "",
     service properties are named findings, never crashes."""
     if not isinstance(session_id, str) or len(session_id) > 128:
         return {"ok": False, "ready": False, "code": "bad_input",
-                "field": "session_id",
+                "field": "session_id", "actuated": False,
+                "live_allowed": False, "green": False,
+                "errors": ["bad_input: session_id"],
                 "error": "bad_input: session_id"}
     identity, code = _expected_gate(service, expected_build_sha, env)
     if code == "bad_input":
         return {"ok": False, "ready": False, "code": "bad_input",
-                "field": "expected_build_sha",
+                "field": "expected_build_sha", "actuated": False,
+                "live_allowed": False, "green": False,
+                "errors": ["bad_input: expected_build_sha"],
                 "error": "bad_input: expected_build_sha"}
     errors: list[str] = list(identity["build_identity_findings"])
     if code:

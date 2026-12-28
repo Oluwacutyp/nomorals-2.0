@@ -456,6 +456,9 @@ class TestWindowsLiveExactBuild:
             svc, "sess-1", expected_build_sha=self._A[:8], env={})
         assert out["code"] == "bad_input"
         assert out["ready"] is False
+        assert out["actuated"] is False
+        assert out["live_allowed"] is False
+        assert out["green"] is False
         assert svc.manager.calls == []
         svc = self._svc(tmp_path, build=self._A[:8])
         out = windows_live_preflight(
@@ -565,7 +568,19 @@ class TestWindowsLiveExactBuild:
                       {"meta": {"a": {"b": {"c": {"d": {
                           "e": {"green": True}}}}}}},
                       {"meta": {("green", True)}},
-                      {"meta": [("green", True)]}):
+                      {"meta": [("green", True)]},
+                      {"ciGreen": True}, {"liveProven": True},
+                      {"exactCiComplete": True}, {"isGreen": True},
+                      {"allPassed": True}, {"checksPassed": True},
+                      {"ciPassed": True}, {"buildGreen": True},
+                      {"is_live": True}, {"liveNow": True},
+                      {"shipReady": True}, {"deployReady": True},
+                      {"green": "t"}, {"green": "\u2713"},
+                      {"green": "\u2714"}, {"green": "passed!"},
+                      {"green": b"true"}, {"green": "affirmative"},
+                      {"meta": {"ciGreen": True}},
+                      {"meta": {("ciGreen", True)}},
+                      {"meta": [{"liveProven": True}]}):
             svc = self._svc(tmp_path)
             for key, value in attrs.items():
                 setattr(svc, key, value)
