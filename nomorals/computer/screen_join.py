@@ -317,7 +317,9 @@ _CLAIM_KEYS = frozenset(
      "singularity_complete", "omega_complete",
      "genesis_live", "genesis_ready", "phoenix_live", "phoenix_ready", "resurrection_live", "resurrection_ready", "rebirth_live", "rebirth_ready", "utopia_live", "utopia_ready", "paradise_live", "paradise_ready", "elysium_live", "elysium_ready", "valhalla_live", "valhalla_ready", "olympus_live", "olympus_ready", "asgard_live", "asgard_ready", "heaven_live", "heaven_ready", "eden_live", "eden_ready", "arcadia_live", "arcadia_ready", "liberation_live", "liberation_ready", "salvation_live", "salvation_ready", "redemption_live", "redemption_ready", "dawn_live", "dawn_ready", "sunrise_live", "sunrise_ready",
      "aurora_live", "aurora_ready", "meridian_live", "meridian_ready", "horizon_live", "horizon_ready", "daybreak_live", "daybreak_ready", "firstlight_live", "firstlight_ready", "morningstar_live", "morningstar_ready", "solstice_live", "solstice_ready", "equinox_live", "equinox_ready", "starlight_live", "starlight_ready", "moonrise_live", "moonrise_ready", "twilight_live", "twilight_ready", "golden_hour_live", "golden_hour_ready", "blue_hour_live", "blue_hour_ready", "eventide_live", "eventide_ready", "vesper_live", "vesper_ready",
-     "eclipse_live", "eclipse_ready", "umbra_live", "umbra_ready", "penumbra_live", "penumbra_ready", "corona_live", "corona_ready", "nova_live", "nova_ready", "supernova_live", "supernova_ready", "quasar_live", "quasar_ready", "pulsar_live", "pulsar_ready", "nebula_live", "nebula_ready", "comet_live", "comet_ready", "asteroid_live", "asteroid_ready", "meteor_live", "meteor_ready", "zodiac_live", "zodiac_ready", "constellation_live", "constellation_ready", "orbit_live", "orbit_ready", "final_state", "steady_state", "quantum_ready"))
+     "eclipse_live", "eclipse_ready", "umbra_live", "umbra_ready", "penumbra_live", "penumbra_ready", "corona_live", "corona_ready", "nova_live", "nova_ready", "supernova_live", "supernova_ready", "quasar_live", "quasar_ready", "pulsar_live", "pulsar_ready", "nebula_live", "nebula_ready", "comet_live", "comet_ready", "asteroid_live", "asteroid_ready", "meteor_live", "meteor_ready", "zodiac_live", "zodiac_ready", "constellation_live", "constellation_ready", "orbit_live", "orbit_ready",
+     "perihelion_live", "perihelion_ready", "aphelion_live", "aphelion_ready", "syzygy_live", "syzygy_ready", "occultation_live", "occultation_ready", "conjunction_live", "conjunction_ready", "opposition_live", "opposition_ready", "libration_live", "libration_ready", "nutation_live", "nutation_ready", "precession_live", "precession_ready", "ecliptic_live", "ecliptic_ready", "solsticepoint_live", "solsticepoint_ready", "equinoxpoint_live", "equinoxpoint_ready", "periapsis_live", "periapsis_ready", "apoapsis_live", "apoapsis_ready", "perigee_live", "perigee_ready", "apogee_live", "apogee_ready",
+     "final_state", "steady_state", "quantum_ready"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -367,7 +369,10 @@ def _claim_truthy(value: Any) -> bool:
                 "\U0001f7e2 aurora live", "meridian ready \u2705",
                 "eclipse live", "nova ready", "quasar live",
                 "orbit ready", "eclipse live \U0001f7e2",
-                "\U0001f7e2 eclipse live", "nova ready \u2705"))
+                "\U0001f7e2 eclipse live", "nova ready \u2705",
+                "perihelion live", "syzygy ready", "conjunction live",
+                "apogee ready", "perihelion live \U0001f7e2",
+                "\U0001f7e2 perihelion live", "syzygy ready \u2705"))
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -382,7 +387,7 @@ _HOMOGLYPHS = str.maketrans({
     "\u03c1": "p", "\u03c4": "t", "\u03bd": "n",
     "\u03b5": "e", "\u0395": "E", "\u039d": "N",
     "\u03ba": "k", "\u03b9": "i", "\u03c2": "s",
-    "\u03c3": "s"})
+    "\u03c3": "s", "\u03b3": "y"})
 
 
 def _claim_key(key: Any) -> str:
@@ -560,8 +565,12 @@ def _build_identity(service: Any, expected: str | None,
                  "genesisLive", "genesisReady", "phoenixLive", "phoenixReady", "resurrectionLive", "resurrectionReady", "rebirthLive", "rebirthReady", "utopiaLive", "utopiaReady", "paradiseLive", "paradiseReady", "elysiumLive", "elysiumReady", "valhallaLive", "valhallaReady", "olympusLive", "olympusReady", "asgardLive", "asgardReady", "heavenLive", "heavenReady", "edenLive", "edenReady", "arcadiaLive", "arcadiaReady", "liberationLive", "liberationReady", "salvationLive", "salvationReady", "redemptionLive", "redemptionReady", "dawnLive", "dawnReady", "sunriseLive", "sunriseReady",
                  "aurora_live", "aurora_ready", "meridian_live", "meridian_ready", "horizon_live", "horizon_ready", "daybreak_live", "daybreak_ready", "firstlight_live", "firstlight_ready", "morningstar_live", "morningstar_ready", "solstice_live", "solstice_ready", "equinox_live", "equinox_ready", "starlight_live", "starlight_ready", "moonrise_live", "moonrise_ready", "twilight_live", "twilight_ready", "golden_hour_live", "golden_hour_ready", "blue_hour_live", "blue_hour_ready", "eventide_live", "eventide_ready", "vesper_live", "vesper_ready",
                  "auroraLive", "auroraReady", "meridianLive", "meridianReady", "horizonLive", "horizonReady", "daybreakLive", "daybreakReady", "firstlightLive", "firstlightReady", "morningstarLive", "morningstarReady", "solsticeLive", "solsticeReady", "equinoxLive", "equinoxReady", "starlightLive", "starlightReady", "moonriseLive", "moonriseReady", "twilightLive", "twilightReady", "goldenHourLive", "goldenHourReady", "blueHourLive", "blueHourReady", "eventideLive", "eventideReady", "vesperLive", "vesperReady",
-                 "eclipse_live", "eclipse_ready", "umbra_live", "umbra_ready", "penumbra_live", "penumbra_ready", "corona_live", "corona_ready", "nova_live", "nova_ready", "supernova_live", "supernova_ready", "quasar_live", "quasar_ready", "pulsar_live", "pulsar_ready", "nebula_live", "nebula_ready", "comet_live", "comet_ready", "asteroid_live", "asteroid_ready", "meteor_live", "meteor_ready", "zodiac_live", "zodiac_ready", "constellation_live", "constellation_ready", "orbit_live", "orbit_ready", "final_state", "steady_state", "quantum_ready",
-                 "eclipseLive", "eclipseReady", "umbraLive", "umbraReady", "penumbraLive", "penumbraReady", "coronaLive", "coronaReady", "novaLive", "novaReady", "supernovaLive", "supernovaReady", "quasarLive", "quasarReady", "pulsarLive", "pulsarReady", "nebulaLive", "nebulaReady", "cometLive", "cometReady", "asteroidLive", "asteroidReady", "meteorLive", "meteorReady", "zodiacLive", "zodiacReady", "constellationLive", "constellationReady", "orbitLive", "orbitReady", "finalState", "steadyState", "quantumReady",
+                 "eclipse_live", "eclipse_ready", "umbra_live", "umbra_ready", "penumbra_live", "penumbra_ready", "corona_live", "corona_ready", "nova_live", "nova_ready", "supernova_live", "supernova_ready", "quasar_live", "quasar_ready", "pulsar_live", "pulsar_ready", "nebula_live", "nebula_ready", "comet_live", "comet_ready", "asteroid_live", "asteroid_ready", "meteor_live", "meteor_ready", "zodiac_live", "zodiac_ready", "constellation_live", "constellation_ready", "orbit_live", "orbit_ready",
+                 "perihelion_live", "perihelion_ready", "aphelion_live", "aphelion_ready", "syzygy_live", "syzygy_ready", "occultation_live", "occultation_ready", "conjunction_live", "conjunction_ready", "opposition_live", "opposition_ready", "libration_live", "libration_ready", "nutation_live", "nutation_ready", "precession_live", "precession_ready", "ecliptic_live", "ecliptic_ready", "solsticepoint_live", "solsticepoint_ready", "equinoxpoint_live", "equinoxpoint_ready", "periapsis_live", "periapsis_ready", "apoapsis_live", "apoapsis_ready", "perigee_live", "perigee_ready", "apogee_live", "apogee_ready",
+                 "final_state", "steady_state", "quantum_ready",
+                 "eclipseLive", "eclipseReady", "umbraLive", "umbraReady", "penumbraLive", "penumbraReady", "coronaLive", "coronaReady", "novaLive", "novaReady", "supernovaLive", "supernovaReady", "quasarLive", "quasarReady", "pulsarLive", "pulsarReady", "nebulaLive", "nebulaReady", "cometLive", "cometReady", "asteroidLive", "asteroidReady", "meteorLive", "meteorReady", "zodiacLive", "zodiacReady", "constellationLive", "constellationReady", "orbitLive", "orbitReady",
+                 "perihelionLive", "perihelionReady", "aphelionLive", "aphelionReady", "syzygyLive", "syzygyReady", "occultationLive", "occultationReady", "conjunctionLive", "conjunctionReady", "oppositionLive", "oppositionReady", "librationLive", "librationReady", "nutationLive", "nutationReady", "precessionLive", "precessionReady", "eclipticLive", "eclipticReady", "solsticepointLive", "solsticepointReady", "equinoxpointLive", "equinoxpointReady", "periapsisLive", "periapsisReady", "apoapsisLive", "apoapsisReady", "perigeeLive", "perigeeReady", "apogeeLive", "apogeeReady",
+                 "finalState", "steadyState", "quantumReady",
                  "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
