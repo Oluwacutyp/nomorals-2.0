@@ -773,7 +773,16 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "starlight live", "moonrise ready",
                 "twilight live", "twilight ready",
                 "golden hour ready", "blue hour live",
-                "eventide ready", "vesper live"))
+                "eventide ready", "vesper live",
+                "eclipse live", "umbra ready",
+                "penumbra live", "corona ready",
+                "nova live", "supernova ready",
+                "quasar live", "pulsar ready",
+                "nebula live", "comet ready",
+                "asteroid live", "meteor ready",
+                "zodiac live", "constellation ready",
+                "orbit live", "eclipse ready",
+                "nova ready", "corona live"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -787,7 +796,7 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                     except Exception: k = ""
                 k = unicodedata.normalize("NFKC", str(k).strip())
                 k = k.translate(str.maketrans(
-                    "аеорсхуАВЕКМНОРСТХεορνχΑΒΕΗΙΚΜΝΟΡΤΧασς", "aeopcxyABEKMHOPCTXeopvxABEHIKMNOPTXass"))
+                    "аеорсхуАВЕКМНОРСТХεορνχΑΒΕΗΙΚΜΝΟΡΤΧασςι", "aeopcxyABEKMHOPCTXeopvxABEHIKMNOPTXassi"))
                 k = re.sub(r"[\u200b-\u200d\ufeff]", "", k)
                 k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", k)
                 k = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", k)
@@ -970,7 +979,21 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "eventide_ready", "vesper_live",
                         "aurora_ready", "meridian_live",
                         "horizon_ready", "daybreak_live",
-                        "firstlight_ready")
+                        "firstlight_ready", "solstice_ready",
+                        "equinox_live", "starlight_ready",
+                        "moonrise_live", "golden_hour_live",
+                        "blue_hour_ready", "eventide_live",
+                        "vesper_ready", "morningstar_live",
+                        "eclipse_live", "umbra_ready",
+                        "penumbra_live", "corona_ready",
+                        "nova_live", "supernova_ready",
+                        "quasar_live", "pulsar_ready",
+                        "nebula_live", "comet_ready",
+                        "asteroid_live", "meteor_ready",
+                        "zodiac_live", "constellation_ready",
+                        "orbit_live", "eclipse_ready",
+                        "umbra_live", "penumbra_ready",
+                        "corona_live", "nova_ready")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
