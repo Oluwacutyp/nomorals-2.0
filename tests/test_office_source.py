@@ -409,12 +409,30 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
     except OfficeTruthError as exc:
         assert exc.code == "bad_input"
     assert dest.read_text() == "ORIGINAL"
+    # List-shaped ready / truthy-variant claims: refused, untouched.
+    for payload in (
+            {"log": [], "claims": [{"ready": True}]},
+            {"log": [], "claims": [], "green": "on"},
+            {"log": [], "claims": [], "ready": "on"},
+            {"log": [], "claims": [], "live": "live"},
+            {"log": [], "claims": [],
+             "status": {"live_allowed": "yes"}},
+            {"log": [], "claims": [], "exact_ci_complete": True}):
+        try:
+            write_board_snapshot(
+                payload, str(dest), now_s=NOW, build_sha=build,
+                expected_build_sha=build)
+            raise AssertionError("truthy claimed-live write accepted")
+        except OfficeTruthError as exc:
+            assert exc.code == "bad_input"
+        assert dest.read_text() == "ORIGINAL"
     # Deeply nested claim on load: named, never clean-exact.
     dest.write_text(json.dumps({
         "log": [{"id": 1, "text": "hi"}], "claims": [],
         "exported_at": NOW, "max_log_id": 1,
         "build_sha": build, "claim": {"green": True},
-        "meta": {"nested": {"live_proven": 1}}}))
+        "meta": {"nested": {"live_proven": 1}},
+        "claims2": [{"ready": "on"}]}))
     out = load_board_snapshot(
         str(dest), now_s=NOW, expected_build_sha=build)
     assert "board_snapshot_claimed_live_unproven" in [

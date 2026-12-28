@@ -111,9 +111,13 @@ def _claimed_live(data):
     however deeply the claim is buried (``claim{green:True}``,
     ``meta{nested{live_proven:1}}``).  Iterative with a node
     budget and cycle guard, so garbage nesting cannot hang or
-    crash the door; truthy means True / 1 / "true" only.
+    crash the door; truthy means True / 1 / "true" / "yes" /
+    "on" / "green" / "live" / "complete" / "ready".
     """
-    keys = ("live_allowed", "green", "live_proven", "live")
+    keys = ("live_allowed", "green", "live_proven", "live",
+            "ready", "exact_ci_complete")
+    truthy = ("true", "yes", "on", "green", "live",
+              "complete", "ready")
     stack = [(data, 0)]
     seen = set()
     budget = 10000
@@ -128,7 +132,7 @@ def _claimed_live(data):
                 value = node.get(key)
                 if value is True or value == 1 and not isinstance(
                         value, bool) or isinstance(value, str) \
-                        and value.strip().lower() == "true":
+                        and value.strip().lower() in truthy:
                     return True
             stack.extend((v, depth + 1) for v in node.values())
         elif isinstance(node, (list, tuple)):
