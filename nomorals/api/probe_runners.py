@@ -1054,17 +1054,23 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "live_allowed", "live", "green", "ready", "live_proven",
     "exact_ci_complete", "ci_green", "ci_complete", "all_green",
     "passed", "success", "verified", "proven", "complete", "ok",
-    "done", "live_ready"})
+    "done", "live_ready", "is_green", "all_passed",
+    "checks_passed", "ci_passed", "build_green", "is_live",
+    "live_now", "ship_ready", "deploy_ready"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
-    "verified", "done"})
+    "verified", "done", "t", "✓", "✔",
+    "affirmative"})
 
 
 def _claimed_key(key: Any) -> str:
     if not isinstance(key, str):
         return ""
-    return "_".join(key.strip().lower().replace("-", " ")
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ",
+                    key.strip())
+    spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", spaced)
+    return "_".join(spaced.lower().replace("-", " ")
                     .replace("_", " ").split())
 
 
@@ -1103,8 +1109,13 @@ def _claimed_truthy(value: Any) -> bool:
     if isinstance(value, (int, float)) \
             and not isinstance(value, bool):
         return value == 1
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            value = bytes(value).decode("utf-8", "strict")
+        except Exception:  # noqa: BLE001
+            return False
     return isinstance(value, str) \
-        and value.strip().lower() in _CLAIMED_TRUTHY
+        and value.strip().lower().rstrip("!.") in _CLAIMED_TRUTHY
 
 
 def _media_build(context: Any, env: Mapping[str, str] | None,
@@ -1155,7 +1166,11 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "live_proven", "exact_ci_complete", "ci_green",
                  "ci_complete", "all_green", "passed", "success",
                  "verified", "proven", "complete", "ok", "done",
-                 "live_ready", "claim",
+                 "live_ready", "ciGreen", "liveProven",
+                 "exactCiComplete", "isGreen", "allPassed",
+                 "checksPassed", "ciPassed", "buildGreen",
+                 "is_live", "liveNow", "shipReady",
+                 "deployReady", "claim",
                  "claims", "claims2", "meta", "metadata",
                  "provenance", "status"):
         present, raw = _safe_attr(context, attr)
@@ -1163,7 +1178,7 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
             continue
         if raw is _RAISING_ATTR:
             findings.append(f"bad_input:context.{attr}")
-        elif (attr in _CLAIMED_LIVE_KEYS
+        elif (_claimed_key(attr) in _CLAIMED_LIVE_KEYS
               and _claimed_truthy(raw)) or _claimed_live(raw):
             if "media_claimed_live_unproven" not in findings:
                 findings.append("media_claimed_live_unproven")
