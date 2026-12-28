@@ -1438,6 +1438,61 @@ _SECRET_PATTERNS = [
     (re.compile(
         r"(?<![A-Za-z0-9])p[a4@][s5$][s5$][\s_-]?"
         r"w[o0]rds?\s+(?P<val>\S+)", re.I), "pwdshort"),
+    # No-digit short values: "password hunter",
+    # "token abcdef" — alpha-only lowercase/uppercase
+    # value after a credential keyword is a credential
+    # shape; Title-case values are names and render
+    # ("Password Bello", "Token Bello", Secret Society).
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
+        r"p[a4@][s5$][s5$]phr[a4@][s5$][e3]|"
+        r"p[a4@][s5$][s5$]wd|pwd|p[a4@][s5$][s5$]c[o0]d[e3]|"
+        r"[t7][o0]k[e3]ns?|[s5$][e3]cr[e3][t7]s?|[o0][t7]p|p[i1]n)"
+        r"(?:\s+(?:code|number|is|was|equals?|new|for|account|"
+        r"login|value|my|your)){0,3}\s*[:=]?\s+"
+        r"(?P<val>\S+)", re.I), "nodigit"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
+        r"p[a4@][s5$][s5$]phr[a4@][s5$][e3]|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|"
+        r"[s5$][e3]cr[e3][t7]s?|[o0][t7]p|p[i1]n|"
+        r"p[a4@][s5$][s5$]wd|pwd|[t7][o0]k[e3]ns?)"
+        r"(?:[-_|./#@()]+|\s+[-\u2014]\s+)"
+        r"(?P<val>[A-Za-z][A-Za-z_-]*)", re.I),
+     "nodigit"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[\s._-]+[a4@][\s._-]+"
+        r"[s5$][\s._-]+[s5$][\s._-]+w[\s._-]+[o0]"
+        r"[\s._-]+r[\s._-]+d|[t7][\s._-]+[o0][\s._-]+k"
+        r"[\s._-]+[e3][\s._-]+n)"
+        r"(?:\s+is)?\s+(?P<val>\S+)", re.I), "nodigit"),
+    # Glued no-digit: passwordhunter tokenabcdef
+    # (passwordless/tokenize suffixes too short / listed).
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
+        r"p[a4@][s5$][s5$]phr[a4@][s5$][e3]|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|"
+        r"[s5$][e3]cr[e3][t7]s?|pwd|"
+        r"p[a4@][s5$][s5$]wd|"
+        r"[t7][o0]k[e3]ns?)(?P<val>[A-Za-z]{5,12})"
+        r"(?![A-Za-z0-9])", re.I), "nodigit"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$][\s_-]?"
+        r"w[o0]rds?|[a4@]p[i1][\s_-]?k[e3]ys?|"
+        r"[s5$][e3]cr[e3][t7][\s_-]k[e3]ys?|"
+        r"pr[i1]v[a4@][t7][e3][\s_-]k[e3]ys?|"
+        r"cr[e3]d[e3]n[t7][i1][a4@]ls?|k[e3]y)"
+        r"(?:\s+(?:code|number|is|was|equals?|new|for|"
+        r"account|login|value|my|your)){0,3}\s*[:=]?\s+"
+        r"(?P<val>\S+)", re.I), "nodigit"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:[s5$][\s._-]+[e3][\s._-]+c"
+        r"[\s._-]+r[\s._-]+[e3][\s._-]+[t7]|"
+        r"p[\s._-]+[a4@][\s._-]+[s5$][\s._-]+"
+        r"[s5$][\s._-]+c[\s._-]+[o0][\s._-]+d"
+        r"[\s._-]+[e3])"
+        r"(?:\s+is)?\s+(?P<val>\S+)", re.I),
+     "nodigit"),
     # pin_code / pin-code as keyword phrase.
     (re.compile(
         r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p)[\s_-]?"
@@ -1476,7 +1531,8 @@ def _secretish(val):
             and any(c.isdigit() for c in v)) or len(v) >= 16
 
 
-def _redact_secret_text(text, counter=None):
+def _redact_secret_text(text, counter=None,
+                        _key=False):
     """Redact secret-shaped values in one exact string;
     never echo them.  Counts into counter (list) and
     the module total so boundaries can name
@@ -1534,6 +1590,61 @@ def _redact_secret_text(text, counter=None):
                                  for c in _v)
                              or len(_v) >= 6)):
                     continue
+            if cond == "nodigit" and _key:
+                continue
+            if cond == "nodigit":
+                _v = val.strip(".,;:!?()[]{}<>\"'")
+                _core = _v.replace("-", "").replace(
+                    "_", "")
+                if not (4 <= len(_core) <= 15
+                        and _core.isalpha()
+                        and not (_core[:1].isupper()
+                                 and _core[1:]
+                                 == _core[1:].lower()
+                                 and len(_core) > 4)
+                        and _v.lower() not in (
+                            "society", "bello", "reset",
+                            "change", "login", "account",
+                            "entry", "field", "screen",
+                            "manager", "policy", "less",
+                            "phrase", "recovery",
+                            "strength", "expires",
+                            "expired", "required",
+                            "invalid", "correct",
+                            "incorrect", "accepted",
+                            "rejected", "updated",
+                            "created", "check", "checklist",
+                            "holder", "holders", "based",
+                            "economy", "market", "price",
+                            "prices", "system", "systems",
+                            "value", "values", "number",
+                            "numbers", "length", "format",
+                            "visible", "hidden", "shown",
+                            "prompt", "dialog", "window",
+                            "button", "buttons", "input",
+                            "inputs", "lengths", "santa",
+                            "service", "services",
+                            "agent", "agents", "mission",
+                            "garden", "recipe", "sauce",
+                            "weapon", "weapons",
+                            "history", "meeting",
+                            "meetings", "features",
+                            "feature", "points", "point", "launch",
+                            "bridge", "wallet",
+                            "contract", "standard",
+                            "distribution", "bucket",
+                            "gating", "vesting",
+                            "unlock", "listing",
+                            "airdrop", "staking",
+                            "rewards", "level",
+                            "vault", "handshake",
+                            "identity", "ballot",
+                            "ingredient", "admirer",
+                            "keeper", "expiry",
+                            "protected", "sharing",
+                            "board", "cushion",
+                            "stripe", "mascot")):
+                    continue
             if cond in ("gluedcode", "gluedpwd",
                         "gluedtoken"):
                 _v = val.strip(".,;:!?()[]{}<>\"'")
@@ -1588,7 +1699,7 @@ def _redact_secret_text(text, counter=None):
 def _public_copy(v, counter=None, depth=0, _memo=None,
                  _exempt=False, _ctx=None,
                  _identity=False, _scope=None,
-                 _name=False):
+                 _name=False, _name_ok=True):
     """Deep copy for public dict surfaces: every string
     (keys included) secret-redacted, containers copied
     so callers never hold state references, junk types
@@ -1640,7 +1751,8 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
         return v if v == v and abs(v) != float("inf") \
             else "[named: non-finite number]"
     if isinstance(v, (dict, list, tuple, set, frozenset)):
-        mk = (id(v), _exempt, _ctx, _identity, _scope)
+        mk = (id(v), _exempt, _ctx, _identity, _scope,
+              _name_ok)
         if mk in _memo:
             _hit = _memo[mk]
             if type(_hit) is dict and type(
@@ -1662,11 +1774,25 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
                 _d_scope = "group"
             out = {}
             _memo[mk] = out
+            _row_keys = {"rating", "tier", "wins",
+                         "losses", "draws", "clan",
+                         "canonical_id", "war_points",
+                         "members", "member_count",
+                         "season_points", "status",
+                         "stake_ngn_each", "tourney_wins",
+                         "real_money", "rank", "player",
+                         "action", "hash", "wallet_ngn"}
+            _eff_name = _name_ok or depth == 0 or len(
+                {k for k in v if type(k) is str}
+                & _row_keys) >= 2
             items = list(v.items())
             for k, x in items[:1024]:
                 if isinstance(k, str):
                     kk = str.__str__(k)
-                    kk = _redact_secret_text(kk, counter)
+                    if kk not in ("secret_redactions",
+                                  "redactions_inner"):
+                        kk = _redact_secret_text(
+                            kk, counter, _key=True)
                 elif k is None or type(k) in (bool, int):
                     kk = k
                 else:
@@ -1689,27 +1815,44 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
                     and (child_exempt
                          or _ctx == "button"),
                     _d_scope,
-                    kk in ("clan", "name",
-                           "canonical_id", "player",
-                           "actor", "target", "item",
-                           "resolved_clan", "clan_name",
-                           "display_name")
-                    and type(x) is str)
+                    _eff_name and kk in (
+                        "clan", "name",
+                        "canonical_id", "player",
+                        "actor", "target", "item",
+                        "resolved_clan", "clan_name",
+                        "display_name")
+                    and type(x) is str,
+                    kk in (
+                        "rows", "clan_rows", "members",
+                        "officers", "entrants", "wars",
+                        "duels", "tournaments",
+                        "alliances", "clans", "players",
+                        "history", "ledger", "buttons",
+                        "params", "payload",
+                        "clan_rows_page"))
             if len(items) > 1024:
                 tk = "_truncated_keys"
                 while tk in out:
                     tk += " [collision]"
                 out[tk] = len(items) - 1024
             delta = _REDACT_TOTAL[0] - before
-            if delta and not _exempt:
-                base = out.get("secret_redactions")
-                out["secret_redactions"] = (
-                    base if type(base) is int else 0) + delta
+            base = out.get("secret_redactions")
+            if type(base) is int and base != delta \
+                    and not (delta == 0 and base > 0
+                             and "[redacted]" in repr(out)):
+                out["redactions_inner"] = base
+                if delta:
+                    out["secret_redactions"] = delta
+                else:
+                    del out["secret_redactions"]
+            elif delta:
+                out["secret_redactions"] = delta
             return out
         if isinstance(v, (set, frozenset)):
             out = [_public_copy(x, counter, depth + 1,
                                 _memo, _exempt,
-                                _scope=_scope)
+                                _scope=_scope,
+                                _name_ok=_name_ok)
                    for x in sorted(v, key=repr)[:1024]]
             _memo[mk] = out
             return out
@@ -1719,7 +1862,7 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
             out.append(_public_copy(
                 x, counter, depth + 1, _memo, _exempt,
                 "button" if _ctx == "buttons" else None,
-                _scope=_scope))
+                _scope=_scope, _name_ok=_name_ok))
         if len(v) > 1024:
             out.append({"_truncated_items": len(v) - 1024})
         if isinstance(v, tuple):
@@ -6648,11 +6791,45 @@ def _pub_iso(v):
 
 def _pub_corrupt(rec, spec):
     """Present-but-junk field names (missing = legacy
-    default, not corruption).  spec: field -> checker."""
+    default, not corruption).  spec: field -> checker.
+    Non-spec fields are named unknown:<field> only when
+    junk-typed (nested containers, non-finite, exotic
+    types) — legit extra scalar/str-list/str-dict
+    fields stay invisible, junk cannot hide off-spec."""
     if type(rec) is not dict:
         return ["record"]
-    return sorted(f for f, ok in spec.items()
-                  if f in rec and not ok(rec[f]))
+    bad = [f for f, ok in spec.items()
+           if f in rec and not ok(rec[f])]
+    for f, v in rec.items():
+        if f in spec or type(f) is not str:
+            continue
+        if v is None or type(v) is bool:
+            continue
+        if type(v) is str and len(v) <= 512:
+            continue
+        if type(v) is int and abs(v) <= 10 ** 15:
+            continue
+        if type(v) is float and _finite_num(v) \
+                and abs(v) <= 10 ** 15:
+            continue
+        if type(v) in (list, tuple) and len(v) <= 512 \
+                and all(type(x) is str
+                        and len(x) <= 512 for x in v):
+            continue
+        if type(v) is dict and len(v) <= 512 and all(
+                type(k) is str and len(k) <= 512 and (
+                    x is None or type(x) is bool
+                    or (type(x) is str
+                        and len(x) <= 512)
+                    or (type(x) is int
+                        and abs(x) <= 10 ** 15)
+                    or (type(x) is float
+                        and _finite_num(x)
+                        and abs(x) <= 10 ** 15))
+                for k, x in v.items()):
+            continue
+        bad.append("unknown:" + f)
+    return sorted(bad)
 
 
 def _is_str(v):
@@ -6778,6 +6955,60 @@ def _war_clan_public(state, key, clan):
         out["corrupt_fields"] = bad
         out["corrupt_naming"] = "builder_corrupt_fields"
     return out
+
+
+def _door_summary(action, store_path):
+    _st = {}
+    try:
+        if store_path and _store_path(
+                store_path).exists():
+            _st = _locked_snapshot(store_path)
+    except Exception:
+        _st = {"_corrupt": True}
+    if type(_st) is not dict or _st.get("_corrupt"):
+        _bad = {"corrupt_rows": 1,
+                "corrupt_fields": ["record"],
+                "corrupt_scope": "store_unreadable",
+                "corrupt_naming":
+                    "builder_corrupt_fields",
+                "corrupt_policy":
+                    "door_refuses_record_junk"}
+        return ({"clan_" + k: v
+                 for k, v in _bad.items()}
+                if action == "ranked_board" else _bad)
+    return (_ranked_clan_summary(_st)
+            if action == "ranked_board"
+            else _war_clan_summary(_st))
+
+
+def _ranked_clan_summary(state, bkey=None):
+    """Clan corrupt summary for ranked doors, exact on
+    every refusal (bad page/query/clan/player junk),
+    never absent, never a misleading zero."""
+    clans = state.get("clans") if type(state) is dict \
+        else None
+    items = [(k, c) for k, c in clans.items()
+             if not bkey or k == bkey] \
+        if type(clans) is dict else []
+    rows = [_ranked_clan_public(state, k, c)
+            for k, c in items]
+    return {"clan_" + k: v for k, v in
+            _corrupt_summary(
+                rows,
+                policy="door_refuses_record_junk"
+            ).items()}
+
+
+def _war_clan_summary(state, ckey=None):
+    clans = state.get("clans") if type(state) is dict \
+        else None
+    items = [(k, c) for k, c in clans.items()
+             if not ckey or k == ckey] \
+        if type(clans) is dict else []
+    rows = [_war_clan_public(state, k, c)
+            for k, c in items]
+    return _corrupt_summary(
+        rows, policy="door_refuses_record_junk")
 
 
 def _clan_public(state: dict[str, Any], clan: dict[str, Any],
@@ -9155,7 +9386,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
     if action in _PAGINATED_ACTIONS:
         _params = _browse_page_params(page, limit)
         if isinstance(_params, dict):
-            return {**_params, "action": action}
+            _r = {**_params, "action": action}
+            if action in ("ranked_board", "war_board"):
+                _r.update(_door_summary(
+                    action, store_path))
+            return _r
         page, limit = _params
     else:
         _bad_label = None
@@ -9215,8 +9450,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 query, clan, sort, symbols if isinstance(symbols, str)
                 else ""):
         if raw and _SECRET.search(str(raw)):
-            return _err("refused",
-                        "secret-shaped input refused, not echoed")
+            _e = _err(
+                "refused",
+                "secret-shaped input refused, not echoed")
+            if action in ("ranked_board", "war_board"):
+                return {**_e, **_door_summary(
+                    action, store_path)}
+            return _e
     if action not in ("ux_plan", "ux_tap_host", "tap",
                       "suggest") \
             and query and _secret_query(query):
@@ -9224,8 +9464,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
         # "password is xyz"): refused before any door can
         # echo it in meta/next-page/format or bind it into
         # an op fingerprint.  Nothing charged.
-        return _err("refused",
-                    "secret-shaped search refused, not echoed")
+        _e = _err("refused",
+                  "secret-shaped search refused, "
+                  "not echoed")
+        if action in ("ranked_board", "war_board"):
+            return {**_e, **_door_summary(
+                action, store_path)}
+        return _e
     for _raw in (kind, sort, symbol, country,
                  symbols if isinstance(symbols, str) else ""):
         # Closed-vocab fields echo in unknown-value errors
@@ -9234,9 +9479,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
         # keep the keyword[:=] gate only — a clan may be
         # named "Secret Society".
         if _raw and _secret_query(_raw):
-            return _err(
+            _e = _err(
                 "refused",
                 "secret-shaped input refused, not echoed")
+            if action in ("ranked_board", "war_board"):
+                return {**_e, **_door_summary(
+                    action, store_path)}
+            return _e
     if action in ("units", "vehicles", "armoury",
                   "movement", "rewards", "next_actions"):
         _kinds = {"units": ("", "train", "hire"),
@@ -9665,20 +9914,28 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     _k1, _a1 = _resolve_clan_key(state, clan)
                     _k2, _a2 = _resolve_clan_key(state, item)
                     if _a1 or _a2 or _k1 != _k2:
-                        return _err("bad_input",
-                                    "clan/item name "
-                                    "different clans")
+                        _e = _err("bad_input",
+                                  "clan/item name "
+                                  "different clans")
+                        return {**_e,
+                                **_war_clan_summary(state)}                             if action == "war_board" else _e
                 if str(_lname or "").strip():
                     ckey, _amb = _resolve_clan_key(
                         state, _lname)
                     if _amb:
-                        return _err("bad_input",
-                                    "ambiguous clan name — "
-                                    "name the exact clan")
+                        _e = _err(
+                            "bad_input",
+                            "ambiguous clan name — "
+                            "name the exact clan")
+                        return {**_e,
+                                **_war_clan_summary(state)}                             if action == "war_board" else _e
                     if ckey is None:
-                        return _err("not_found",
-                                    "no such clan — "
-                                    "action=clans lists them")
+                        _e = _err(
+                            "not_found",
+                            "no such clan — "
+                            "action=clans lists them")
+                        return {**_e,
+                                **_war_clan_summary(state)}                             if action == "war_board" else _e
                     _resolved = _clan_display(state, ckey)
                     _vals = [
                         a for a in _vals
@@ -9819,20 +10076,29 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     _k1, _a1 = _resolve_clan_key(state, clan)
                     _k2, _a2 = _resolve_clan_key(state, item)
                     if _a1 or _a2 or _k1 != _k2:
-                        return _err("bad_input",
-                                    "clan/item name "
-                                    "different clans")
+                        _e = _err("bad_input",
+                                  "clan/item name "
+                                  "different clans")
+                        return {**_e,
+                                **_war_clan_summary(state)} \
+                            if action == "war_board" else _e
                 if str(_lname or "").strip():
                     ckey, _amb = _resolve_clan_key(
                         state, _lname)
                     if _amb:
-                        return _err("bad_input",
-                                    "ambiguous clan name — "
-                                    "name the exact clan")
+                        _e = _err(
+                            "bad_input",
+                            "ambiguous clan name — "
+                            "name the exact clan")
+                        return {**_e,
+                                **_war_clan_summary(state)}                             if action == "war_board" else _e
                     if ckey is None:
-                        return _err("not_found",
-                                    "no such clan — "
-                                    "action=clans lists them")
+                        _e = _err(
+                            "not_found",
+                            "no such clan — "
+                            "action=clans lists them")
+                        return {**_e,
+                                **_war_clan_summary(state)}                             if action == "war_board" else _e
                     _resolved = _clan_display(state, ckey)
                     _vals = [
                         x for x in _vals
@@ -9867,13 +10133,21 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     amount=amount, qty=qty,
                     leverage=leverage, hours=hours,
                     fill_slots=fill_slots, value=value,
-                    kind=kind)
+                    kind=kind,
+                    price=_kw.get("price"),
+                    format=_kw.get("format"))
                 if _berr:
-                    return _berr
+                    return {**_berr,
+                            **_ranked_clan_summary(state)} \
+                        if action == "ranked_board" \
+                        else _berr
                 _bkey, _bres, _berr = _board_clan(
                     state, clan, item)
                 if _berr:
-                    return _berr
+                    return {**_berr,
+                            **_ranked_clan_summary(state)} \
+                        if action == "ranked_board" \
+                        else _berr
                 _bextra = ({"resolved_clan": _bres,
                             "intent_source": "clan_name"}
                            if _bkey else {})
@@ -9938,7 +10212,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
                             "real_money": False}
                 _bpairs, _berr = _board_players(state, _bkey)
                 if _berr:
-                    return _berr
+                    return {**_berr,
+                            **_ranked_clan_summary(
+                                state, _bkey)}
                 for _k, _x in _bpairs:
                     if not _finite_num(
                             _x.get("rating", RANKED_START)) \
@@ -9950,9 +10226,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                     "ranked_wins",
                                     "ranked_losses",
                                     "ranked_draws")):
-                        return _err(
+                        return {**_err(
                             "store_corrupt",
-                            "player rating corrupt — named")
+                            "player rating corrupt — named"),
+                            **_ranked_clan_summary(
+                                state, _bkey)}
                 rows = sorted(
                     ({"player": x["name"],
                       "rating": x.get("rating", RANKED_START),
@@ -9995,9 +10273,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     if any(not _finite_num(
                             x.get("rating", RANKED_START))
                            for _k, x in _apairs):
-                        return _err(
+                        return {**_err(
                             "store_corrupt",
-                            "player rating corrupt — named")
+                            "player rating corrupt — named"),
+                            **_ranked_clan_summary(
+                                state, _bkey)}
                     _all_rows = sorted(
                         _apairs,
                         key=lambda kv: (
@@ -10201,9 +10481,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if action == "wars" and any(
                         not isinstance(x, dict)
                         for x in wars.values()):
-                    return _err("store_corrupt",
-                                "war record corrupt "
-                                "— named")
+                    return {**_err(
+                        "store_corrupt",
+                        "war record corrupt "
+                        "— named"),
+                        **_corrupt_summary(
+                            [_war_public(state, w)
+                             for w in wars.values()],
+                            policy="door_refuses_"
+                                   "record_junk"),
+                        "corrupt_refused": True}
                 _resolved = ""
                 ckey = ""
                 _lname = clan if str(
@@ -10220,15 +10507,35 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     ckey, _amb = _resolve_clan_key(
                         state, _lname)
                     if _amb:
-                        return _err("bad_input",
-                                    "ambiguous clan name — "
-                                    "name the exact clan")
+                        _e = _err(
+                            "bad_input",
+                            "ambiguous clan name — "
+                            "name the exact clan")
+                        return {**_e,
+                                **_war_clan_summary(state)}                             if action == "war_board" else _e
                     if ckey is None:
-                        return _err("not_found",
-                                    "no such clan — "
-                                    "action=clans lists them")
+                        _e = _err(
+                            "not_found",
+                            "no such clan — "
+                            "action=clans lists them")
+                        return {**_e,
+                                **_war_clan_summary(state)}                             if action == "war_board" else _e
                     _resolved = _clan_display(state, ckey)
                 if action == "war_board":
+                    _werr = _board_ignored(
+                        action, False, target=target,
+                        symbol=symbol, symbols=symbols,
+                        country=country,
+                        setting=setting, sort=sort,
+                        amount=amount, qty=qty,
+                        leverage=leverage, hours=hours,
+                        fill_slots=fill_slots,
+                        value=value, kind=kind,
+                        price=_kw.get("price"),
+                        format=_kw.get("format"))
+                    if _werr:
+                        return {**_werr,
+                                **_war_clan_summary(state)}
                     _witems = [(_ck, c) for _ck, c in
                                state.get(
                                    "clans", {}).items()

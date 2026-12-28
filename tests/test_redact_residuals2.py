@@ -77,7 +77,7 @@ class T(unittest.TestCase):
         self.assertRedactedVal("password hunter2", "hunter2")
         self.assertRedactedVal("pwd abc123", "abc123")
         # No-digit short value: named residual tradeoff.
-        self.assertRenders("password hunter")
+        self.assertRedactedVal("password hunter", "hunter")
 
     def test_token_short_mix_redacts_name_renders(self):
         self.assertRedactedVal("token abc123", "abc123")
