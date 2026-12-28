@@ -4673,6 +4673,49 @@ def _canon(name: str) -> str:
     return " ".join(s.split()).casefold()
 
 
+def _resolve_clan_key(state, name):
+    """Clan read-name resolution: (key, ambiguous).
+
+    Exact canon key wins (``Red Lions`` != ``Red-Lions`` as
+    stored).  Otherwise a unique fold match (diacritic /
+    hyphen / underscore / case variants of the key or the
+    display name) resolves; a fold matching two stored
+    clans is ambiguous and must never pick one.
+    """
+    clans = state.get("clans", {}) \
+        if isinstance(state, dict) else {}
+    if not isinstance(clans, dict) or \
+            not str(name or "").strip():
+        return None, False
+    ckey = _canon(str(name))
+    if ckey in clans:
+        return ckey, False
+    folded = _fold(name)
+    if not folded:
+        return None, False
+    hits = []
+    for k, c in clans.items():
+        if not isinstance(k, str):
+            continue
+        disp = c.get("name", "") if isinstance(c, dict) else ""
+        if _fold(k) == folded or \
+                (disp and _fold(disp) == folded):
+            hits.append(k)
+    if len(hits) == 1:
+        return hits[0], False
+    return None, len(hits) > 1
+
+
+def _clan_display(state, key):
+    clans = state.get("clans", {}) \
+        if isinstance(state, dict) else {}
+    c = clans.get(key) if isinstance(clans, dict) else None
+    if isinstance(c, dict) and isinstance(
+            c.get("name"), str) and c["name"].strip():
+        return c["name"]
+    return key
+
+
 def _page(rows, query="", page=1, limit=20):
     q = str(query or "").strip().lower()
     if q:
@@ -5111,16 +5154,21 @@ def _roll_season(state: dict[str, Any]) -> bool:
 
 def _clan_public(state: dict[str, Any], clan: dict[str, Any],
                  ) -> dict[str, Any]:
-    members = clan["members"]
+    members = clan.get("members") \
+        if isinstance(clan.get("members"),
+                      (list, tuple)) else []
     points = sum(state["players"][m].get("season_points", 0)
                  for m in members if m in state["players"])
-    return {"clan": clan["name"], "leader": clan["leader"],
+    return {"clan": clan.get("name")
+            if isinstance(clan.get("name"), str)
+            and clan["name"].strip() else "",
+            "leader": clan.get("leader", ""),
             "members": [state["players"][m]["name"]
                         if m in state["players"] else m
                         for m in members],
             "member_count": len(members),
             "officers": list(clan.get("officers", [])),
-            "treasury_ngn": _ngn(clan["treasury_kobo"]),
+            "treasury_ngn": _ngn(clan.get("treasury_kobo", 0) if isinstance(clan.get("treasury_kobo", 0), (int, float)) else 0),
             "season_points": points,
             "war_record": {
                 "wins": clan.get("war_wins", 0),
@@ -5130,7 +5178,7 @@ def _clan_public(state: dict[str, Any], clan: dict[str, Any],
             "rating": clan.get("rating", RANKED_START),
             "tier": _tier(clan.get("rating", RANKED_START)),
             "tourney_wins": clan.get("tourney_wins", 0),
-            "created_at": clan["created_at"],
+            "created_at": clan.get("created_at"),
             "real_money": False}
 
 
@@ -5138,7 +5186,7 @@ def _war_public(state: dict[str, Any], war: dict[str, Any],
                 ) -> dict[str, Any]:
     clans = state.get("clans", {})
     def cname(k: str) -> str:
-        return clans[k]["name"] if k in clans else k
+        return _clan_display(state, k)
     return {"war_id": war["id"], "status": war["status"],
             "attacker": cname(war["attacker"]),
             "defender": cname(war["defender"]),
@@ -5237,14 +5285,26 @@ def _lazy_wars(state: dict[str, Any]) -> bool:
     now = _now()
     changed = False
     clans = state.get("clans", {})
-    for war in state.get("wars", {}).values():
+    _wars = state.get("wars", {})
+    if not isinstance(_wars, dict) or \
+            not isinstance(clans, dict):
+        return False
+    for war in _wars.values():
         if not isinstance(war, dict) or not isinstance(
                 war.get("status"), str):
             continue
-        if war["status"] == "challenged" and \
+        if war["status"] == "challenged" and isinstance(
+                war.get("accept_deadline"),
+                (int, float)) and \
                 now > war["accept_deadline"]:
-            if war["attacker"] in clans:
-                clans[war["attacker"]]["treasury_kobo"] += \
+            if war.get("attacker") in clans and \
+                    isinstance(war.get("stake_kobo"),
+                               (int, float)) and \
+                    isinstance(clans[war["attacker"]],
+                               dict):
+                clans[war["attacker"]]["treasury_kobo"] = \
+                    clans[war["attacker"]].get(
+                        "treasury_kobo", 0) + \
                     war["stake_kobo"]
             war["status"] = "expired"
             war["settled_how"] = "accept_window_expired_refund"
@@ -5288,9 +5348,18 @@ def _alliance_public(state, al):
 
 def _lazy_alliances(state):
     now, changed = _now(), False
-    for al in state.get("alliances", {}).values():
+    _als = state.get("alliances", {})
+    if not isinstance(_als, dict):
+        return False
+    for al in _als.values():
+        if not isinstance(al, dict):
+            continue
         inv = al.get("invites", {})
-        for k in [k for k, dl in inv.items() if now > dl]:
+        if not isinstance(inv, dict):
+            continue
+        for k in [k for k, dl in inv.items()
+                  if isinstance(dl, (int, float))
+                  and now > dl]:
             del inv[k]; changed = True
     return changed
 
@@ -5309,7 +5378,7 @@ def _ex_ally_mark(state, clan_keys):
 def _tourney_public(state, t):
     clans = state.get("clans", {})
     def cn(k):
-        return clans[k]["name"] if k in clans else k
+        return _clan_display(state, k)
     return {"tourney_id": t["id"], "name": t["name"],
             "status": t["status"], "size": t["size"],
             "entry_ngn_each": _ngn(t["entry_kobo"]),
@@ -7574,62 +7643,271 @@ def _septorch_dispatch_inner(action: str = "status", *,
             if state.get("_corrupt"):
                 return _err("store_corrupt",
                             "Devon economy store corrupt — named")
+            for _coll in ("clans", "wars", "tournaments",
+                          "alliances", "duels", "players"):
+                if _coll in state and not isinstance(
+                        state[_coll], dict):
+                    return _err("store_corrupt",
+                                f"{_coll} store corrupt "
+                                "— named")
             _rolled = _roll_season(state)
             if _rolled or _lazy_all(state):
                 _save(_pinned, state)
             if action in ("alliances", "alliance",
                           "alliance_board"):
                 als = state.get("alliances", {})
+                if not isinstance(als, dict) or any(
+                        not isinstance(a, dict)
+                        for a in als.values()):
+                    return _err("store_corrupt",
+                                "alliances store corrupt "
+                                "— named")
+                def _al_key(name):
+                    """(alliance key, ambiguous, known)"""
+                    _exact = _canon(str(name or ""))
+                    _hits = []
+                    if _exact in als:
+                        _hits.append(_exact)
+                    _f = _fold(name)
+                    if _f:
+                        for _k, _a in als.items():
+                            if not isinstance(_k, str):
+                                continue
+                            _d = _a.get("name", "")
+                            if _k not in _hits and (
+                                    _fold(_k) == _f or (
+                                        isinstance(_d, str)
+                                        and _d
+                                        and _fold(_d) == _f)):
+                                _hits.append(_k)
+                    _ck, _amb = _resolve_clan_key(
+                        state, name)
+                    if _amb:
+                        return None, True, True
+                    _via = ""
+                    if _ck:
+                        _via = state.get("clans", {}).get(
+                            _ck, {}).get("alliance", "")
+                    _all = set(_hits)
+                    if _via:
+                        _all.add(_via)
+                    if len(_all) > 1:
+                        return None, True, True
+                    if _all:
+                        return _all.pop(), False, True
+                    return None, False, bool(_ck)
                 if action == "alliance":
-                    akey = _canon(str(clan or query or ""))
-                    if akey not in als:
-                        # clan name resolves to its alliance
-                        ck = _canon(str(clan or query or ""))
-                        akey = state.get("clans", {}).get(
-                            ck, {}).get("alliance", "")
-                    if akey not in als:
-                        return _err("not_found", "no such "
-                                    "alliance — action=alliances")
+                    _names = [x for x in (clan, item, query)
+                              if str(x or "").strip()]
+                    _aks = []
+                    for _n in _names:
+                        _ak, _amb, _known = _al_key(_n)
+                        if _amb:
+                            return _err(
+                                "bad_input",
+                                "ambiguous alliance/clan "
+                                "name — name it exactly")
+                        if _ak is None:
+                            return _err(
+                                "not_found",
+                                "no such alliance — "
+                                "action=alliances")
+                        _aks.append(_ak)
+                    if len(set(_aks)) > 1:
+                        return _err("bad_input",
+                                    "names resolve to "
+                                    "different alliances")
+                    if not _aks or _aks[0] not in als:
+                        return _err("not_found",
+                                    "no such alliance — "
+                                    "action=alliances")
                     return {"ok": True, "action": action,
-                            **_alliance_public(state, als[akey])}
+                            **_alliance_public(
+                                state, als[_aks[0]])}
+                _vals = list(als.values())
+                _resolved = ""
+                _lname = clan if str(
+                    clan or "").strip() else item
+                if str(clan or "").strip() and str(
+                        item or "").strip():
+                    _k1, _a1 = _resolve_clan_key(state, clan)
+                    _k2, _a2 = _resolve_clan_key(state, item)
+                    if _a1 or _a2 or _k1 != _k2:
+                        return _err("bad_input",
+                                    "clan/item name "
+                                    "different clans")
+                if str(_lname or "").strip():
+                    ckey, _amb = _resolve_clan_key(
+                        state, _lname)
+                    if _amb:
+                        return _err("bad_input",
+                                    "ambiguous clan name — "
+                                    "name the exact clan")
+                    if ckey is None:
+                        return _err("not_found",
+                                    "no such clan — "
+                                    "action=clans lists them")
+                    _resolved = _clan_display(state, ckey)
+                    _vals = [
+                        a for a in _vals
+                        if isinstance(a.get("clans"),
+                                      (list, tuple))
+                        and ckey in a["clans"]]
                 rows = [_alliance_public(state, a)
-                        for a in als.values()]
+                        for a in _vals]
                 rows.sort(key=lambda r: (-r["season_points"],
                                          -r["rating"],
                                          r["alliance"]))
                 rows, meta = _page(rows, query, page, limit)
                 return {"ok": True, "action": action,
                         "rows": rows, **meta,
+                        **({"resolved_clan": _resolved}
+                           if _resolved else {}),
                         "rules": "allied clans cannot war each "
                         "other; vault withdraw capped at own "
                         "net deposits; ex-ally war cooldown 24h",
                         "real_money": False}
             if action in ("tournaments", "tournament"):
                 ts = state.get("tournaments", {})
+                if not isinstance(ts, dict):
+                    return _err("store_corrupt",
+                                "tournaments store corrupt "
+                                "— named")
                 if action == "tournament":
-                    if str(item or "").strip() and str(
-                            query or "").strip() and str(
-                            item).strip() != str(
-                            query).strip():
+                    _ids = [str(x).strip()
+                            for x in (item, query)
+                            if str(x or "").strip()
+                            and str(x).strip() in ts]
+                    if len(set(_ids)) > 1:
                         return _err("bad_input",
                                     "item/query name "
                                     "different tournaments")
-                    tid = str(item or query or "").strip()
-                    t = ts.get(tid)
+                    t = ts.get(_ids[0]) if _ids else None
+                    if _ids and not isinstance(t, dict):
+                        return _err("store_corrupt",
+                                    "tournament record "
+                                    "corrupt — named")
+                    _names = [(clan, True)] if str(
+                        clan or "").strip() else []
+                    _names += [
+                        (x, False) for x in (item, query)
+                        if str(x or "").strip()
+                        and str(x).strip() not in ts]
+                    _keys = []
+                    for _n, _explicit in _names:
+                        _k, _amb = _resolve_clan_key(
+                            state, _n)
+                        if _amb:
+                            return _err(
+                                "bad_input",
+                                "ambiguous clan name — "
+                                "name the exact clan")
+                        if _k is None:
+                            if _explicit:
+                                return _err(
+                                    "not_found",
+                                    "no such clan — "
+                                    "action=clans lists them")
+                            if _ids:
+                                return _err(
+                                    "bad_input",
+                                    "named item/query is "
+                                    "no clan — nothing "
+                                    "was used")
+                            return _err(
+                                "not_found",
+                                "no such tournament — "
+                                "action=tournaments")
+                        _keys.append(_k)
+                    if len(set(_keys)) > 1:
+                        return _err("bad_input",
+                                    "names resolve to "
+                                    "different clans")
+                    ckey = _keys[0] if _keys else ""
+                    if t is not None and not isinstance(
+                            t.get("entrants"), (list, tuple)):
+                        return _err("store_corrupt",
+                                    "tournament entrants "
+                                    "corrupt — named")
+                    if t is not None and ckey and ckey not in (
+                            t.get("entrants") or []):
+                        return _err("bad_input",
+                                    "named clan is not an "
+                                    "entrant in the named "
+                                    "tournament")
+                    if t is None and ckey:
+                        _cands = [
+                            x for x in ts.values()
+                            if isinstance(x, dict)
+                            and isinstance(
+                                x.get("entrants"),
+                                (list, tuple))
+                            and ckey in x["entrants"]]
+                        t = next(
+                            (x for x in reversed(_cands)
+                             if x.get("status") in (
+                                 "registering", "running")),
+                            None) or (_cands[-1]
+                                      if _cands else None)
                     if t is None:
-                        return _err("not_found", "no such "
-                                    "tournament — "
+                        return _err("not_found",
+                                    "no such tournament — "
                                     "action=tournaments")
                     return {"ok": True, "action": action,
+                            "intent_source": (
+                                "named_id" if _ids
+                                else "clan_name"),
+                            **({"resolved_clan":
+                                _clan_display(state, ckey)}
+                               if ckey else {}),
                             **_tourney_public(state, t)}
+                _vals = list(ts.values())
+                if any(not isinstance(x, dict)
+                       or not isinstance(
+                           x.get("entrants"), (list, tuple))
+                       for x in _vals):
+                    return _err("store_corrupt",
+                                "tournament record "
+                                "corrupt — named")
+                _resolved = ""
+                _lname = clan if str(
+                    clan or "").strip() else item
+                if str(clan or "").strip() and str(
+                        item or "").strip():
+                    _k1, _a1 = _resolve_clan_key(state, clan)
+                    _k2, _a2 = _resolve_clan_key(state, item)
+                    if _a1 or _a2 or _k1 != _k2:
+                        return _err("bad_input",
+                                    "clan/item name "
+                                    "different clans")
+                if str(_lname or "").strip():
+                    ckey, _amb = _resolve_clan_key(
+                        state, _lname)
+                    if _amb:
+                        return _err("bad_input",
+                                    "ambiguous clan name — "
+                                    "name the exact clan")
+                    if ckey is None:
+                        return _err("not_found",
+                                    "no such clan — "
+                                    "action=clans lists them")
+                    _resolved = _clan_display(state, ckey)
+                    _vals = [
+                        x for x in _vals
+                        if isinstance(x, dict)
+                        and isinstance(x.get("entrants"),
+                                       (list, tuple))
+                        and ckey in x["entrants"]]
                 rows = [_tourney_public(state, t) for t in
-                        reversed(list(ts.values()))]
+                        reversed(_vals)]
                 if kind:
                     rows = [r for r in rows
                             if r["status"] == kind.lower()]
                 rows, meta = _page(rows, query, page, limit)
                 return {"ok": True, "action": action,
                         "rows": rows, **meta,
+                        **({"resolved_clan": _resolved}
+                           if _resolved else {}),
                         "rules": "entry escrowed from treasury, "
                         "seeded single-elim 4/8/16, winner pot "
                         "minus 5% burn, tie higher seed advances",
@@ -7695,24 +7973,126 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "real_money": False}
             if action in ("wars", "war", "war_board"):
                 wars = state.get("wars", {})
+                if not isinstance(wars, dict):
+                    return _err("store_corrupt",
+                                "wars store corrupt — named")
                 if action == "war":
-                    wid = str(item or query or "").strip()
-                    war = wars.get(wid)
-                    if war is None and (clan or query):
-                        ckey = _canon(str(clan or query))
-                        war = _open_war(state, ckey) or next(
-                            (w for w in reversed(
-                                list(wars.values()))
-                             if ckey in (w["attacker"],
-                                         w["defender"])), None)
+                    _ids = [str(x).strip()
+                            for x in (item, query)
+                            if str(x or "").strip()
+                            and str(x).strip() in wars]
+                    if len(set(_ids)) > 1:
+                        return _err("bad_input",
+                                    "item/query name "
+                                    "different wars")
+                    war = wars.get(_ids[0]) if _ids else None
+                    if _ids and not isinstance(war, dict):
+                        return _err("store_corrupt",
+                                    "war record corrupt "
+                                    "— named")
+                    _names = [(clan, True)] if str(
+                        clan or "").strip() else []
+                    _names += [
+                        (x, False) for x in (item, query)
+                        if str(x or "").strip()
+                        and str(x).strip() not in wars]
+                    _keys = []
+                    for _n, _explicit in _names:
+                        _k, _amb = _resolve_clan_key(
+                            state, _n)
+                        if _amb:
+                            return _err(
+                                "bad_input",
+                                "ambiguous clan name — "
+                                "name the exact clan")
+                        if _k is None:
+                            if _explicit:
+                                return _err(
+                                    "not_found",
+                                    "no such clan — "
+                                    "action=clans lists them")
+                            if _ids:
+                                return _err(
+                                    "bad_input",
+                                    "named item/query is "
+                                    "no clan — nothing "
+                                    "was used")
+                            return _err(
+                                "not_found",
+                                "no such war — "
+                                "action=wars lists them")
+                        _keys.append(_k)
+                    if len(set(_keys)) > 1:
+                        return _err("bad_input",
+                                    "names resolve to "
+                                    "different clans")
+                    ckey = _keys[0] if _keys else ""
+                    if war is not None and ckey and ckey not in (
+                            war.get("attacker"),
+                            war.get("defender")):
+                        return _err("bad_input",
+                                    "named clan is not a "
+                                    "side in the named war")
+                    if war is None and ckey:
+                        _cands = [
+                            w for w in wars.values()
+                            if isinstance(w, dict)
+                            and ckey in (w.get("attacker"),
+                                         w.get("defender"))]
+                        war = next(
+                            (w for w in reversed(_cands)
+                             if w.get("status") in (
+                                 "challenged", "active")),
+                            None) or (_cands[-1]
+                                      if _cands else None)
                     if war is None:
-                        return _err("not_found", "no such war — "
+                        return _err("not_found",
+                                    "no such war — "
                                     "action=wars lists them")
                     return {"ok": True, "action": action,
+                            "intent_source": (
+                                "named_id" if _ids
+                                else "clan_name"),
+                            **({"resolved_clan":
+                                _clan_display(state, ckey)}
+                               if ckey else {}),
                             **_war_public(state, war)}
+                if action == "wars" and any(
+                        not isinstance(x, dict)
+                        for x in wars.values()):
+                    return _err("store_corrupt",
+                                "war record corrupt "
+                                "— named")
+                _resolved = ""
+                ckey = ""
+                _lname = clan if str(
+                    clan or "").strip() else item
+                if str(clan or "").strip() and str(
+                        item or "").strip():
+                    _k1, _a1 = _resolve_clan_key(state, clan)
+                    _k2, _a2 = _resolve_clan_key(state, item)
+                    if _a1 or _a2 or _k1 != _k2:
+                        return _err("bad_input",
+                                    "clan/item name "
+                                    "different clans")
+                if str(_lname or "").strip():
+                    ckey, _amb = _resolve_clan_key(
+                        state, _lname)
+                    if _amb:
+                        return _err("bad_input",
+                                    "ambiguous clan name — "
+                                    "name the exact clan")
+                    if ckey is None:
+                        return _err("not_found",
+                                    "no such clan — "
+                                    "action=clans lists them")
+                    _resolved = _clan_display(state, ckey)
                 if action == "war_board":
                     rows = []
-                    for c in state.get("clans", {}).values():
+                    for _ck, c in state.get(
+                            "clans", {}).items():
+                        if ckey and _ck != ckey:
+                            continue
                         w = c.get("war_wins", 0)
                         d = c.get("war_draws", 0)
                         rows.append({
@@ -7727,15 +8107,25 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     rows, meta = _page(rows, query, page, limit)
                     return {"ok": True, "action": action,
                             "rows": rows, **meta,
+                            **({"resolved_clan": _resolved}
+                               if _resolved else {}),
                             "real_money": False}
+                _vals = [
+                    w for w in wars.values()
+                    if not ckey or (isinstance(w, dict)
+                                    and ckey in (
+                                        w.get("attacker"),
+                                        w.get("defender")))]
                 rows = [_war_public(state, w) for w in
-                        reversed(list(wars.values()))]
+                        reversed(_vals)]
                 if kind:
                     rows = [r for r in rows
                             if r["status"] == kind.lower()]
                 rows, meta = _page(rows, query, page, limit)
                 return {"ok": True, "action": action,
                         "rows": rows, **meta,
+                        **({"resolved_clan": _resolved}
+                           if _resolved else {}),
                         "rules": "declare escrows stake, accept "
                         "matches it, strikes score vs shield/"
                         "bunker, winner pot minus 5% burn, draw "
@@ -7763,20 +8153,70 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "rows": rows, **meta, "real_money": False}
             clans = state.get("clans", {})
             if action == "clan":
-                ckey = _canon(str(clan or query or ""))
-                if ckey not in clans:
-                    return _err("not_found", "no such clan — "
+                _names = [x for x in (clan, item, query)
+                          if str(x or "").strip()]
+                _keys = []
+                for _n in _names:
+                    _k, _amb = _resolve_clan_key(state, _n)
+                    if _amb:
+                        return _err("bad_input",
+                                    "ambiguous clan name — "
+                                    "name the exact clan")
+                    if _k is None:
+                        return _err("not_found",
+                                    "no such clan — "
+                                    "action=clans lists them")
+                    _keys.append(_k)
+                if len(set(_keys)) > 1:
+                    return _err("bad_input",
+                                "names resolve to "
+                                "different clans")
+                if not _keys:
+                    return _err("not_found",
+                                "no such clan — "
                                 "action=clans lists them")
+                ckey = _keys[0]
                 return {"ok": True, "action": action,
+                        "intent_source": "clan_name",
+                        "resolved_clan":
+                            _clan_display(state, ckey),
                         **_clan_public(state, clans[ckey])}
+            _row_keys = list(clans.keys())
             rows = [_clan_public(state, c)
                     for c in clans.values()]
+            _resolved = ""
+            _lname = clan if str(
+                clan or "").strip() else item
+            if str(clan or "").strip() and str(
+                    item or "").strip():
+                _k1, _a1 = _resolve_clan_key(state, clan)
+                _k2, _a2 = _resolve_clan_key(state, item)
+                if _a1 or _a2 or _k1 != _k2:
+                    return _err("bad_input",
+                                "clan/item name "
+                                "different clans")
+            if str(_lname or "").strip():
+                ckey, _amb = _resolve_clan_key(state, _lname)
+                if _amb:
+                    return _err("bad_input",
+                                "ambiguous clan name — "
+                                "name the exact clan")
+                if ckey is None:
+                    return _err("not_found",
+                                "no such clan — "
+                                "action=clans lists them")
+                _resolved = _clan_display(state, ckey)
+                rows = [r for _rk, r in zip(_row_keys, rows)
+                        if _rk == ckey]
             rows.sort(key=lambda r: (-r["season_points"],
                                      -r["treasury_ngn"],
                                      r["clan"]))
             rows, meta = _page(rows, query, page, limit)
             return {"ok": True, "action": action, "rows": rows,
-                    **meta, "real_money": False}
+                    **meta,
+                    **({"resolved_clan": _resolved}
+                       if _resolved else {}),
+                    "real_money": False}
     if action in ("shop", "land", "leaderboard") and not player:
         state = _locked_snapshot(store_path)
         if state.get("_corrupt"):
