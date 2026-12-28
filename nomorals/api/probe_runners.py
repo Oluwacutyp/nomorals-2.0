@@ -1052,15 +1052,25 @@ _RAISING_ATTR = _RaisingAttr()
 
 _CLAIMED_LIVE_KEYS = frozenset({
     "live_allowed", "live", "green", "ready", "live_proven",
-    "exact_ci_complete"})
+    "exact_ci_complete", "ci_green", "ci_complete", "all_green",
+    "passed", "success", "verified", "proven", "complete", "ok",
+    "done", "live_ready"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
-    "ready"})
+    "ready", "passed", "success", "ok", "y", "enabled",
+    "verified", "done"})
+
+
+def _claimed_key(key: Any) -> str:
+    if not isinstance(key, str):
+        return ""
+    return "_".join(key.strip().lower().replace("-", " ")
+                    .replace("_", " ").split())
 
 
 def _claimed_live(value: Any, depth: int = 0) -> bool:
     """Bounded recursive claimed-live detection, no echo."""
-    if depth > 4:
+    if depth > 32:
         return False
     if isinstance(value, Mapping):
         try:
@@ -1068,14 +1078,20 @@ def _claimed_live(value: Any, depth: int = 0) -> bool:
         except Exception:  # noqa: BLE001
             return False
         for key, item in items:
-            if isinstance(key, str) \
-                    and key.strip().lower() in _CLAIMED_LIVE_KEYS \
+            if _claimed_key(key) in _CLAIMED_LIVE_KEYS \
                     and _claimed_truthy(item):
                 return True
             if _claimed_live(item, depth + 1):
                 return True
         return False
     if isinstance(value, (list, tuple)):
+        if len(value) == 2 \
+                and _claimed_key(value[0]) in _CLAIMED_LIVE_KEYS \
+                and _claimed_truthy(value[1]):
+            return True
+        return any(_claimed_live(item, depth + 1)
+                   for item in list(value)[:64])
+    if isinstance(value, (set, frozenset)):
         return any(_claimed_live(item, depth + 1)
                    for item in list(value)[:64])
     return False
@@ -1136,7 +1152,10 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
     status = ("configured" if build else
               "invalid" if findings else "unconfigured")
     for attr in ("live_allowed", "live", "green", "ready",
-                 "live_proven", "exact_ci_complete", "claim",
+                 "live_proven", "exact_ci_complete", "ci_green",
+                 "ci_complete", "all_green", "passed", "success",
+                 "verified", "proven", "complete", "ok", "done",
+                 "live_ready", "claim",
                  "claims", "claims2", "meta", "metadata",
                  "provenance", "status"):
         present, raw = _safe_attr(context, attr)
