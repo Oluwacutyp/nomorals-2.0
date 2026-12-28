@@ -274,7 +274,8 @@ def _clean_expected(raw: Any) -> str | None:
 
 
 _CLAIM_KEYS = frozenset(
-    ("live_allowed", "live", "live_proven", "green", "ready"))
+    ("live_allowed", "live", "live_proven", "green", "ready",
+     "exact_ci_complete"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -284,7 +285,8 @@ def _claim_truthy(value: Any) -> bool:
         return value == 1
     return (isinstance(value, str)
             and value.strip().lower()
-            in ("true", "1", "yes", "on"))
+            in ("true", "1", "yes", "on", "green", "live",
+                "complete", "ready"))
 
 
 def _claimed_live(value: Any, depth: int = 0) -> bool:
@@ -346,7 +348,8 @@ def _build_identity(service: Any, expected: str | None,
     # Nested claim/meta/status containers count too — a claim
     # buried one level down is still only a claim.
     for attr in ("live_allowed", "live", "live_proven", "green",
-                 "ready", "claim", "claims", "meta", "metadata",
+                 "ready", "exact_ci_complete", "claim", "claims",
+                 "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
                  "health", "proof", "evidence"):
         try:
