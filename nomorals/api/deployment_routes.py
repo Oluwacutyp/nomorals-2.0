@@ -478,7 +478,8 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "blockers_clear", "gate_passed", "gates_passed", "gate_green",
     "promoted_to_prod", "promotion_complete", "prod_promoted", "live_traffic",
     "rollout_live", "launch_complete", "launch_done", "deployment_done",
-    "release_complete", "ready_to_launch"})
+    "release_complete", "ready_to_launch",
+    "cleared_for_release", "release_cleared", "production_approved", "approved_for_production", "safe_to_ship", "safe_to_launch", "safe_to_deploy", "open_for_business", "generally_available", "ga", "serving_customers", "serving_users", "zero_issues", "no_issues", "issue_free", "qa_passed", "qa_green", "signed_off", "signoff_complete", "ready_for_production", "production_signoff", "release_signoff", "customer_ready", "users_live", "traffic_serving", "accepting_customers"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
@@ -489,7 +490,8 @@ _CLAIMED_TRUTHY = frozenset({
     "all systems go", "live now", "all clear",
     "fully green", "checks passed 🟢", "🟢✅",
     "good to go", "ready for launch", "ship it",
-    "no blockers", "gate passed 🟢", "🚀✅"})
+    "no blockers", "gate passed 🟢", "🚀✅",
+    "cleared for release", "safe to ship", "production approved", "open for business", "generally available", "serving customers", "zero issues", "qa passed", "signed off", "ready for production", "cleared for release 🟢", "safe to ship 🚀", "production approved ✅", "open for business 🟢", "qa passed ✅", "signed off 🟢"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -717,6 +719,7 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "liveTraffic", "rolloutLive", "launchComplete",
                  "launchDone", "deploymentDone", "releaseComplete",
                  "readyToLaunch",
+                 "cleared_for_release", "release_cleared", "production_approved", "approved_for_production", "safe_to_ship", "safe_to_launch", "safe_to_deploy", "open_for_business", "generally_available", "ga", "serving_customers", "serving_users", "zero_issues", "no_issues", "issue_free", "qa_passed", "qa_green", "signed_off", "signoff_complete", "ready_for_production", "production_signoff", "release_signoff", "customer_ready", "users_live", "traffic_serving", "accepting_customers", "clearedForRelease", "releaseCleared", "productionApproved", "approvedForProduction", "safeToShip", "safeToLaunch", "safeToDeploy", "openForBusiness", "generallyAvailable", "ga", "servingCustomers", "servingUsers", "zeroIssues", "noIssues", "issueFree", "qaPassed", "qaGreen", "signedOff", "signoffComplete", "readyForProduction", "productionSignoff", "releaseSignoff", "customerReady", "usersLive", "trafficServing", "acceptingCustomers",
                  "claim", "claims", "claims2",
                  "meta", "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)

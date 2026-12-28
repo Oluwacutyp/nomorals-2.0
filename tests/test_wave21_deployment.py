@@ -924,7 +924,9 @@ def test_gateway_owed_and_claimed_live_named():
                   {"meta": {"goodToGo": True}},
                   {"meta": ["good_to_go", True]},
                   {"meta": SimpleNamespace(
-                      good_to_go=True)}):
+                      good_to_go=True)},
+                  {"cleared_for_release": True}, {"release_cleared": True}, {"production_approved": True}, {"approved_for_production": True}, {"safe_to_ship": True}, {"safe_to_launch": True}, {"safe_to_deploy": True}, {"open_for_business": True}, {"generally_available": True}, {"ga": True}, {"serving_customers": True}, {"serving_users": True}, {"zero_issues": True}, {"no_issues": True}, {"issue_free": True}, {"qa_passed": True}, {"qa_green": True}, {"signed_off": True}, {"signoff_complete": True}, {"ready_for_production": True}, {"production_signoff": True}, {"release_signoff": True}, {"customer_ready": True}, {"users_live": True}, {"traffic_serving": True}, {"accepting_customers": True}, {"green": "cleared for release"}, {"green": "safe to ship"}, {"green": "production approved"}, {"green": "open for business"}, {"green": "generally available"}, {"green": "serving customers"}, {"green": "zero issues"}, {"green": "qa passed"}, {"green": "signed off"}, {"green": "ready for production"}, {"green": "cleared for release \U0001f7e2"}, {"green": "safe to ship \U0001f680"}, {"green": "production approved \u2705"}, {"green": "open for business \U0001f7e2"}, {"green": "qa passed \u2705"}, {"green": "signed off \U0001f7e2"}, {"meta": {"s\u03b1fe_to_ship": True}}, {"meta": {"cle\u03b1red_for_release": True}}, {"meta": {"safeToShip": True}}, {"meta": {"clearedForRelease": True}}, {"meta": ["safe_to_ship", True]}, {"meta": SimpleNamespace(
+                      safe_to_ship=True)}):
         ctx = SimpleNamespace(
             build_sha=full, gateway=_Gateway(), **claim)
         claimed = gateway_attachment(
