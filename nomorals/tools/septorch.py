@@ -1194,7 +1194,28 @@ def _secret_query(text):
                    "agent", "agents", "mission",
                    "level", "keeper", "admirer",
                    "ingredient", "handshake",
-                   "ballot"},
+                   "ballot", "gift", "gifts",
+                   "treasure", "prize", "hunt",
+                   "race", "festival", "picnic",
+                   "wedding", "birthday",
+                   "holiday", "vacation",
+                   "garden", "park", "beach",
+                   "forest", "valley", "harbor",
+                   "museum", "concert", "class",
+             "course", "lesson", "exam",
+             "puzzle", "riddle", "award",
+             "medal", "trophy", "movie",
+             "film", "song", "photo",
+             "video", "channel", "blog",
+             "article", "post", "review",
+             "score", "result", "report",
+             "ticket", "badge", "costume",
+             "outfit", "dress", "shirt",
+             "jacket", "hat", "shoes",
+             "bag", "box", "basket",
+             "bottle", "camera", "guitar",
+             "piano", "violin", "drum",
+             "christmas", "dinner", "lunch", "breakfast", "gala", "banquet", "menus"},
         "token": {"bello", "launch", "economy",
                   "burn", "burning", "supply",
                   "governance", "utility", "sale",
@@ -1223,7 +1244,20 @@ def _secret_query(text):
                   "identity", "value", "values",
                   "number", "numbers", "length",
                   "format", "feature", "features",
-                  "points", "point"},
+                  "points", "point", "gift", "gifts",
+                  "treasure", "prize", "hunt",
+                  "race", "festival", "picnic",
+                  "birthday", "holiday",
+                  "garden", "park", "beach",
+                  "museum", "concert", "class",
+                  "course", "puzzle", "award",
+                  "medal", "trophy", "movie",
+                  "song", "photo", "video",
+                  "channel", "blog", "article",
+                  "post", "review", "score",
+                  "result", "report", "ticket",
+                  "badge", "costume", "outfit",
+             "dinner", "lunch", "breakfast", "christmas"},
         "password": {"reset", "manager", "policy",
                      "hint", "help", "support",
                      "guide", "tutorial", "rules",
@@ -1232,13 +1266,16 @@ def _secret_query(text):
                      "rotation", "generator",
                      "recovery", "strength",
                      "checklist", "phrase", "expiry",
-                     "protected", "sharing"},
+                     "protected", "sharing", "email",
+                     "gift", "gifts"},
         "pin": {"board", "stripe", "cushion",
                 "lock", "pad", "badge", "button",
                 "collection", "collector", "trading",
                 "game", "map", "location", "drop",
                 "drops", "set", "pack", "case",
-                "holder", "display", "album"},
+                "holder", "display", "album",
+                "gift", "gifts", "suit",
+                "stripe", "cushion"},
         "key": {"lime", "holder", "holders",
                 "identity", "handshake", "keeper",
                 "ring", "chain", "chains", "card",
@@ -1247,7 +1284,9 @@ def _secret_query(text):
                 "blank", "cutting", "copy",
                 "duplication", "service", "shop",
                 "store", "maker", "smith",
-                "collection", "set", "pack"},
+                "collection", "set", "pack",
+                "gift", "gifts", "pie",
+                "lime", "treasure", "prize"},
         "passphrase": {"manager", "reset",
                        "recovery"},
         "passcode": {"manager", "reset", "recovery"},
@@ -1297,12 +1336,61 @@ def _secret_query(text):
              "today", "screen", "holder",
              "holders", "question", "cap",
              "restaurant", "stairs", "notes",
-             "genesis", "rules", "requirements"}
+             "genesis", "rules", "requirements",
+             "gift", "gifts", "pie", "suit",
+             "email", "mission", "rewards",
+             "book", "books", "cake", "dinner",
+             "lunch", "breakfast", "hunt",
+             "race", "match", "tournament",
+             "festival", "ceremony", "parade",
+             "picnic", "wedding", "birthday",
+             "holiday", "vacation", "trip",
+             "tour", "walk", "ride", "drive",
+             "flight", "train", "boat", "ship",
+             "garden", "park", "beach", "river",
+             "mountain", "forest", "desert",
+             "valley", "harbor", "harbour",
+             "bridge", "market", "fair",
+             "school", "office", "hospital",
+             "museum", "theater", "theatre",
+             "cinema", "concert", "lecture",
+             "class", "course", "lesson",
+             "exam", "test", "quiz", "puzzle",
+             "riddle", "treasure", "prize",
+             "award", "medal", "trophy",
+             "champion", "winner", "final",
+             "finals", "round", "stage",
+             "chapter", "episode", "season",
+             "series", "movie", "film",
+             "song", "album", "photo",
+             "picture", "video", "stream",
+             "channel", "podcast", "blog",
+             "article", "post", "thread",
+             "comment", "review", "rating",
+             "score", "result", "results",
+             "standing", "standings", "table",
+             "chart", "graph", "report",
+             "announcement", "notice",
+             "reminder", "invite", "invitation",
+             "ticket", "tickets", "pass",
+             "passes", "badge", "badges",
+             "uniform", "costume", "outfit",
+             "dress", "shirt", "jacket",
+             "hat", "shoes", "bag", "box",
+             "basket", "bottle", "cup",
+             "plate", "bowl", "spoon",
+             "fork", "knife", "chair",
+             "table", "desk", "lamp",
+             "clock", "watch", "phone",
+             "computer", "laptop", "tablet",
+             "camera", "guitar", "piano",
+             "violin", "drum", "trumpet", "ideas", "wrapping",
+             "cookbook", "tart", "cheesecake", "night", "recipe", "exchange", "cards", "christmas", "gala", "banquet", "dinner", "lunch", "breakfast", "question", "questions", "tonight", "practice", "training", "session"}
     def _sing(w):
         if w in ("stairs", "notes", "genesis",
                  "rules", "requirements"):
             return w
-        return {"societies": "society"}.get(
+        return {"societies": "society", "recipes": "recipe", "menus": "menu", "burnings": "burning"}.get(
             w, w[:-2] if w.endswith("es")
             and len(w) > 4 else
             w[:-1] if w.endswith("s")
@@ -1326,11 +1414,11 @@ def _secret_query(text):
         len(_leet) == 3 and _leet[:2] == ["seed",
                                          "phrase"]
         and _leet[2] in ("recovery", "manager"))
-    if ((len(_leet) in (2, 3) or _phrase)
+    if ((len(_leet) in (2, 3, 4) or _phrase)
             and re.fullmatch(
                 r"[A-Za-z0-9$@\s._-]+",
                 _norm.strip().rstrip("!.,?"))
-            and not any(c.isdigit() for c in _norm)
+            and not any(c.isdigit() for _tk in re.findall(r'[A-Za-z0-9$@]+', _norm)[1:] for c in _tk)
             and (_phrase or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
@@ -1339,8 +1427,15 @@ def _secret_query(text):
                                       "token")
                          and _leet[1] in _tail))
                 and (len(_leet) == 2
-                     or _leet[2] in _tail)))):
+                     or ((_leet[2] in _tail
+                          or _sing(_leet[2]) in _tail)
+                         and (len(_leet) == 3
+                              or _leet[3] in _tail
+                              or _sing(_leet[3])
+                              in _tail)))))):
         return False
+    if len(_leet) >= 2 and _leet[0] in ("secret", "token", "password", "pin", "key", "otp", "pwd", "passcode", "passphrase", "passwd", "mnemonic", "credential", "credentials", "bearer"):
+        return True
     if _SECRET_QUERY.search(_norm):
         return True
     # Leet/glued/spaced twins of the same gate.
@@ -1948,7 +2043,32 @@ def _redact_secret_text(text, counter=None,
                             "master", "skeleton",
                             "spare", "blank", "cutting",
                             "copy", "duplication",
-                            "maker", "smith")
+                            "maker", "smith", "lime", "gift",
+                            "gifts", "pie", "suit",
+                            "email", "treasure",
+                            "prize", "hunt", "race",
+                            "festival", "picnic",
+                            "wedding", "birthday",
+                            "holiday", "vacation",
+                            "park", "beach", "forest",
+                            "valley", "harbor",
+                            "museum", "concert",
+                            "class", "course",
+                            "lesson", "exam", "puzzle",
+                            "riddle", "award", "medal",
+                            "trophy", "movie", "film",
+                            "song", "photo", "video",
+                            "channel", "blog",
+                            "article", "post",
+                            "review", "score",
+                            "result", "report",
+                            "ticket", "costume",
+                            "outfit", "dress",
+                            "shirt", "jacket", "hat",
+                            "shoes", "bag", "box",
+                            "basket", "bottle",
+                            "camera", "guitar",
+                            "piano", "violin", "drum", "dinner", "lunch", "breakfast", "christmas", "gala", "banquet", "tart", "cheesecake", "wrapping", "cookbook", "ideas", "exchange", "night", "question", "tonight", "practice", "training", "session", "menus", "societies", "burnings", "recipes")
                              or ((_strict or re.search(
                                  r"\b(?:is|was|equals?)\b",
                                  _pre.lower()))
@@ -1976,7 +2096,7 @@ def _redact_secret_text(text, counter=None,
                                          "castle",
                                          "diary",
                                          "mint", "farm",
-                                         "rules"))))):
+                                         "rules", "lime", "gift", "recipe", "treasure", "birthday", "dinner", "lunch", "breakfast", "christmas", "gala", "banquet", "tart", "cheesecake", "wrapping", "cookbook", "ideas", "exchange", "night", "hunt", "race", "festival", "picnic", "wedding", "holiday", "vacation", "park", "beach", "forest", "museum", "concert", "class", "course", "puzzle", "award", "medal", "trophy", "movie", "song", "photo", "video", "channel", "blog", "article", "post", "review", "score", "result", "report", "ticket", "costume", "outfit"))))):
                     continue
             if cond in ("gluedcode", "gluedpwd",
                         "gluedtoken"):
@@ -2183,6 +2303,465 @@ def _redact_secret_text(text, counter=None,
                     _end = (_end + _m2.start(1)
                             + len(_raw2))
             _pos = max(m.end(), m.start() + 1)
+
+    # Residuals 6 post-pass.  (a) Bare name/combo word
+    # exempted the first value word only; trailing
+    # credential-shaped words after it ("password Hunter
+    # fox", "Secret Society hunter", "key chain
+    # abc123") redact, while Title-name continuations
+    # and common-noun tails ("Hunter Fox", "secret
+    # santa gift", "key lime pie") render.  A strong
+    # (digit/mixed) trailing shape after a name-shape
+    # first word redacts that word too; stoplist combo
+    # words (society/bello/menu...) keep rendering.
+    # (b) Hard-stop trailing: after a redacted
+    # credential + hard stop ("hunter clan ..."), strong
+    # trailing shapes, Title pairs and lowercase pairs
+    # redact; single Title/lowercase sentence words
+    # render (named tradeoff).
+    _COMMON6 = {
+        "and", "the", "for", "clan", "clans", "player",
+        "players", "shop", "shops", "game", "games",
+        "board", "room", "house", "club", "team",
+        "guild", "alliance", "war", "wars", "season",
+        "ranked", "item", "items", "today", "tomorrow",
+        "yesterday", "now", "please", "thanks", "thank",
+        "here", "there", "this", "that", "with", "from",
+        "your", "yours", "mine", "ours", "their",
+        "theirs", "is", "was", "are", "were", "has",
+        "have", "had", "will", "would", "can", "could",
+        "should", "not", "but", "all", "any", "one",
+        "two", "new", "old", "expires", "expired",
+        "expiry", "reset", "change", "changed",
+        "update", "updated", "login", "account",
+        "entry", "field", "screen", "manager", "policy",
+        "phrase", "recovery", "strength", "required",
+        "invalid", "correct", "incorrect", "accepted",
+        "rejected", "created", "check", "holder",
+        "holders", "based", "economy", "market",
+        "price", "prices", "system", "systems", "value",
+        "values", "number", "numbers", "length",
+        "format", "visible", "hidden", "shown",
+        "prompt", "dialog", "window", "button",
+        "buttons", "input", "inputs", "service",
+        "services", "agent", "agents", "mission",
+        "garden", "recipe", "sauce", "weapon",
+        "weapons", "history", "meeting", "meetings",
+        "feature", "features", "points", "point",
+        "launch", "bridge", "wallet", "contract",
+        "standard", "distribution", "bucket", "gating",
+        "vesting", "unlock", "listing", "airdrop",
+        "staking", "rewards", "level", "vault",
+        "handshake", "identity", "ballot", "ingredient",
+        "admirer", "keeper", "protected", "sharing",
+        "cushion", "stripe", "mascot", "society",
+        "bello", "santa", "menu", "guide", "list",
+        "page", "site", "app", "tool", "tools",
+        "center", "centre", "hub", "zone", "area",
+        "world", "city", "town", "village", "island",
+        "castle", "tower", "gate", "door", "hall",
+        "den", "base", "camp", "fort", "arena",
+        "stadium", "event", "party", "show", "quest",
+        "map", "store", "support", "help", "news",
+        "overview", "summary", "forum", "community",
+        "network", "platform", "project", "collection",
+        "set", "pack", "case", "album", "display",
+        "burn", "burning", "supply", "governance",
+        "utility", "sale", "presale", "swap",
+        "exchange", "trading", "mint", "minting",
+        "treasury", "reserve", "liquidity", "pool",
+        "pools", "farm", "farming", "yield", "vote",
+        "voting", "proposal", "ecosystem", "protocol",
+        "roadmap", "audit", "security", "safety",
+        "tutorial", "hint", "lock", "pad", "badge",
+        "chain", "chains", "card", "cards", "fob",
+        "master", "skeleton", "spare", "blank", "copy",
+        "maker", "smith", "again", "back", "soon",
+        "later", "then", "when", "where", "what",
+        "who", "why", "how", "into", "onto", "over",
+        "under", "about", "after", "before", "during",
+        "while", "until", "since", "because", "though",
+        "although", "however", "therefore", "thus",
+        "hence", "also", "just", "only", "even",
+        "still", "already", "always", "never", "often",
+        "sometimes", "maybe", "perhaps", "really",
+        "actually", "currently", "very", "quite",
+        "rather", "pretty", "much", "many", "few",
+        "more", "most", "less", "least", "other",
+        "another", "same", "different", "first",
+        "second", "third", "last", "next", "previous",
+        "following", "above", "below", "between",
+        "among", "through", "across", "behind",
+        "beyond", "within", "without", "against",
+        "toward", "towards", "upon", "per", "via",
+        "etc", "entered", "works", "failed", "succeeds",
+        "unlocks", "opens", "revoked", "must", "wrong",
+        "gift", "gifts", "pie", "suit", "email",
+        "book", "books", "cake", "dinner", "lunch",
+        "breakfast", "hunt", "race", "match",
+        "tournament", "festival", "ceremony", "parade",
+        "picnic", "wedding", "birthday", "holiday",
+        "vacation", "trip", "tour", "walk", "ride",
+        "drive", "flight", "train", "boat", "ship",
+        "park", "beach", "river", "mountain", "forest",
+        "desert", "valley", "harbor", "harbour", "fair",
+        "school", "office", "hospital", "museum",
+        "theater", "theatre", "cinema", "concert",
+        "lecture", "class", "course", "lesson", "exam",
+        "test", "quiz", "puzzle", "riddle", "treasure",
+        "prize", "award", "medal", "trophy", "champion",
+        "winner", "final", "finals", "round", "stage",
+        "chapter", "episode", "series", "movie", "film",
+        "song", "photo", "picture", "video", "stream",
+        "channel", "podcast", "blog", "article", "post",
+        "thread", "comment", "review", "rating",
+        "score", "result", "results", "standing",
+        "standings", "table", "chart", "graph",
+        "report", "announcement", "notice", "reminder",
+        "invite", "invitation", "ticket", "tickets",
+        "pass", "passes", "badges", "uniform",
+        "costume", "outfit", "dress", "shirt",
+        "jacket", "hat", "shoes", "bag", "box",
+        "basket", "bottle", "cup", "plate", "bowl",
+        "spoon", "fork", "knife", "chair", "desk",
+        "lamp", "clock", "watch", "phone", "computer",
+        "laptop", "tablet", "camera", "guitar", "piano",
+        "violin", "drum", "trumpet", "lime", "won",
+        "lost", "played", "playing", "joined", "left",
+        "came", "went", "said", "says", "got", "gets",
+        "made", "makes", "took", "takes", "gave",
+        "gives", "saw", "sees", "knew", "knows",
+        "thought", "thinks", "wanted", "wants",
+        "needed", "needs", "liked", "likes", "loved",
+        "loves", "hated", "hates", "started", "starts",
+        "finished", "finishes", "opened", "closed",
+        "closes", "moved", "moves", "lived", "lives",
+        "died", "dies", "born", "grew", "grows",
+        "fell", "falls", "stood", "stands", "sat",
+        "sits", "ran", "runs", "walked", "walks",
+        "talked", "talks", "called", "calls", "asked",
+        "asks", "told", "tells", "found", "finds",
+        "kept", "keeps", "held", "holds", "brought",
+        "brings", "happened", "happens", "turned",
+        "turns", "seemed", "seems", "helped", "helps",
+        "showed", "shows", "heard", "hears", "allowed",
+        "allows", "added", "adds", "spent", "spends",
+        "learned", "learns", "changed", "changes",
+        "led", "leads", "understood", "understands",
+        "watched", "watches", "followed", "follows",
+        "stopped", "stops", "created", "creates",
+        "spoke", "speaks", "read", "reads", "allowed",
+        "members", "member", "people", "person",
+        "man", "woman", "men", "women", "child",
+        "children", "friend", "friends", "family",
+        "families", "group", "groups", "day", "days",
+        "night", "nights", "morning", "evening",
+        "week", "weeks", "month", "months", "year",
+        "years", "time", "times", "way", "ways",
+        "thing", "things", "place", "places", "home",
+        "homes", "life", "lives", "hand", "hands",
+        "part", "parts", "eye", "eyes", "head",
+        "heads", "face", "faces", "door", "doors",
+        "water", "food", "money", "story", "stories",
+        "fact", "facts", "idea", "ideas", "kind",
+        "kinds", "sort", "sorts", "lot", "lots",
+        "bit", "bits", "side", "sides", "end", "ends",
+        "front", "back", "top", "bottom", "left",
+        "right", "high", "low", "big", "small",
+        "large", "great", "good", "bad", "best",
+        "worst", "better", "worse", "happy", "sad",
+        "hot", "cold", "warm", "cool", "fast", "slow",
+        "easy", "hard", "simple", "strong", "weak",
+        "young", "ready", "able", "sure", "true",
+        "false", "real", "full", "empty", "free",
+        "busy", "quiet", "loud", "dark", "light",
+        "bright", "heavy", "soft", "rough", "smooth",
+        "sharp", "sweet", "sour", "bitter", "fresh",
+        "clean", "dirty", "safe", "dangerous", "rich",
+        "poor", "cheap", "expensive", "beautiful",
+        "pretty", "ugly", "funny", "serious", "strange",
+        "normal", "special", "common", "rare",
+        "important", "useful", "useless", "possible",
+        "impossible", "necessary", "available",
+        "popular", "famous", "known", "unknown",
+        "certain", "likely", "unlikely", "clear",
+        "obvious", "hidden", "visible", "public",
+        "private", "personal", "social", "political",
+        "economic", "legal", "medical", "physical",
+        "mental", "natural", "human", "animal",
+        "plant", "tree", "trees", "flower", "flowers",
+        "grass", "leaf", "leaves", "stone", "stones",
+        "rock", "rocks", "sand", "soil", "air",
+        "fire", "earth", "wind", "rain", "snow",
+        "ice", "sun", "moon", "star", "stars", "sky",
+        "sea", "ocean", "lake", "river", "rivers",
+        "hill", "hills", "mountain", "mountains",
+        "island", "islands", "beach", "beaches",
+        "forest", "forests", "desert", "deserts", "tonight", "practice",
+        "training", "session", "celebrated",
+        "victory", "defeated", "rivals", "charity",
+        "gala", "banquet", "announced", "attended",
+        "arrived", "smiled", "tastes", "great",
+        "wrapping", "cookbook", "christmas", "tart",
+        "cheesecake", "ideas", "exchange", "night",
+        "cards", "question", "questions", "dinner",
+        "lunch", "breakfast", "menus", "societies",
+        "burnings", "recipes", "gifts", "members",
+        "announces", "announce", "celebrates",
+        "celebrate", "defeats", "defeat", "wins",
+        "loses", "plays", "joins", "leaves",
+        "arrives", "attends", "smiles", "laughs",
+        "laughed", "cried", "cries", "slept",
+        "sleeps", "woke", "wakes", "ate", "eats",
+        "drank", "drinks", "sang", "sings",
+        "danced", "dances", "fought", "fights",
+        "built", "builds", "bought", "buys",
+        "sold", "sells", "paid", "pays", "sent",
+        "sends", "received", "receives", "met",
+        "meets", "visited", "visits", "travelled",
+        "traveled", "travels", "returned",
+        "returns", "finished", "started",
+        "opened", "closed", "moved", "lived",
+        "died", "grew", "fell", "stood", "sat",
+        "ran", "walked", "talked", "called",
+        "asked", "told", "found", "kept", "held",
+        "brought", "happened", "turned", "seemed",
+        "helped", "showed", "heard", "allowed",
+        "added", "spent", "learned", "changed",
+        "led", "watched", "followed", "stopped",
+        "created", "spoke", "read"}
+    _EXEMPT6 = _COMMON6 | {
+        "society", "bello", "santa", "mascot"}
+    _HARD6 = {
+        "and", "the", "for", "today", "tomorrow",
+        "yesterday", "now", "please", "thanks", "here",
+        "there", "this", "that", "with", "from",
+        "your", "is", "was", "are", "were", "has",
+        "have", "will", "would", "can", "could",
+        "should", "must", "not", "but", "entered",
+        "works", "failed", "succeeds", "unlocks",
+        "opens", "revoked", "expires", "expired",
+        "reset", "changed", "updated", "accepted",
+        "rejected", "correct", "incorrect", "wrong",
+        "clan", "clans", "player", "players", "guild",
+        "alliance", "team", "season", "ranked"}
+    def _tok6(pos):
+        _m = re.match(
+            r"(?:[ \t\r\n]*[,;:|][ \t\r\n]*"
+            r"|[ \t]*[/\-_\.\u2014\u2013][ \t]*|[ \t\r\n]+"
+            r"[ \t]*|[ \t]+[\(\'\"\[\{][ \t]*)"
+            r"([^\s\(\'\"\[\{<,;:|]{1,200})",
+            folded[pos:])
+        if not _m:
+            return None
+        _raw = _m.group(1).rstrip(".,;:!?)]}>'\"")
+        if not _raw or not any(
+                c.isalnum() for c in _raw):
+            return None
+        return (pos + _m.start(1),
+                pos + _m.start(1) + len(_raw), _raw)
+    def _name6(w):
+        if any(c in w for c in "_/—–."):
+            return False
+        if "-" in w and not re.fullmatch(
+                r"[A-Z][a-z]+(?:-[A-Z][a-z]+)+", w):
+            return False
+        _c = w.replace("-", "").replace(
+            "_", "").replace("'", "")
+        return bool(
+            (_c[:1].isupper()
+             and _c[1:] == _c[1:].lower()
+             and len(_c) >= 3)
+            or re.fullmatch(r"(?:Mc|Mac)[A-Z][a-z]+", _c)
+            or re.fullmatch(
+                r"[A-Z][a-z]+(?:-[A-Z][a-z]+)+", w)
+            or re.fullmatch(r"[A-Z]'[A-Z][a-z]{2,}", w)
+            or re.fullmatch(
+                r"(?:[A-Z][a-z]{2,}){2,}|"
+                r"(?:[A-Z][a-z])(?:[A-Z][a-z]{2,})|"
+                r"(?:[A-Z][a-z]){2}(?:[A-Z][a-z]{2,})"
+                r"(?:[A-Z][a-z]+)?", _c))
+    def _strong6(w):
+        _c = w.strip("'-")
+        if _c.isdigit() and len(_c) == 4 and 1900 <= int(_c) <= 2099:
+            return False
+        if any(c.isdigit() for c in _c):
+            return True
+        if "_" in _c or "." in _c:
+            return any(c.isalnum() for c in _c)
+        if _c.isupper() and len(_c) >= 3:
+            return True
+        if (any(c.isupper() for c in _c)
+                and any(c.islower() for c in _c)
+                and not _name6(_c)):
+            return True
+        return False
+    def _common6(w):
+        return (w in _COMMON6
+                or (w.endswith("s")
+                    and w[:-1] in _COMMON6)
+                or (w.endswith("es")
+                    and w[:-2] in _COMMON6))
+    def _covered6(a, b):
+        return any(a < _b and _a < b
+                   for _a, _b in spans)
+    # (a) trailing after exempt first word
+    for _km in re.finditer(
+            r"(?<![A-Za-z0-9])" + _SECRET_KW
+            + r"[ \t]+", folded, re.I):
+        _t0 = _tok6(_km.end() - 1)
+        if _t0 is None or _covered6(_t0[0], _t0[1]):
+            continue
+        _w0 = _t0[2].strip("'-")
+        if _w0.lower() in ("is", "was", "equals",
+                           "equal", "the", "a", "an",
+                           "my", "your", "for", "code",
+                           "number", "value", "new", "are",
+                           "were", "has", "have",
+                           "had", "will", "would",
+                           "can", "could", "should",
+                           "must", "not", "and",
+                           "or", "but", "if", "when",
+                           "than", "then", "so",
+                           "as", "at", "by", "in",
+                           "on", "of", "to", "from",
+                           "with", "without"):
+            continue
+        _is_name = _name6(_w0)
+        _is_exempt = _is_name or (
+            _w0.lower() in _EXEMPT6)
+        if not _is_exempt:
+            _parts = re.split(r"[-_/—–]",
+                              _w0)
+            if len(_parts) > 1 and (
+                    _name6(_parts[0])
+                    or _parts[0].lower()
+                    in _EXEMPT6):
+                _off = len(_parts[0]) + 1
+                for _part in _parts[1:]:
+                    if (_part and not _common6(
+                            _part.lower())):
+                        spans.append(
+                            (_t0[0] + _off,
+                             _t0[0] + _off
+                             + len(_part)))
+                    _off += len(_part) + 1
+            continue
+        _pos, _hit, _common_seen = _t0[1], False, 0
+        for _i in range(12):
+            _t = _tok6(_pos)
+            if _t is None:
+                break
+            _w = _t[2].strip("'-")
+            _lw = _w.lower()
+            if "redacted" in _lw:
+                _pos = _t[1]
+                continue
+            if _covered6(_t[0], _t[1]):
+                _hit = True
+                _pos = _t[1]
+                continue
+            if _common6(_lw):
+                if not _hit:
+                    _common_seen += 1
+                    if _common_seen > 3:
+                        break
+                _pos = _t[1]
+                continue
+            if _name6(_w) and not _hit:
+                _pos = _t[1]
+                continue
+            if ((_strong6(_w)
+                    or (("-" in _w or "/" in _w)
+                        and any(
+                            _p.isalpha()
+                            and not _common6(
+                                _p.lower())
+                            for _p in re.split(
+                                r"[-/]", _w))))
+                    or (_w.isalpha()
+                        and not _common6(_lw)
+                        and (len(_w) >= 2
+                             or _hit))
+                    or (_hit and _name6(_w))):
+                if (_strong6(_w) and _is_name
+                        and _w0.lower()
+                        not in _EXEMPT6):
+                    spans.append((_t0[0], _t0[1]))
+                spans.append((_t[0], _t[1]))
+                _hit = True
+                _pos = _t[1]
+                continue
+            break
+    # (b) hard-stop trailing after redacted credential
+    for _a, _b in list(spans):
+        _t = _tok6(_b)
+        if _t is None:
+            continue
+        if not _common6(
+                _t[2].strip("'-").lower()):
+            continue
+        _pos, _hit = _t[1], False
+        for _i in range(12):
+            _t2 = _tok6(_pos)
+            if _t2 is None:
+                break
+            _w = _t2[2].strip("'-")
+            _lw = _w.lower()
+            if "redacted" in _lw:
+                _pos = _t2[1]
+                continue
+            if _covered6(_t2[0], _t2[1]):
+                _hit = True
+                _pos = _t2[1]
+                continue
+            if _common6(_lw):
+                _pos = _t2[1]
+                continue
+            if (_strong6(_w)
+                    or (("-" in _w or "/" in _w)
+                        and any(
+                            _p.isalpha()
+                            and not _common6(
+                                _p.lower())
+                            for _p in re.split(
+                                r"[-/]", _w)))):
+                spans.append((_t2[0], _t2[1]))
+                _hit = True
+                _pos = _t2[1]
+                continue
+            _nxt = _tok6(_t2[1])
+            _nw = (_nxt[2].strip("'-")
+                   if _nxt else "")
+            if _nw.lower() == "and" and _nxt:
+                _n2 = _tok6(_nxt[1])
+                if _n2:
+                    _nw = _n2[2].strip("'-")
+            if _name6(_w) and (
+                    _hit or (_nw and (
+                        _name6(_nw)
+                        or _strong6(_nw)))):
+                spans.append((_t2[0], _t2[1]))
+                _hit = True
+                _pos = _t2[1]
+                continue
+            if (_w.isalpha()
+                    and not _common6(_lw)
+                    and _nw and _nw.isalpha()
+                    and not _common6(_nw.lower())
+                    and not (_name6(_w)
+                             and _name6(_nw)
+                             and False)):
+                spans.append((_t2[0], _t2[1]))
+                _hit = True
+                _pos = _t2[1]
+                continue
+            if _hit and _w.isalpha() \
+                    and not _common6(_lw):
+                spans.append((_t2[0], _t2[1]))
+                _pos = _t2[1]
+                continue
+            break
     if spans:
         spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
         kept, last_end = [], -1
