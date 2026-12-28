@@ -5037,9 +5037,9 @@ def _board_players(state, ckey):
     for k, x in state["players"].items():
         if ckey and not _in_board_clan(state, ckey, k, x):
             continue
-        if not isinstance(x, dict) or not isinstance(
-                x.get("name"), str) or not isinstance(
-                x.get("clan", ""), str):
+        if not isinstance(x, dict) or type(
+                x.get("name")) is not str or type(
+                x.get("clan", "")) is not str:
             return None, _err(
                 "store_corrupt",
                 "player record corrupt — named")
@@ -5059,9 +5059,8 @@ def _board_players(state, ckey):
 
 
 def _finite_num(v):
-    return not isinstance(v, bool) and isinstance(
-        v, (int, float)) and v == v and v not in (
-            float("inf"), float("-inf"))
+    return type(v) in (int, float) and v == v and \
+        abs(v) <= 10 ** 15
 
 
 def _board_ignored(action, kind_ok, **kw):
@@ -5782,87 +5781,208 @@ def _roll_season(state: dict[str, Any]) -> bool:
     persist, else the next writer reloads pre-roll totals
     and adds new-season points onto them."""
     sid = _season_id()
+    if type(state.get("season_id")) not in (int, float) \
+            and state.get("season_id") is not None:
+        return False
     if state.get("season_id") is None:
         state["season_id"] = sid
         return True
     if sid <= state["season_id"]:
         return False
+    _players = state.get("players")
+    if type(_players) is not dict:
+        return False
     rows = sorted(
         ({"player": p["name"],
           "points": p.get("season_points", 0)}
-         for p in state["players"].values()
-         if p.get("season_points", 0) > 0),
+         for p in _players.values()
+         if type(p) is dict
+         and type(p.get("name")) is str
+         and _finite_num(p.get("season_points", 0))
+         and p.get("season_points", 0) > 0),
         key=lambda r: (-r["points"], r["player"]))
     body = {"season_id": state["season_id"], "standings": rows,
             "archived_at": _iso(_now())}
     body["hash"] = hashlib.sha256(json.dumps(
         body, sort_keys=True).encode()).hexdigest()
     state.setdefault("season_archive", []).append(body)
-    for p in state["players"].values():
+    for p in _players.values():
+        if type(p) is not dict:
+            continue
         p["season_points"] = 0
         r = p.get("rating", RANKED_START)
-        p["rating"] = RANKED_START + (r - RANKED_START) // 2
-    for c in state.get("clans", {}).values():
+        if _finite_num(r):
+            p["rating"] = RANKED_START + \
+                (r - RANKED_START) // 2
+    _clans = state.get("clans")
+    for c in (_clans.values()
+              if type(_clans) is dict else ()):
+        if type(c) is not dict:
+            continue
         r = c.get("rating", RANKED_START)
-        c["rating"] = RANKED_START + (r - RANKED_START) // 2
+        if _finite_num(r):
+            c["rating"] = RANKED_START + \
+                (r - RANKED_START) // 2
     state["season_id"] = sid
     return True
 
 
+
+def _pub_dict(v):
+    return v if type(v) is dict else {}
+
+
+def _pub_str(v, default=""):
+    return v if type(v) is str else default
+
+
+def _pub_num(v, default=0):
+    return v if _finite_num(v) else default
+
+
+def _pub_str_list(v):
+    if type(v) not in (list, tuple):
+        return []
+    return [x for x in v[:512] if type(x) is str]
+
+
+def _pub_players(state):
+    pl = _pub_dict(state).get("players")
+    return pl if type(pl) is dict else {}
+
+
+def _pub_name(state, key):
+    rec = _pub_players(state).get(key) \
+        if type(key) is str else None
+    if type(rec) is dict and type(rec.get("name")) is str \
+            and rec["name"].strip():
+        return rec["name"]
+    return key if type(key) is str else ""
+
+
+def _pub_clan_name(state, key):
+    if type(key) is not str:
+        return ""
+    name = _clan_display(state, key)
+    return name if type(name) is str else key
+
+
+def _pub_iso(v):
+    if not _finite_num(v):
+        return None
+    try:
+        return _iso(v)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _pub_corrupt(rec, spec):
+    """Present-but-junk field names (missing = legacy
+    default, not corruption).  spec: field -> checker."""
+    if type(rec) is not dict:
+        return ["record"]
+    return sorted(f for f, ok in spec.items()
+                  if f in rec and not ok(rec[f]))
+
+
+def _is_str(v):
+    return type(v) is str
+
+
+def _is_str_list(v):
+    return type(v) in (list, tuple) and all(
+        type(x) is str for x in v)
+
+
 def _clan_public(state: dict[str, Any], clan: dict[str, Any],
                  ) -> dict[str, Any]:
-    members = clan.get("members") \
-        if isinstance(clan.get("members"),
-                      (list, tuple)) else []
-    points = sum(state["players"][m].get("season_points", 0)
-                 for m in members if m in state["players"])
-    return {"clan": clan.get("name")
-            if isinstance(clan.get("name"), str)
-            and clan["name"].strip() else "",
-            "leader": clan.get("leader", ""),
-            "members": [state["players"][m]["name"]
-                        if m in state["players"] else m
-                        for m in members],
-            "member_count": len(members),
-            "officers": list(clan.get("officers", [])),
-            "treasury_ngn": _ngn(clan.get("treasury_kobo", 0) if isinstance(clan.get("treasury_kobo", 0), (int, float)) else 0),
-            "season_points": points,
-            "war_record": {
-                "wins": clan.get("war_wins", 0),
-                "losses": clan.get("war_losses", 0),
-                "draws": clan.get("war_draws", 0)},
-            "alliance": clan.get("alliance", ""),
-            "rating": clan.get("rating", RANKED_START),
-            "tier": _tier(clan.get("rating", RANKED_START)),
-            "tourney_wins": clan.get("tourney_wins", 0),
-            "created_at": clan.get("created_at"),
-            "real_money": False}
+    """Total/safe: junk-typed fields render defaults and
+    are named in corrupt_fields, never crash or echo."""
+    c = _pub_dict(clan)
+    players = _pub_players(state)
+    members = _pub_str_list(c.get("members"))
+    points = sum(_pub_num(_pub_dict(players.get(m)).get(
+        "season_points", 0)) for m in members)
+    rating = _pub_num(c.get("rating", RANKED_START),
+                      RANKED_START)
+    bad = _pub_corrupt(clan, {
+        "name": _is_str, "leader": _is_str,
+        "members": _is_str_list, "officers": _is_str_list,
+        "treasury_kobo": _finite_num,
+        "war_wins": _finite_num, "war_losses": _finite_num,
+        "war_draws": _finite_num, "alliance": _is_str,
+        "rating": _finite_num, "tourney_wins": _finite_num})
+    out = {"clan": c["name"] if _is_str(c.get("name"))
+           and c["name"].strip() else "",
+           "leader": _pub_str(c.get("leader")),
+           "members": [_pub_name(state, m) for m in members],
+           "member_count": len(members),
+           "officers": _pub_str_list(c.get("officers")),
+           "treasury_ngn": _ngn(_pub_num(
+               c.get("treasury_kobo", 0))),
+           "season_points": points,
+           "war_record": {
+               "wins": _pub_num(c.get("war_wins", 0)),
+               "losses": _pub_num(c.get("war_losses", 0)),
+               "draws": _pub_num(c.get("war_draws", 0))},
+           "alliance": _pub_str(c.get("alliance")),
+           "rating": rating, "tier": _tier(rating),
+           "tourney_wins": _pub_num(c.get("tourney_wins", 0)),
+           "created_at": c.get("created_at")
+           if _finite_num(c.get("created_at"))
+           or _is_str(c.get("created_at")) else None,
+           "real_money": False}
+    if bad:
+        out["corrupt_fields"] = bad
+    return out
 
 
 def _war_public(state: dict[str, Any], war: dict[str, Any],
                 ) -> dict[str, Any]:
-    clans = state.get("clans", {})
-    def cname(k: str) -> str:
-        return _clan_display(state, k)
-    return {"war_id": war["id"], "status": war["status"],
-            "attacker": cname(war["attacker"]),
-            "defender": cname(war["defender"]),
-            "stake_ngn_each": _ngn(war["stake_kobo"]),
-            "pot_ngn": _ngn(war["stake_kobo"] * 2),
-            "burn_pct": WAR_BURN_PCT,
-            "scores": {cname(war["attacker"]):
-                       war["scores"].get(war["attacker"], 0),
-                       cname(war["defender"]):
-                       war["scores"].get(war["defender"], 0)},
-            "strikes": war.get("strike_count", 0),
-            "declared_at": _iso(war["declared_at"]),
-            "accept_deadline": _iso(war["accept_deadline"]),
-            "ends_at": (_iso(war["ends_at"])
-                        if war.get("ends_at") else None),
-            "winner": (cname(war["winner"])
-                       if war.get("winner") else None),
-            "settled_how": war.get("settled_how"),
-            "hash": war.get("hash"), "real_money": False}
+    w = _pub_dict(war)
+    atk = _pub_str(w.get("attacker"))
+    dfn = _pub_str(w.get("defender"))
+    scores = _pub_dict(w.get("scores"))
+    stake = _pub_num(w.get("stake_kobo", 0))
+    bad = _pub_corrupt(war, {
+        "id": _is_str, "status": _is_str,
+        "attacker": _is_str, "defender": _is_str,
+        "stake_kobo": _finite_num,
+        "scores": lambda v: type(v) is dict and all(
+            _finite_num(x) for x in v.values()),
+        "strike_count": _finite_num,
+        "declared_at": _finite_num,
+        "accept_deadline": _finite_num,
+        "ends_at": lambda v: v is None or _finite_num(v),
+        "winner": lambda v: v is None or _is_str(v),
+        "settled_how": lambda v: v is None or _is_str(v),
+        "hash": lambda v: v is None or _is_str(v)})
+    out = {"war_id": _pub_str(w.get("id")),
+           "status": _pub_str(w.get("status")),
+           "attacker": _pub_clan_name(state, atk),
+           "defender": _pub_clan_name(state, dfn),
+           "stake_ngn_each": _ngn(stake),
+           "pot_ngn": _ngn(stake * 2),
+           "burn_pct": WAR_BURN_PCT,
+           "scores": {_pub_clan_name(state, atk):
+                      _pub_num(scores.get(atk, 0)),
+                      _pub_clan_name(state, dfn):
+                      _pub_num(scores.get(dfn, 0))},
+           "strikes": _pub_num(w.get("strike_count", 0)),
+           "declared_at": _pub_iso(w.get("declared_at")),
+           "accept_deadline": _pub_iso(
+               w.get("accept_deadline")),
+           "ends_at": _pub_iso(w.get("ends_at")),
+           "winner": (_pub_clan_name(state, w["winner"])
+                      if _is_str(w.get("winner"))
+                      and w["winner"] else None),
+           "settled_how": _pub_str(w.get("settled_how"))
+           or None,
+           "hash": _pub_str(w.get("hash")) or None,
+           "real_money": False}
+    if bad:
+        out["corrupt_fields"] = bad
+    return out
 
 
 def _open_war(state: dict[str, Any], clan_key: str):
@@ -5976,31 +6096,53 @@ def _lazy_wars(state: dict[str, Any]) -> bool:
 
 # ------------------------------------------------- alliances/tourney/ranked
 def _alliance_public(state, al):
-    clans = state.get("clans", {})
-    members = [k for k in al["clans"] if k in clans]
-    points = sum(sum(state["players"][m].get("season_points", 0)
-                     for m in clans[k]["members"]
-                     if m in state["players"]) for k in members)
-    rating = (round(sum(clans[k].get("rating", RANKED_START)
-                        for k in members) / len(members))
-              if members else RANKED_START)
-    return {"alliance": al["name"],
-            "founder_clan": clans[al["founder"]]["name"]
-            if al["founder"] in clans else al["founder"],
-            "clans": [clans[k]["name"] for k in members],
-            "clan_count": len(members),
-            "members": sum(len(clans[k]["members"])
-                           for k in members),
-            "vault_ngn": _ngn(al.get("vault_kobo", 0)),
-            "season_points": points, "rating": rating,
-            "tier": _tier(rating),
-            "war_record": {
-                "wins": sum(clans[k].get("war_wins", 0)
-                            for k in members),
-                "losses": sum(clans[k].get("war_losses", 0)
-                              for k in members)},
-            "invites_pending": len(al.get("invites", {})),
-            "created_at": al["created_at"], "real_money": False}
+    a = _pub_dict(al)
+    clans = _pub_dict(_pub_dict(state).get("clans"))
+    members = [k for k in _pub_str_list(a.get("clans"))
+               if k in clans]
+    points = 0
+    member_count = 0
+    wins = losses = 0
+    ratings = []
+    for k in members:
+        c = _pub_dict(clans.get(k))
+        ratings.append(_pub_num(
+            c.get("rating", RANKED_START), RANKED_START))
+        wins += _pub_num(c.get("war_wins", 0))
+        losses += _pub_num(c.get("war_losses", 0))
+        mem = _pub_str_list(c.get("members"))
+        member_count += len(mem)
+        points += sum(_pub_num(_pub_dict(
+            _pub_players(state).get(m)).get(
+                "season_points", 0)) for m in mem)
+    rating = (round(sum(ratings) / len(ratings))
+              if ratings else RANKED_START)
+    founder = _pub_str(a.get("founder"))
+    bad = _pub_corrupt(al, {
+        "name": _is_str, "founder": _is_str,
+        "clans": _is_str_list, "vault_kobo": _finite_num,
+        "invites": lambda v: type(v) is dict,
+        "created_at": lambda v: _finite_num(v) or _is_str(v)})
+    out = {"alliance": _pub_str(a.get("name")),
+           "founder_clan": _pub_clan_name(state, founder)
+           if founder in clans else founder,
+           "clans": [_pub_clan_name(state, k)
+                     for k in members],
+           "clan_count": len(members),
+           "members": member_count,
+           "vault_ngn": _ngn(_pub_num(a.get("vault_kobo", 0))),
+           "season_points": points, "rating": rating,
+           "tier": _tier(rating),
+           "war_record": {"wins": wins, "losses": losses},
+           "invites_pending": len(a["invites"])
+           if type(a.get("invites")) is dict else 0,
+           "created_at": a.get("created_at")
+           if _finite_num(a.get("created_at"))
+           or _is_str(a.get("created_at")) else None,
+           "real_money": False}
+    if bad:
+        out["corrupt_fields"] = bad
+    return out
 
 
 def _lazy_alliances(state):
@@ -6033,33 +6175,65 @@ def _ex_ally_mark(state, clan_keys):
 
 
 def _tourney_public(state, t):
-    clans = state.get("clans", {})
-    def cn(k):
-        return _clan_display(state, k)
-    return {"tourney_id": t["id"], "name": t["name"],
-            "status": t["status"], "size": t["size"],
-            "entry_ngn_each": _ngn(t["entry_kobo"]),
-            "pot_ngn": _ngn(t["entry_kobo"]
-                            * len(t["entrants"])),
-            "burn_pct": WAR_BURN_PCT,
-            "entrants": [cn(k) for k in t["entrants"]],
-            "seeds": [cn(k) for k in t.get("seeds", [])],
-            "round": t.get("round", 0),
-            "matches": [{"a": cn(m["a"]), "b": cn(m["b"]),
-                         "scores": {cn(m["a"]):
-                                    m["scores"].get(m["a"], 0),
-                                    cn(m["b"]):
-                                    m["scores"].get(m["b"], 0)},
-                         "status": m["status"],
-                         "winner": cn(m["winner"])
-                         if m.get("winner") else None,
-                         "ends_at": _iso(m["ends_at"])
-                         if m.get("ends_at") else None}
-                        for m in t.get("matches", [])],
-            "reg_deadline": _iso(t["reg_deadline"]),
-            "winner": cn(t["winner"]) if t.get("winner") else None,
-            "payout_ngn": t.get("payout_ngn"),
-            "hash": t.get("hash"), "real_money": False}
+    rec = _pub_dict(t)
+    entrants = _pub_str_list(rec.get("entrants"))
+    entry = _pub_num(rec.get("entry_kobo", 0))
+    matches = []
+    raw_matches = rec.get("matches", [])
+    if type(raw_matches) in (list, tuple):
+        for m in raw_matches[:64]:
+            mm = _pub_dict(m)
+            ma, mb = _pub_str(mm.get("a")), _pub_str(
+                mm.get("b"))
+            mscores = _pub_dict(mm.get("scores"))
+            matches.append({
+                "a": _pub_clan_name(state, ma),
+                "b": _pub_clan_name(state, mb),
+                "scores": {
+                    _pub_clan_name(state, ma):
+                    _pub_num(mscores.get(ma, 0)),
+                    _pub_clan_name(state, mb):
+                    _pub_num(mscores.get(mb, 0))},
+                "status": _pub_str(mm.get("status")),
+                "winner": (_pub_clan_name(state, mm["winner"])
+                           if _is_str(mm.get("winner"))
+                           and mm["winner"] else None),
+                "ends_at": _pub_iso(mm.get("ends_at"))})
+    bad = _pub_corrupt(t, {
+        "id": _is_str, "name": _is_str, "status": _is_str,
+        "size": _finite_num, "entry_kobo": _finite_num,
+        "entrants": _is_str_list, "seeds": _is_str_list,
+        "round": _finite_num,
+        "matches": lambda v: type(v) in (list, tuple)
+        and all(type(x) is dict for x in v),
+        "reg_deadline": _finite_num,
+        "winner": lambda v: v is None or _is_str(v),
+        "payout_ngn": lambda v: v is None or _finite_num(v),
+        "hash": lambda v: v is None or _is_str(v)})
+    out = {"tourney_id": _pub_str(rec.get("id")),
+           "name": _pub_str(rec.get("name")),
+           "status": _pub_str(rec.get("status")),
+           "size": _pub_num(rec.get("size", 0)),
+           "entry_ngn_each": _ngn(entry),
+           "pot_ngn": _ngn(entry * len(entrants)),
+           "burn_pct": WAR_BURN_PCT,
+           "entrants": [_pub_clan_name(state, k)
+                        for k in entrants],
+           "seeds": [_pub_clan_name(state, k) for k in
+                     _pub_str_list(rec.get("seeds"))],
+           "round": _pub_num(rec.get("round", 0)),
+           "matches": matches,
+           "reg_deadline": _pub_iso(rec.get("reg_deadline")),
+           "winner": (_pub_clan_name(state, rec["winner"])
+                      if _is_str(rec.get("winner"))
+                      and rec["winner"] else None),
+           "payout_ngn": _pub_num(rec["payout_ngn"])
+           if _finite_num(rec.get("payout_ngn")) else None,
+           "hash": _pub_str(rec.get("hash")) or None,
+           "real_money": False}
+    if bad:
+        out["corrupt_fields"] = bad
+    return out
 
 
 def _open_tourney_clan(state, clan_key):
@@ -6192,28 +6366,55 @@ def _lazy_tourneys(state):
 
 
 def _duel_public(state, d):
-    players = state["players"]
-    def pn(k):
-        return players[k]["name"] if k in players else k
-    return {"duel_id": d["id"], "status": d["status"],
-            "challenger": pn(d["challenger"]),
-            "opponent": pn(d["opponent"]),
-            "stake_ngn_each": _ngn(d["stake_kobo"]),
-            "pot_ngn": _ngn(d["stake_kobo"] * 2),
-            "burn_pct": WAR_BURN_PCT,
-            "scores": {pn(d["challenger"]):
-                       d["scores"].get(d["challenger"], 0),
-                       pn(d["opponent"]):
-                       d["scores"].get(d["opponent"], 0)},
-            "ratings": {pn(d["challenger"]):
-                        d.get("ratings", {}).get(d["challenger"]),
-                        pn(d["opponent"]):
-                        d.get("ratings", {}).get(d["opponent"])},
-            "winner": pn(d["winner"]) if d.get("winner") else None,
-            "rating_delta": d.get("rating_delta"),
-            "ends_at": _iso(d["ends_at"]) if d.get("ends_at")
-            else None, "hash": d.get("hash"),
-            "real_money": False}
+    rec = _pub_dict(d)
+    chal = _pub_str(rec.get("challenger"))
+    opp = _pub_str(rec.get("opponent"))
+    scores = _pub_dict(rec.get("scores"))
+    ratings = _pub_dict(rec.get("ratings"))
+    stake = _pub_num(rec.get("stake_kobo", 0))
+    bad = _pub_corrupt(d, {
+        "id": _is_str, "status": _is_str,
+        "challenger": _is_str, "opponent": _is_str,
+        "stake_kobo": _finite_num,
+        "scores": lambda v: type(v) is dict and all(
+            _finite_num(x) for x in v.values()),
+        "ratings": lambda v: type(v) is dict,
+        "winner": lambda v: v is None or _is_str(v),
+        "ends_at": lambda v: v is None or _finite_num(v),
+        "hash": lambda v: v is None or _is_str(v)})
+    out = {"duel_id": _pub_str(rec.get("id")),
+           "status": _pub_str(rec.get("status")),
+           "challenger": _pub_name(state, chal),
+           "opponent": _pub_name(state, opp),
+           "stake_ngn_each": _ngn(stake),
+           "pot_ngn": _ngn(stake * 2),
+           "burn_pct": WAR_BURN_PCT,
+           "scores": {_pub_name(state, chal):
+                      _pub_num(scores.get(chal, 0)),
+                      _pub_name(state, opp):
+                      _pub_num(scores.get(opp, 0))},
+           "ratings": {_pub_name(state, chal):
+                       _pub_num(ratings[chal])
+                       if _finite_num(ratings.get(chal))
+                       else None,
+                       _pub_name(state, opp):
+                       _pub_num(ratings[opp])
+                       if _finite_num(ratings.get(opp))
+                       else None},
+           "winner": (_pub_name(state, rec["winner"])
+                      if _is_str(rec.get("winner"))
+                      and rec["winner"] else None),
+           "rating_delta": rec.get("rating_delta")
+           if _finite_num(rec.get("rating_delta"))
+           or type(rec.get("rating_delta")) is dict
+           and all(_finite_num(v) for v in
+                   rec["rating_delta"].values()) else None,
+           "ends_at": _pub_iso(rec.get("ends_at")),
+           "hash": _pub_str(rec.get("hash")) or None,
+           "real_money": False}
+    if bad:
+        out["corrupt_fields"] = bad
+    return out
 
 
 def _records_corrupt(records, kind, fields):
@@ -6394,7 +6595,8 @@ def _amount_exact(action, amount):
 
 
 def _finite_num(v):
-    return isinstance(v, (int, float))         and not isinstance(v, bool)         and v == v and abs(v) != float("inf")
+    return type(v) in (int, float) and v == v \
+        and abs(v) <= 10 ** 15
 
 
 def _slug_button_bad(action, params):
@@ -6580,9 +6782,18 @@ def _lazy_captives(state):
 
 
 def _lazy_all(state):
-    return (_lazy_wars(state) | _lazy_alliances(state)
-            | _lazy_tourneys(state) | _lazy_duels(state)
-            | _lazy_captives(state))
+    # Junk records must not crash a read door before its
+    # own validation names store_corrupt; a subsystem
+    # that cannot settle safely settles nothing.
+    changed = False
+    for _fn in (_lazy_wars, _lazy_alliances,
+                _lazy_tourneys, _lazy_duels,
+                _lazy_captives):
+        try:
+            changed = bool(_fn(state)) or changed
+        except Exception:
+            continue
+    return changed
 
 
 # ---------------------------------------------------------------- rungs
@@ -8545,8 +8756,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     _resolved = _clan_display(state, ckey)
                     _vals = [
                         a for a in _vals
-                        if isinstance(a.get("clans"),
-                                      (list, tuple))
+                        if isinstance(a, dict)
+                        and isinstance(a.get("clans"),
+                                       (list, tuple))
                         and ckey in a["clans"]]
                 rows = [_alliance_public(state, a)
                         for a in _vals]
@@ -8797,11 +9009,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if _berr:
                     return _berr
                 for _k, _x in _bpairs:
-                    _rt = _x.get("rating", RANKED_START)
-                    if isinstance(_rt, bool) or not isinstance(
-                            _rt, (int, float)) or \
-                            _rt != _rt or _rt in (
-                                float("inf"), float("-inf")):
+                    if not _finite_num(
+                            _x.get("rating", RANKED_START)) \
+                            or any(not _finite_num(
+                                _x.get(_f, 0)) or not (
+                                    0 <= _x.get(_f, 0)
+                                    <= 10 ** 9)
+                                for _f in (
+                                    "ranked_wins",
+                                    "ranked_losses",
+                                    "ranked_draws")):
                         return _err(
                             "store_corrupt",
                             "player rating corrupt — named")
@@ -8876,11 +9093,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 _citems = [(_ck, c) for _ck, c in state.get(
                     "clans", {}).items()
                     if not _bkey or _ck == _bkey]
-                if any(not isinstance(c, dict) or
+                if any(type(_ck) is not str or
+                       not isinstance(c, dict) or
+                       ("name" in c and type(
+                           c["name"]) is not str) or
                        not _finite_num(
                            c.get("rating", RANKED_START)) or
                        not _finite_num(
-                           c.get("tourney_wins", 0))
+                           c.get("tourney_wins", 0)) or
+                       not 0 <= c.get("tourney_wins", 0)
+                       <= 10 ** 9
                        for _ck, c in _citems):
                     return _err(
                         "store_corrupt",
@@ -8894,29 +9116,56 @@ def _septorch_dispatch_inner(action: str = "status", *,
                       "tourney_wins": c.get("tourney_wins", 0)}
                      for _ck, c in _citems),
                     key=lambda r: (-r["rating"], r["clan"]))
-                rows, meta = _page(rows, query, page, limit)
-                if meta.get('ok') is False:
+                # clan_rows paginates under the SAME
+                # page/limit/query contract as player rows
+                # (composite: clan beyond-end is named in
+                # its own meta, never kills the player
+                # page; player beyond-end still carries
+                # the clan page + meta, never omits it).
+                clan_rows, _cmeta = _page_composite(
+                    _clan_all, query, page, limit)
+                if clan_rows is None:
+                    return {**_cmeta, "action": action}
+                _clan_fields = {
+                    "clan_rows_total": _cmeta["total"],
+                    "clan_rows_unfiltered_total":
+                        len(_clan_all),
+                    "clan_rows_shown": _cmeta["shown"],
+                    "clan_rows_paginated": True,
+                    "clan_rows_pages": _cmeta["pages"],
+                    "clan_rows_page": _cmeta["page"],
+                    "clan_rows_limit": _cmeta["limit"],
+                    "clan_rows_not_shown":
+                        _cmeta["not_shown"],
+                    "clan_rows_has_more": _cmeta["has_more"],
+                    "clan_rows_page_beyond_end":
+                        _cmeta["page_beyond_end"],
+                    "clan_rows_silent_drops": 0,
+                    "clan_rows_query_filtered":
+                        bool(_cmeta["query"].strip()),
+                    "clan_rows_query_scope":
+                        "visible_fields+exact_handle",
+                    "clan_search_truncated_rows":
+                        _cmeta["search_truncated_rows"]}
+                rows, meta = _page_composite(
+                    rows, query, page, limit)
+                if rows is None:
                     return {**meta, "action": action}
-                # clan_rows filters under the SAME query
-                # scope as player rows (visible clan/tier
-                # fields), never returned whole beside a
-                # filtered board.  Still unpaginated, now
-                # with filtered/unfiltered totals named.
-                clan_rows, _clan_trunc = _query_filter(
-                    _clan_all, meta["query"])
-                _q_active = bool(meta["query"].strip())
+                if meta["page_beyond_end"] and \
+                        meta["total"] and \
+                        _cmeta["page_beyond_end"] and \
+                        _cmeta["total"]:
+                    return {**_err(
+                        "not_found",
+                        "page beyond end for players "
+                        "and clans — refused, not "
+                        "clamped"),
+                        "action": action, "rows": [],
+                        "clan_rows": clan_rows,
+                        **_clan_fields, **meta}
                 return {"ok": True, "action": action,
                         "rows": rows, "clan_rows": clan_rows,
-                        "clan_rows_total": len(clan_rows),
-                        "clan_rows_unfiltered_total":
-                            len(_clan_all),
-                        "clan_rows_shown": len(clan_rows),
-                        "clan_rows_paginated": False,
-                        "clan_rows_query_filtered": _q_active,
-                        "clan_rows_query_scope":
-                            "visible_fields+exact_handle",
-                        "clan_search_truncated_rows":
-                            _clan_trunc,
+                        **_clan_fields,
                         "meta_scope": "player_rows",
                         **meta, **_bextra,
                         "k_factor": RANKED_K,
@@ -9045,14 +9294,33 @@ def _septorch_dispatch_inner(action: str = "status", *,
                             "clans", {}).items():
                         if ckey and _ck != ckey:
                             continue
+                        if not isinstance(c, dict) or \
+                                type(_ck) is not str or \
+                                ("name" in c and type(
+                                    c["name"]) is not str) or \
+                                any(not _finite_num(
+                                    c.get(_f, 0)) for _f in (
+                                        "war_wins",
+                                        "war_losses",
+                                        "war_draws")) or \
+                                not _is_str_list(
+                                    c.get("members", [])):
+                            return _err(
+                                "store_corrupt",
+                                "clan war record corrupt "
+                                "— named")
                         w = c.get("war_wins", 0)
                         d = c.get("war_draws", 0)
                         rows.append({
-                            "clan": c["name"], "wins": w,
+                            "clan": _clan_display(
+                                state, _ck),
+                            "canonical_id": _ck,
+                            "wins": w,
                             "losses": c.get("war_losses", 0),
                             "draws": d,
                             "war_points": w * 3 + d,
-                            "members": len(c["members"])})
+                            "members": len(
+                                c.get("members", []))})
                     rows.sort(key=lambda r: (-r["war_points"],
                                              -r["wins"],
                                              r["clan"]))
@@ -14522,7 +14790,7 @@ def _septorch_query_inner(action: str = "status",
     return out
 
 
-def format_septorch_query(out: dict[str, Any]) -> str:
+def _format_septorch_query_inner(out) -> str:
     """WhatsApp/Telegram plain words, same rendering both surfaces."""
     if not out.get("ok"):
         if out.get("error_kind") == "qty_above_cap":
@@ -15153,10 +15421,75 @@ def format_septorch_query(out: dict[str, Any]) -> str:
         return "\n".join(lines)
     if action in ("ranked_board", "ranked"):
         if out.get("rows") is not None:
-            return "\n".join(["🎖 Ranked"] + [
-                f"• {r['player']}: {r['tier']} {r['rating']} "
-                f"({r['wins']}W/{r['losses']}L/{r['draws']}D)"
-                for r in out["rows"]])
+            def _safe_row(r, name_f):
+                r = r if type(r) is dict else {}
+                name = r.get(name_f)
+                tier = r.get("tier")
+                rating = r.get("rating")
+                return (name if type(name) is str
+                        else "(corrupt name)",
+                        tier if type(tier) is str else "?",
+                        rating if _finite_num(rating)
+                        else "?")
+            lines = ["🎖 Ranked"]
+            if out.get("page_beyond_end") and \
+                    not out.get("rows"):
+                lines.append(
+                    "• player page beyond end — named, "
+                    "not clamped")
+            _prows = out["rows"] if type(
+                out["rows"]) in (list, tuple) else []
+            for r in _prows[:50]:
+                _n, _t, _rt = _safe_row(r, "player")
+                _w = r.get("wins") if type(r) is dict \
+                    else None
+                _l = r.get("losses") if type(r) is dict \
+                    else None
+                _d = r.get("draws") if type(r) is dict \
+                    else None
+                lines.append(
+                    f"• {_n}: {_t} {_rt} ("
+                    f"{_w if _finite_num(_w) else '?'}W/"
+                    f"{_l if _finite_num(_l) else '?'}L/"
+                    f"{_d if _finite_num(_d) else '?'}D)")
+            if out.get("clan_rows") is not None:
+                _crows = out["clan_rows"] if type(
+                    out["clan_rows"]) in (list, tuple) \
+                    else []
+                _ct = out.get("clan_rows_total")
+                _cs = out.get("clan_rows_shown")
+                _cp = out.get("clan_rows_page")
+                _cg = out.get("clan_rows_pages")
+                lines.append(
+                    "🏰 Clans ("
+                    f"{_cs if _finite_num(_cs) else len(_crows)}"
+                    f"/{_ct if _finite_num(_ct) else '?'}"
+                    + (f", page {_cp}/{_cg}"
+                       if _finite_num(_cp)
+                       and _finite_num(_cg) else "")
+                    + ")")
+                if out.get("clan_rows_page_beyond_end"):
+                    lines.append(
+                        "• clan page beyond end — named, "
+                        "not clamped")
+                for r in _crows[:50]:
+                    _n, _t, _rt = _safe_row(r, "clan")
+                    _tw = r.get("tourney_wins") \
+                        if type(r) is dict else None
+                    lines.append(
+                        f"• {_n}: {_t} {_rt} ("
+                        f"{_tw if _finite_num(_tw) else '?'}"
+                        " tourney wins)")
+                _cns = out.get("clan_rows_not_shown")
+                if _finite_num(_cns) and _cns > 0:
+                    lines.append(
+                        f"↪ {_cns} clans not shown — "
+                        "'ranked_board page="
+                        f"{int(_cp) + 1 if _finite_num(_cp) else 2}"
+                        " limit="
+                        f"{int(out['clan_rows_limit']) if _finite_num(out.get('clan_rows_limit')) else 20}"
+                        "'")
+            return "\n".join(lines)
         return (f"🎖 {out['player']}: {out['tier']} "
                 f"{out['rating']} rank #{out['rank']}")
     if action == "duels" or out.get("duel"):
@@ -15238,6 +15571,78 @@ def format_septorch_query(out: dict[str, Any]) -> str:
         return " · ".join(bits) + "\n↪ 'balance' or 'history'"
     return ("🌍 Devon Living Economy — say 'my balance', "
             "'shop', 'market' or 'devon help'.")
+
+
+_RENDER_SECRET = re.compile(
+    r"(?<![A-Za-z0-9])(api[\s_-]?key|private[\s_-]?key|"
+    r"seed[\s_-]?phrase|access[\s_-]?key|secret|password|"
+    r"passphrase|passcode|passwd|pwd|token|mnemonic|"
+    r"bearer|credentials?|key)"
+    r"(\s*[:=]\s*|\s+(?:is\s+)?)(\S+)",
+    re.I)
+
+
+def _redact_render(text):
+    """Never echo secret-shaped values in rendered text:
+    keyword[:=]value always redacts; keyword<space>value
+    redacts when the value looks secret-ish (digit or
+    long), so legit names like Secret Society / Token
+    Bello still render.  Control/format chars stripped
+    (no fake-line injection), output capped named."""
+    def _sub(m):
+        sep, val = m.group(2), m.group(3)
+        if ":" in sep or "=" in sep or len(val) >= 12 \
+                or any(c.isdigit() for c in val):
+            return m.group(1) + sep + "[redacted]"
+        return m.group(0)
+    text = _RENDER_SECRET.sub(_sub, text)
+    text = re.sub(
+        r"\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|"
+        r"github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{12,}|"
+        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."
+        r"[A-Za-z0-9_-]{4,})\b", "[redacted]", text)
+    text = "".join(c for c in text if c in "\n\t" or
+                   unicodedata.category(c) not in
+                   ("Cc", "Cf"))
+    if len(text) > 16000:
+        text = text[:16000] + "\n↪ render truncated — named"
+    return text
+
+
+def format_septorch_query(out: dict[str, Any]) -> str:
+    """Public renderer: total.  Junk-typed fields (non-str,
+    NaN, nested, lying subclasses) render a named safe
+    refusal instead of crashing; secret-shaped values are
+    redacted, never echoed."""
+    if type(out) is not dict:
+        return ("⚠️ That result could not be rendered "
+                "safely — render_refused, nothing charged.")
+    def _clean(v, depth=0):
+        if depth > 8:
+            return None
+        if type(v) is str:
+            return "".join(
+                c if unicodedata.category(c) not in
+                ("Cc", "Cf") else " "
+                for c in v[:4000])
+        if type(v) is dict:
+            return {_clean(k, depth + 1)
+                    if type(k) is str else k:
+                    _clean(x, depth + 1)
+                    for k, x in list(v.items())[:256]}
+        if type(v) in (list, tuple):
+            return [_clean(x, depth + 1)
+                    for x in v[:256]]
+        return v
+    try:
+        text = _format_septorch_query_inner(_clean(out))
+    except Exception:
+        return ("⚠️ That result could not be rendered "
+                "safely — render_refused, nothing charged.")
+    if type(text) is not str:
+        return ("⚠️ That result could not be rendered "
+                "safely — render_refused, nothing charged.")
+    return _redact_render(text)
 
 
 def register(registry: Any) -> None:

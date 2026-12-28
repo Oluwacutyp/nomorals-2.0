@@ -45,7 +45,7 @@ class T(unittest.TestCase):
         self.assertEqual(r["clan_rows_unfiltered_total"], 2)
         self.assertEqual(r["clan_rows_shown"], 1)
         self.assertTrue(r["clan_rows_query_filtered"])
-        self.assertFalse(r["clan_rows_paginated"])
+        self.assertTrue(r["clan_rows_paginated"])
         self.assertEqual(r["meta_scope"], "player_rows")
         self.assertEqual(
             r["clan_rows_query_scope"],

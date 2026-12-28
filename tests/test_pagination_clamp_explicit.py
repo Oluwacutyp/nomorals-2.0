@@ -187,7 +187,7 @@ class T(unittest.TestCase):
         r = self.do("ranked_board", query="ada", limit=1)
         self.assertTrue(r.get("ok"), r)
         self.assertEqual(r["meta_scope"], "player_rows")
-        self.assertFalse(r["clan_rows_paginated"])
+        self.assertTrue(r["clan_rows_paginated"])
         self.assertEqual(r["clan_rows_total"],
                          len(r["clan_rows"]))
 
