@@ -273,6 +273,38 @@ def _clean_expected(raw: Any) -> str | None:
     return cleaned if len(cleaned) == 40 else ""
 
 
+_CLAIM_KEYS = frozenset(
+    ("live_allowed", "live", "live_proven", "green", "ready"))
+
+
+def _claim_truthy(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value == 1
+    return (isinstance(value, str)
+            and value.strip().lower()
+            in ("true", "1", "yes", "on"))
+
+
+def _claimed_live(value: Any, depth: int = 0) -> bool:
+    """Bounded recursive claimed-live scan (mapping/list)."""
+    if depth > 4:
+        return False
+    if isinstance(value, dict):
+        for key, item in list(value.items())[:32]:
+            if (isinstance(key, str)
+                    and key.strip().lower() in _CLAIM_KEYS
+                    and _claim_truthy(item)):
+                return True
+            if _claimed_live(item, depth + 1):
+                return True
+    elif isinstance(value, (list, tuple)):
+        return any(_claimed_live(item, depth + 1)
+                   for item in list(value)[:32])
+    return False
+
+
 def _build_identity(service: Any, expected: str | None,
                     env: Any = None) -> dict[str, Any]:
     """Exact build identity, safe getattr/env, values never echo
@@ -311,17 +343,20 @@ def _build_identity(service: Any, expected: str | None,
             findings.append(f"bad_input: {name}")
     # Claimed live/green/ready on the service is never proof:
     # named, never echoed, and preflight cannot be ready on it.
+    # Nested claim/meta/status containers count too — a claim
+    # buried one level down is still only a claim.
     for attr in ("live_allowed", "live", "live_proven", "green",
-                 "ready"):
+                 "ready", "claim", "claims", "meta", "metadata",
+                 "status", "state", "context", "deployment",
+                 "health", "proof", "evidence"):
         try:
             claimed = getattr(service, attr, None)
         except Exception:  # noqa: BLE001 - named, no echo
             claimed = None
             if f"bad_input: service.{attr}" not in findings:
                 findings.append(f"bad_input: service.{attr}")
-        if claimed is True or claimed == 1 or (
-                isinstance(claimed, str)
-                and claimed.strip().lower() in ("true", "1", "yes")):
+        if _claimed_live(claimed if attr not in _CLAIM_KEYS
+                         else {attr: claimed}):
             if "dom_claimed_live_unproven" not in findings:
                 findings.append("dom_claimed_live_unproven")
     status = ("configured" if build

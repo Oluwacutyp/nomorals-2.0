@@ -540,6 +540,29 @@ class TestWindowsLiveExactBuild:
         assert out["live_allowed"] is False
         assert out["green"] is False
         assert svc.manager.calls == []
+        # Nested/truthy claims count too: buried is still a claim.
+        for attrs in ({"claim": {"green": True}},
+                      {"meta": {"nested": {"live_proven": 1}}},
+                      {"status": {"live_allowed": "yes"}},
+                      {"claims": [{"ready": True}]},
+                      {"green": "on"}, {"ready": "on"}):
+            svc = self._svc(tmp_path)
+            for key, value in attrs.items():
+                setattr(svc, key, value)
+            out = windows_live_preflight(
+                svc, "sess-1", expected_build_sha=self._A, env={})
+            assert out["ready"] is False, out
+            assert "dom_claimed_live_unproven" in out["errors"]
+            assert out["actuated"] is False
+            assert out["live_allowed"] is False
+            assert out["green"] is False
+            assert svc.manager.calls == []
+        svc = self._svc(tmp_path)
+        svc.claim = {"green": False}
+        svc.meta = {"live": 0}
+        out = windows_live_preflight(
+            svc, "sess-1", expected_build_sha=self._A, env={})
+        assert out["ready"] is True and out["owed"] == []
 
 
 class TestOpenAppHonesty:
