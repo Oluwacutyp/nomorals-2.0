@@ -447,12 +447,35 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "tests_passed", "suite_green", "pipeline_green",
     "workflow_green", "checks_ok", "build_ok", "mergeable",
     "shippable", "deployable", "live_verified",
-    "exact_head_green", "all_passing"})
+    "exact_head_green", "all_passing",
+    "ci_passing", "all_ok", "everything_green",
+    "status_green", "build_success", "test_success",
+    "checks_success", "workflow_passed",
+    "pipeline_passed", "suite_passed", "verified_live",
+    "proven_live", "go_live", "production_live",
+    "release_live"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
     "verified", "done", "t", "✓", "✔", "passed!",
-    "affirmative", "✅", "🟢", "🟩", "✔️", "👍", "💚"})
+    "affirmative", "✅", "🟢", "🟩", "✔️", "👍", "💚",
+    "🟩🟩", "👌", "🆗", "💯", "🚀", "succeeded"})
+
+
+_HOMOGLYPHS = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o",
+    "\u0440": "p", "\u0441": "c", "\u0443": "y",
+    "\u0445": "x", "\u0456": "i", "\u0458": "j",
+    "\u0455": "s", "\u04bb": "h", "\u0501": "d",
+    "\u0410": "A", "\u0415": "E", "\u041e": "O",
+    "\u0420": "P", "\u0421": "C", "\u0423": "Y",
+    "\u0425": "X", "\u0406": "I", "\u0408": "J",
+    "\u0405": "S", "\u0412": "B", "\u041a": "K",
+    "\u041c": "M", "\u041d": "H", "\u0422": "T",
+    "\u03b1": "a", "\u03b5": "e", "\u03bf": "o",
+    "\u03c1": "p", "\u03c4": "t", "\u03c5": "u",
+    "\u03c7": "x", "\u03b9": "i", "\u03ba": "k",
+    "\u03bd": "v"})
 
 
 def _claimed_key(key: Any) -> str:
@@ -464,6 +487,7 @@ def _claimed_key(key: Any) -> str:
     if not isinstance(key, str):
         return ""
     key = unicodedata.normalize("NFKC", key)
+    key = key.translate(_HOMOGLYPHS)
     for zw in ("\u200b", "\u200c", "\u200d", "\ufeff"):
         key = key.replace(zw, "")
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ",
@@ -581,6 +605,20 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "testsPassed", "suiteGreen", "pipelineGreen",
                  "workflowGreen", "checksOk", "buildOk",
                  "liveVerified", "exactHeadGreen", "allPassing",
+                 "ci_passing", "all_ok",
+                 "everything_green", "status_green",
+                 "build_success", "test_success",
+                 "checks_success", "workflow_passed",
+                 "pipeline_passed", "suite_passed",
+                 "verified_live", "proven_live",
+                 "go_live", "production_live",
+                 "release_live", "ciPassing", "allOk",
+                 "everythingGreen", "statusGreen",
+                 "buildSuccess", "testSuccess",
+                 "checksSuccess", "workflowPassed",
+                 "pipelinePassed", "suitePassed",
+                 "verifiedLive", "provenLive", "goLive",
+                 "productionLive", "releaseLive",
                  "claim", "claims", "claims2",
                  "meta", "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)
