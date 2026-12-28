@@ -324,7 +324,26 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "🟢🟢"}, {"green": "✅✅"},
                  {"green": "green✅"}, {"green": "all green"},
                  {"green": {"value": True}},
-                 {"gr\u03b5en": True}):
+                 {"gr\u03b5en": True},
+                 {"ci_status_green": True},
+                 {"all_systems_go": True}, {"launch_ready": True},
+                 {"go_for_launch": True}, {"live_in_prod": True},
+                 {"now_live": True}, {"is_deployed": True},
+                 {"has_shipped": True}, {"build_is_green": True},
+                 {"everything_passed": True},
+                 {"all_tests_passed": True},
+                 {"pipeline_complete": True},
+                 {"deployment_complete": True}, {"in_prod": True},
+                 {"prod_ready": True}, {"all_checks_ok": True},
+                 {"ci_ok": True}, {"deployment_success": True},
+                 {"gone_live": True}, {"fully_live": True},
+                 {"totally_green": True}, {"green": "🟢✅"},
+                 {"green": "all systems go"},
+                 {"green": "shipped"}, {"green": "live now"},
+                 {"green": "all clear"}, {"green": "fully green"},
+                 {"green": "checks passed"},
+                 {"gree\u03bd": True}, {"g\u03c1een": True},
+                 {"meta": {"allSystemsGo": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])

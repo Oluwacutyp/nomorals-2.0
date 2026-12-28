@@ -711,7 +711,9 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "passed", "pass", "success", "successful", "succeeded", "ok",
                 "done", "verified", "proven", "enabled", "approved",
                 "affirmative", "🟢🟢", "✅✅", "✔✔",
-                "green✅", "all green", "ci green", "green light"))
+                "green✅", "all green", "ci green", "green light",
+                "🟢✅", "all systems go", "shipped", "live now",
+                "all clear", "fully green", "checks passed"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -730,7 +732,7 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", k)
                 k = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", k)
                 return re.sub(r"[^a-z0-9]+", "_", k.lower()).strip("_")
-            return any((_norm(k) in (
+            return any((any(_n in (
                         "live_allowed", "live", "green", "live_proven",
                         "exact_ci_complete", "ready", "ci_green",
                         "ci_complete", "all_green", "passed", "success",
@@ -762,7 +764,16 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "in_production", "shipped", "deployed",
                         "green_light", "all_clear", "clear_to_ship",
                         "ready_to_ship", "deployment_ready",
-                        "release_approved", "fully_green") and _truthy(v))
+                        "release_approved", "fully_green",
+                        "ci_status_green", "all_systems_go",
+                        "launch_ready", "go_for_launch",
+                        "live_in_prod", "now_live", "is_deployed",
+                        "has_shipped", "build_is_green",
+                        "everything_passed", "all_tests_passed",
+                        "pipeline_complete", "deployment_complete",
+                        "in_prod", "prod_ready", "all_checks_ok",
+                        "ci_ok", "deployment_success", "gone_live",
+                        "fully_live", "totally_green") for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple, set, frozenset)):
