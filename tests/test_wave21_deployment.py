@@ -746,7 +746,13 @@ def test_gateway_owed_and_claimed_live_named():
         "exact_build_sha_demand_owed",
         "build_sha_unconfigured_owed"]
     for claim in ({"live_allowed": True}, {"green": "true"},
-                  {"ready": 1}, {"live": "yes"}):
+                  {"ready": 1}, {"live": "yes"},
+                  {"live_proven": True}, {"green": "1"},
+                  {"ready": "on"},
+                  {"claim": {"green": True}},
+                  {"meta": {"nested": {"live_proven": 1}}},
+                  {"status": {"live_allowed": "yes"}},
+                  {"claims": [{"ready": True}]}):
         ctx = SimpleNamespace(
             build_sha=full, gateway=_Gateway(), **claim)
         claimed = gateway_attachment(

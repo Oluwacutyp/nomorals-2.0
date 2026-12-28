@@ -433,21 +433,62 @@ def _failure_ack(error_code: str, detail: str) -> dict[str, Any]:
 
 # ── operator gateway attachment ─────────────────────────────────────
 
+_CLAIMED_LIVE_KEYS = frozenset({
+    "live_allowed", "live", "green", "ready", "live_proven"})
+_CLAIMED_TRUTHY = frozenset({"true", "yes", "1", "on"})
+
+
+def _claimed_truthy(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, (int, float)) \
+            and not isinstance(value, bool):
+        return value == 1
+    return isinstance(value, str) \
+        and value.strip().lower() in _CLAIMED_TRUTHY
+
+
+def _claimed_live(value: Any, depth: int = 0) -> bool:
+    """Bounded recursive claimed-live detection, no echo."""
+    if depth > 4:
+        return False
+    if isinstance(value, Mapping):
+        try:
+            items = list(value.items())[:64]
+        except Exception:  # noqa: BLE001
+            return False
+        for key, item in items:
+            if isinstance(key, str) \
+                    and key.strip().lower() in _CLAIMED_LIVE_KEYS \
+                    and _claimed_truthy(item):
+                return True
+            if _claimed_live(item, depth + 1):
+                return True
+        return False
+    if isinstance(value, (list, tuple)):
+        return any(_claimed_live(item, depth + 1)
+                   for item in list(value)[:64])
+    return False
+
+
 def _claimed_live_findings(context: Any) -> list[str]:
     """A context claiming live/green/ready is named, never
     believed: attachment proves wiring + build identity only,
-    and this surface never mints live/green.  Raising claim
-    properties are ``bad_input`` by field, message never echoed."""
+    and this surface never mints live/green.  Nested/truthy
+    claims (claim/meta/status-like attrs) count too.  Raising
+    claim properties are ``bad_input`` by field, message
+    never echoed."""
     findings: list[str] = []
     if context is None:
         return findings
-    for attr in ("live_allowed", "live", "green", "ready"):
+    for attr in ("live_allowed", "live", "green", "ready",
+                 "live_proven", "claim", "claims", "meta",
+                 "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)
         if raised:
             findings.append(f"bad_input: context.{attr}")
-        elif raw is True or raw == 1 or (
-                isinstance(raw, str)
-                and raw.strip().lower() in ("true", "yes")):
+        elif (attr in _CLAIMED_LIVE_KEYS
+              and _claimed_truthy(raw)) or _claimed_live(raw):
             if "gateway_claimed_live_unproven" not in findings:
                 findings.append("gateway_claimed_live_unproven")
     return findings
