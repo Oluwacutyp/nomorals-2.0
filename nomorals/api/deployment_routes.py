@@ -100,6 +100,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from typing import Any, Callable, Mapping
 
 from ..core.policy import Capability
@@ -442,12 +443,16 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "live_now", "ship_ready", "deploy_ready",
     "ci_green_status", "is_ci_green", "green_ci",
     "all_checks_green", "checks_green", "build_passed",
-    "merge_ready", "release_ready", "production_ready"})
+    "merge_ready", "release_ready", "production_ready",
+    "tests_passed", "suite_green", "pipeline_green",
+    "workflow_green", "checks_ok", "build_ok", "mergeable",
+    "shippable", "deployable", "live_verified",
+    "exact_head_green", "all_passing"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
     "verified", "done", "t", "✓", "✔", "passed!",
-    "affirmative", "✅", "🟢"})
+    "affirmative", "✅", "🟢", "🟩", "✔️", "👍", "💚"})
 
 
 def _claimed_key(key: Any) -> str:
@@ -458,6 +463,9 @@ def _claimed_key(key: Any) -> str:
             return ""
     if not isinstance(key, str):
         return ""
+    key = unicodedata.normalize("NFKC", key)
+    for zw in ("\u200b", "\u200c", "\u200d", "\ufeff"):
+        key = key.replace(zw, "")
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ",
                     key.strip())
     spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", spaced)
@@ -480,8 +488,12 @@ def _claimed_truthy(value: Any, depth: int = 0) -> bool:
             value = bytes(value).decode("utf-8")
         except Exception:  # noqa: BLE001
             return False
-    return isinstance(value, str) \
-        and value.strip().lower() in _CLAIMED_TRUTHY
+    if not isinstance(value, str):
+        return False
+    text = unicodedata.normalize("NFKC", value)
+    for zw in ("\u200b", "\u200c", "\u200d", "\ufeff"):
+        text = text.replace(zw, "")
+    return text.strip().lower() in _CLAIMED_TRUTHY
 
 
 def _claimed_live(value: Any, depth: int = 0) -> bool:
@@ -510,6 +522,31 @@ def _claimed_live(value: Any, depth: int = 0) -> bool:
     if isinstance(value, (set, frozenset)):
         return any(_claimed_live(item, depth + 1)
                    for item in list(value)[:64])
+    if value is None or isinstance(
+            value, (str, bytes, bytearray, int, float, bool)):
+        return False
+    attrs: dict[str, Any] = {}
+    try:
+        for name in dir(type(value)):
+            if not name.startswith("_"):
+                try:
+                    item = getattr(type(value), name)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not callable(item):
+                    attrs[name] = item
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        attrs.update(vars(value))
+    except Exception:  # noqa: BLE001
+        pass
+    for name, item in list(attrs.items())[:64]:
+        if _claimed_key(name) in _CLAIMED_LIVE_KEYS \
+                and _claimed_truthy(item):
+            return True
+        if _claimed_live(item, depth + 1):
+            return True
     return False
 
 
@@ -536,6 +573,14 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "all_checks_green", "checks_green",
                  "build_passed", "merge_ready",
                  "release_ready", "production_ready",
+                 "tests_passed", "suite_green",
+                 "pipeline_green", "workflow_green",
+                 "checks_ok", "build_ok", "mergeable",
+                 "shippable", "deployable", "live_verified",
+                 "exact_head_green", "all_passing",
+                 "testsPassed", "suiteGreen", "pipelineGreen",
+                 "workflowGreen", "checksOk", "buildOk",
+                 "liveVerified", "exactHeadGreen", "allPassing",
                  "claim", "claims", "claims2",
                  "meta", "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)
