@@ -16440,6 +16440,9 @@ class PartnerRuntime(
         if kind == "cleanup":
             return self._control_cleanup(command.tail, message)
 
+        if kind == "onlineusers":
+            return self._control_onlineusers(command.tail, message)
+
         if kind == "rmdeleted":
             return self._control_rmdeleted(command.tail, message)
 

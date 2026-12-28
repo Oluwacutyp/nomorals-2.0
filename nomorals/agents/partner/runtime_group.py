@@ -17637,6 +17637,221 @@ class RuntimeGroupMixin:
         return self._card(message, card, _rows or None,
                           session="cleanup", session_edit=True)
 
+    def _control_onlineusers(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """Who is online in this group — presence where the route
+        honestly carries it, ledger activity where it does not.
+
+        Converged on the cleanup roster (the userbot's full
+        member list with Telegram last-seen classes, else the
+        capped list, else Devon's member ledger) merged with the
+        ledger's own ``last_seen`` activity stamp — no parallel
+        presence store.  WhatsApp exposes no member presence to
+        Devon (last seen is contact-privacy gated and the bridges
+        carry no presence-read verb), so the WhatsApp door says
+        exactly that and shows last group activity from the
+        ledger, labelled as activity, never dressed as online.
+        Admin + claimed room, like cleanup: presence/activity
+        of a tenant's members is that tenant's admin business.
+        Names/handles only — a member id (a phone number on
+        WhatsApp) is never rendered."""
+        key = self._group_key_or_none(message)
+        if key is None:
+            return ("that's a group command — run it inside "
+                    "the group.")
+        if not self._group_admin_ok(message):
+            return ("that's an admin call — I'm not taking it "
+                    "from a non-admin.")
+        surface = self._group_surface()
+        if not surface.claim_state(key)["claimed"]:
+            return ("this room isn't switched on for my group "
+                    "systems yet — online users runs where I'm "
+                    "claimed (my bot operating here, or the "
+                    "owner's designation: "
+                    + cmd("/gsettings system output on") + ").")
+        from ...social.chat.typography import Card
+
+        tail_txt = str(tail or "").strip()
+        if tail_txt and not tail_txt.isdigit():
+            return ("usage: " + cmd("/onlineusers")
+                    + " [page] — who's online in this group.")
+        page = max(1, int(tail_txt)) if tail_txt.isdigit() else 1
+        per_page = 15
+        platform = str(message.chat.platform or "")
+        ledger = surface.members(key)
+        now = time.time()
+
+        def _label(name, username):
+            name = str(name or "").strip()
+            username = str(username or "").strip().lstrip("@")
+            if name and username:
+                return f"{name} (@{username})"
+            return name or (f"@{username}" if username
+                            else "a member (no name on record)")
+
+        def _ago(ts):
+            try:
+                ts = float(ts or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            if ts <= 0:
+                return ""
+            mins = max(0, int((now - ts) // 60))
+            if mins < 1:
+                return "just now"
+            if mins < 60:
+                return f"{mins}m ago"
+            if mins < 60 * 24:
+                return f"{mins // 60}h ago"
+            return f"{mins // (60 * 24)}d ago"
+
+        def _ledger_rows():
+            rows = []
+            for uid, led in ledger.items():
+                if led.get("left_ts") or led.get("is_bot"):
+                    continue
+                rows.append({
+                    "label": _label(led.get("name"),
+                                    led.get("username")),
+                    "last_seen": led.get("last_seen")})
+            rows.sort(key=lambda r: -(float(
+                r["last_seen"] or 0)))
+            return rows
+
+        card = Card("settings", title="Online users", icon="🟢")
+        lines: list[str] = []
+        if not platform.startswith("telegram"):
+            plat = ("WhatsApp" if platform.startswith("whatsapp")
+                    else platform or "this platform")
+            card.block_lines([
+                f"live presence is not available on {plat} — "
+                "last seen there is contact-privacy gated and "
+                "no bridge verb reads member presence, so I "
+                "won't guess who's online.",
+                "what I can show honestly is last activity in "
+                "this group from my own member ledger — "
+                "activity, not online status:"])
+            for row in _ledger_rows():
+                ago = _ago(row["last_seen"])
+                lines.append(
+                    f"{row['label']} — "
+                    + (f"last active here {ago}" if ago
+                       else "no activity on record"))
+            if not lines:
+                lines = ["no members on my ledger for this "
+                         "group yet"]
+        else:
+            roster = self._cleanup_roster(surface, key, message)
+            buckets: dict[str, list] = {
+                "online": [], "recently": [], "offline": [],
+                "last_week": [], "last_month": [], "unknown": []}
+            bots = deleted = 0
+            for row in roster["rows"]:
+                if row.get("deleted"):
+                    deleted += 1
+                    continue
+                if row.get("bot"):
+                    bots += 1
+                    continue
+                led = ledger.get(row["user_id"]) or {}
+                kind = str(row.get("status_kind") or "").lower()
+                if kind not in buckets:
+                    kind = "unknown"
+                stamp = row.get("was_online") or led.get(
+                    "last_seen")
+                buckets[kind].append({
+                    "label": _label(
+                        row.get("name") or led.get("name"),
+                        row.get("username")
+                        or led.get("username")),
+                    "stamp": stamp})
+            for kind in buckets:
+                buckets[kind].sort(
+                    key=lambda r: (-(float(r["stamp"] or 0)),
+                                   r["label"].lower()))
+            counts = " · ".join(
+                f"{label}: {len(buckets[kind])}"
+                for kind, label in (
+                    ("online", "online now"),
+                    ("recently", "recently"),
+                    ("offline", "offline"),
+                    ("last_week", "within a week"),
+                    ("last_month", "within a month"),
+                    ("unknown", "presence not visible"))
+                if buckets[kind])
+            head = [counts or "no members readable"]
+            head.append(f"source: {roster['source']}")
+            if roster["truncated"]:
+                head.append("⚠ the member list hit its cap — "
+                            "members past it are not in this "
+                            "list")
+            if roster.get("probes_truncated"):
+                head.append("⚠ the probe budget ran out — some "
+                            "members went unchecked")
+            if roster["member_count"]:
+                head.append("Telegram counts "
+                            f"{roster['member_count']} members "
+                            "in this group")
+            if bots:
+                head.append(f"{bots} bot(s) not listed")
+            if deleted:
+                head.append(f"{deleted} deleted account(s) not "
+                            "listed — " + cmd("/cleanup")
+                            + " scans those")
+            if not buckets["online"] and not any(
+                    buckets[k] for k in
+                    ("recently", "offline", "last_week",
+                     "last_month")):
+                head.append(
+                    "no live presence on this route — the Bot "
+                    "API carries no last-seen; the stamps "
+                    "below are last activity in this group "
+                    "from my ledger, not online status")
+            card.block_lines(head)
+            marks = {"online": "🟢 online now",
+                     "recently": "🟡 recently",
+                     "offline": "⚪ offline",
+                     "last_week": "⚪ within the last week",
+                     "last_month": "⚪ within the last month",
+                     "unknown": "⚪ presence not visible"}
+            for kind in ("online", "recently", "offline",
+                         "last_week", "last_month", "unknown"):
+                for row in buckets[kind]:
+                    ago = _ago(row["stamp"])
+                    suffix = ""
+                    if kind == "offline" and ago:
+                        suffix = f" — last seen {ago}"
+                    elif kind == "unknown" and ago:
+                        suffix = (f" — last active here {ago} "
+                                  "(my ledger)")
+                    lines.append(
+                        f"{marks[kind]} · {row['label']}{suffix}")
+            if not lines:
+                lines = ["no members readable on this route"]
+        total_pages = max(1, -(-len(lines) // per_page))
+        use = min(page, total_pages)
+        card.block_lines(
+            lines[(use - 1) * per_page:use * per_page],
+            title=f"Members ({len(lines)})")
+        note = "read only — nobody was pinged or messaged."
+        if total_pages > 1:
+            note += (f" Page {use} of {total_pages} — "
+                     + cmd("/onlineusers <n>") + " for more.")
+        card.note(note)
+        from ...social.chat.tgbot_buttons import (
+            check_callback_data)
+
+        page_row = []
+        if use > 1:
+            page_row.append(("◀ Prev", f"onlineusers {use - 1}"))
+        if use < total_pages:
+            page_row.append(("Next ▶", f"onlineusers {use + 1}"))
+        page_row = [(label, data) for label, data in page_row
+                    if check_callback_data(data)]
+        return self._card(message, card,
+                          [page_row] if page_row else None,
+                          session="onlineusers",
+                          session_edit=True)
+
     def _cleanup_standing(self, adapter, message, user_id):  # type: ignore[no-untyped-def]
         """One removal target's standing, re-checked at removal
         time on the acting surface: "creator" / "administrator"

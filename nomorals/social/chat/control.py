@@ -627,7 +627,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "tban", "resetwarns",
     "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
     "fedjoin", "fedleave", "fedadmin", "fedsync",
-    "cleanup", "rmdeleted", "rminactive",
+    "cleanup", "rmdeleted", "rminactive", "onlineusers",
     "tag", "bansender", "unbansender", "reactwipe", "boosters",
     "party", "ajo", "cgroup", "room", "challenge", "match",
     "scam", "scamcheck",
@@ -2180,6 +2180,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "appeal": (0, None),      # /appeal [ban-id] [reason] — member: appeal your ban; admins review with /appeal ok|no <id> (DESIGN §32)
     "massreport": (0, None),  # /massreport [run|dry] — admin: submit Telegram reports for the evidence-gated candidate set (DESIGN §32)
     "cleanup": (0, 1),        # /cleanup [page] — admin: Telegram group cleanup SCAN (dry run, removes nothing): deleted accounts + members inactive past the window
+    "onlineusers": (0, 1),    # /onlineusers [page] — admin: who is online in this group (Telegram presence; WhatsApp named unavailable + ledger activity)
     "rmdeleted": (0, 0),      # /rmdeleted — admin: remove the deleted accounts the scan finds (kick, not ban; journaled per member)
     "rminactive": (0, 1),     # /rminactive [days] — admin: remove members inactive past the window (setting, or days for this run)
     "tag": (0, None),         # /tag @member <words>|off — admin: set/clear a member's tag on the Telegram bot surface (§16 P5)
@@ -7621,6 +7622,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/cleanup [page]",
             "example": "/cleanup",
             "related": "/rmdeleted /rminactive /gsettings /member"},
+    "onlineusers": {"what": "who is online in this group (admins, claimed groups): on Telegram, live presence from her userbot member list — online now, recently, offline with last-seen, Telegram's week/month buckets, and presence-not-visible named as such — merged with last group activity from her own member ledger; on the Bot API alone there is no last-seen, so the stamps are ledger activity and say so. On WhatsApp live presence is not available (last seen is contact-privacy gated, no bridge verb reads it), so the same door names that and shows last activity in this group from the ledger — activity, never dressed as online. Names and handles only, never a phone number. Read only: nobody is pinged.",
+              "usage": "/onlineusers [page]",
+              "example": "/onlineusers",
+              "related": "/cleanup · /lookup · /gsettings"},
     "rmdeleted": {"what": "remove the deleted accounts from this Telegram group now (admins, claimed groups): the same removal her upkeep cycle runs automatically — kicks every account Telegram marks deleted, a kick not a ban, journaled per member in /glog with the outcome. Admins, the group owner and Devon's own accounts are never removed; a failure for one account never stops the rest and never reports as success.",
             "usage": "/rmdeleted",
             "example": "/rmdeleted",
@@ -8692,7 +8697,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "fedban",
                             "pin", "unpin", "purge", "slowmode",
                             "report", "appeal", "massreport",
-                            "cleanup", "rmdeleted", "rminactive",
+                            "cleanup", "rmdeleted", "rminactive", "onlineusers",
                             "tag", "bansender", "unbansender",
                             "reactwipe", "boosters", "party", "ajo"]),
     ("discovery", ["list", "commands", "menu", "help", "tour", "heal",
@@ -9044,7 +9049,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
       "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
       "fedban",
-      "cleanup", "rmdeleted", "rminactive",
+      "cleanup", "rmdeleted", "rminactive", "onlineusers",
       "tag", "bansender", "unbansender", "reactwipe", "boosters",
       "party", "ajo", "addbot", "directory", "modsync", "motw", "referral", "welcomequests"]),
     ("living-world arena — seasons · nightlife · governance",
@@ -9609,6 +9614,7 @@ LIST_ONELINERS: dict[str, str] = {
     "unblock": "unblock a person — /unblock <number/@user>",
     "anticall": "reject incoming WhatsApp calls as you — /anticall [on|off]",
     "autoread": "mark incoming DMs read as you — /autoread [on|off]",
+    "onlineusers": "who is online in this group — /onlineusers [page]",
     "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
     "fade": "one message that deletes itself — fade 30 the words (or reply to media)",

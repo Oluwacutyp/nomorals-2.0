@@ -403,7 +403,7 @@ SCHEMA_HANDLER_CEILING = {
 #: same lane: universal_devon question declared + receipt passed,
 #: agency/workspace explicit params — accepted 41->40, unknown
 #: 27->25, ceilings unchanged (never raised).
-CONTROL_COMMAND_CENSUS = 1333
+CONTROL_COMMAND_CENSUS = 1334
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -423,7 +423,7 @@ CONTROL_COMMAND_CENSUS = 1333
 #: 863 after Septorch wave11 embassy (+4 public arena_floor).
 #: 863 after Septorch wave12 elections (+4 public arena_floor:
 #: pres/referendum/impeach/debate).
-PUBLIC_COMMAND_CENSUS = 874
+PUBLIC_COMMAND_CENSUS = 875
 
 #: ``nm`` CLI census: len(command_index()) top-level commands and
 #: total aliases in CLI_ALIASES (nomorals/cmdline/parser.py), measured
