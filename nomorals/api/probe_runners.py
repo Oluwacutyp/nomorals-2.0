@@ -1051,8 +1051,11 @@ _RAISING_ATTR = _RaisingAttr()
 
 
 _CLAIMED_LIVE_KEYS = frozenset({
-    "live_allowed", "live", "green", "ready", "live_proven"})
-_CLAIMED_TRUTHY = frozenset({"true", "yes", "1", "on"})
+    "live_allowed", "live", "green", "ready", "live_proven",
+    "exact_ci_complete"})
+_CLAIMED_TRUTHY = frozenset({
+    "true", "yes", "1", "on", "green", "live", "complete",
+    "ready"})
 
 
 def _claimed_live(value: Any, depth: int = 0) -> bool:
@@ -1133,8 +1136,9 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
     status = ("configured" if build else
               "invalid" if findings else "unconfigured")
     for attr in ("live_allowed", "live", "green", "ready",
-                 "live_proven", "claim", "claims", "meta",
-                 "metadata", "provenance", "status"):
+                 "live_proven", "exact_ci_complete", "claim",
+                 "claims", "claims2", "meta", "metadata",
+                 "provenance", "status"):
         present, raw = _safe_attr(context, attr)
         if not present:
             continue
