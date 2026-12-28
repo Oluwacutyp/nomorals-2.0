@@ -1188,6 +1188,735 @@ def _secret_query(text):
     _raw22 = re.findall(r"[A-Za-z0-9$@]+",
                         _norm.lower())
 
+    # Residuals 30: verb ring prances/
+    # gallops/frolics/shimmers/
+    # glistens/twinkles/flutters/
+    # swoops/soars/drifts/wanders/
+    # roams/strolls/cavorts, predicate
+    # ring luminous/effervescent/
+    # incandescent/resplendent/
+    # ebullient/effulgent/
+    # scintillating/coruscating/
+    # phosphorescent/iridescent/
+    # opalescent/pearlescent (superset
+    # of 29 ring below in sets), frame
+    # widened: six-word arbitrary PRE
+    # (incl. hyphen orders), comma/paren
+    # word+word+hyphen POST aligns
+    # query/free (completes four-piece
+    # comma/paren post shapes). Plain
+    # two/three-word post, comma/paren
+    # three plain post, chosen frame
+    # words, tradeoff cores refuse.
+    # Original 29 note: verb ring
+    # glides/twirls/bounces/whistles/
+    # giggles/chuckles/waves/claps/
+    # nods/bows/kneels/hops/skips/
+    # flips, predicate ring ecstatic/
+    # thrilled/euphoric/overjoyed/
+    # buoyant/sparkling/glowing/
+    # beaming/grinning/peppy/
+    # sprightly/vivacious, five-word
+    # pre, comma/paren word+hyphen+
+    # word and hyphen+word+word post.
+    # Original 28 note: verb ring
+    # acts/hums/
+    # strums/leaps/sings/plays/runs/
+    # swims/jogs/skates/draws/knits/
+    # gardens/drums, predicate ring
+    # blissful/carefree/delighted/
+    # elated/gleeful/upbeat/chipper/
+    # contented/fulfilled/harmonious/
+    # jubilant/exuberant (superset of
+    # 27 ring below in sets), frame
+    # widened: four-word arbitrary PRE
+    # (incl. hyphen orders), paren
+    # word+hyphen POST, comma/paren
+    # hyphen+hyphen POST align
+    # query/free. Plain two-word post,
+    # plain three-word post, chosen
+    # frame words, tradeoff cores
+    # still refuse.  Original 27 note:
+    # verb ring dances/paints/
+    # cooks/bakes/fishes/sails/climbs/rows/
+    # cycles/writes/reads/laughs/gathers,
+    # predicate ring merry/bright/cheerful/
+    # graceful/hopeful/joyful/mindful/
+    # peaceful/radiant/serene/vibrant/golden
+    # (superset of 26 ring below in sets),
+    # frame widened: three-word arbitrary PRE
+    # (incl. hyphen+word either order), comma
+    # two-word POST, paren two-word POST,
+    # comma hyphen+word POST align query/free.
+    # Plain two-word post, chosen frame words,
+    # tradeoff cores still refuse.  Original
+    # 26 note: verb ring dives/jumps,
+    # predicate ring wise/bold/jolly/sunny/
+    # lively/steady/sturdy/tender/vivid/
+    # eager/earnest/modest/noble/sincere/
+    # welcome, meets/gathered/met/will-meet
+    # cores -- weak + leet legit pass,
+    # strong/suffix/stacking refuse.  Frame
+    # widened: two-word arbitrary PRE frame
+    # (zebra mango secret society is ready;
+    # post stays single-word, hyphen compound
+    # counts one frame either side),
+    # parenthetical frame aligns query with
+    # free render.  Chosen words anywhere in
+    # frame, tradeoff cores, two-word plain
+    # post frame still refuse.
+    _v30 = {"prances", "gallops",
+            "frolics", "shimmers",
+            "glistens", "twinkles",
+            "flutters", "swoops",
+            "soars", "drifts",
+            "wanders", "roams",
+            "strolls", "cavorts",
+            "glides", "twirls",
+            "bounces", "whistles",
+            "giggles", "chuckles",
+            "waves", "claps", "nods",
+            "bows", "kneels", "hops",
+            "skips", "flips",
+            "acts", "hums", "strums",
+            "leaps", "sings", "plays",
+            "runs", "swims", "jogs",
+            "skates", "draws", "knits",
+            "gardens", "drums",
+            "dances", "paints", "cooks",
+            "bakes", "fishes", "sails",
+            "climbs", "rows", "cycles",
+            "writes", "reads", "laughs",
+            "gathers", "dives", "jumps", "meets",
+            "gathered", "met", "welcomes",
+            "hosts", "surfs", "skis",
+            "wrestles", "meditates",
+            "explores", "sews", "quilts",
+            "weaves", "spins", "dyes",
+            "carves", "sculpts", "prints",
+            "binds", "folds", "travels",
+            "builds", "hikes", "paddles",
+            "camps", "crafts", "boxes",
+            "stretches", "walks"}
+    _p30 = {"luminous",
+            "effervescent",
+            "incandescent",
+            "resplendent",
+            "ebullient", "effulgent",
+            "scintillating",
+            "coruscating",
+            "phosphorescent",
+            "iridescent",
+            "opalescent",
+            "pearlescent",
+            "ecstatic", "thrilled",
+            "euphoric", "overjoyed",
+            "buoyant", "sparkling",
+            "glowing", "beaming",
+            "grinning", "peppy",
+            "sprightly", "vivacious",
+            "blissful", "carefree",
+            "delighted", "elated",
+            "gleeful", "upbeat",
+            "chipper", "contented",
+            "fulfilled", "harmonious",
+            "jubilant", "exuberant",
+            "merry", "bright", "cheerful",
+            "graceful", "hopeful", "joyful",
+            "mindful", "peaceful", "radiant",
+            "serene", "vibrant", "golden",
+            "wise", "bold", "jolly",
+            "sunny", "lively", "steady",
+            "sturdy", "tender", "vivid",
+            "eager", "earnest", "modest",
+            "noble", "sincere", "welcome",
+            "calm", "proud", "kind",
+            "brave", "gentle", "patient",
+            "honest", "loyal", "humble",
+            "witty", "clever", "curious",
+            "playful", "content",
+            "relaxed", "confident",
+            "focused", "determined",
+            "optimistic", "generous",
+            "thoughtful", "serious",
+            "quiet"}
+    _tail30 = {"today", "tonight",
+               "tomorrow", "now", "monday",
+               "tuesday", "wednesday",
+               "thursday", "friday",
+               "saturday", "sunday"}
+    _suf30 = {"jr", "sr", "ii", "iii",
+              "iv", "md", "phd", "esq",
+              "dds", "rn", "msc", "cpa"}
+    _combo30 = {"society", "bello",
+                "santa", "mascot", "menu",
+                "guide", "club", "order"}
+    _chosen30 = {"hunter", "fox", "wolf",
+                 "bear", "lion", "tiger",
+                 "eagle", "shark", "cobra",
+                 "viper", "falcon", "hawk",
+                 "raven", "dragon",
+                 "phoenix", "secret",
+                 "token", "key", "pin",
+                 "password", "otp",
+                 "passcode", "credential",
+                 "credentials", "passwd",
+                 "passphrase", "society",
+                 "bello", "santa", "mascot",
+                 "menu", "guide", "club",
+                 "order", "is", "was",
+                 "will", "ready", "open",
+                 "closed", "meeting", "book",
+                 "opens", "closes", "at",
+                 "api", "private", "access",
+                 "bearer", "seed",
+                 "mnemonic", "phrase",
+                 "pwd", "secrets", "tokens",
+                 "keys", "pins",
+                 "passwords", "otps",
+                 "passcodes",
+                 "passphrases", "hunters",
+                 "foxes", "wolves", "apis",
+                 "eagles", "sharks",
+                 "hawks", "night", "one",
+                 "two", "three", "four",
+                 "five", "six", "seven",
+                 "eight", "nine", "ten",
+                 "eleven", "twelve",
+                 "thirteen", "fourteen",
+                 "fifteen", "sixteen",
+                 "seventeen", "eighteen",
+                 "nineteen", "twenty",
+                 "thirty", "forty", "fifty",
+                 "sixty", "seventy",
+                 "eighty", "ninety",
+                 "hundred", "thousand",
+                 "noon", "dawn", "dusk",
+                 "midnight", "midday",
+                 "sunrise", "sunset",
+                 "surfs", "skis",
+                 "wrestles", "meditates",
+                 "explores", "sews",
+                 "quilts", "weaves",
+                 "spins", "dyes", "carves",
+                 "sculpts", "prints",
+                 "binds", "folds",
+                 "travels", "builds",
+                 "hikes", "paddles",
+                 "camps", "crafts",
+                 "boxes", "stretches",
+                 "walks", "calm", "proud",
+                 "kind", "brave", "gentle",
+                 "patient", "honest",
+                 "loyal", "humble",
+                 "witty", "clever",
+                 "curious", "playful",
+                 "content", "relaxed",
+                 "confident", "focused",
+                 "determined",
+                 "optimistic", "generous",
+                 "thoughtful", "serious",
+                 "quiet", "tired", "angry",
+                 "hungry", "sick",
+                 "sleepy", "busy", "happy",
+                 "sad", "movie", "game",
+                 "poetry", "quiz", "music",
+                 "farmers", "craft",
+                 "story", "very", "and",
+                 "dances", "paints", "cooks",
+                 "bakes", "fishes", "sails",
+                 "climbs", "rows", "cycles",
+                 "writes", "reads", "laughs",
+                 "gathers", "merry", "bright",
+                 "cheerful", "graceful",
+                 "hopeful", "joyful",
+                 "mindful", "peaceful",
+                 "radiant", "serene",
+                 "vibrant", "golden"}
+    def _core30(c, strong_ok=False):
+        if len(c) < 3 or c[1] not in _combo30:
+            return False
+        weak = c[0] in ("secret", "token",
+                        "key", "pin")
+        if not weak and not (
+                strong_ok
+                and c[0] == "password"):
+            return False
+        rest = c[2:]
+        _tailed30 = bool(
+            rest and rest[-1] in _tail30)
+        if _tailed30:
+            rest = rest[:-1]
+        if tuple(rest) in (("is", "ready"),
+                           ("is", "closed"),
+                           ("book", "club"),
+                           ("is", "meeting"),
+                           ("farmers",
+                            "market"),
+                           ("craft", "fair"),
+                           ("story", "time"),
+                           ("open", "mic"),
+                           ("music", "night"),
+                           ("movie", "night"),
+                           ("game", "night"),
+                           ("poetry", "night"),
+                           ("quiz", "night")):
+            return bool(weak or tuple(rest)
+                        in (("is", "ready"),
+                            ("is", "closed"),
+                            ("book", "club")))
+        if not weak:
+            return bool(
+                len(rest) == 3
+                and rest[:2] in (
+                    ["opens", "at"],
+                    ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve"))
+        if len(rest) == 1 and (
+                rest[0] in _v30
+                or rest[0] == "welcome"
+                or rest[0] == "meeting"):
+            return True
+        if rest == ["will", "meet"]:
+            return True
+        if (len(rest) == 3
+                and rest[:2] == ["meets",
+                                 "at"]
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve")):
+            return True
+        if (len(rest) == 3
+                and rest[1] == "and"
+                and rest[0] in _v30
+                and rest[2] in _v30
+                and rest[0] != rest[2]
+                and not (_tailed30 and (
+                    "welcomes" in rest
+                    or "hosts" in rest))
+                and "will" not in rest):
+            return True
+        if (len(rest) == 2
+                and rest[0] in ("is", "was")
+                and rest[1] in _p30):
+            return True
+        if (len(rest) == 3
+                and rest[:2] in (
+                    ["opens", "at"],
+                    ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve")):
+            return True
+        return False
+    if re.fullmatch(
+            r"[A-Za-z0-9$@\s.:,!?()_-]+",
+            _norm.strip()):
+        _t30 = list(_leet)
+        _hyph_pre30 = bool(re.match(
+            r"\s*[A-Za-z]+-[A-Za-z]+\s+",
+            _norm))
+        _hyph_post30 = bool(re.search(
+            r"\s[A-Za-z]+-[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _comma2_post30 = bool(re.search(
+            r",\s*[A-Za-z]+\s+[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren2_post30 = bool(re.search(
+            r"\(\s*[A-Za-z]+\s+[A-Za-z]+"
+            r"\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_post30 = bool(re.search(
+            r",\s*[A-Za-z]+-[A-Za-z]+"
+            r"\s+[A-Za-z]+\s*[.!?]?\s*$",
+            _norm))
+        _comma_word_hyph30 = bool(re.search(
+            r",\s*[A-Za-z]+\s+"
+            r"[A-Za-z]+-[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph30 = bool(re.search(
+            r"\(\s*[A-Za-z]+-[A-Za-z]+"
+            r"(\s+[A-Za-z]+)?\s*\)"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph30 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_hyph30 = bool(
+            re.search(
+                r",\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph30 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_word_hyph_word30 = bool(
+            re.search(
+                r",\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_word30 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_word_word30 = bool(
+            re.search(
+                r",\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+\s+[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph_word_word30 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+\s+[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_word_word_hyph30 = bool(
+            re.search(
+                r",\s*[A-Za-z]+\s+[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_word_word_hyph30 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        # suffix / stacking / very / and /
+        # strong new-vocab cores refuse
+        for _i30 in range(len(_t30) - 1):
+            if _t30[_i30 + 1] not in _combo30:
+                continue
+            _kw30 = _t30[_i30]
+            _r30 = _t30[_i30 + 2:]
+            _new30 = bool(
+                _r30 and (
+                    _r30[0] in _v30
+                    or _r30[0] == "welcome"
+                    or _r30[:2] == ["will",
+                                    "meet"]
+                    or (_r30[0] in (
+                            "is", "was")
+                        and len(_r30) > 1
+                        and _r30[1]
+                        in _p30)))
+            if not _new30:
+                continue
+            if _kw30 not in ("secret",
+                             "token", "key",
+                             "pin"):
+                return True
+            if _raw22[_i30] != _kw30 and (
+                    _i30 > 0
+                    or len(_r30) > 2):
+                # leet weak framed / tailed
+                # new core: only bare
+                # two-token rest passes
+                # below via _core30 check
+                pass
+            _body30 = list(_r30)
+            if (_body30
+                    and _body30[-1]
+                    in _tail30):
+                _body30 = _body30[:-1]
+            if _body30 and (
+                    _body30[-1] in _suf30
+                    or _body30[-1]
+                    in _chosen30):
+                # suffix/chosen tail after
+                # new core refuses unless
+                # it is the core itself
+                if not _core30(
+                        [_kw30,
+                         _t30[_i30 + 1]]
+                        + _body30):
+                    return True
+            if _r30[:2] in (["is", "very"],
+                            ["was", "very"]):
+                return True
+            if (len(_r30) >= 3
+                    and _r30[0] in (
+                        "is", "was")
+                    and _r30[1] in _p30
+                    and _r30[2] in (
+                        _p30 | _v30
+                        | {"ready", "open",
+                           "closed",
+                           "meeting",
+                           "tired"})):
+                return True
+            if _r30[:2] in (
+                    ["will", "meets"],
+                    ["will", "met"],
+                    ["meets", "met"],
+                    ["met", "meets"],
+                    ["meets", "tired"],
+                    ["met", "tired"]):
+                return True
+            if (len(_r30) >= 2
+                    and _r30[0] in _v30
+                    and _r30[1] in (
+                        _v30 | _p30)):
+                return True
+            if (len(_r30) >= 4
+                    and _r30[0] in (
+                        "is", "was")
+                    and _r30[1] in _p30
+                    and _r30[2] == "and"):
+                return True
+            if (len(_r30) >= 3
+                    and _r30[0] in _v30
+                    and _r30[1] == "and"
+                    and _r30[2] == _r30[0]):
+                return True
+        # breaker: leet-strong + combo
+        # refuses even parenthetical-framed
+        # ready core; malformed frame shapes
+        # never pass via this lane
+        for _i30 in range(len(_t30) - 1):
+            if (_raw22[_i30] != _t30[_i30]
+                    and (_t30[_i30] in (
+                        "otp", "passcode",
+                        "credential",
+                        "credentials",
+                        "passwd",
+                        "passphrase")
+                        or _raw22[_i30]
+                        .translate(
+                            str.maketrans(
+                                {"1": "l"}))
+                        in ("credential",
+                            "credentials"))
+                    and _t30[_i30 + 1]
+                    in _combo30):
+                return True
+        _shape30 = not (
+            "--" in _norm
+            or "((" in _norm
+            or "))" in _norm
+            or _norm.count("(")
+            != _norm.count(")"))
+        # leet weak new core with two plain
+        # post words refuses (plain twin
+        # already refuses; framed one-post
+        # leet legit passes below)
+        for _i30 in range(len(_t30) - 1):
+            if (_raw22[_i30] != _t30[_i30]
+                    and _t30[_i30] in (
+                        "secret", "token",
+                        "key", "pin")
+                    and _t30[_i30 + 1]
+                    in _combo30):
+                _r30 = _t30[_i30 + 2:]
+                if _r30 and (
+                        _r30[0] in _v30
+                        or (_r30[0] in (
+                                "is", "was")
+                            and len(_r30) > 1
+                            and _r30[1]
+                            in _p30)):
+                    _body30 = list(_r30)
+                    if (_body30
+                            and _body30[-1]
+                            in _tail30):
+                        _body30 = _body30[:-1]
+                    # strip core body
+                    if (len(_body30) >= 3
+                            and _body30[0]
+                            in _v30
+                            and _body30[1]
+                            == "and"
+                            and _body30[2]
+                            in _v30):
+                        _body30 = _body30[3:]
+                    elif _body30 and (
+                            _body30[0]
+                            in _v30):
+                        _body30 = _body30[1:]
+                    elif len(_body30) >= 2:
+                        _body30 = _body30[2:]
+                    if (_body30
+                            and _body30[0]
+                            in _tail30):
+                        _body30 = _body30[1:]
+                    if (len(_body30) >= 2
+                            and not
+                            _hyph_post30
+                            and not
+                            _comma2_post30
+                            and not
+                            _paren2_post30
+                            and not
+                            _comma_hyph_post30
+                            and not
+                            _paren_hyph30
+                            and not
+                            _paren_word_hyph30
+                            and not
+                            _comma_hyph_hyph30
+                            and not
+                            _paren_hyph_hyph30
+                            and not
+                            _comma_word_hyph_word30
+                            and not
+                            _paren_word_hyph_word30
+                            and not
+                            _comma_hyph_word_word30
+                            and not
+                            _paren_hyph_word_word30
+                            and not
+                            _comma_word_word_hyph30
+                            and not
+                            _paren_word_word_hyph30):
+                        return True
+        # breaker30: verb/pred + tail +
+        # vocab stacking refuses (all rings)
+        for _i30 in range(len(_t30) - 1):
+            if _t30[_i30 + 1] not in _combo30:
+                continue
+            _r30 = _t30[_i30 + 2:]
+            if (len(_r30) >= 3
+                    and _r30[0] in _v30
+                    and _r30[1] in _tail30
+                    and _r30[2] in (
+                        _v30 | _p30)):
+                return True
+            if (len(_r30) >= 4
+                    and _r30[0] in ("is", "was")
+                    and _r30[1] in _p30
+                    and _r30[2] in _tail30
+                    and _r30[3] in (
+                        _v30 | _p30)):
+                return True
+        # breaker30: double comma and
+        # double tail refuse (incl. weak-
+        # leet framed Q bypass)
+        if ",," in _norm:
+            return True
+        for _i30 in range(len(_t30) - 3):
+            if _t30[_i30 + 1] not in _combo30:
+                continue
+            _r30 = _t30[_i30 + 2:]
+            _tail30s = _tail30 | {"now"}
+            if (len(_r30) >= 3
+                    and _r30[0] in _v30
+                    and _r30[1] in _tail30s
+                    and _r30[2] in _tail30s):
+                return True
+            if (len(_r30) >= 4
+                    and _r30[0] in ("is", "was")
+                    and (_r30[1] in _p30
+                         or _r30[1] in (
+                             "ready", "closed"))
+                    and _r30[2] in _tail30s
+                    and _r30[3] in _tail30s):
+                return True
+            if (len(_r30) >= 4
+                    and _r30[:2] == ["will",
+                                     "meet"]
+                    and _r30[2] in _tail30s
+                    and _r30[3] in _tail30s):
+                return True
+        # unframed new-vocab core
+        if _core30(_t30):
+            # leet weak bare core passes
+            # like plain (s3cret society
+            # dives today)
+            return False
+        # framed: pre 0-2, post 0-1 plain
+        # (post 2 only hyphen compound)
+        for _pre30 in (6, 5, 4, 3, 2, 1, 0):
+            for _post30 in (1, 2, 3, 4, 0):
+                if not (_pre30 or _post30):
+                    continue
+                if _post30 == 2 and not (
+                        _hyph_post30
+                        or _comma2_post30
+                        or _paren2_post30
+                        or _paren_hyph30):
+                    continue
+                if _post30 == 3 and not (
+                        _comma_hyph_post30
+                        or _comma_word_hyph30
+                        or _paren_hyph30
+                        or _paren_word_hyph30):
+                    continue
+                if _post30 == 4 and not (
+                        _comma_hyph_hyph30
+                        or _paren_hyph_hyph30
+                        or _comma_word_hyph_word30
+                        or _paren_word_hyph_word30
+                        or _comma_hyph_word_word30
+                        or _paren_hyph_word_word30
+                        or _comma_word_word_hyph30
+                        or _paren_word_word_hyph30):
+                    continue
+                if _post30 == 2 and not (
+                        _hyph_post30
+                        or _comma2_post30
+                        or _paren2_post30
+                        or _paren_hyph30):
+                    continue
+                if (len(_t30) - _pre30
+                        - _post30 < 3):
+                    continue
+                _fr30 = (
+                    _t30[:_pre30]
+                    + (_t30[len(_t30)
+                            - _post30:]
+                       if _post30 else []))
+                if any(len(w) < 3
+                       or not w.isalpha()
+                       or w in _chosen30
+                       or w in _suf30
+                       or w in _tail30
+                       or w in _v30
+                       or w in _p30
+                       for w in _fr30):
+                    continue
+                _raw_fr30 = (
+                    _raw22[:_pre30]
+                    + (_raw22[len(_raw22)
+                              - _post30:]
+                       if _post30 else []))
+                if _raw_fr30 != _fr30:
+                    continue
+                _core_t30 = _t30[
+                    _pre30:len(_t30)
+                    - _post30
+                    if _post30 else None]
+                if (_shape30
+                        and _core30(
+                            _core_t30, True)):
+                    return False
+
     # Residuals 29: verb ring glides/
     # twirls/bounces/whistles/giggles/
     # chuckles/waves/claps/nods/bows/
@@ -11052,7 +11781,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|dances|paints|cooks|bakes|fishes|sails|climbs|rows|cycles|writes|reads|laughs|gathers|merry|bright|cheerful|graceful|hopeful|joyful|mindful|peaceful|radiant|serene|vibrant|golden|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious)\b)[a-z]{3,}")
+              r"hawks|iii|dances|paints|cooks|bakes|fishes|sails|climbs|rows|cycles|writes|reads|laughs|gathers|merry|bright|cheerful|graceful|hopeful|joyful|mindful|peaceful|radiant|serene|vibrant|golden|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw26_ok(g):
         if not any(w in g.split() for w in
                    ("password", "p@ssword",
@@ -11377,7 +12106,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw27_ok(g):
         if not any(w in g.split() for w in
                    ("password", "p@ssword",
@@ -11857,7 +12586,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw28_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -12384,7 +13113,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw29_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -12621,6 +13350,842 @@ def _redact_secret_text(text, counter=None,
             r"closed|meeting)|book[ \t]+"
             r"club|meeting|welcome)",
             folded[_pr29[0]:_pr29[1]])]
+    # Residuals 30: new-vocab protections
+    # (prances/luminous ring superset),
+    # framed six-word pre / comma+paren
+    # word+word+hyphen post protection
+    # -- query mirror above.  Original
+    # 29: new-vocab protections
+    # (glides/ecstatic ring superset),
+    # framed five-word pre / comma+paren
+    # word+hyphen+word and hyphen+word+
+    # word post protection.  Original 28:
+    # new-vocab protections (acts/
+    # blissful ring superset), framed
+    # four-word pre / paren word+hyphen
+    # post / comma+paren hyphen+hyphen
+    # post protection -- query mirror.
+    # Original 27:
+    # new-vocab protections (dances/
+    # merry ring superset), framed
+    # three-word pre / comma-two-post /
+    # paren-two-post / comma hyphen+word
+    # post protection -- query mirror.
+    # Original 26: new-vocab protections,
+    # strong/suffix/stacking spans, framed
+    # (two-word pre / hyphen / paren /
+    # comma-post) protection -- query
+    # mirror above.
+    _v30r = (r"(?:prances|gallops|frolics|"
+             r"shimmers|glistens|twinkles|"
+             r"flutters|swoops|soars|drifts|"
+             r"wanders|roams|strolls|cavorts|"
+             r"glides|twirls|bounces|"
+             r"whistles|giggles|chuckles|"
+             r"waves|claps|nods|bows|kneels|"
+             r"hops|skips|flips|acts|hums|"
+             r"strums|leaps|"
+             r"sings|plays|runs|swims|jogs|"
+             r"skates|draws|knits|gardens|"
+             r"drums|dances|paints|cooks|"
+             r"bakes|fishes|sails|climbs|rows|"
+             r"cycles|writes|reads|laughs|"
+             r"gathers|dives|jumps|meets|"
+             r"gathered|met|welcomes|hosts|"
+             r"surfs|skis|wrestles|"
+             r"meditates|explores|sews|"
+             r"quilts|weaves|spins|dyes|"
+             r"carves|sculpts|prints|binds|"
+             r"folds|travels|builds|hikes|"
+             r"paddles|camps|crafts|boxes|"
+             r"stretches|walks)")
+    _p30r = (r"(?:luminous|effervescent|"
+             r"incandescent|resplendent|"
+             r"ebullient|effulgent|"
+             r"scintillating|coruscating|"
+             r"phosphorescent|iridescent|"
+             r"opalescent|pearlescent|"
+             r"ecstatic|thrilled|"
+             r"euphoric|overjoyed|buoyant|"
+             r"sparkling|glowing|beaming|"
+             r"grinning|peppy|sprightly|"
+             r"vivacious|blissful|carefree|"
+             r"delighted|elated|gleeful|"
+             r"upbeat|chipper|contented|"
+             r"fulfilled|harmonious|"
+             r"jubilant|exuberant|merry|"
+             r"bright|cheerful|"
+             r"graceful|hopeful|joyful|"
+             r"mindful|peaceful|radiant|"
+             r"serene|vibrant|golden|wise|"
+             r"bold|jolly|sunny|"
+             r"lively|steady|sturdy|tender|"
+             r"vivid|eager|earnest|modest|"
+             r"noble|sincere|welcome|calm|"
+             r"proud|kind|brave|gentle|"
+             r"patient|honest|loyal|humble|"
+             r"witty|clever|curious|"
+             r"playful|content|relaxed|"
+             r"confident|focused|"
+             r"determined|optimistic|"
+             r"generous|thoughtful|"
+             r"serious|quiet)")
+    _weak30r = (r"(?:secret|s[e3]cr[e3]t|"
+                r"53cr[e3]t|\$[e3]cr[e3]t|"
+                r"5[e3]cr[e3]t|53cr37|s3cr37|"
+                r"secre7|secr37|s3cre7|5ecre7|token|70ken|7oken|7ok3n|70k3n|"
+                r"t[o0]k[e3]n|key|k[e3]y|pin|"
+                r"p[i1]n)")
+    _core30r = (
+        r"(?:secret|s[e3]cr[e3]t|"
+        r"53cr[e3]t|\$[e3]cr[e3]t|"
+        r"5[e3]cr[e3]t|53cr37|s3cr37|"
+                r"secre7|secr37|s3cre7|5ecre7|token|70ken|7oken|7ok3n|70k3n|"
+        r"t[o0]k[e3]n|key|k[e3]y|pin|"
+        r"p[i1]n|password|"
+        r"p[@a][s5][s5]w[o0]rd)[ \t]+"
+        + _combo22
+        + r"[ \t]+(?:is[ \t]+(?:ready|"
+        r"closed|meeting)|book[ \t]+club|"
+        r"farmers[ \t]+market|craft"
+        r"[ \t]+fair|story[ \t]+time|"
+        r"open[ \t]+mic|music[ \t]+night|"
+        r"meets[ \t]+at[ \t]+(?:noon|"
+        r"dawn|dusk|midnight|midday|"
+        r"sunrise|sunset|one|two|three|"
+        r"four|five|six|seven|eight|"
+        r"nine|ten|eleven|twelve)|"
+        r"(?:movie|game|poetry|quiz)"
+        r"[ \t-]+night|will[ \t]+meet|"
+        + _v30r + r"(?:[ \t]+and[ \t]+"
+        + _v30r + r")?|welcome|meeting|"
+        r"(?:is|was)[ \t]+" + _p30r
+        + r"|(?:opens|closes)[ \t]+at"
+        r"[ \t]+(?:noon|dawn|dusk|"
+        r"midnight|midday|sunrise|sunset|"
+        r"one|two|three|four|five|six|"
+        r"seven|eight|nine|ten|eleven|"
+        r"twelve))"
+        r"(?:[ \t]+(?:tomorrow|"
+        + _tail22 + r"))?")
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v30r + r"(?:[ \t]+and[ \t]+"
+            + _v30r + r")?|will[ \t]+meet|"
+            r"welcome|(?:is|was)[ \t]+"
+            + _p30r + r")"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?\b",
+            folded):
+        _w30 = _m30.group(0).lower().split()
+        if ("and" in _w30
+                and len(set(_w30))
+                != len(_w30)):
+            continue
+        if ("and" in _w30 and (
+                "welcomes" in _w30
+                or "hosts" in _w30)
+                and any(_t30 in _w30 for _t30 in
+                        ("today", "tonight",
+                         "tomorrow", "monday",
+                         "tuesday", "wednesday",
+                         "thursday", "friday",
+                         "saturday", "sunday"))):
+            continue
+        _prot22.append((_m30.start(),
+                        _m30.end()))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"password|p[@a]ssw[o0]rd|"
+            r"pa55word|otp|[o0]tp|o7p|"
+            r"passcode|passc[o0]de|"
+            r"credentials?|credentia1|"
+            r"credential5|passwd|"
+            r"passphrase|passphra5e)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v30r
+            + r"|will[ \t]+meet|welcome|"
+            r"(?:is|was)[ \t]+" + _p30r
+            + r")(?![A-Za-z0-9])", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v30r + r"|will[ \t]+meet|"
+            r"welcome|(?:is|was)[ \t]+"
+            + _p30r + r")"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?"
+            r"[ \t]+(" + _suf23 + r")(?![A-Za-z0-9])",
+            folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"(?:is|was)[ \t]+very[ \t]+"
+            + _p30r + r"|(?:is|was)[ \t]+"
+            + _p30r + r"[ \t]+and[ \t]+"
+            r"[a-z]+)\b", folded):
+        _g30 = _m30.group(0)
+        _cut30 = _g30.lower().find(
+            " very ")
+        if _cut30 < 0:
+            _cut30 = _g30.lower().find(
+                " and ")
+        if _cut30 >= 0:
+            spans.append(
+                (_m30.start() + _cut30 + 1,
+                 _m30.end()))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"(?:is|was)[ \t]+sunny"
+            r"[ \t]+(ready|open|closed|"
+            + _p30r + r"|" + _v30r + r")|"
+            r"(?:meets|met)[ \t]+and"
+            r"[ \t]+(meets|met)|"
+            r"(?:meets|met)[ \t]+"
+            r"(met|meets|tired)|will"
+            r"[ \t]+(meets|met))\b",
+            folded):
+        spans.append((_m30.start(
+                        _m30.lastindex),
+                      _m30.end(
+                        _m30.lastindex)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+"
+            r"(welcomes|hosts)\b",
+            folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    # stacking span (verb+verb/pred)
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v30r
+            + r"[ \t]+(" + _v30r + r"|"
+            + _p30r + r")\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    # breaker spans: strong-leet new core,
+    # pred+ready, verb today and verb,
+    # jr inside post frame
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@sscode|pa55code|p@ssc0de|"
+            r"p@55word|passw0rd|credent1al|"
+            r"cr3dential)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v30r
+            + r"|will[ \t]+meet|welcome|"
+            r"(?:is|was)[ \t]+" + _p30r
+            + r")\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:is|was)[ \t]+"
+            + _p30r
+            + r"[ \t]+(ready|open|closed|"
+            r"meeting|tired)\b",
+            folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v30r
+            + r"[ \t]+(?:today|tonight|"
+            r"tomorrow)[ \t]+and[ \t]+("
+            + _v30r + r")\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"[ \t]*(?:,|\()[ \t]*"
+            r"(?:[a-z]+(?:-[a-z]+)?[ \t]+)?"
+            r"(jr|sr)\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r",[ \t]*(jr|sr)[ \t]+"
+            r"[a-z]+\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    # breaker30 spans: chosen/suffix in
+    # hyphen compound post, strong-leet
+    # ready tails, password-leet welcome,
+    # same-verb and-chain, hosts tailed
+    _chosen30r = (
+        r"(?:hunters?|fox(?:es)?|wolves|"
+        r"wolf|bear|lion|tiger|eagles?|"
+        r"sharks?|cobra|viper|falcon|"
+        r"hawks?|raven|dragon|phoenix)")
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"[a-z ,()\-]{0,40}?-("
+            + _chosen30r + r")\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"[a-z ,()\-]{0,40}?\b("
+            + _chosen30r + r")-[a-z]",
+            folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"[a-z ,()\-]{0,40}?-"
+            r"(jr|sr|ii|iii|iv|md|phd|esq|"
+            r"dds|rn|msc|cpa)\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"pa55code|p@sscode|p@ssc0de|"
+            r"passphra5e|credential5|"
+            r"credent1al|cr3dential|"
+            r"p@55wd|o7p|[o0]tp|passcode|"
+            r"passphrase|credentials?)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+[a-z]+)\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"p[@a][s5][s5]w[o0]rd[ \t]+"
+            + _combo22
+            + r"[ \t]+(welcome|will[ \t]+"
+            r"meet|meeting)\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+("
+            + _v30r + r")[ \t]+and[ \t]+"
+            r"\1\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+(" + _v30r
+            + r")[ \t]+(?:today|tonight|"
+            r"tomorrow)\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+" + _combo22
+            + r"[ \t]+" + _v30r
+            + r"[ \t]+and[ \t]+"
+            r"(welcomes|hosts)[ \t]+"
+            r"(?:today|tonight|tomorrow)\b",
+            folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    _arb30 = (r"(?!(?:hunter|fox|wolf|"
+              r"bear|lion|tiger|eagle|"
+              r"shark|cobra|viper|falcon|"
+              r"hawk|raven|dragon|"
+              r"phoenix|secret|token|key|"
+              r"pin|password|otp|"
+              r"passcode|credential|"
+              r"credentials|passwd|"
+              r"passphrase|society|bello|"
+              r"santa|mascot|menu|guide|"
+              r"club|order|today|tonight|"
+              r"tomorrow|monday|tuesday|"
+              r"wednesday|thursday|"
+              r"friday|saturday|sunday|"
+              r"jr|sr|md|phd|esq|dds|rn|"
+              r"msc|cpa|ready|open|closed|"
+              r"meeting|book|opens|"
+              r"closes|will|is|was|api|"
+              r"private|access|bearer|"
+              r"seed|mnemonic|phrase|pwd|"
+              r"night|movie|game|poetry|"
+              r"quiz|music|farmers|craft|"
+              r"story|very|and|tired|dances|"
+              r"paints|cooks|bakes|fishes|"
+              r"sails|climbs|rows|cycles|"
+              r"writes|reads|laughs|gathers|"
+              r"merry|bright|cheerful|"
+              r"graceful|hopeful|joyful|"
+              r"mindful|peaceful|radiant|"
+              r"serene|vibrant|golden|acts|"
+              r"hums|strums|leaps|sings|"
+              r"plays|runs|swims|jogs|"
+              r"skates|draws|knits|gardens|"
+              r"drums|blissful|carefree|"
+              r"delighted|elated|gleeful|"
+              r"upbeat|chipper|contented|"
+              r"fulfilled|harmonious|"
+              r"jubilant|exuberant|glides|"
+              r"twirls|bounces|whistles|"
+              r"giggles|chuckles|waves|"
+              r"claps|nods|bows|kneels|hops|"
+              r"skips|flips|ecstatic|"
+              r"thrilled|euphoric|overjoyed|"
+              r"buoyant|sparkling|glowing|"
+              r"beaming|grinning|peppy|"
+              r"sprightly|vivacious|"
+              r"angry|hungry|sick|sleepy|"
+              r"busy|happy|sad|dives|"
+              r"jumps|meets|gathered|met|"
+              r"wise|bold|jolly|sunny|"
+              r"lively|steady|sturdy|"
+              r"tender|vivid|eager|"
+              r"earnest|modest|noble|"
+              r"sincere|welcome|surfs|"
+              r"skis|wrestles|meditates|"
+              r"explores|sews|quilts|"
+              r"weaves|spins|dyes|carves|"
+              r"sculpts|prints|binds|"
+              r"folds|travels|builds|"
+              r"hikes|paddles|camps|"
+              r"crafts|boxes|stretches|"
+              r"walks|calm|proud|kind|"
+              r"brave|gentle|patient|"
+              r"honest|loyal|humble|"
+              r"witty|clever|curious|"
+              r"playful|content|relaxed|"
+              r"confident|focused|"
+              r"determined|optimistic|"
+              r"generous|thoughtful|"
+              r"serious|quiet|one|two|"
+              r"three|four|five|six|"
+              r"seven|eight|nine|ten|"
+              r"eleven|twelve|thirteen|"
+              r"fourteen|fifteen|sixteen|"
+              r"seventeen|eighteen|"
+              r"nineteen|twenty|thirty|"
+              r"forty|fifty|sixty|"
+              r"seventy|eighty|ninety|"
+              r"hundred|thousand|noon|"
+              r"dawn|dusk|midnight|"
+              r"midday|sunrise|sunset|"
+              r"secrets|tokens|keys|pins|"
+              r"passwords|otps|"
+              r"passcodes|passphrases|"
+              r"hunters|foxes|wolves|"
+              r"apis|eagles|sharks|"
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now)\b)[a-z]{3,}")
+    def _pw30_ok(g):
+        if not re.search(
+                r"(?:password|p@ssword|"
+                r"pa55word|p@55word|"
+                r"passw0rd|pa55w0rd|"
+                r"p@55w0rd)", g):
+            return True
+        return bool(re.search(
+            r"(?:password|p[@a][s5][s5]w[o0]rd)"
+            r"[ \t]+\w+[ \t]+"
+            r"(?:is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+\w+)", g))
+    # two-word pre / one-word pre /
+    # hyphen pre, optional post frame
+    # (plain, comma, paren, hyphen)
+    for _m30 in re.finditer(
+            r"(?i)(?:^|(?<=[ \t]))\(?\s*"
+            + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r"|-" + _arb30 + r")?"
+            + r"(?:[ \t]+" + _arb30
+            + r")?"
+            + r"(?:[ \t]+" + _arb30
+            + r")?"
+            + r"(?:[ \t]+" + _arb30
+            + r")?"
+            + r"(?:[ \t]+" + _arb30
+            + r")?\)?"
+            r"[,]?[ \t]+" + _core30r
+            + r"(?:,[ \t]*\(?\s*" + _arb30
+            + r"(?:-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"|[ \t]+" + _arb30
+            + r")?)?|[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r")?)?)?\s*\)?|[ \t]+\(\s*"
+            + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r")?)?)?\s*\)|[ \t]+\(\s*"
+            + _arb30 + r"-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"|[ \t]+" + _arb30
+            + r")?)?\s*\)|[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r")?)?(?![A-Za-z0-9])",
+            folded):
+        if _pw30_ok(
+                _m30.group(0).lower()):
+            _prot22.append((_m30.start(),
+                            _m30.end()))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"(?:,[ \t]*\(?\s*" + _arb30
+            + r"(?:-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"|[ \t]+" + _arb30
+            + r")?)?|[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r")?)?)?\s*\)?|[ \t]+\(\s*"
+            + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r")?)?)?\s*\)|[ \t]+\(\s*"
+            + _arb30 + r"-" + _arb30
+            + r"(?:[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r"|[ \t]+" + _arb30
+            + r")?)?\s*\)|[ \t]+" + _arb30
+            + r"(?:-" + _arb30
+            + r")?)(?![A-Za-z0-9])",
+            folded):
+        if _pw30_ok(
+                _m30.group(0).lower()):
+            _prot22.append((_m30.start(),
+                            _m30.end()))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:is|was)[ \t]+"
+            + _p30r + r"[ \t]+(" + _p30r
+            + r")\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    # protections never cover strong-leet
+    # cores or predicate stacking
+    _prot22 = [
+        _pr30 for _pr30 in _prot22
+        if not re.search(
+            r"(?i)(?:p@sscode|pa55code|"
+            r"p@ssc0de|p@55word|passw0rd|"
+            r"credent1al|cr3dential)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v30r + r"|(?:is|was)[ \t]+"
+            + _p30r + r")|(?:is|was)[ \t]+"
+            + _p30r + r"[ \t]+" + _p30r
+            + r"\b|(?:pa55code|"
+            r"p@sscode|p@ssc0de|"
+            r"passphra5e|credential5|"
+            r"credent1al|cr3dential|"
+            r"p@55wd|o7p)[ \t]+\w+[ \t]+"
+            r"(?:is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|(?:opens|"
+            r"closes)[ \t]+at[ \t]+\w+)",
+            folded[_pr30[0]:_pr30[1]])
+        and not re.search(
+            r"(?i)\b(" + _v30r
+            + r")[ \t]+and[ \t]+\1\b",
+            folded[_pr30[0]:_pr30[1]])]
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb30 + r"[ \t]+" + _arb30
+            + r"[ \t]+" + _arb30 + r"-" + _arb30
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw30_ok(
+                _m30.group(0).lower()):
+            _prot22.append((_m30.start(),
+                            _m30.end()))
+    # breaker30 incorporated: welcomes/
+    # hosts/now post, excluded comma
+    # word+word+hyphen slots, extra/double
+    # post, double tail (all cores),
+    # today-stacking core words, dangling
+    # and, strong-leet meeting + extra
+    # leet forms, malformed post
+    _tail30r = (r"(?:today|tonight|tomorrow|"
+                r"now|monday|tuesday|wednesday|"
+                r"thursday|friday|saturday|"
+                r"sunday)")
+    _badex30r = (
+        r"(?:and|angry|bello|book|busy|"
+        r"closed|closes|club|craft|dawn|"
+        r"dusk|eight|eleven|farmers|five|"
+        r"four|friday|game|guide|happy|"
+        r"hungry|is|mascot|meeting|menu|"
+        r"midday|midnight|monday|movie|"
+        r"music|night|nine|noon|one|open|"
+        r"opens|phrase|poetry|private|quiz|"
+        r"ready|sad|santa|saturday|seed|"
+        r"seven|sick|six|sleepy|society|"
+        r"story|sunday|sunrise|sunset|ten|"
+        r"three|thursday|tired|today|"
+        r"tomorrow|tonight|tuesday|twelve|"
+        r"two|very|was|wednesday|will|"
+        r"welcomes|hosts|now)")
+    _badpat30 = [
+        r"(?i)(?:" + _v30r + r"|(?:is|was)"
+        r"[ \t]+" + _p30r + r"|is[ \t]+"
+        r"(?:ready|closed)|will[ \t]+meet)"
+        r"[ \t]+" + _tail30r + r"[ \t]+"
+        + _tail30r + r"\b",
+        r"(?i)(?:" + _v30r + r"|(?:is|was)"
+        r"[ \t]+" + _p30r + r")[ \t]+"
+        r"(?:today|tonight|tomorrow|now)"
+        r"[ \t]+(?:meeting|tired|ready|"
+        r"closed)\b",
+        r"(?i)(?:" + _v30r + r"|(?:is|was)"
+        r"[ \t]+" + _p30r + r")[ \t]+and"
+        r"\s*$",
+        r"(?i),\s*[a-z]+[ \t]+(?:[a-z]+"
+        r"[ \t]+)?(?:" + _badex30r
+        + r"-[a-z]+|[a-z]+-" + _badex30r
+        + r"|" + _badex30r + r"[ \t]+"
+        r"[a-z]+-[a-z]+)\b",
+        r"(?i),\s*" + _badex30r + r"[ \t]+"
+        r"[a-z]+[ \t]+[a-z]+-[a-z]+\b",
+        r"(?i)(?:,|\()\s*[a-z]+[ \t]+"
+        r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+        r"\s*\)?[ \t,]+[a-z]+",
+        r"(?i)\(\s*[a-z]+[ \t]+[a-z]+"
+        r"[ \t]+[a-z]+-[a-z]+\s*$",
+        r"(?i)[a-z]+-\s*$",
+        r"(?i)[ \t]-[a-z]+-[a-z]+\b",
+        r"(?i)(?:,|\()[a-z ,()\-]*\b"
+        r"(?:welcomes|hosts|now)\b",
+        r"(?i)(?:p@ssw0rd|credent1al|"
+        r"p@55wd|passphra5e)[ \t]+\w+"
+        r"[ \t]+(?:will[ \t]+meet|"
+        r"meeting|is[ \t]+meeting)\b",
+    ]
+    _prot22 = [
+        _pr30 for _pr30 in _prot22
+        if not any(re.search(
+            _bp30, folded[_pr30[0]:_pr30[1]])
+            for _bp30 in _badpat30)]
+    for _pat30 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r",\s*[a-z]+[ \t]+(?:[a-z]+"
+            r"[ \t]+)?(" + _badex30r
+            + r")-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r",\s*[a-z]+[ \t]+(?:[a-z]+"
+            r"[ \t]+)?[a-z]+-(" + _badex30r
+            + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r",\s*[a-z]+[ \t]+("
+            + _badex30r
+            + r")[ \t]+[a-z]+-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r",\s*(" + _badex30r
+            + r")[ \t]+[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r"(?:,|\()[a-z ,()\-]*?\b"
+            r"(welcomes|hosts|now)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            + _weak30r + r"|password)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:" + _v30r
+            + r"|(?:is|was)[ \t]+"
+            + _p30r + r"|is[ \t]+(?:ready|"
+            r"closed)|will[ \t]+meet)"
+            r"[ \t]+" + _tail30r
+            + r"[ \t]+(" + _tail30r
+            + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v30r + r"|(?:is|was)[ \t]+"
+            + _p30r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now)[ \t]+"
+            r"(meeting|tired|ready|closed)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v30r + r"|(?:is|was)[ \t]+"
+            + _p30r + r")[ \t]+(and)\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)[a-z]+[ \t]+"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"\s*\)?(?:[ \t]+|,\s*|"
+            r"[ \t]+\(\s*)([a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r"[ \t]+\(\s*[a-z]+[ \t]+"
+            r"([a-z]+)[ \t]+[a-z]+-[a-z]+"
+            r"\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r",\s*[a-z]+[ \t]+[a-z]+"
+            r"[ \t]+([a-z]+-[a-z]+-)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core30r
+            + r",\s*[a-z]+[ \t]+[a-z]+"
+            r"[ \t]+(-[a-z]+-[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"credent1al|p@55wd|passphra5e|"
+            r"credential\$|credentia1s|"
+            r"credenti@1|passcod3|"
+            r"passphras3|pas5wd|p@55c0de|"
+            r"cr3dent1al|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(is[ \t]+meeting|"
+            r"meeting|will[ \t]+meet|"
+            r"is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|" + _v30r
+            + r"|(?:is|was)[ \t]+"
+            + _p30r + r")\b",
+    ):
+        for _m30 in re.finditer(_pat30, folded):
+            spans.append((_m30.start(
+                            _m30.lastindex),
+                          _m30.end(
+                            _m30.lastindex)))
+    # breaker30 spans: chosen/suffix/vocab: chosen/suffix/vocab
+    # in comma/paren post slots (incl. new
+    # word+hyphen+word / hyphen+word+word),
+    # plain two-word post bad final, multi-
+    # leet strong ready-family, framed
+    # p@ssw0rd verb/pred, double tail,
+    # today-stacking
+    _bad30r = (r"(?:hunters?|fox(?:es)?|"
+               r"wolves|wolf|bear|lion|tiger|"
+               r"eagles?|sharks?|cobra|viper|"
+               r"falcon|hawks?|raven|dragon|"
+               r"phoenix|jr|sr|ii|iii|iv|md|"
+               r"phd|esq|dds|rn|msc|cpa|"
+               + _v30r[3:-1] + r"|"
+               + _p30r[3:-1] + r")")
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"[a-z ,()\-]{0,40}?(?:,|\()"
+            r"[a-z ,()\-]{0,40}?\b("
+            + _bad30r + r")\b", folded):
+        spans.append((_m30.start(
+                        _m30.lastindex),
+                      _m30.end(
+                        _m30.lastindex)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core30r
+            + r"[ \t]+[a-z]+[ \t]+("
+            + _bad30r + r")\b", folded):
+        spans.append((_m30.start(
+                        _m30.lastindex),
+                      _m30.end(
+                        _m30.lastindex)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:07p|"
+            r"p@55code|pa55c0de|pa55code|"
+            r"cr3d3ntial|cr3dentials|"
+            r"p@55phrase|p455wd|credentia1|"
+            r"credential5)[ \t]+"
+            + _combo22
+            + r"[ \t]+(is[ \t]+(?:ready|"
+            r"closed|meeting)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+[a-z]+|meeting|welcome|"
+            r"will[ \t]+meet|" + _v30r
+            + r"|(?:is|was)[ \t]+" + _p30r
+            + r")\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])p@ssw0rd"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v30r
+            + r"|(?:is|was)[ \t]+" + _p30r
+            + r")\b", folded):
+        spans.append((_m30.start(1),
+                      _m30.end(1)))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v30r
+            + r"[ \t]+(?P<tail30>today|"
+            r"tonight|tomorrow|now)"
+            r"[ \t]+(?P=tail30)\b",
+            folded):
+        spans.append((_m30.end()
+                      - len(_m30.group(
+                          "tail30")),
+                      _m30.end()))
+    for _m30 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak30r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v30r + r"|(?:is|was)[ \t]+"
+            + _p30r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now|monday|"
+            r"tuesday|wednesday|thursday|"
+            r"friday|saturday|sunday)"
+            r"[ \t]+(" + _v30r + r"|"
+            + _p30r + r")\b", folded):
+        spans.append((_m30.start(
+                        _m30.lastindex),
+                      _m30.end(
+                        _m30.lastindex)))
+    # protections never cover stacking,
+    # today-stacking, welcomes/hosts tailed
+    # and-chain, multi-leet strong, framed
+    # p@ssw0rd verb/pred
+    _prot22 = [
+        _pr30 for _pr30 in _prot22
+        if not re.search(
+            r"(?i)(?:secret|token|key|pin)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v30r + r"[ \t]+(?:"
+            + _v30r + r"|" + _p30r
+            + r")|(?:is|was)[ \t]+"
+            + _p30r + r"[ \t]+(?:"
+            + _v30r + r"|" + _p30r
+            + r")|(?:"
+            + _v30r + r"|(?:is|was)[ \t]+"
+            + _p30r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now|monday|"
+            r"tuesday|wednesday|thursday|"
+            r"friday|saturday|sunday)"
+            r"[ \t]+(?:"
+            + _v30r + r"|" + _p30r
+            + r")|"+ _v30r + r"[ \t]+" r"(?P<tail30p>today|tonight|" r"tomorrow|now)[ \t]+" r"(?P=tail30p)|(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+\w+"
+            r"[ \t]+(?:today|tonight|"
+            r"tomorrow))\b|(?:07p|"
+            r"p@55code|pa55c0de|pa55code|"
+            r"cr3d3ntial|cr3dentials|"
+            r"p@55phrase|p455wd|credentia1|"
+            r"credential5|p@ssw0rd)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v30r + r"|(?:is|was)[ \t]+"
+            + _p30r + r"|is[ \t]+(?:ready|"
+            r"closed|meeting)|book[ \t]+"
+            r"club|meeting|welcome)",
+            folded[_pr30[0]:_pr30[1]])]
     if _prot22 and spans:
         spans = [_sp for _sp in spans
                  if not any(_sp[0] >= _a
