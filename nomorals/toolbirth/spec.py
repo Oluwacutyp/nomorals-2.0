@@ -18,6 +18,8 @@ import math
 import re
 from typing import Any
 
+from .effects import EFFECT_FIELDS, validate_effects
+
 GRAPH_DIMENSIONS = ("inputs", "outputs", "cost", "latency",
                     "idempotency", "surfaces")
 _MANIFEST_FIELDS = ("name", "version", "description", "tenant_scope",
@@ -55,7 +57,7 @@ def validate_spec(spec: Any) -> list[str]:
         return ["spec must be an object"]
     errors: list[str] = []
     allowed = set(_MANIFEST_FIELDS) | set(GRAPH_DIMENSIONS) | {
-        "state_store", "need_id"}
+        "state_store", "need_id"} | set(EFFECT_FIELDS)
     for key in sorted(set(spec) - allowed):
         errors.append(f"unknown spec field: {key}")
     name = spec.get("name")
@@ -111,6 +113,7 @@ def validate_spec(spec: Any) -> list[str]:
                                latency["budget_ms"], errors)
         else:
             _nonneg_number("latency", latency, errors)
+    errors.extend(validate_effects(spec))
     if ("idempotency" in spec and not _is_unknown(spec["idempotency"])
             and not isinstance(spec["idempotency"], bool)):
         errors.append("idempotency must be a boolean")

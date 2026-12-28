@@ -39,19 +39,26 @@ from .need import (
     save_ledger,
     scrub_details,
 )
+from .detect import (LANGUAGES, compose_graph, detect_needs, eval_gate,
+                     generate_stub)
+from .effects import (effect_signature, fake_provide,
+                      provision_check)
 from .receipt import STAGES, append_receipt, verify_chain
 from .registry import (deploy as registry_deploy, get_deployment,
-                       list_public_views, register_candidate,
+                       graph_entries, list_public_views,
+                       register_candidate,
                        rollback as registry_rollback)
 from .runner import run_candidate, source_hash
 from .scenario import evaluate_candidate
 from .spec import GRAPH_DIMENSIONS, spec_hash, validate_spec
 
 READS = ("status", "home", "actions", "help", "needs", "need",
-         "specs", "receipts", "verify", "registry", "deployments")
+         "specs", "receipts", "verify", "registry", "deployments",
+         "compose", "effects")
 WRITES = ("record_need", "submit_spec", "record_receipt",
           "resolve_need", "command", "run_sandbox", "evaluate",
-          "register", "deploy", "rollback")
+          "register", "deploy", "rollback", "detect", "generate",
+          "birth")
 TOOLBIRTH_QUERY_ACTIONS = READS + WRITES
 GET_READS = ("status", "home", "actions", "help")
 _ALIASES = {"list": "needs", "ls": "needs", "show": "need",
@@ -63,12 +70,15 @@ _FIELDS = {"text", "args", "capability", "evidence", "source", "lane",
            "spec", "stage", "subject", "details", "resolution",
            "status_filter", "limit", "offset", "root", "name",
            "version", "code", "payload", "cases", "baseline",
-           "sandbox", "eval", "owner_override", "timeout_s"}
+           "sandbox", "eval", "owner_override", "timeout_s",
+           "signals", "language", "want", "have", "provided",
+           "fixtures"}
 _STR = {"text", "args", "capability", "source", "lane", "tenant_id",
         "owner_id", "actor_id", "need_id", "stage", "subject",
         "resolution", "status_filter", "root", "name", "version",
-        "code"}
-_SCOPED = {"needs", "need", "specs", "receipts", "verify"} | set(WRITES)
+        "code", "language"}
+_SCOPED = {"needs", "need", "specs", "receipts", "verify",
+           "compose"} | set(WRITES)
 _HELP = ("Tool-birth: Devon births the tool she does not have. "
          "Say 'learn to <capability>' to record a need, 'toolbirth "
          "needs' to see ranked needs, 'toolbirth status' for counts. "
@@ -286,6 +296,35 @@ def toolbirth_query(action: Any = "status", *, context: Any = None,
     if owner_override is not None and not isinstance(
             owner_override, (bool, str, dict)):
         return _err("bad_input", "owner_override must be bool, string or object")
+    provided = kw.pop("provided", None)
+    fixtures = kw.pop("fixtures", None)
+    if fixtures is not None and not isinstance(fixtures, dict):
+        return _err("bad_input", "fixtures must be an object")
+    signals = kw.pop("signals", None)
+    language = s("language").lower()
+    want = kw.pop("want", None)
+    have = kw.pop("have", None)
+    if act == "detect" and not isinstance(signals, list):
+        return _err("bad_input", "detect needs signals list")
+    if act == "generate" and spec is None:
+        return _err("bad_input", "generate needs spec")
+    if language and language not in LANGUAGES:
+        return _err("bad_input",
+                    "language must be one of " + ", ".join(LANGUAGES))
+    if act == "birth" and spec is None:
+        return _err("bad_input", "birth needs spec")
+    if act == "effects" and spec is None:
+        return _err("bad_input", "effects needs spec")
+    if act == "birth" and not isinstance(cases, list):
+        return _err("bad_input", "birth needs held-out cases list")
+    for label, val in (("want", want), ("have", have),
+                       ("provided", provided)):
+        if val is not None and (isinstance(val, str)
+                or not isinstance(val, (list, tuple))
+                or any(not isinstance(v, str) or not v.strip()
+                       for v in val)):
+            return _err("bad_input",
+                        f"{label} must be a list of non-empty strings")
 
     home = _home(context, kw.pop("root", None))
     if isinstance(home, dict):
@@ -505,6 +544,220 @@ def toolbirth_query(action: Any = "status", *, context: Any = None,
             save_ledger(home, data)
             return {**base, **out_rb,
                     "reply": f"Rolled back {name} to {out_rb['version']}."}
+        if act == "detect":
+            try:
+                proposals = detect_needs(signals)
+            except ValueError as exc:
+                return _err("bad_input", str(exc)[:300])
+            items = []
+            for proposal in proposals:
+                need, created = record_need(
+                    data, tenant_id=tenant_id, owner_id=owner_id,
+                    capability=proposal["capability"],
+                    source=proposal["source"], lane=proposal["lane"],
+                    priority=proposal["priority"],
+                    evidence=proposal["evidence"])
+                append_receipt(
+                    data["receipts"], stage="need_detected",
+                    subject=need["need_id"], tenant_id=tenant_id,
+                    details={"kinds": proposal["signal_kinds"],
+                             "created": created,
+                             "seen_count": need["seen_count"]})
+                items.append({**_public_need(need),
+                              "created": created,
+                              "signal_kinds": proposal["signal_kinds"]})
+            save_ledger(home, data)
+            return {**base, **_page(items, limit, offset),
+                    "detected": len(items),
+                    "reply": (f"Detected {len(items)} need(s); "
+                              "deduped into the ranked ledger.")}
+        if act == "generate":
+            try:
+                stub = generate_stub(spec, language or "python")
+            except ValueError as exc:
+                return _err("bad_input", str(exc)[:300])
+            append_receipt(
+                data["receipts"], stage="generated",
+                subject=f"{stub['name']}@{stub['version']}",
+                tenant_id=tenant_id,
+                details={"language": stub["language"],
+                         "source_hash": stub["source_hash"],
+                         "runnable_in_sandbox":
+                             stub["runnable_in_sandbox"]})
+            save_ledger(home, data)
+            return {**base, "stub": stub,
+                    "reply": (f"Generated {stub['language']} stub for "
+                              f"{stub['name']}@{stub['version']} "
+                              "(unverified until proven).")}
+        if act == "effects":
+            try:
+                signature = effect_signature(spec)
+                check = provision_check(signature["needs"],
+                                        provided)
+                fake = None
+                if signature["needs"]:
+                    fake = fake_provide(
+                        signature["needs"],
+                        fixtures).receipt()
+            except ValueError as exc:
+                return _err("bad_input", str(exc)[:300])
+            return {**base, "effects": signature,
+                    "provision": check, "fake_harness": fake,
+                    "reply": ("Pure tool: no services needed."
+                              if signature["pure"] else
+                              "Needs " + ", ".join(
+                                  signature["needs"]) + "; "
+                              + ("all provided." if check["ok"]
+                                 else check["refusal"] + "."))}
+        if act == "compose":
+            try:
+                graph = compose_graph(
+                    graph_entries(data, tenant_id=tenant_id),
+                    want=want, have=have, provided=provided)
+            except ValueError as exc:
+                return _err("bad_input", str(exc)[:300])
+            return {**base, "graph": graph,
+                    "reply": (f"Graph: {len(graph['nodes'])} born "
+                              f"tool(s), {len(graph['edges'])} "
+                              "composition edge(s).")}
+        if act == "birth":
+            errors = validate_spec(spec)
+            if errors:
+                return _err("bad_input",
+                            "spec gate refused: " + "; ".join(errors))
+            signature = effect_signature(spec)
+            check = provision_check(signature["needs"], provided)
+            fake_receipt = None
+            if signature["needs"] and not check["ok"]:
+                try:
+                    fake_receipt = fake_provide(
+                        signature["needs"], fixtures).receipt()
+                except ValueError as exc:
+                    append_receipt(
+                        data["receipts"], stage="effects_checked",
+                        subject=f"{spec['name']}@{spec['version']}",
+                        tenant_id=tenant_id,
+                        details={"needs": signature["needs"],
+                                 "unprovided": check["unprovided"],
+                                 "fake": False})
+                    append_receipt(
+                        data["receipts"], stage="birth_failed",
+                        subject=f"{spec['name']}@{spec['version']}",
+                        tenant_id=tenant_id,
+                        details={"reasons": [check["refusal"]]})
+                    save_ledger(home, data)
+                    return {**_err(
+                        "refused",
+                        "graph refusal: " + check["refusal"]
+                        + "; " + str(exc)[:200]),
+                        "effects": signature, "provision": check}
+            append_receipt(
+                data["receipts"], stage="effects_checked",
+                subject=f"{spec['name']}@{spec['version']}",
+                tenant_id=tenant_id,
+                details={"needs": signature["needs"],
+                         "fails": signature["fails"],
+                         "provides": signature["provides"],
+                         "pure": signature["pure"],
+                         "unprovided": check["unprovided"],
+                         "fake_harness": bool(fake_receipt)})
+            born_code = code
+            generated = None
+            if not born_code.strip():
+                generated = generate_stub(spec, "python")
+                born_code = generated["source"]
+                append_receipt(
+                    data["receipts"], stage="generated",
+                    subject=f"{spec['name']}@{spec['version']}",
+                    tenant_id=tenant_id,
+                    details={"language": "python",
+                             "source_hash": generated["source_hash"],
+                             "runnable_in_sandbox": True})
+            out_run = run_candidate(born_code, payload,
+                                    timeout_s=timeout_s or 5.0)
+            append_receipt(data["receipts"], stage="sandbox_proof",
+                           subject=out_run["source_hash"][:16],
+                           tenant_id=tenant_id,
+                           details={"ok": out_run["ok"],
+                                    "failure": out_run["failure"],
+                                    "source_hash": out_run["source_hash"]})
+            try:
+                out_eval = evaluate_candidate(
+                    born_code, cases, timeout_s=timeout_s or 5.0,
+                    baseline=baseline)
+            except ValueError as exc:
+                save_ledger(home, data)
+                return _err("bad_input", str(exc)[:300])
+            append_receipt(data["receipts"], stage="held_out_eval",
+                           subject=out_eval["source_hash"][:16],
+                           tenant_id=tenant_id,
+                           details={"passed": out_eval["passed"],
+                                    "total": out_eval["total"],
+                                    "commitment": out_eval["commitment"],
+                                    "regression": out_eval["regression"]})
+            gate = eval_gate(sandbox=out_run, eval_proof=out_eval,
+                             code=born_code,
+                             owner_override=owner_override)
+            append_receipt(data["receipts"], stage="eval_gate",
+                           subject=f"{spec['name']}@{spec['version']}",
+                           tenant_id=tenant_id,
+                           details={"decision": gate["decision"],
+                                    "reasons": gate["reasons"],
+                                    "owner_override":
+                                        gate["owner_override"]})
+            if gate["decision"] == "blocked":
+                append_receipt(
+                    data["receipts"], stage="birth_failed",
+                    subject=f"{spec['name']}@{spec['version']}",
+                    tenant_id=tenant_id,
+                    details={"reasons": gate["reasons"]})
+                save_ledger(home, data)
+                return {**_err("refused",
+                                "eval gate blocked birth: "
+                                + ", ".join(gate["reasons"])),
+                        "gate": gate, "sandbox": out_run,
+                        "eval": out_eval}
+            candidate = {"tenant_id": tenant_id, "owner_id": owner_id,
+                         "spec": spec, "source": born_code,
+                         "sandbox": out_run, "eval": out_eval,
+                         "owner_override": owner_override}
+            try:
+                out_reg = register_candidate(data, candidate)
+            except ValueError as exc:
+                save_ledger(home, data)
+                return _err("refused", str(exc)[:300])
+            graph = compose_graph(
+                graph_entries(data, tenant_id=tenant_id),
+                want=[str(o).strip() for o in spec["outputs"]],
+                have=[str(i).strip() for i in spec["inputs"]],
+                provided=(provided or []) + signature["needs"]
+                if fake_receipt else provided)
+            append_receipt(data["receipts"], stage="graph_composed",
+                           subject=f"{spec['name']}@{spec['version']}",
+                           tenant_id=tenant_id,
+                           details={"plan": graph["plan"],
+                                    "satisfied": graph["satisfied"],
+                                    "edges": len(graph["edges"])})
+            try:
+                out_dep = registry_deploy(
+                    data, tenant_id=tenant_id, name=spec["name"].strip(),
+                    version=spec["version"].strip())
+            except ValueError as exc:
+                save_ledger(home, data)
+                return _err("refused", str(exc)[:300])
+            save_ledger(home, data)
+            return {**base, "gate": gate,
+                    "effects": signature, "provision": check,
+                    "fake_harness": fake_receipt,
+                    "generated": generated is not None,
+                    "verification": out_reg["verification"],
+                    "candidate": out_reg["candidate"],
+                    "census": out_reg["census"],
+                    "graph": graph, "deployment": out_dep,
+                    "reply": (f"Born {spec['name']}@{spec['version']} "
+                              f"({out_reg['verification']}), composed "
+                              "into the graph and pinned; rollback "
+                              "moves the pin back. Not live-proven.")}
         if act == "resolve_need":
             need = find_need(data, tenant_id=tenant_id, need_id=need_id)
             if need is None:

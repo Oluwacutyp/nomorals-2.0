@@ -48,6 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--code-file", default="")
     parser.add_argument("--payload", default="")
     parser.add_argument("--cases-file", default="")
+    parser.add_argument("--signals-file", default="")
+    parser.add_argument("--language", default="")
+    parser.add_argument("--want", action="append", default=[])
+    parser.add_argument("--have", action="append", default=[])
     parser.add_argument("--owner-override", default="")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--offset", type=int, default=0)
@@ -56,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     fields = {k: v for k, v in vars(args).items()
               if k not in ("action", "json", "spec_file", "code_file",
-                           "cases_file", "payload")
+                           "cases_file", "signals_file", "payload")
               and v not in ("", None, [])}
     if args.spec_file:
         try:
@@ -81,6 +85,15 @@ def main(argv: list[str] | None = None) -> int:
                     encoding="utf-8"))
         except (OSError, ValueError):
             print("Toolbirth: cases file is unreadable or not JSON",
+                  file=sys.stderr)
+            return 1
+    if args.signals_file:
+        try:
+            fields["signals"] = json.loads(
+                Path(args.signals_file).expanduser().read_text(
+                    encoding="utf-8"))
+        except (OSError, ValueError):
+            print("Toolbirth: signals file is unreadable or not JSON",
                   file=sys.stderr)
             return 1
     if args.payload:

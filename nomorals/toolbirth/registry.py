@@ -39,6 +39,7 @@ import math
 import time
 from typing import Any
 
+from .effects import effect_signature
 from .receipt import append_receipt, verify_chain
 from .spec import GRAPH_DIMENSIONS, spec_hash, validate_spec
 
@@ -233,6 +234,7 @@ def public_view(record: dict[str, Any], *, active: bool = False) \
         "spec_hash": record.get("spec_hash"),
         "source_hash": record.get("source_hash"),
         "dimensions": _dimensions(spec),
+        "effects": effect_signature(spec),
         "tap_walk": copy.deepcopy(spec.get("tap_walk")),
         "active": bool(active),
         "registered_at": record.get("registered_at"),
@@ -251,6 +253,7 @@ def census_entry(record: dict[str, Any], *, active: bool = False) \
         "verification": record.get("verification"),
         "owner_override": bool(record.get("owner_override")),
         "dimensions": _dimensions(record.get("spec") or {}),
+        "effects": effect_signature(record.get("spec") or {}),
         "unknowns": 0,
         "active": bool(active),
         "registered_at": record.get("registered_at"),
@@ -268,6 +271,7 @@ def graph_entry(record: dict[str, Any], *, active: bool = False) \
         "verification": record.get("verification"),
         "owner_override": bool(record.get("owner_override")),
         "dimensions": _dimensions(record.get("spec") or {}),
+        "effects": effect_signature(record.get("spec") or {}),
         "unknowns": 0,
         "active": bool(active),
     }

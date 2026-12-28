@@ -1,6 +1,8 @@
 """Tool-birth runtime: Devon births the tool she does not have.
 
-Slice 1 (Wave 251) + slice 2 sandbox/scenario/registry/deploy: need ledger with dedupe/ranking, the spec gate
+Slice 1 (Wave 251) + slice 2 sandbox/scenario/registry/deploy +
+slice 3 detection/polyglot generation/graph composition/eval gate:
+need ledger with dedupe/ranking, the spec gate
 (manifest + six graph dimensions, zero unknowns, tap-walk required)
 and the tamper-evident provenance receipt chain, behind one parity
 query for chat, brain, CLI and the HTTP endpoint. Later slices ride
@@ -8,6 +10,12 @@ existing organs for generation, sandbox proof, held-out eval,
 registry/graph composition and deploy/rollback. Nothing here claims
 a tool was born or live-proven; receipts say exactly what happened.
 """
+from .detect import (LANGUAGES, SIGNAL_KINDS, compose_graph,
+                     detect_needs, eval_gate, generate_stub)
+from .effects import (EFFECT_FIELDS, FAKE_SERVICES, FakeHarness,
+                      effect_signature, fake_provide,
+                      normalize_effects, provision_check,
+                      validate_effects)
 from .need import (
                    LANES,
                    NEED_STATUSES,
@@ -44,5 +52,9 @@ __all__ = [
     "active_version", "census_entries", "commitment_hash", "deploy",
     "evaluate_candidate", "list_public_views", "register_candidate",
     "rollback", "run_candidate", "seal_cases", "source_hash",
-    "verify_commitment",
+    "verify_commitment", "LANGUAGES", "SIGNAL_KINDS",
+    "compose_graph", "detect_needs", "eval_gate", "generate_stub",
+    "EFFECT_FIELDS", "FAKE_SERVICES", "FakeHarness",
+    "effect_signature", "fake_provide", "normalize_effects",
+    "provision_check", "validate_effects",
 ]

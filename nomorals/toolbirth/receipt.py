@@ -17,8 +17,10 @@ from typing import Any
 
 GENESIS = "0" * 64
 STAGES = ("need_recorded", "need_deduped", "need_resolved",
-          "spec_accepted", "sandbox_proof", "held_out_eval",
-          "census_registered", "graph_composed", "deployed",
+          "need_detected", "spec_accepted", "generated",
+          "sandbox_proof", "held_out_eval", "eval_gate",
+          "census_registered", "graph_composed", "effects_checked",
+          "deployed",
           "rolled_back", "birth_failed", "owner_override")
 
 

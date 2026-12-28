@@ -386,10 +386,12 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/agent-society", "devon_agent_society"),
     ("GET", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
     ("POST", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
-    ("GET", "/v1/devon/living-economy", "devon_living_economy"),
-    ("POST", "/v1/devon/living-economy", "devon_living_economy"),
+    ("GET", "/v1/devon/septorch", "devon_septorch"),
+    ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
     ("POST", "/v1/devon/devon-canary", "devon_canary"),
+    ("GET", "/v1/devon/office", "devon_office"),
+    ("POST", "/v1/devon/office", "devon_office"),
     ("GET", "/v1/devon/hot-patch", "devon_hot_patch"),
     ("POST", "/v1/devon/hot-patch", "devon_hot_patch"),
     ("GET", "/v1/devon/agent", "devon_agent"),
@@ -768,6 +770,10 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/visuals", "devon_visuals"),
     ("GET", "/v1/devon/media_edit", "devon_media_edit"),
     ("POST", "/v1/devon/media_edit", "devon_media_edit"),
+    ("GET", "/v1/devon/stream", "devon_stream"),
+    ("POST", "/v1/devon/stream", "devon_stream"),
+    ("GET", "/v1/devon/music_sources", "devon_music_sources"),
+    ("POST", "/v1/devon/music_sources", "devon_music_sources"),
     ("GET", "/v1/devon/storage", "devon_storage"),
     ("POST", "/v1/devon/storage", "devon_storage"),
     ("GET", "/v1/devon/builders", "devon_builders"),
@@ -811,14 +817,6 @@ ROUTES: list[tuple[str, str, str]] = [
 
 #: Short upstream inventory, served at GET / so a caller can discover
 #: the surface without reading the docs.
-#: Pre-rename endpoint paths -> current handler. Dispatch
-#: resolves them; the catalog (ROUTES/ROUTE_DOCS/index) lists
-#: only Devon names. Benchmark credit: docs only.
-LEGACY_ROUTE_ALIASES: dict[tuple[str, str], str] = {
-    ("GET", "/v1/devon/septorch"): "devon_living_economy",
-    ("POST", "/v1/devon/septorch"): "devon_living_economy",
-}
-
 ROUTE_DOCS: dict[str, str] = {
     "POST /v1/chat/completions": "ChatGPT-style chat (OpenAI shape) via Devon's LLM router",
     "POST /v1/embeddings": "Embeddings via Devon's LLM router",
@@ -856,8 +854,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs; action=canary_runbook|canary_preflight host runbook/preflight reads, receipt intake and canary-bearing seed plan are POST-only)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface; {action:canary_runbook|canary_preflight|canary_seed_plan|canary_receipt_intake, step, receipt, expiry_hours} host canary runbook organ, intake re-derives live criteria, raw canary/token never echoed, bearer_present server-derived)",
-    "GET /v1/devon/living-economy": "Devon Living Economy reads; ?action=help lists all dynamically, ?action=catalog&query=btc searches hundreds catalog, ?action=parity living-economy creative-names matrix, ?action=benchmark exactly-once fixture bench, ?action=settings&player=<user> unified have-all settings, ?action=shops 17 shops/categories, ?action=browse&kind=war&query=drone&sort=price_asc&page=1&limit=20 cover-all 657 entries strict pagination refused-not-clamped, ?action=rewards|daily|hunt|business|decorations|tools|petroleum|suggestions|rebalance tickets batch reads (play NGN, live named rungs, down named)",
-    "POST /v1/devon/living-economy": "Devon Living Economy writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours, setting, value, sort, surface, scope, quote}; NGX/bulk/seasons/gangs(clans)/gang-wars/federations(alliances)/tournaments/ranked/assassins/depot/settings/trainall-hireall bulk units/armoury mech+10vehicles/awakening/movement/kidnap-ransom (max qty+unit+total quote confirm, atomic)/shops/browse; tickets batch reward-suggestions/retroactive-decoration/hunt/business/daily/upgrade/rebalance/tools-stacking/petroleum-ecosystem (combined faucet cap 75k/24h queued named, seeded ordinal random no reroll, quote-confirm atomic); unified settings have-all ON by default per player off/on/reset shared with devon_agent (economy=off pauses participation, group_redaction=off shows own detail in group cards), commands stay; gang treasury + federation vault shares in state/portfolio/leaderboard equity, same-gang/federation nuke+assassin refused uncharged; leverage cap 5x refused, op_id scoped dedupe + payload fingerprint conflict 409, real_money=false)",
+    "GET /v1/devon/septorch": "Septorch reads; ?action=help lists all dynamically, ?action=catalog&query=btc searches hundreds catalog, ?action=parity living-economy creative-names matrix, ?action=benchmark exactly-once fixture bench, ?action=settings&player=<user> unified have-all settings, ?action=shops 17 shops/categories, ?action=browse&kind=war&query=drone&sort=price_asc&page=1&limit=20 cover-all 657 entries strict pagination refused-not-clamped, ?action=rewards|daily|hunt|business|decorations|tools|petroleum|suggestions|rebalance tickets batch reads (play NGN, live named rungs, down named); ?action=link_status identity-bridge alias status (proof-of-control link, DM-only begin/redeem POST)",
+    "POST /v1/devon/septorch": "Septorch writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours, setting, value, sort, surface, scope, quote}; NGX/bulk/seasons/gangs(clans)/gang-wars/federations(alliances)/tournaments/ranked/assassins/depot/settings/trainall-hireall bulk units/armoury mech+10vehicles/awakening/movement/kidnap-ransom (max qty+unit+total quote confirm, atomic)/shops/browse; tickets batch reward-suggestions/retroactive-decoration/hunt/business/daily/upgrade/rebalance/tools-stacking/petroleum-ecosystem (combined faucet cap 75k/24h queued named, seeded ordinal random no reroll, quote-confirm atomic); unified settings have-all ON by default per player off/on/reset, commands stay; gang treasury + federation vault shares in state/portfolio/leaderboard equity, same-gang/federation nuke+assassin refused uncharged; leverage cap 5x refused, op_id scoped dedupe + payload fingerprint conflict 409, real_money=false); ux_plan registers card buttons and returns ordered WhatsApp-interactive/Telegram-inline/plain sends ack-first, ux_tap_host resolves button id server-side exactly-once; link_begin/link_redeem/link_unlink proof-of-control identity bridge (hashed single-use TTL code, alias resolves to legacy record, conflicts refused, no merge)",
     "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
     "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, unsafe refused by name)",
     "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check/goal_execution/learned_audit/learned_lifecycle/learned_apply POST-only)",
@@ -866,10 +864,12 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering + sync transport pack/receive/mark-sent/status/retry-plan/encode/decode (snapshot/diff/ack/nack envelopes, sequence/replay/out-of-order/ack/retry, pure file/http-payload/telegram/whatsapp encode/decode, no external send, encoded != delivered) + sync delivery/replay/delivery_replay_batch/plan/delivery_reconcile/delivery_watch/delivery_retention_plan/delivery_retention_execute/delivery_retention_execute_verify (strict-boolean authorized per batch, board-member/channel allowlist, secret-shaped payloads refused, hash-chained chunk receipts, bounded ack-timeout retry, per-recipient partial delivery, dead-letter queue, batch replay preflights seam/member/cap per letter and skipped letters keep entries, reconcile/watch/retention-plan are pure reads naming ledger-vs-board discrepancies, threshold alerts and purge-eligible terminal records (plan only, nothing purged), retention execution purges only eligible terminal records under strict authorization leaving hash tombstones and verify re-derives the receipt; HTTP carries no sender seam, so delivery/batch-replay names sender_not_injected/skipped_sender_not_injected and never fakes a send — real sending is the Python caller injected seam; handed_off != applied) (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items, envelope, envelope_kind, sender, recipient, sequence, channel, chunks, payload, ack_for, ack_status, accept_baseline, base_delay_seconds, max_delay_seconds, max_attempts, authorized, recipients, allowed_channels, ack_timeout_seconds, max_total_sleep_seconds, delivery_key, envelope_hash, delivery_keys, stale_after_seconds, retention_after_seconds, retention, execution}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes) delivery_ack_audit/delivery_ack_audit_verify/delivery_ack_remediation_plan/delivery_ack_remediation_verify/delivery_ack_remediation_execute/delivery_ack_remediation_execute_verify also POST (audit, remediation, max_steps fields; execute requires strict authorized + injected seam, HTTP has none so replay steps skip named).",
     "POST /v1/devon/hot-patch": "Devon hot-patch writes POST-only (JSON {action, user, organ, ticket_id, symptom, scope, patch, requirement, op_id, confirm}; ticket/propose/reload/rollback/tag, high-radius never hot-patches)",
     "GET /v1/devon/hot-patch": "Devon hot-patch reads: status/diagnose/gate/test/shadow/canary/health/receipts/verify_chain/benchmark (?action=status; high-radius never hot-patches)",
-    "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
+    "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency/quarantine reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
     "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/measure/connectors/settings/github_issues (?action=recall&owner=<user>&include_superseded=true for history; recall current-only default, measure fixture canary P/R gating never authorized, owner memory scope-aware, unified settings have-all ON by default per user, GitHub read uses only this user's connector else public — production account never rides for another user)",
     "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/onboard/learn/connector_set/settings_set/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded, field, connector, account, present}; each user learned never hardcoded, per-user namespace+connectors+settings, credential never accepted; settings_set field=<setting> present=true/false or text=on/off/reset, have-all defaults, commands stay; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+this-user-connector or refused named, secrets refused no echo)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
+    "GET /v1/devon/office": "3D office truth floor reads (?action=status|floor|walk|inspect|html|live&agent_id=striker; live fetches GitHub commits + server board snapshot, repo/fetch_mode/limit params; animated only claim+fresh receipt+verified performer, fake/stale/unknown named still, sender/asserted refused)",
+    "POST /v1/devon/office": "3D office read door with JSON payloads {action, roster, board_log, board_claims, github_commits, login_map, agent_id, now_s, stale_after_s, repo, fetch_mode, limit}; live binds server sources (board snapshot path server-config only, never a request field); writes none, performer only verified actor, relayed_by never performer",
     "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify/audit_watch_delivery/audit_watch_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick/watch/watch_delivery_policy/previous_watch_delivery POST-only, never in query; no sender over HTTP, deliveries sealed, watch sends nothing)",
     "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
     "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch/escalate_audit_watch/verify_escalation/ack_escalation, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
@@ -1199,6 +1199,10 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/visuals": 'Visuals outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/profile/spec/flight scoped reads (JSON {action, text, args, contains, query, name, detail, kind, surface, nodes, edges, x1, y1, x2, y2, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller nodes/coords/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 coordinate honoured and workers 0 sized to the work and unknown kind/surface named never fallen back, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied nodes/coords - never renders, starts a bridge, stores caller specs or echoes paths/ids/node ids)',
     "GET /v1/devon/media_edit": 'Media Edit status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance media_edit organ, no path/content/record echoed)',
     "POST /v1/devon/media_edit": 'Media Edit outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/backends/ops/intent scoped reads (JSON {action, text, args, contains, query, name, detail, kind, ops, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller ops/instruction/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 op parameter honoured and workers 0 sized to the work and unknown intent kind named never fallen back, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied ops/instruction - never edits media, opens files, downloads, stores caller ops or echoes paths/ids/instruction)',
+    "GET /v1/devon/stream": 'Stream status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance stream organ, no path/content/record echoed)',
+    "POST /v1/devon/stream": 'Stream outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/profile/events/frame scoped reads (JSON {action, text, args, contains, query, name, detail, kind, events, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller events/text/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 event value honoured and workers 0 sized to the work and unknown profile kind named never fallen back, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied events/text on a hermetic throwaway hub - never starts a server, streams live, stores caller events or echoes paths/ids/topics/text)',
+    "GET /v1/devon/music_sources": 'Music sources status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance music_sources organ, no path/content/record echoed)',
+    "POST /v1/devon/music_sources": 'Music sources outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/registry/mix/radio scoped reads (JSON {action, text, args, contains, query, name, detail, kind, sources, tracks, stations, target_minutes, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller rows/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied sources/tracks/stations - never probes, downloads, plays or echoes paths/ids/rows)',
     "GET /v1/devon/storage": 'Storage status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance storage organ, no path/content/record echoed)',
     "POST /v1/devon/storage": 'Storage outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/digest/canonical scoped reads (JSON {action, text, args, contains, query, name, detail, prev, value, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and value 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied values - never stores caller content or echoes paths/ids)',
     "GET /v1/devon/builders": 'Builders status/home/actions/help/specialists/capabilities/catalog/modules/templates reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance builders organ, no path/content/record echoed)',
@@ -1212,7 +1216,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/craft": "Craft status/home/actions/help/specialists/capabilities reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance craft organ, no path/content/record echoed)",
     "POST /v1/devon/craft": "Craft outcome_record/proof/command/dispatch + department/health/backends/learning/qa/doctor/store/levels/level/derive/seed_domains/seed_domain/occupations/occupation/presets/preset/compose scoped reads (JSON {action, text, contains, query, name, detail, goal, preset, domain, occupation, level, writes, live_knowledge, draft_knowledge, produced, tool_executed, operated, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; goal/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt ledger refused/unavailable never emptied or overwritten, no records earn no level, compose is a preview that opens nothing)",
     "GET /v1/devon/toolbirth": "Toolbirth status/home/actions/help catalog reads paged (?action=actions&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance toolbirth organ, no path/id echoed)",
-    "POST /v1/devon/toolbirth": "Toolbirth record_need/submit_spec/record_receipt/resolve_need/command + needs/need/specs/receipts/verify scoped reads (JSON {action, text, capability, evidence, source, lane, priority, tenant_id, owner_id, need_id, spec, stage, subject, details, resolution, status_filter, limit, offset}; capability/spec/tenant content POST-only never a query string, tenant+owner scoping fail-closed, spec gate six graph dimensions zero unknowns tap-walk required, garbage/false/bare-string types named, falsy-zero kept, symlinked/damaged ledger refused/unavailable never emptied, receipt chain tamper-evident)",
+    "POST /v1/devon/toolbirth": "Toolbirth detect/generate/birth/effects/record_need/submit_spec/run_sandbox/evaluate/register/deploy/rollback/record_receipt/resolve_need/command + needs/need/specs/receipts/verify/registry/deployments/compose scoped reads (JSON {action, text, capability, evidence, source, lane, priority, tenant_id, owner_id, need_id, spec, stage, subject, details, resolution, status_filter, name, version, code, payload, cases, baseline, sandbox, eval, owner_override, timeout_s, signals, language, want, have, provided, fixtures, limit, offset}; need detection from failed/missing capability signals deduped into ranked ledger, polyglot stub generation python/javascript/go/rust unverified until proven, graph composition plan over declared dimensions with typed needs/fails/provides service effects, unprovided-need graph refusal by name, fake-provide eval harness (memory fs/fixed clock/fixture http, never live proof), held-out eval gate blocks regression/hash mismatch, owner override promotes labelled unverified; code/cases/spec/tenant content POST-only never a query string, tenant+owner scoping fail-closed, spec gate six graph dimensions zero unknowns tap-walk required, sandbox process-isolated env-scrubbed timeout, held-out sealed commitment exact compare regression named, register only sandbox+eval proof bound to source_hash or owner_override labelled unverified, deploy pin + rollback stack, garbage/false/bare-string types named, falsy-zero kept, symlinked/damaged ledger refused/unavailable never emptied, receipt chain tamper-evident, never live-proven)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -1484,9 +1488,6 @@ class DevonEndpoints:
                 continue
             handler = getattr(self, "h_" + name)
             return handler(request, **params)
-        legacy = LEGACY_ROUTE_ALIASES.get((method, request.path))
-        if legacy is not None:
-            return getattr(self, "h_" + legacy)(request)
         allowed = sorted({m for (m, t, _n) in ROUTES
                           if self._match(t, request.path) is not None})
         if allowed:
@@ -7618,9 +7619,9 @@ class DevonEndpoints:
                             str(out.get("error") or "card arena failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
-    def h_devon_living_economy(self, request: Request) -> tuple[int, str, bytes]:
-        from nomorals.tools.living_economy import (
-            living_economy_is_write, living_economy_query)
+    def h_devon_septorch(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.septorch import (
+            septorch_is_write, septorch_query)
 
         # GET reads only; money/war writes POST-only so player and
         # target never ride a query string. Caps live in the organ.
@@ -7629,9 +7630,9 @@ class DevonEndpoints:
         if is_post:
             params.update(request.json())
         action = str(params.get("action") or "status").strip()
-        if not is_post and living_economy_is_write(action):
+        if not is_post and septorch_is_write(action):
             raise HttpError(405, "method_not_allowed",
-                            f"living-economy {action} is POST-only")
+                            f"septorch {action} is POST-only")
         numbers = {}
         for name, default in (("amount", 0), ("qty", 0),
                               ("leverage", 1), ("hours", 24)):
@@ -7657,7 +7658,7 @@ class DevonEndpoints:
                 raw_value, (bool, str)):
             raise HttpError(400, "bad_input",
                             "value must be boolean or on/off")
-        out = living_economy_query(
+        out = septorch_query(
             action=action,
             player=str(params.get("player") or ""),
             target=str(params.get("target") or ""),
@@ -7695,7 +7696,6 @@ class DevonEndpoints:
                       "already_at_max": 409,
                       "qty_above_cap": 409,
                       "insufficient": 402,
-                      "economy_off": 403,
                       "store_corrupt": 503}.get(
                           str(out.get("error_kind")), 400)
             return status, "application/json", _json_bytes(out)
@@ -7708,6 +7708,13 @@ class DevonEndpoints:
         is_post = request.handler.command == "POST"
         if is_post:
             params.update(request.json())
+        for _f in ("action", "name", "content", "content_b64",
+                   "mode", "op_id"):
+            if _f in params and params[_f] is not None and \
+                    not isinstance(params[_f], str):
+                raise HttpError(400, "bad_input",
+                                "devon_canary fields must be "
+                                f"strings: {_f}")
         action = str(params.get("action") or "status").strip()
         if not is_post and devon_canary_is_write(action):
             raise HttpError(405, "method_not_allowed",
@@ -7731,6 +7738,20 @@ class DevonEndpoints:
                       "refused": 403}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind")),
                             str(out.get("error") or "canary failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_office(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.office import office_query
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update(request.json())
+        out = office_query(params)
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error")
+                                or "office failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hot_patch(self, request: Request) -> tuple[int, str, bytes]:
@@ -12519,6 +12540,118 @@ class DevonEndpoints:
             status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind") or "media_edit_failed"), str(out.get("error") or "media_edit failed")[:400])
         return 200, "application/json", _json_bytes(_media_edit_public(out, include_content=is_post))
+
+    def h_devon_stream(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 301: composed stream query; GET catalog reads
+        # only, content/writes POST-only, tenant+owner
+        # fail-closed.
+        from types import SimpleNamespace
+        from nomorals.stream.query import (
+            GET_READS, stream_is_write, stream_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['text', 'args', 'contains', 'query', 'name', 'detail', 'kind', 'events', 'success', 'latency_ms', 'workers', 'home', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset', 'action'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action", "limit", "offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if stream_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"stream {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n, _ in [['limit', 20], ['offset', 0], ['workers', None]]} - set(['latency_ms']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = stream_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind") or "stream_failed"), str(out.get("error") or "stream failed")[:400])
+        return 200, "application/json", _json_bytes(_stream_public(out, include_content=is_post))
+
+    def h_devon_music_sources(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 302: composed music_sources query; GET catalog reads
+        # only, content/writes POST-only, tenant+owner
+        # fail-closed.
+        from types import SimpleNamespace
+        from nomorals.music_sources.query import (
+            GET_READS, music_sources_is_write, music_sources_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['text', 'args', 'contains', 'query', 'name', 'detail', 'kind', 'sources', 'tracks', 'stations', 'target_minutes', 'success', 'latency_ms', 'workers', 'home', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset', 'action'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action", "limit", "offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if music_sources_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"music_sources {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms', 'target_minutes']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n, _ in [['limit', 20], ['offset', 0], ['workers', None]]} - set(['latency_ms', 'target_minutes']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = music_sources_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind") or "music_sources_failed"), str(out.get("error") or "music_sources failed")[:400])
+        return 200, "application/json", _json_bytes(_music_sources_public(out, include_content=is_post))
 
     def h_devon_storage(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 295: composed storage query; GET catalog reads
@@ -18374,7 +18507,7 @@ class DevonEndpoints:
         src = request.json() if is_post else request.query
         if not isinstance(src, dict):
             raise HttpError(400, "bad_input", "body must be an object")
-        allowed = {"action","text","args","capability","evidence","source","lane","priority","tenant_id","owner_id","actor_id","need_id","spec","stage","subject","details","resolution","status_filter","limit","offset"}
+        allowed = {"action","text","args","capability","evidence","source","lane","priority","tenant_id","owner_id","actor_id","need_id","spec","stage","subject","details","resolution","status_filter","limit","offset","name","version","code","payload","cases","baseline","sandbox","eval","owner_override","timeout_s","signals","language","want","have","provided","fixtures"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
@@ -22562,6 +22695,32 @@ def _media_edit_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_media_edit_public(item, include_content=include_content) for item in value]
+    return value
+def _stream_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ('home', 'root', 'path', 'tenant_id', 'owner_id', 'api_key', 'secret', 'token', 'password', 'authorization', 'store', 'last_error', 'state_dir'):
+                continue
+            if not include_content and key in ['reply', 'items', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands', 'sizing'] + ['backends', 'events', 'intent']:
+                continue
+            out[key] = _stream_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_stream_public(item, include_content=include_content) for item in value]
+    return value
+def _music_sources_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ('home', 'root', 'path', 'tenant_id', 'owner_id', 'api_key', 'secret', 'token', 'password', 'authorization', 'store', 'last_error', 'state_dir'):
+                continue
+            if not include_content and key in ['reply', 'items', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands', 'sizing'] + ['sources', 'tracks', 'stations', 'registry', 'mix', 'radio']:
+                continue
+            out[key] = _music_sources_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_music_sources_public(item, include_content=include_content) for item in value]
     return value
 def _storage_public(value: Any, *, include_content: bool) -> Any:
     if isinstance(value, dict):
