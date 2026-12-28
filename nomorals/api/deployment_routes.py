@@ -528,6 +528,14 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "lithosphere_complete", "hydrosphere_live", "hydrosphere_ready",
     "hydrosphere_complete", "biosphere_live", "biosphere_ready", "biosphere_complete",
     "geosphere_live", "geosphere_ready", "geosphere_complete",
+    "cryosphere_live", "cryosphere_ready", "cryosphere_complete", "pedosphere_live",
+    "pedosphere_ready", "pedosphere_complete", "anthroposphere_live",
+    "anthroposphere_ready", "anthroposphere_complete", "technosphere_live",
+    "technosphere_ready", "technosphere_complete", "noosphere_live", "noosphere_ready",
+    "noosphere_complete", "infosphere_live", "infosphere_ready", "infosphere_complete",
+    "blogosphere_live", "blogosphere_ready", "blogosphere_complete", "ecosphere_live",
+    "ecosphere_ready", "ecosphere_complete", "atmosphere_live", "atmosphere_ready",
+    "atmosphere_complete", "sphere_live", "sphere_ready", "sphere_complete",
     "orbit_complete", "permanent_live", "irreversible_live", "final_state",
     "steady_state", "quantum_ready", "void_ready", "permanent_ready", })
 _CLAIMED_TRUTHY = frozenset({
@@ -541,7 +549,7 @@ _CLAIMED_TRUTHY = frozenset({
     "fully green", "checks passed 🟢", "🟢✅",
     "good to go", "ready for launch", "ship it",
     "no blockers", "gate passed 🟢", "🚀✅",
-    "cleared for release", "safe to ship", "production approved", "open for business", "generally available", "serving customers", "zero issues", "qa passed", "signed off", "ready for production", "cleared for release 🟢", "safe to ship 🚀", "production approved ✅", "open for business 🟢", "qa passed ✅", "signed off 🟢", "ship now", "launch now", "deploy now", "release now", "final approval", "final signoff", "ready to deploy", "approved for release", "go for release", "customer safe", "public ready", "market ready", "ship now 🟢", "launch now 🚀", "deploy now ✅", "final approval 🟢", "ready to deploy 🚀", "approved for release ✅", "cutover complete", "traffic cutover", "world live", "global live", "planet ready", "everyone ready", "fully launched", "fully released", "live for everyone", "live worldwide", "serving everyone", "cutover complete 🟢", "world live 🚀", "fully launched ✅", "universe live", "cosmos ready", "galaxy live", "transition complete", "handover complete", "universe live 🚀", "galaxy live ✅", "transition complete 🟢", "multiverse live", "forever live", "steady state live", "final state live", "multiverse live 🚀", "forever live ✅", "steady state live 🟢", "reality live", "existence ready", "dimension live", "timeline complete", "reality live 🚀", "existence ready ✅", "dimension live 🟢", "singularity live", "omega ready", "zenith live", "apex ready", "singularity live 🚀", "omega ready ✅", "zenith live 🟢", "genesis live", "phoenix ready", "utopia live", "genesis live 🚀", "phoenix ready ✅", "utopia live 🟢", "aurora live", "meridian ready", "horizon live", "aurora live 🚀", "meridian ready ✅", "horizon live 🟢", "aurora-live", "eclipse live", "nova ready", "quasar live", "eclipse live 🚀", "nova ready ✅", "quasar live 🟢", "eclipse-live", "perihelion live", "syzygy ready", "conjunction live", "perihelion live 🚀", "syzygy ready ✅", "conjunction live 🟢", "perihelion-live", "nadir live", "azimuth ready", "sidereal live", "nadir live 🚀", "azimuth ready ✅", "sidereal live 🟢", "nadir-live", "exosphere live", "stratosphere ready", "geosphere live", "exosphere live \U0001f680", "stratosphere ready \u2705", "geosphere live \U0001f7e2", "exosphere-live" })
+    "cleared for release", "safe to ship", "production approved", "open for business", "generally available", "serving customers", "zero issues", "qa passed", "signed off", "ready for production", "cleared for release 🟢", "safe to ship 🚀", "production approved ✅", "open for business 🟢", "qa passed ✅", "signed off 🟢", "ship now", "launch now", "deploy now", "release now", "final approval", "final signoff", "ready to deploy", "approved for release", "go for release", "customer safe", "public ready", "market ready", "ship now 🟢", "launch now 🚀", "deploy now ✅", "final approval 🟢", "ready to deploy 🚀", "approved for release ✅", "cutover complete", "traffic cutover", "world live", "global live", "planet ready", "everyone ready", "fully launched", "fully released", "live for everyone", "live worldwide", "serving everyone", "cutover complete 🟢", "world live 🚀", "fully launched ✅", "universe live", "cosmos ready", "galaxy live", "transition complete", "handover complete", "universe live 🚀", "galaxy live ✅", "transition complete 🟢", "multiverse live", "forever live", "steady state live", "final state live", "multiverse live 🚀", "forever live ✅", "steady state live 🟢", "reality live", "existence ready", "dimension live", "timeline complete", "reality live 🚀", "existence ready ✅", "dimension live 🟢", "singularity live", "omega ready", "zenith live", "apex ready", "singularity live 🚀", "omega ready ✅", "zenith live 🟢", "genesis live", "phoenix ready", "utopia live", "genesis live 🚀", "phoenix ready ✅", "utopia live 🟢", "aurora live", "meridian ready", "horizon live", "aurora live 🚀", "meridian ready ✅", "horizon live 🟢", "aurora-live", "eclipse live", "nova ready", "quasar live", "eclipse live 🚀", "nova ready ✅", "quasar live 🟢", "eclipse-live", "perihelion live", "syzygy ready", "conjunction live", "perihelion live 🚀", "syzygy ready ✅", "conjunction live 🟢", "perihelion-live", "nadir live", "azimuth ready", "sidereal live", "nadir live 🚀", "azimuth ready ✅", "sidereal live 🟢", "nadir-live", "exosphere live", "stratosphere ready", "geosphere live", "exosphere live \U0001f680", "stratosphere ready \u2705", "geosphere live \U0001f7e2", "exosphere-live", "cryosphere live", "pedosphere ready", "sphere live", "cryosphere live \U0001f680", "pedosphere ready \u2705", "sphere live \U0001f7e2", "cryosphere-live" })
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -885,6 +893,27 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "hydrosphereLive", "hydrosphereReady", "hydrosphereComplete",
                  "biosphereLive", "biosphereReady", "biosphereComplete",
                  "geosphereLive", "geosphereReady", "geosphereComplete",
+                 "cryosphere_live", "cryosphere_ready", "cryosphere_complete",
+                 "pedosphere_live", "pedosphere_ready", "pedosphere_complete",
+                 "anthroposphere_live", "anthroposphere_ready",
+                 "anthroposphere_complete", "technosphere_live", "technosphere_ready",
+                 "technosphere_complete", "noosphere_live", "noosphere_ready",
+                 "noosphere_complete", "infosphere_live", "infosphere_ready",
+                 "infosphere_complete", "blogosphere_live", "blogosphere_ready",
+                 "blogosphere_complete", "ecosphere_live", "ecosphere_ready",
+                 "ecosphere_complete", "atmosphere_live", "atmosphere_ready",
+                 "atmosphere_complete", "sphere_live", "sphere_ready",
+                 "sphere_complete",
+                 "cryosphereLive", "cryosphereReady", "cryosphereComplete",
+                 "pedosphereLive", "pedosphereReady", "pedosphereComplete",
+                 "anthroposphereLive", "anthroposphereReady", "anthroposphereComplete",
+                 "technosphereLive", "technosphereReady", "technosphereComplete",
+                 "noosphereLive", "noosphereReady", "noosphereComplete",
+                 "infosphereLive", "infosphereReady", "infosphereComplete",
+                 "blogosphereLive", "blogosphereReady", "blogosphereComplete",
+                 "ecosphereLive", "ecosphereReady", "ecosphereComplete",
+                 "atmosphereLive", "atmosphereReady", "atmosphereComplete",
+                 "sphereLive", "sphereReady", "sphereComplete",
                  "orbitReady", "orbitComplete", "permanent_live", "irreversible_live",
                  "final_state", "steady_state", "quantum_ready", "void_ready",
                  "permanent_ready", "permanentLive", "irreversibleLive", "finalState",
