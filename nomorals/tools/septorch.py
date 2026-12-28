@@ -790,7 +790,7 @@ def _browse_page_params(page: Any, limit: Any):
     for label, raw, cap, dflt in (
             ("page", page, MAX_BROWSE_PAGE, 1),
             ("limit", limit, MAX_BROWSE_LIMIT, 20)):
-        if raw is None or (isinstance(raw, str) and raw == ""):
+        if raw is None or (type(raw) is str and raw == ""):
             raw = dflt
         if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
                 or (isinstance(raw, float)
@@ -2807,7 +2807,11 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                           "leaderboard", "ranked_board",
                           "season_board", "clan_board",
                           "wars", "tournaments", "alliances",
-                          "duels", "suggestions") \
+                          "duels", "suggestions", "units",
+                          "vehicles", "armoury", "movement",
+                          "rewards", "next_actions",
+                          "alliance_board", "war_board",
+                          "ranked") \
                     and out.get("has_more"):
                 _np = {"page": int(out.get("page", 1)) + 1,
                        "limit": int(out.get("limit", 20)),
@@ -2820,11 +2824,25 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                     _np["kind"] = _kind
                 if out.get("resolved_clan"):
                     _np["clan"] = out["resolved_clan"]
-                specs = ([("Next page", action, _np)] + specs
-                         if action in ("catalog", "market",
-                                       "history")
-                         else specs + [("Next page",
-                                        action, _np)])
+                if action == "units" and out.get("kind"):
+                    _np["kind"] = out["kind"]
+                if action in ("catalog", "market",
+                              "history"):
+                    specs = [("Next page", action,
+                              _np)] + specs
+                elif action in ("units", "vehicles",
+                                "armoury", "movement",
+                                "rewards", "next_actions",
+                                "alliance_board",
+                                "war_board", "ranked"):
+                    # Within the WhatsApp 3-button cap:
+                    # confirm-relevant first, Next second.
+                    specs = (specs[:1]
+                             + [("Next page", action, _np)]
+                             + specs[1:])
+                else:
+                    specs = specs + [("Next page",
+                                      action, _np)]
             if action == "quote" and out.get("symbol"):
                 specs = [(f"Buy {out['symbol']}", "buy",
                           {"symbol": out["symbol"]})] + specs
@@ -4108,8 +4126,11 @@ def _ux_plan(player, actor, query, surface, scope,
         if (_act.startswith("clan_") or
                 _act.startswith("alliance_")) and any(
                 str(_params.get(k) or "").strip()
-                for k in ("query", "symbol", "kind",
-                          "country") + (() if _act in (
+                for k in ((() if _act in (
+                              "clan_board", "alliance_board")
+                           else ("query",))
+                          + ("symbol", "kind",
+                             "country")) + (() if _act in (
                               "clan_kick", "clan_promote",
                               "clan_transfer")
                               else ("target",))):
@@ -4997,7 +5018,9 @@ def _board_ignored(action, kind_ok, **kw):
     for name, val in kw.items():
         if name == "kind" and kind_ok:
             continue
-        if val not in (None, "", 0, 1, 24, "name", False):
+        if not any(type(val) is type(_d) and val == _d
+                   for _d in (None, "", 0, 1, 24, "name",
+                              False)):
             return _err(
                 "bad_input",
                 f"{action} does not take {name}= — "
@@ -5108,6 +5131,36 @@ def _page(rows, query="", page=1, limit=20):
         "has_more": start + limit < total,
         "page_beyond_end": page > max(pages, 1),
         "silent_drops": 0}
+
+
+#: Doors that consume page/limit.  Every other door refuses
+#: a non-default page/limit by name (global gate in
+#: dispatch) instead of executing with junk pagination
+#: silently ignored — a write with page="junk"/limit=999
+#: must not charge.
+_PAGINATED_ACTIONS = frozenset((
+    "catalog", "market", "browse", "shops", "shop", "land",
+    "clans", "clan_board", "alliances",
+    "alliance_board", "wars",
+    "tournaments",
+    "tournament", "ranked_board", "ranked", "duels",
+    "war_board", "season_board", "leaderboard", "history",
+    "suggestions", "units", "vehicles", "armoury",
+    "movement", "rewards", "next_actions"))
+
+
+def _page_composite(rows, query="", page=1, limit=20):
+    """_page for one list of a composite door (armoury):
+    beyond-end of THIS list is named in its meta, never an
+    error that kills the sibling list's real page."""
+    shown, meta = _page(rows, query, page, limit)
+    if shown is None:
+        meta = {k: meta[k] for k in (
+            "total", "pages", "page", "limit", "shown",
+            "query", "not_shown", "has_more",
+            "page_beyond_end", "silent_drops")}
+        return [], meta
+    return shown, meta
 
 
 def _store_preflight(store_path):
@@ -6087,7 +6140,8 @@ def _ignored_params(action, symbols="", leverage=1,
               ("value", value, (None, "")),
               ("sort", sort, ("name", "", None)))
     for name, raw, ok_vals in checks:
-        if raw not in ok_vals:
+        if not any(type(raw) is type(v) and raw == v
+                   for v in ok_vals):
             return _err("bad_input",
                         f"{action} does not take "
                         f"{name}= — nothing charged")
@@ -7732,12 +7786,94 @@ def _septorch_dispatch_inner(action: str = "status", *,
         return _err("refused", "secret-shaped input refused, not echoed")
     if action not in SEPTORCH_ACTIONS:
         return _err("bad_input", "unknown action — use action=help")
+    # Pagination gate, every door: paginated doors validate
+    # page/limit by name (junk/out-of-range refuses, never
+    # clamped); every other door — writes included — takes
+    # only the named defaults (page 1/""/None/1.0, limit
+    # 20/""/None/20.0, exact types: bool/EvilInt refuse)
+    # and refuses anything else by name, nothing charged.
+    if action in _PAGINATED_ACTIONS:
+        _params = _browse_page_params(page, limit)
+        if isinstance(_params, dict):
+            return {**_params, "action": action}
+        page, limit = _params
+    else:
+        _bad_label = None
+        for _label, _raw, _dflt in (("page", page, 1),
+                                    ("limit", limit, 20)):
+            if not (_raw is None
+                    or (type(_raw) is str and _raw == "")
+                    or (type(_raw) is int and _raw == _dflt)
+                    or (type(_raw) is float
+                        and _raw == float(_dflt))):
+                _bad_label = _label
+                break
+        if _bad_label is not None:
+            # Replay semantics win over the gate: a prior
+            # op record means the fingerprint check inside
+            # the write door decides conflict/dedupe (a
+            # differing page= replay must conflict, a
+            # same-payload legacy replay dedupes uncharged).
+            # No prior record = first execution, refused.
+            _defer = False
+            if op_id and action in _WRITE_ACTIONS and \
+                    not action.startswith("link_") and \
+                    action not in ("ux_plan", "ux_tap_host",
+                                   "tap"):
+                if store_path and not isinstance(
+                        store_path, str):
+                    return {**_err(
+                        "bad_input",
+                        "store_path must be text"),
+                        "action": action}
+                _snap = (_locked_snapshot(store_path)
+                         if _store_path(store_path).exists()
+                         else {})
+                if _snap.get("_corrupt"):
+                    return {**_err(
+                        "store_corrupt",
+                        "Devon economy store corrupt — "
+                        "named, not reset"),
+                        "action": action}
+                _who = _resolve_alias(
+                    _snap, str(player or actor or ""))
+                _key = _canon(_who)
+                _ops = _snap.get("ops")
+                if isinstance(_ops, dict) and (
+                        f"{len(_key)}:{_key}|{action}|"
+                        f"{op_id}" in _ops
+                        or f"{_key}|{action}|{op_id}"
+                        in _ops):
+                    _defer = True
+            if not _defer:
+                return {**_err(
+                    "bad_input",
+                    f"{action} does not take "
+                    f"{_bad_label}= — nothing charged"),
+                    "action": action}
     for raw in (player, target, item, country, symbol, actor,
                 query, clan, sort, symbols if isinstance(symbols, str)
                 else ""):
         if raw and _SECRET.search(str(raw)):
             return _err("refused",
                         "secret-shaped input refused, not echoed")
+    if action in ("units", "vehicles", "armoury",
+                  "movement", "rewards", "next_actions"):
+        _kinds = {"units": ("", "train", "hire"),
+                  "vehicles": ("", "vehicle")}.get(
+                      action, ("",))
+        if str(kind or "").strip().lower() not in _kinds:
+            return {**_err(
+                "bad_input",
+                f"{action} does not take kind={kind!r} — "
+                "nothing charged"), "action": action}
+        if not (sort is None
+                or (type(sort) is str
+                    and sort in ("name", ""))):
+            return {**_err(
+                "bad_input",
+                f"{action} does not take sort= — "
+                "nothing charged"), "action": action}
     if action == "status":
         return {"ok": True, "action": action,
                 "actions": list(SEPTORCH_ACTIONS),
@@ -7895,9 +8031,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                      "reason": "browse Devon shops"},
                     {"action": "balance", "params": {},
                      "reason": "wallet, bank, vault"}]
+            _next = rows[0]["action"] if rows else "help"
+            rows, meta = _page(rows, query, page, limit)
+            if meta.get("ok") is False:
+                return {**meta, "action": action}
             return {"ok": True, "action": action,
-                    "rows": rows[:8],
-                    "next": rows[0]["action"] if rows else "help",
+                    "rows": rows, **meta, "next": _next,
+                    "next_scope": "global_first",
                     "real_money": False}
     _orig_identity = (player, actor, target)
     if not action.startswith("link_") and action not in (
@@ -8168,6 +8308,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "tournaments store corrupt "
                                 "— named")
                 if action == "tournament":
+                    if page != 1 or limit != 20:
+                        return _err(
+                            "bad_input",
+                            "tournament does not take "
+                            "page=/limit= — tournaments "
+                            "pages")
                     _ids = [str(x).strip()
                             for x in (item, query)
                             if str(x or "").strip()
@@ -8408,6 +8554,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                      for _k, x in _bpairs),
                     key=lambda r: (-r["rating"], r["player"]))
                 if action == "ranked" and player:
+                    if page != 1 or limit != 20:
+                        return _err(
+                            "bad_input",
+                            "ranked does not take "
+                            "page=/limit= — ranked_board "
+                            "pages")
                     pk = _canon(str(player))
                     me = state["players"].get(pk)
                     if me is None:
@@ -8931,6 +9083,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                             "per player (wallet + slots)")
             p0 = state["players"][pkey]
             if action == "units":
+                _ukind = str(kind or "").strip().lower()
+                if _ukind not in ("", "train", "hire"):
+                    return _err("bad_input",
+                                "units kind must be "
+                                "train|hire — nothing "
+                                "charged")
                 rows = []
                 for kind0, roster in (("train", TRAIN_UNITS),
                                       ("hire", HIRE_UNITS)):
@@ -8946,8 +9104,15 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "limited_by")})
                         rows[-1]["total_ngn"] = \
                             q0["max_total_ngn"]
+                if _ukind:
+                    rows = [r for r in rows
+                            if r["kind"] == _ukind]
+                rows, meta = _page(rows, query, page, limit)
+                if meta.get("ok") is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         "player": p0["name"], "rows": rows,
+                        **meta, "kind": _ukind,
                         "army": p0.get("army", {}),
                         "army_power": _army_power(p0),
                         "wallet_ngn": _ngn(p0["wallet_kobo"]),
@@ -9382,13 +9547,17 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     not r["owned_land"], r["fare_ngn"],
                     MOVE_HUBS.index(r["country"])
                     if r["country"] in MOVE_HUBS else 99))
+                dests, meta = _page(dests, query, page,
+                                    limit)
+                if meta.get("ok") is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         "player": p["name"],
                         "location": p.get("location", "nigeria"),
                         "move_ready_at": _iso(float(
                             p.get("move_ready_at", 0) or 0)),
                         "captive": cap_pub["captive"],
-                        "destinations": dests,
+                        "destinations": dests, **meta,
                         "note": "fare binds amount on move; "
                                 "vehicle speed + awakening cut "
                                 "fare/time; captive cannot move",
@@ -9405,8 +9574,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 veh_rows[-1]["total_ngn"] = q0["max_total_ngn"]
                 veh_rows[-1]["armor"] = q0["power_each"]
             if action == "vehicles":
+                veh_rows, meta = _page(veh_rows, query, page,
+                                       limit)
+                if meta.get("ok") is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         "player": p["name"], "rows": veh_rows,
+                        **meta,
                         "vehicle_count": len(VEHICLES),
                         "vehicles": p.get("vehicles", {}),
                         "best_speed": _best_speed(p),
@@ -9431,9 +9605,46 @@ def _septorch_dispatch_inner(action: str = "status", *,
             war_held = {k2: v for k2, v in
                         p.get("inventory", {}).items()
                         if k2 in _WAR_ITEM_POWER and v}
+            mech_rows, mech_meta = _page_composite(
+                mech_rows, query, page, limit)
+            veh_rows, veh_meta = _page_composite(
+                veh_rows, query, page, limit)
+            _tot = mech_meta["total"] + veh_meta["total"]
+            _pages = max(mech_meta["pages"],
+                         veh_meta["pages"])
+            if _tot and page > _pages:
+                return {**_err(
+                    "not_found",
+                    f"page {page} beyond end \u2014 "
+                    f"{_tot} entries, {_pages} pages; "
+                    "refused, not clamped to last page"),
+                    "action": action, "total": _tot,
+                    "pages": _pages, "page": page,
+                    "limit": limit, "shown": 0,
+                    "query": str(query or ""),
+                    "not_shown": _tot, "has_more": False,
+                    "page_beyond_end": True,
+                    "silent_drops": 0,
+                    "mech_meta": mech_meta,
+                    "vehicle_meta": veh_meta}
             return {"ok": True, "action": action,
                     "player": p["name"],
                     "mech_rows": mech_rows,
+                    "mech_meta": mech_meta,
+                    "vehicle_meta": veh_meta,
+                    "total": _tot, "pages": _pages,
+                    "page": page, "limit": limit,
+                    "query": str(query or ""),
+                    "shown": (mech_meta["shown"]
+                              + veh_meta["shown"]),
+                    "not_shown": (mech_meta["not_shown"]
+                                  + veh_meta["not_shown"]),
+                    "has_more": (mech_meta["has_more"]
+                                 or veh_meta["has_more"]),
+                    "page_beyond_end": page > max(_pages, 1),
+                    "meta_scope": "mech_rows+vehicle_rows",
+                    "limit_scope": "per_list",
+                    "silent_drops": 0,
                     "mech_power": _mech_power(p),
                     "army": p.get("army", {}),
                     "army_power": _army_power(p),
@@ -9506,9 +9717,15 @@ def _septorch_dispatch_inner(action: str = "status", *,
                       "petroleum", "suggestions", "rebalance"):
             now_r = _now()
             if action == "rewards":
+                _board = _rewards_board(state, p, key)
+                _rrows, meta = _page(_board.pop("rows"),
+                                     query, page, limit)
+                if meta.get("ok") is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
-                        "player": p["name"],
-                        **_rewards_board(state, p, key),
+                        "player": p["name"], "rows": _rrows,
+                        **meta, **_board,
+                        "claimable_total_scope": "full_board",
                         "real_money": False}
             if action == "daily":
                 return {"ok": True, "action": action,
@@ -14155,6 +14372,14 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"({r['limited_by']})")
         lines.append("Tap Train/Hire all — qty+total on the "
                      "button, confirm binds both")
+        if out.get("has_more"):
+            lines.append("↪ More: 'units page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} kind="
+                         f"{out.get('kind', '')} query="
+                         f"{out.get('query', '')}' — "
+                         f"{out.get('not_shown', 0)} not shown, "
+                         "nothing silently dropped")
         return "\n".join(lines)
     if action == "unit_quote":
         return (f"🧾 {out['kind']} {out['unit']} x{out['qty']} "
@@ -14234,6 +14459,13 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"power {r['power_each']} hold "
                 f"{r['held_now']}/{r['cap']} max "
                 f"x{r['max_qty']} ₦{r['total_ngn']:,}")
+        for r in out.get("vehicle_rows", []):
+            lines.append(
+                f"• vehicle {r['unit']}: "
+                f"₦{r['unit_price_ngn']:,} speed "
+                f"{r['speed']} armor {r['armor']} hold "
+                f"{r['held_now']}/{r['cap']} max "
+                f"x{r['max_qty']} ₦{r['total_ngn']:,}")
         lines.append(
             f"• fleet {out['vehicle_count']} vehicles, best "
             f"speed {out['best_speed']} — 'vehicles'")
@@ -14250,6 +14482,13 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                          "for ransom/escape (DM only)")
         lines.append("Tap a button — qty+total on it, confirm "
                      "binds both")
+        if out.get("has_more"):
+            lines.append("↪ More: 'armoury page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} query="
+                         f"{out.get('query', '')}' — "
+                         f"{out.get('not_shown', 0)} not shown, "
+                         "nothing silently dropped")
         return "\n".join(lines)
     if action == "vehicles":
         lines = [f"🚙 Armoury Fleet {out['vehicle_count']} "
@@ -14265,6 +14504,13 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"₦{r['total_ngn']:,}")
         lines.append("Speed cuts movement fare/time; armor is "
                      "presence defense (cap 30)")
+        if out.get("has_more"):
+            lines.append("↪ More: 'vehicles page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} query="
+                         f"{out.get('query', '')}' — "
+                         f"{out.get('not_shown', 0)} not shown, "
+                         "nothing silently dropped")
         return "\n".join(lines)
     if action == "vehicle_buy" and out.get("qty"):
         return (f"✅ {out.get('unit')} x{out['qty']} — "
@@ -14298,13 +14544,20 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                  + (" ⛓ captive, cannot move"
                     if out.get("captive") else "")
                  + " (play ₦)"]
-        for r in out["destinations"][:10]:
+        for r in out["destinations"]:
             lines.append(
                 f"• {r['country']}: ₦{r['fare_ngn']:,} "
                 f"{r['travel_minutes']}m"
                 + (" 🏠 land" if r["owned_land"] else ""))
         lines.append("Fare binds amount on move; vehicles + "
                      "awakening cut fare/time")
+        if out.get("has_more"):
+            lines.append("↪ More: 'movement page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} query="
+                         f"{out.get('query', '')}' — "
+                         f"{out.get('not_shown', 0)} not shown, "
+                         "nothing silently dropped")
         return "\n".join(lines)
     if action == "move" and out.get("location"):
         return (f"🧭 Moved {out.get('from')} → "
@@ -14349,6 +14602,18 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                     f"HP {o.get('hp')}, immune 72h (DM only)")
         return ("✅ Captive released — no refund, immune 72h "
                 "(DM only)")
+    if action == "next_actions":
+        lines = ["🧭 Next moves"]
+        lines += [f"• {r['action']}: {r['reason']}"
+                  for r in out["rows"]]
+        if out.get("has_more"):
+            lines.append("↪ More: 'next_actions page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} query="
+                         f"{out.get('query', '')}' — "
+                         f"{out.get('not_shown', 0)} not shown, "
+                         "nothing silently dropped")
+        return "\n".join(lines)
     if action == "rewards":
         lines = [f"🎁 Rewards — claimable "
                  f"₦{out['claimable_total_ngn']:,} · faucet "
@@ -14357,6 +14622,13 @@ def format_septorch_query(out: dict[str, Any]) -> str:
         lines += [f"{'✅' if r['claimable'] else '⏳'} "
                   f"{r['kind']}: ₦{r['amount_ngn']:,} — "
                   f"{r['reason']}" for r in out["rows"]]
+        if out.get("has_more"):
+            lines.append("↪ More: 'rewards page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} query="
+                         f"{out.get('query', '')}' — "
+                         f"{out.get('not_shown', 0)} not shown, "
+                         "nothing silently dropped")
         return "\n".join(lines)
     if action in ("daily", "daily_claim"):
         if action == "daily_claim":
