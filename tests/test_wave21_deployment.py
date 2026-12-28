@@ -752,7 +752,14 @@ def test_gateway_owed_and_claimed_live_named():
                   {"claim": {"green": True}},
                   {"meta": {"nested": {"live_proven": 1}}},
                   {"status": {"live_allowed": "yes"}},
-                  {"claims": [{"ready": True}]}):
+                  {"claims": [{"ready": True}]},
+                  {"claims2": [{"ready": True}]},
+                  {"green": "green"}, {"live": "live"},
+                  {"ready": "ready"},
+                  {"live_proven": "complete"},
+                  {"exact_ci_complete": True},
+                  {"meta": {"exact_ci_complete": True}},
+                  {"meta": {"green": "green"}}):
         ctx = SimpleNamespace(
             build_sha=full, gateway=_Gateway(), **claim)
         claimed = gateway_attachment(

@@ -434,8 +434,11 @@ def _failure_ack(error_code: str, detail: str) -> dict[str, Any]:
 # ── operator gateway attachment ─────────────────────────────────────
 
 _CLAIMED_LIVE_KEYS = frozenset({
-    "live_allowed", "live", "green", "ready", "live_proven"})
-_CLAIMED_TRUTHY = frozenset({"true", "yes", "1", "on"})
+    "live_allowed", "live", "green", "ready", "live_proven",
+    "exact_ci_complete"})
+_CLAIMED_TRUTHY = frozenset({
+    "true", "yes", "1", "on", "green", "live", "complete",
+    "ready"})
 
 
 def _claimed_truthy(value: Any) -> bool:
@@ -482,8 +485,9 @@ def _claimed_live_findings(context: Any) -> list[str]:
     if context is None:
         return findings
     for attr in ("live_allowed", "live", "green", "ready",
-                 "live_proven", "claim", "claims", "meta",
-                 "metadata", "provenance", "status"):
+                 "live_proven", "exact_ci_complete", "claim",
+                 "claims", "claims2", "meta", "metadata",
+                 "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)
         if raised:
             findings.append(f"bad_input: context.{attr}")
