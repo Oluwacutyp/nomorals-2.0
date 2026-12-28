@@ -110,8 +110,9 @@ def _claimed_live(data):
     A snapshot/export can never claim its own live/green proof,
     however deeply or oddly the claim is buried: variant keys
     (``ci_green``/``passed``/``live_ready``), hyphen/space keys
-    (``live-proven``, ``live allowed``), truthy variants
-    (``"passed"``/``"ok"``/``"y"``/``"enabled"``), deep nesting,
+    (``live-proven``, ``live allowed``), camelCase keys
+    (``ciGreen``, ``liveNow``), truthy variants
+    (``"passed"``/``"ok"``/``"t"``/check-mark/bytes), deep nesting,
     and set/pair-shaped claims all count.  Iterative with a node
     budget and cycle guard, so garbage nesting cannot hang or
     crash the door.
@@ -120,24 +121,31 @@ def _claimed_live(data):
             "ready", "exact_ci_complete", "ci_green",
             "ci_complete", "all_green", "passed", "success",
             "verified", "proven", "complete", "ok", "done",
-            "live_ready"}
+            "live_ready", "is_green", "all_passed",
+            "checks_passed", "ci_passed", "build_green",
+            "is_live", "live_now", "ship_ready", "deploy_ready"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
-              "y", "enabled"}
+              "y", "enabled", "t", "\u2713", "\u2714",
+              "affirmative"}
 
     def norm(key):
         if not isinstance(key, str):
             return None
+        camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
+                       key.strip())
         return re.sub(r"[^a-z0-9]+", "_",
-                      key.strip().lower()).strip("_")
+                      camel.lower()).strip("_")
 
     def claimed(value):
         return (value is True
                 or (isinstance(value, (int, float))
                     and not isinstance(value, bool)
                     and value == 1)
-                or (isinstance(value, str)
-                    and value.strip().lower() in truthy))
+                or (isinstance(value, (str, bytes))
+                    and (value.decode("ascii", "ignore")
+                         if isinstance(value, bytes) else value)
+                    .strip().lower().rstrip("!.") in truthy))
 
     stack = [(data, 0)]
     seen = set()

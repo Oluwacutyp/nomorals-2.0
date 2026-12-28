@@ -454,7 +454,28 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
             {"log": [], "claims": [], "live allowed": True},
             {"log": [], "claims": [], "meta": deep},
             {"log": [], "claims": [],
-             "s": frozenset([("green", True)])}):
+             "s": frozenset([("green", True)])},
+            {"log": [], "claims": [], "ciGreen": True},
+            {"log": [], "claims": [], "liveProven": True},
+            {"log": [], "claims": [], "exactCiComplete": True},
+            {"log": [], "claims": [], "isGreen": True},
+            {"log": [], "claims": [], "allPassed": True},
+            {"log": [], "claims": [], "checksPassed": True},
+            {"log": [], "claims": [], "ciPassed": True},
+            {"log": [], "claims": [], "buildGreen": True},
+            {"log": [], "claims": [], "is_live": True},
+            {"log": [], "claims": [], "liveNow": True},
+            {"log": [], "claims": [], "shipReady": True},
+            {"log": [], "claims": [], "deployReady": True},
+            {"log": [], "claims": [], "green": "t"},
+            {"log": [], "claims": [], "green": "\u2713"},
+            {"log": [], "claims": [], "green": "\u2714"},
+            {"log": [], "claims": [], "green": "passed!"},
+            {"log": [], "claims": [], "green": b"true"},
+            {"log": [], "claims": [], "green": "affirmative"},
+            {"log": [], "claims": [], "meta": {"ciGreen": True}},
+            {"log": [], "claims": [],
+             "s": frozenset([("ciGreen", True)])}):
         try:
             write_board_snapshot(
                 payload, str(dest), now_s=NOW, build_sha=build,
@@ -466,7 +487,7 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
     dest.write_text(json.dumps({
         "log": [{"id": 1, "text": "hi"}], "claims": [],
         "exported_at": NOW, "max_log_id": 1,
-        "build_sha": build, "ci_green": True,
+        "build_sha": build, "ciGreen": True,
         "meta": deep}))
     out = load_board_snapshot(
         str(dest), now_s=NOW, expected_build_sha=build)
