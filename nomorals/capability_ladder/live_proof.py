@@ -733,7 +733,12 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "launch complete", "deployment done",
                 "rollout live", "release complete",
                 "users live", "customers live",
-                "public launch", "world live"))
+                "public launch", "world live",
+                "migration complete", "switch complete",
+                "live for everyone", "live worldwide",
+                "serving everyone", "open to everyone",
+                "public access live", "fully launched",
+                "fully released", "universe live"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -858,7 +863,17 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "global_live", "worldwide_live",
                         "planet_ready", "earth_ready",
                         "humanity_ready", "everyone_ready",
-                        "all_users_live", "all_customers_live")
+                        "all_users_live", "all_customers_live",
+                        "migration_complete", "switch_complete",
+                        "live_for_everyone", "live_worldwide",
+                        "serving_everyone", "open_to_everyone",
+                        "public_access_live", "customer_access_live",
+                        "fully_launched", "fully_released",
+                        "universe_live", "cosmos_ready",
+                        "galaxy_live", "all_humans_live",
+                        "everyone_live", "open_access_live",
+                        "migration_done", "switch_done",
+                        "transition_complete", "handover_complete")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
