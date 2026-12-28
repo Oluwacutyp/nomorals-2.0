@@ -1229,9 +1229,91 @@ def parity_matrix() -> dict[str, Any]:
             "fixture_counts_as_live": False, "real_money": False}
 
 
-def _op_fingerprint(action, key, target, symbol, amount, qty,
-                    leverage, item, country, clan, hours,
-                    query=""):
+def _fp_num(v, default=None):
+    """Canonical number: 1 == 1.0 == "1", bool distinct,
+    NaN/inf named (never json NaN). Empty/None take the
+    dispatch default, so omitted == "" on retry."""
+    if (v is None or v == "") and default is not None:
+        v = default
+    if isinstance(v, bool):
+        return ["bool", v]
+    if isinstance(v, str):
+        t = v.strip().replace("_", "")
+        if not re.fullmatch(
+                r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?",
+                t):
+            return ["str", t.lower()]
+        v = float(t)
+        if v in (float("inf"), float("-inf")):
+            return ["bignum", t.lower()]
+    if isinstance(v, int):
+        return ["num", v]
+    if isinstance(v, float):
+        if v != v:
+            return ["nan"]
+        if v in (float("inf"), float("-inf")):
+            return ["inf", v > 0]
+        return ["num", int(v) if v == int(v) else repr(v)]
+    if type(v).__name__ in ("Decimal", "Fraction"):
+        try:
+            f = float(v)
+        except (OverflowError, ValueError):
+            return ["bignum", str(v)]
+        if f in (float("inf"), float("-inf")) or f != f:
+            return ["bignum", str(v)]
+        return ["num", int(f) if f == int(f) else repr(f)]
+    if v is None:
+        return ["none"]
+    return ["other", type(v).__name__, str(v)]
+
+
+def _fp_canon(v, _depth=0):
+    if _depth > 8:
+        return ["truncated", type(v).__name__]
+    if v is None or isinstance(v, bool):
+        return _fp_num(v)
+    if isinstance(v, (int, float)) or type(v).__name__ in (
+            "Decimal", "Fraction"):
+        return _fp_num(v)
+    if isinstance(v, str):
+        return ["str", v.strip()]
+    if isinstance(v, (list, tuple)):
+        return ["list", [_fp_canon(x, _depth + 1)
+                          for x in v]]
+    if isinstance(v, dict):
+        return ["dict", [[_fp_canon(k, _depth + 1),
+                           _fp_canon(v[k], _depth + 1)]
+                          for k in sorted(
+                              v, key=lambda k: json.dumps(
+                                  _fp_canon(k, _depth + 1),
+                                  sort_keys=True,
+                                  default=str))]]
+    return ["other", type(v).__name__, str(v)]
+
+
+def _fp_symbols(v):
+    if isinstance(v, str):
+        raw = re.split(r"[\s,;]+", v.strip())
+    elif isinstance(v, (list, tuple)):
+        raw = [str(x) for x in v]
+    elif v in ("", None):
+        raw = []
+    else:
+        return _fp_canon(v)
+    out = []
+    for x in raw:
+        y = x.strip().upper().replace("/", "")
+        if y and y not in out:
+            out.append(y)
+    return out
+
+
+def _op_fingerprint_legacy(action, key, target, symbol,
+                           amount, qty, leverage, item,
+                           country, clan, hours, query=""):
+    """Pre-v2 formula, dual-accept only: ops recorded
+    before v2 dedupe on it, named legacy — their
+    symbols/kind/page/etc were never bound."""
     body = {"action": action, "player": key,
             "target": _canon(str(target or "")),
             "symbol": str(symbol or "").strip().upper(),
@@ -1242,6 +1324,124 @@ def _op_fingerprint(action, key, target, symbol, amount, qty,
             "query": str(query or "").strip().lower()}
     return hashlib.sha256(json.dumps(
         body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _op_fingerprint(action, key, target, symbol, amount, qty,
+                    leverage, item, country, clan, hours,
+                    query="", page=1, limit=20, kind="",
+                    symbols="", setting="", fill_slots=0,
+                    value=None, sort="name", extra=None):
+    """v2: EVERY dispatch param binds. v1 excluded
+    symbols/kind/page/limit/setting/fill_slots/value/
+    sort and unknown kwargs, so a replay naming a
+    different payload (symbols=deep, zone=deep)
+    deduped ok instead of conflicting — validation
+    bypassed, original receipt returned for a payload
+    never executed. Host routing (actor/scope/surface/
+    chat_key) stays out: redelivery may re-route, and
+    actor must already match player on writes."""
+    # Execution-canonical aliases: slug actions name the
+    # slug via item/symbol/query interchangeably, unit
+    # actions infer roster from action and alias the
+    # slug, settings_set resolves key/value synonyms.
+    # Binding the raw field would false-conflict a
+    # cross-door retry naming the same intent.
+    if action in ("hunt_go", "assassinate",
+                  "decoration_claim"):
+        _valid = {"hunt_go": set(HUNT_ZONES),
+                  "assassinate": set(ASSASSIN_TIERS),
+                  "decoration_claim":
+                      {d[0] for d in DECORATIONS} | {"all"}}
+        _slug, _src, _bad = _default_slug(
+            item, symbol, query, _valid[action], "",
+            action, "item")
+        if not _bad and _slug:
+            item, symbol, query = _slug, "", ""
+    elif action in ("train", "hire", "trainall",
+                    "hireall"):
+        _kind_u = "train" if action.startswith("train") \
+            else "hire"
+        if str(kind or "").strip().lower() in (_kind_u, ""):
+            kind = _kind_u
+            if item or symbol:
+                _slugs = {_unit_slug(x)
+                          for x in (item, symbol) if x}
+                if len(_slugs) == 1:
+                    item, symbol = _slugs.pop(), ""
+    elif action == "settings_set":
+        _rk = _setting_key(setting or query or item)
+        _want = str(value if value is not None else "") \
+            .strip().lower()
+        if _rk in ("reset", "defaults", "all") or \
+                _want == "reset":
+            setting, query, item, value = \
+                "reset", "", "", None
+        elif _rk in SETTINGS_DEFAULTS:
+            setting, query, item = _rk, "", ""
+            if value is True or _want in (
+                    "on", "true", "yes", "enable",
+                    "enabled"):
+                value = True
+            elif value is False or _want in (
+                    "off", "false", "no", "disable",
+                    "disabled"):
+                value = False
+    body = {"v": 2, "action": action, "player": key,
+            "target": _canon(str(target or "")),
+            "symbol": str(symbol or "").strip().upper(),
+            "amount": _fp_num(amount, 0), "qty": _fp_num(qty, 0),
+            "leverage": _fp_num(leverage, 1),
+            "item": str(item or "").strip().lower(),
+            "country": str(country or "").strip().lower(),
+            "clan": _canon(str(clan or "")),
+            "hours": _fp_num(hours, 24),
+            "query": str(query or "").strip().lower(),
+            "page": _fp_num(page, 1), "limit": _fp_num(limit, 20),
+            "kind": str(kind or "").strip().lower(),
+            "symbols": _fp_symbols(symbols),
+            "setting": str(setting or "").strip().lower(),
+            "fill_slots": _fp_num(fill_slots, 0),
+            "value": _fp_canon(None if value == "" else value),
+            "sort": str(sort or "name").strip().lower() or "name",
+            "extra": _fp_canon(extra or {})}
+    return hashlib.sha256(json.dumps(
+        body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+_OP_INTENT_KEYS = ("intent_source", "duel_id", "war_id",
+                   "tourney_id", "rally_id")
+
+
+def _op_intent(state, prior, key="", action=""):
+    """Intent fields for a deduped return: stored on the
+    op record at receipt time; legacy records recover
+    them from the ledger entry their hash names."""
+    out = {}
+    if isinstance(prior, dict):
+        for k in _OP_INTENT_KEYS:
+            if prior.get(k) not in (None, ""):
+                out[k] = prior[k]
+        if out:
+            return out
+        want = prior.get("hash", "")
+    else:
+        want = prior
+    _ledger = state.get("ledger")
+    if want and isinstance(_ledger, list):
+        for entry in reversed(_ledger):
+            if isinstance(entry, dict) and \
+                    entry.get("hash") == want and \
+                    (not key or _canon(str(
+                        entry.get("player") or "")) == key) \
+                    and (not action or
+                         entry.get("action") == action):
+                detail = entry.get("detail") or {}
+                if isinstance(detail, dict):
+                    for k in _OP_INTENT_KEYS:
+                        if detail.get(k) not in (None, ""):
+                            out[k] = detail[k]
+                break
+    return out
 
 
 class _StorePathError(OSError):
@@ -3474,8 +3674,11 @@ def _link_redeem(player, actor, target, query, scope, op_id,
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
         scoped = f"{lk}|link_redeem|{op_id}" if op_id else ""
+        scoped_new = (f"{len(lk)}:{lk}|link_redeem|{op_id}"
+                      if op_id else "")
         links = state.setdefault("identity_links", {})
-        if scoped and scoped in state["ops"] and \
+        if scoped and (scoped in state["ops"] or
+                       scoped_new in state["ops"]) and \
                 (links.get(hk) or {}).get("canonical") == lk:
             # Dedupe only while the replayed link+stamp state
             # still holds; after unlink/relink it is not a
@@ -4442,7 +4645,7 @@ def _kobo(ngn: Any) -> int | dict[str, Any]:
         return _err("bad_input", "amount must be a number of NGN")
     try:
         value = float(ngn)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return _err("bad_input", f"amount must be a number, got {ngn!r}")
     if value != value or value in (float("inf"), float("-inf")):
         return _err("bad_input", "amount must be finite")
@@ -4749,8 +4952,13 @@ def _receipt(state: dict[str, Any], player: str, action: str,
     state["ledger"].append(entry)
     state["last_hash"] = digest
     if op_id:
-        state["ops"][f"{player}|{action}|{op_id}"] = {
-            "hash": digest, "fp": fp}
+        _rec = {"hash": digest, "fp": fp}
+        if isinstance(detail, dict):
+            for _k in _OP_INTENT_KEYS:
+                if detail.get(_k) not in (None, ""):
+                    _rec[_k] = detail[_k]
+        state["ops"][f"{len(player)}:{player}|{action}|"
+                     f"{op_id}"] = _rec
     return {"receipt_hash": digest,
             "ledger_len": len(state["ledger"]),
             "bridge": body["bridge"]}
@@ -6107,8 +6315,10 @@ def _prefetch_trade_quotes_inner(action, symbol, item, key,
     players = state.get("players")
     if not isinstance(players, dict) or key not in players:
         return cache
-    if op_id and f"{key}|{action}|{op_id}" in (
-            state.get("ops") or {}):
+    _ops0 = state.get("ops")
+    if op_id and isinstance(_ops0, dict) and (
+            f"{key}|{action}|{op_id}" in _ops0 or
+            f"{len(key)}:{key}|{action}|{op_id}" in _ops0):
         return cache
     if action in ("buy", "sell"):
         try:
@@ -7843,24 +8053,129 @@ def _septorch_dispatch_inner(action: str = "status", *,
         if _rolled or _lazy_all(state):
             _save(path, state)
         scoped = f"{key}|{action}|{op_id}"
-        fp = _op_fingerprint(action, key, target, symbol, amount,
-                             qty, leverage, item, country, clan,
-                             hours, query)
-        if op_id and scoped in state["ops"]:
-            prior = state["ops"][scoped]
+        fp = _op_fingerprint(
+            action, key, target, symbol, amount, qty,
+            leverage, item, country, clan, hours, query,
+            page=page, limit=limit, kind=kind,
+            symbols=symbols, setting=setting,
+            fill_slots=fill_slots, value=value, sort=sort,
+            extra={k: v for k, v in _kw.items()
+                   if k not in ("scope", "surface",
+                                "chat_key", "quote")})
+        _ops = state.get("ops")
+        if op_id and not isinstance(_ops, dict):
+            return _err("store_corrupt",
+                        "ops store corrupt — named, "
+                        "nothing charged")
+        scoped_new = f"{len(key)}:{key}|{action}|{op_id}"
+        _legacy_key = bool(op_id) and \
+            scoped_new not in _ops and scoped in _ops
+        if op_id and (scoped_new in _ops or _legacy_key):
+            prior = _ops[scoped_new if not _legacy_key
+                         else scoped]
             if isinstance(prior, dict):
-                if prior.get("fp") and prior["fp"] != fp:
-                    return _err("conflict", "op_id already used "
-                                "with a different payload — "
-                                "refused, original preserved")
-                return {"ok": True, "action": action,
+                _pfp = prior.get("fp")
+                if _pfp not in (None, "") and \
+                        not isinstance(_pfp, str):
+                    return _err("store_corrupt",
+                                "op fingerprint corrupt — "
+                                "named, nothing charged")
+                if _legacy_key and "|" in key and not _pfp:
+                    return _err(
+                        "conflict",
+                        "legacy op record cannot bind a "
+                        "pipe-named player — refused, "
+                        "original preserved")
+                if _pfp and _pfp != fp:
+                    _legacy = _op_fingerprint_legacy(
+                        action, key, target, symbol, amount,
+                        qty, leverage, item, country, clan,
+                        hours, query)
+                    _legacy_ok = _pfp == _legacy
+                    if not _legacy_ok:
+                        def _variants(v):
+                            out = [v]
+                            try:
+                                f = float(v)
+                            except (TypeError, ValueError,
+                                    OverflowError):
+                                return out
+                            out += [f, str(v)]
+                            if f == int(f) and abs(f) < 1e15:
+                                out.append(int(f))
+                            return out
+                        for _a in _variants(amount):
+                            for _q in _variants(qty):
+                                for _l in _variants(leverage):
+                                    for _h in _variants(hours):
+                                        if _pfp == \
+                                                _op_fingerprint_legacy(
+                                                action, key,
+                                                target, symbol,
+                                                _a, _q, _l,
+                                                item, country,
+                                                clan, _h,
+                                                query):
+                                            _legacy_ok = True
+                    if not _legacy_ok:
+                        return _err(
+                            "conflict",
+                            "op_id already used with a "
+                            "different payload — refused, "
+                            "original preserved")
+                    # Upgrade-on-dedupe when every v2-only
+                    # field is default: the v2 fingerprint
+                    # then names the original intent, and
+                    # unbound-field acceptance expires.
+                    if not symbols and not kind and \
+                            page in (1, 1.0, "", None) and \
+                            limit in (20, 20.0, "", None) \
+                            and not setting and \
+                            fill_slots in (0, 0.0, "", None) \
+                            and value in (None, "") and \
+                            sort in ("name", "", None) and \
+                            not {k: v for k, v in
+                                 _kw.items()
+                                 if k not in (
+                                     "scope", "surface",
+                                     "chat_key", "quote")}:
+                        _up = {**prior, "fp": fp,
+                               **_op_intent(state, prior,
+                                            key, action)}
+                        _ops[scoped_new] = _up
+                        _ops.pop(scoped, None)
+                        _save(path, state)
+                    return {"ok": True, "action": action,
+                            "deduped": True,
+                            "receipt_hash":
+                                prior.get("hash", ""),
+                            "fingerprint_legacy_v1": True,
+                            **_op_intent(state, prior, key, action),
+                            "real_money": False}
+                _out = {"ok": True, "action": action,
                         "deduped": True,
                         "receipt_hash": prior.get("hash", ""),
+                        **_op_intent(state, prior, key, action),
                         "real_money": False}
-            return {"ok": True, "action": action, "deduped": True,
-                    "receipt_hash": prior,
-                    "fingerprint_unverified_legacy": True,
-                    "real_money": False}
+                if not _pfp:
+                    _out["fingerprint_unverified_legacy"] = True
+                return _out
+            if isinstance(prior, str):
+                if _legacy_key and "|" in key:
+                    return _err(
+                        "conflict",
+                        "legacy op record cannot bind a "
+                        "pipe-named player — refused, "
+                        "original preserved")
+                return {"ok": True, "action": action,
+                        "deduped": True,
+                        "receipt_hash": prior,
+                        "fingerprint_unverified_legacy": True,
+                        **_op_intent(state, prior, key, action),
+                        "real_money": False}
+            return _err("store_corrupt",
+                        "op record corrupt — named, "
+                        "nothing charged")
         players = state["players"]
         if action == "join":
             if key in players:
