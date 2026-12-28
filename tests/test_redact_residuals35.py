@@ -113,7 +113,7 @@ class Residuals35(unittest.TestCase):
             self.assertEqual(R(t), t, t)
 
     def test_breaker35_seed(self):
-        for t in (f"secret society is ready, {S} juniper-rowan",
+        for t in (f"secret society is ready, {S} juniper-rowan alder-birch",
                   "secret society swirls now, tired "
                   "well-known papaya-kiwi banana-walnut "
                   "chestnut-hazel",
