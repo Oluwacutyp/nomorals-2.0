@@ -319,6 +319,8 @@ class RuntimeChatOpsMixin:
                                                 message)
             if kind == "disappear":
                 return self._chatops_disappear(tail, message)
+            if kind == "fade":
+                return self._chatops_fade(tail, message)
             if kind in ("star", "unstar"):
                 return self._chatops_star(kind, message)
             if kind == "forward":
@@ -522,6 +524,158 @@ class RuntimeChatOpsMixin:
                 f"disappearing messages on in {name}: "
                 f"{parts[0]}.")
         return self._chatops_verdict(verdict, done)
+
+
+    # ── per-message fade (parity gap 1) ──────────────────────
+
+    def _fade_scheduler(self) -> Any:
+        sched = getattr(self, "_fade_sched", None)
+        if sched is None:
+            from ...social.chat.chatops import FadeScheduler
+            sched = FadeScheduler()
+            self._fade_sched = sched
+        return sched
+
+    def _fade_note_read(self, platform: str, chat_id: str,
+                        message_id: str) -> bool:
+        """Read/open signal seam: a route that reports reads
+        re-anchors that message's fade fuse (first read
+        only).  No route wires this yet — the send-anchored
+        fallback is the live truth and replies say so."""
+        return self._fade_scheduler().note_read(
+            f"{platform}:{chat_id}:{message_id}",
+            now=time.time())
+
+    def _chatops_fade(self, tail: str, message: Any) -> str:
+        """fade <seconds> <text> — ONE message on a fuse.
+
+        Converges the existing departments, no parallel
+        surface: the send rides the chatops send home
+        (personal WhatsApp/Telegram as the owner, bot chat
+        as the bot), reply/attached media rides the
+        /poststatus extraction, and the delete rides each
+        route's real unsend verb (WhatsApp admin_delete,
+        Telegram revoke_message, bot delete_message).
+        Exactly-once via chatops.FadeScheduler: armed at
+        send (honest fallback), first read signal
+        re-anchors, firing pops before deleting so nothing
+        deletes twice.  Owner-only by the control gate;
+        personal surfaces honor the standing stop and
+        journal send + fade; the confirmation never echoes
+        the words (no group leak beyond what the owner
+        typed).  A send with no message id back cannot be
+        faded honestly — it says so instead of arming a
+        fuse on nothing."""
+        from ...social.chat.base import MediaRef
+        from ...social.chat.chatops import parse_fade_args
+
+        parsed = parse_fade_args(tail)
+        if not parsed.get("ok"):
+            return str(parsed.get("error") or "bad fade shape")
+        seconds = int(parsed["seconds"])
+        text = str(parsed.get("text") or "")
+        media_path, media_kind = self._chatops_media_of(message)
+        if not text and not media_path:
+            return ("usage: fade <seconds> <text> — or reply "
+                    "to media with fade <seconds> [caption].")
+        svc, rec, adapter, platform, error = \
+            self._chatops_send_home(message, "fade")
+        if error:
+            return error
+        personal = svc is not None
+        if personal and svc["registry"].owner_stopped(platform):
+            label = ("WhatsApp" if platform == "whatsapp"
+                     else "Telegram")
+            return (f"{label} is under your standing stop — "
+                    f"it stays halted until you start it "
+                    f"again; nothing was sent.")
+        chat = message.chat
+        if media_path:
+            kind = media_kind or "document"
+            if kind == "photo":
+                kind = "image"
+            result = self._chatops_call(
+                adapter.send_media, chat,
+                MediaRef(path=media_path, kind=kind),
+                caption=text)
+            what = "that media"
+        else:
+            result = self._chatops_call(adapter.send, chat, text)
+            what = "your message"
+        if isinstance(result, dict):
+            ok = bool(result.get("ok"))
+            why = str(result.get("error") or "")
+            mid = str(result.get("message_id")
+                      or result.get("server_id") or "")
+        else:
+            ok, why, mid = self._send_verdict(result)
+        if not ok:
+            if "queued for delivery" in why:
+                return (f"the {platform} bridge is down — "
+                        f"nothing was sent, so no fade was "
+                        f"armed; try again once it reconnects.")
+            return (f"couldn't send it — "
+                    f"{why or 'the surface refused the send'}")
+        chat_id = str(getattr(chat, "chat_id", "") or "")
+        if personal:
+            svc["personal"].note_message_acted(
+                platform, kind="message_fade_sent",
+                account_id=rec.id, chat_id=chat_id,
+                dest_id=mid,
+                note=f"fade armed {seconds}s via fade")
+        if not mid:
+            return (f"sent — but this route returned no "
+                    f"message id, so I can't delete it on a "
+                    f"timer; it will NOT fade. /unsend it by "
+                    f"reply if you need it gone.")
+        delete = self._fade_delete_verb(adapter, platform)
+        if delete is None:
+            return (f"sent — but this {platform} surface has "
+                    f"no delete verb wired, so it will NOT "
+                    f"fade.")
+        key = f"{platform}:{chat_id}:{mid}"
+
+        def _fire() -> None:
+            verdict = self._chatops_call(delete, chat, mid)
+            landed = (bool(verdict.get("ok"))
+                      if isinstance(verdict, dict)
+                      else verdict is not None)
+            if personal:
+                svc["personal"].note_message_acted(
+                    platform,
+                    kind=("message_faded" if landed
+                          else "message_fade_failed"),
+                    account_id=rec.id, chat_id=chat_id,
+                    dest_id=mid,
+                    note=(f"faded after {seconds}s fuse"
+                          if landed else
+                          "fade delete refused by route"))
+
+        armed = self._fade_scheduler().arm(
+            key, seconds=seconds, now=time.time(), fire=_fire)
+        if not armed:
+            return (f"sent — that message already carries a "
+                    f"fade fuse; it deletes once, on the "
+                    f"first timer.")
+        return (f"sent — {what} fades in {seconds}s "
+                f"(timer from send; a read signal on routes "
+                f"that report one re-anchors it).")
+
+    @staticmethod
+    def _fade_delete_verb(adapter: Any, platform: str) -> Any:
+        """Each route's real delete-for-everyone verb — the
+        same verbs /unsend rides, never a second delete
+        path."""
+        if platform == "whatsapp":
+            fn = getattr(adapter, "admin_delete", None)
+        elif platform in ("telegram", "telegram-personal"):
+            fn = (getattr(adapter, "revoke_message", None)
+                  or getattr(adapter, "delete_message", None))
+        elif platform == "telegram-bot":
+            fn = getattr(adapter, "delete_message", None)
+        else:
+            fn = None
+        return fn if callable(fn) else None
 
     # ── message ops ──────────────────────────────────────────
 

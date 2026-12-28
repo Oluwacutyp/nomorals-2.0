@@ -29,6 +29,7 @@ The platform truth these helpers encode:
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -40,6 +41,10 @@ __all__ = [
     "TAG_CAP",
     "MASS_TAG_MIN_MENTIONS",
     "parse_disappear_duration",
+    "parse_fade_args",
+    "plain_fade_tail",
+    "FadeScheduler",
+    "FADE_MAX_SECONDS",
     "chunk_mentions",
     "is_mass_tag",
     "format_poll_results",
@@ -79,7 +84,7 @@ CHATOPS_COMMANDS = frozenset({
     "gstatus",
     "sendonce", "sendnote",
     "chanstory", "channeltexts", "convtexts", "convtxt",
-    "block", "unblock", "anticall", "disappear",
+    "block", "unblock", "anticall", "disappear", "fade",
     "autoread", "autotyping",
     "statusreact", "banchecker", "gcstatus", "statusinfo",
     "pollres", "tagall", "hidetag", "antitag",
@@ -135,6 +140,193 @@ def parse_disappear_duration(raw: str) -> int | None:
     if text.isdigit():
         return int(text)
     return None
+
+
+#: Longest fade timer one command arms.  WhatsApp delete-for-
+#: everyone dies around 60 hours after sending, so the default
+#: sits inside that window on every route; 0 = unlimited (the
+#: route's own refusal then answers honestly at fire time).
+FADE_MAX_SECONDS = register_cap(
+    "NM_SOCIAL_FADE_MAX_SECONDS", 48 * 3600, area="social",
+    what="longest per-message fade timer in seconds "
+         "(0 = unlimited)",
+)
+
+
+def parse_fade_args(tail: str) -> dict[str, Any]:
+    """Parse one /fade tail: ``<seconds> [text]``.
+
+    The seconds lead (the FEI grammar the owner fed in:
+    ``fade 30 the words``); the rest is the message text, or
+    the caption when media rides/replies.  Bare seconds only
+    — a fade is a short fuse, not a calendar — and the cap
+    refuses in words before anything is sent, never a silent
+    clamp the owner did not ask for.
+    """
+    parts = str(tail or "").strip().split(None, 1)
+    if not parts:
+        return {"ok": False, "error": (
+            "usage: fade <seconds> <text> — or reply to media "
+            "with fade <seconds> [caption]. The message lands "
+            "in this chat, then deletes itself.")}
+    raw = parts[0].strip().lower().rstrip("s")
+    if not raw.isdigit() or int(raw) <= 0:
+        return {"ok": False, "error": (
+            f"\u201c{parts[0]}\u201d isn't a fade fuse — lead "
+            f"with whole seconds, like: fade 30 the words")}
+    seconds = int(raw)
+    if FADE_MAX_SECONDS > 0 and seconds > FADE_MAX_SECONDS:
+        return {"ok": False, "error": (
+            f"{seconds}s is past the fade ceiling "
+            f"({FADE_MAX_SECONDS}s — inside WhatsApp's "
+            f"delete-for-everyone window on every route). "
+            f"Nothing was sent.")}
+    return {"ok": True, "seconds": seconds,
+            "text": parts[1].strip() if len(parts) > 1 else ""}
+
+
+def plain_fade_tail(text: str) -> str | None:
+    """The /fade tail a plain-words message claims, or None.
+
+    Exact grammar only: ``fade <whole seconds> ...`` or the
+    dot form ``.fade <seconds> ...`` — ordinary chat that
+    merely starts with the word fade ("fade into the
+    background") never claims.  Payload case is preserved;
+    authority (owner-only) is the caller's gate.
+    """
+    raw = str(text or "").strip()
+    low = raw.lower()
+    if low.startswith(".fade "):
+        raw = raw[1:]
+    elif not low.startswith("fade "):
+        return None
+    parts = raw.split(None, 2)
+    if len(parts) < 2 or not parts[1].rstrip("sS").isdigit():
+        return None
+    return raw.split(None, 1)[1]
+
+
+class FadeScheduler:
+    """Exactly-once per-message fade timers (parity gap 1).
+
+    One entry per sent message, keyed by the caller
+    (platform:chat:message).  The fuse is armed at send with
+    a fallback deadline (send + seconds); the first genuine
+    read/open signal for that message re-anchors the deadline
+    to read + seconds — later signals never move it again,
+    and a signal after firing is a no-op.  Firing pops the
+    entry BEFORE the delete verb runs, so a timer tick, a
+    manual tick and a redelivered signal can never delete
+    twice; a delete that raises is reported to the caller's
+    ``on_error`` and never retried into a storm.
+
+    ``timer_factory(delay, fn)`` returns a handle with
+    ``start()``/``cancel()`` (threading.Timer by default);
+    tests inject a fake clock and drive :meth:`tick`.
+    """
+
+    def __init__(self, timer_factory: Any = None) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._timer_factory = timer_factory or (
+            lambda delay, fn: threading.Timer(delay, fn))
+
+    def arm(self, key: str, *, seconds: float, now: float,
+            fire: Any, on_error: Any = None) -> bool:
+        """Arm one fade.  False when the key is already armed
+        (a redelivered command never double-schedules)."""
+        key = str(key or "")
+        if not key or seconds <= 0:
+            return False
+        with self._lock:
+            if key in self._entries:
+                return False
+            entry = {"seconds": float(seconds),
+                     "due": float(now) + float(seconds),
+                     "read_anchored": False,
+                     "fire": fire, "on_error": on_error,
+                     "timer": None}
+            self._entries[key] = entry
+            self._start_locked(key, entry, float(now))
+        return True
+
+    def _start_locked(self, key: str, entry: dict,
+                      now: float) -> None:
+        old = entry.get("timer")
+        if old is not None:
+            try:
+                old.cancel()
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+        delay = max(0.0, entry["due"] - float(now))
+        timer = self._timer_factory(
+            delay, lambda k=key: self.tick(time.time(),
+                                           only=k))
+        entry["timer"] = timer
+        try:
+            timer.daemon = True
+        except Exception:  # noqa: BLE001 - fake handles
+            pass
+        timer.start()
+
+    def note_read(self, key: str, *, now: float) -> bool:
+        """First read/open signal re-anchors the fuse to
+        now + seconds.  True only for that first signal."""
+        with self._lock:
+            entry = self._entries.get(str(key or ""))
+            if entry is None or entry["read_anchored"]:
+                return False
+            entry["read_anchored"] = True
+            entry["due"] = float(now) + entry["seconds"]
+            self._start_locked(str(key), entry, float(now))
+        return True
+
+    def cancel(self, key: str) -> bool:
+        with self._lock:
+            entry = self._entries.pop(str(key or ""), None)
+        if entry is None:
+            return False
+        timer = entry.get("timer")
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    def pending(self) -> list[str]:
+        with self._lock:
+            return sorted(self._entries)
+
+    def tick(self, now: float, *, only: str = "") -> list[str]:
+        """Fire every due entry (or one named key when its
+        timer rang), each exactly once.  Returns fired keys."""
+        fired: list[str] = []
+        with self._lock:
+            keys = [only] if only else list(self._entries)
+            due = []
+            for key in keys:
+                entry = self._entries.get(key)
+                if entry is not None \
+                        and entry["due"] <= float(now):
+                    due.append((key, self._entries.pop(key)))
+        for key, entry in due:
+            timer = entry.get("timer")
+            if timer is not None:
+                try:
+                    timer.cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+            fired.append(key)
+            try:
+                entry["fire"]()
+            except Exception as exc:  # noqa: BLE001
+                if entry.get("on_error") is not None:
+                    try:
+                        entry["on_error"](exc)
+                    except Exception:  # noqa: BLE001
+                        pass
+        return fired
 
 
 def chunk_mentions(members: list[Any], *,

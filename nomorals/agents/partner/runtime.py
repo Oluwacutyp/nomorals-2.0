@@ -2913,6 +2913,8 @@ class PartnerRuntime(
         # Owner-only for update; numbered resolution only fires
         # when this chat was just shown a numbered list.
         try:
+            from ...social.chat.chatops import (
+                plain_fade_tail as _plain_fade_tail)
             _plain = (message.text or "").strip().lower().rstrip(".!")
             if message.incoming and _plain in (
                     "stop update", "stop the update", "cancel update"):
@@ -2933,6 +2935,16 @@ class PartnerRuntime(
                 message.text = ("/storage disk recover"
                                 if _plain in ("recover disk", "fix disk")
                                 else "/update")
+            elif message.incoming and self._is_owner_sender(
+                    message) and _plain_fade_tail(message.text):
+                # Plain fade door (parity gap 1): the owner
+                # says "fade 30 the words" (or .fade, the FEI
+                # shape) — no slash to memorize.  Owner-only
+                # claim, exact grammar (fade + whole seconds);
+                # ordinary chat starting with the word fade
+                # flows on untouched.  Payload case preserved.
+                message.text = "/fade " + _plain_fade_tail(
+                    message.text)
             elif message.incoming and _plain.isdigit():
                 from ...social.chat.numbered_actions import resolve_numbered
 
@@ -18880,7 +18892,7 @@ class PartnerRuntime(
                 "readchat", "unreadchat", "star", "unstar",
                 "forward",
                 "unsend", "edit", "editmsg", "antiedit",
-                "block", "unblock", "anticall", "disappear",
+                "block", "unblock", "anticall", "disappear", "fade",
                 "autoread", "autotyping",
                 "statusreact", "poststatus", "gstatus", "sendonce",
                 "sendnote", "chanstory",

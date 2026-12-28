@@ -52,11 +52,20 @@ Re-pinned wave 74 (2026-12-25, base 9d6bf8ab): 1028 -> 1030,
 unlimited 267 -> 269 (core 42 -> 44: NM_CORE_INTAKE_MAX_BYTES/
 MAX_DEPTH, wave-62 intake caps finally in CAP_OWNER_MODULES so
 registry is import-order independent; both default 0).
+
+Re-pinned fade lane (2026-12-28, base 72dcb26d): 1030 -> 1031
+(social 63 -> 64: NM_SOCIAL_FADE_MAX_SECONDS, default 172800,
+finite non-protective; 0 is its unlimited opt-in).  Measured
+live count reads 1029 in this tree because
+nomorals.impossible.library fails to import on the base
+(constants name missing), hiding its 2 impossible caps —
+pre-existing, not this lane; the pin counts the registry as
+declared.
 """
 
 from __future__ import annotations
 
-CAPS_TOTAL = 1030
+CAPS_TOTAL = 1031
 CAPS_UNLIMITED = 269
 CAPS_PROTECTIVE = 288
 
@@ -80,7 +89,7 @@ EXPECTED_AREAS = {
     "prompt": 4, "property": 7, "relay": 4, "research": 14,
     "resource": 1, "retrieval": 2, "scam": 3, "scheduler": 8,
     "search": 7, "security": 16, "shows": 5, "skill": 9,
-    "social": 63, "specialist": 1, "storage": 11, "stream": 2,
+    "social": 64, "specialist": 1, "storage": 11, "stream": 2,
     "studio": 15, "sync": 14, "ta": 2, "tools": 45,
     "train": 6, "training": 2, "travel": 7, "triage": 1,
     "trigger": 26, "tui": 2, "vision": 1, "visuals": 16,

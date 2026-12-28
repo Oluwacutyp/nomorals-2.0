@@ -1895,6 +1895,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "autoread": (0, 1),       # /autoread [on|off] — mark incoming DMs read
     "autotyping": (0, 1),     # /autotyping [on|off] — typing pulse on DM arrival
     "disappear": (1, None),   # /disappear <off|24h|7d|90d> [chat]
+    "fade": (1, None),        # /fade <seconds> <text> — per-message self-delete (plain: fade 30 words)
     "statusreact": (0, None),  # /statusreact [on|off|emoji <e>]
     "viewonce": (0, None),     # /viewonce [n] — reveal a captured view-once
     "vv": (0, None),           # /vv — short form of /viewonce
@@ -6362,6 +6363,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/disappear <off|24h|7d|90d> [chat name]",
               "example": "/disappear 7d",
               "related": "/archive · /mutechat"},
+    "fade": {"what": "send ONE message into this chat that deletes itself: fade 30 the words (plain words, .fade, or /fade — same door), or reply to a photo/video/audio with fade 30 [caption] to re-send that media on a fuse. The timer runs from the send; if the route reports the message read/opened first, the fuse re-anchors to that moment (first read only). Delete rides each route's real verb — WhatsApp delete-for-everyone, Telegram revoke, bot deleteMessage — exactly once, never a retry storm. The confirmation never echoes your words. Owner only; on personal surfaces your standing stop halts it and the send + fade journal in /pair journal. Distinct from /disappear, which sets a whole chat's timer.",
+              "usage": "fade <seconds> <text> · /fade <seconds> <text> · reply to media with fade <seconds> [caption]",
+              "example": "fade 30 for your eyes only",
+              "related": "/disappear · /unsend · /sendonce"},
     "statusreact": {"what": "while ON, Devon reacts to each contact's WhatsApp status once, as you, with your chosen emoji (default ❤️). A presence-pack toggle: default OFF, your standing stop halts it, and it never sends anyone a message — the reaction is its whole job.",
               "usage": "/statusreact [on|off] · /statusreact emoji <emoji>",
               "example": "/statusreact emoji 🔥",
@@ -8973,7 +8978,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "readchat", "unreadchat", "star", "unstar",
       "forward",
       "unsend", "edit", "editmsg", "antiedit",
-      "block", "unblock", "anticall", "disappear",
+      "block", "unblock", "anticall", "disappear", "fade",
       "autoread", "autotyping",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "viewonce", "vv",
@@ -9606,6 +9611,7 @@ LIST_ONELINERS: dict[str, str] = {
     "autoread": "mark incoming DMs read as you — /autoread [on|off]",
     "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
+    "fade": "one message that deletes itself — fade 30 the words (or reply to media)",
     "statusreact": "react to contacts' statuses as you — /statusreact [on|off]",
     "viewonce": "see a view-once sent to you — it was kept in your vault; /viewonce [n]",
     "vv": "short form of /viewonce — /vv [n]",
