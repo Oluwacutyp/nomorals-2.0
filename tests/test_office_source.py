@@ -516,7 +516,34 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
             {"log": [], "claims": [], "gre\u200ben": True},
             {"log": [], "claims": [], "meta": ["green", True]},
             {"log": [], "claims": [],
-             "meta": {"testsPassed": True}}):
+             "meta": {"testsPassed": True}},
+            {"log": [], "claims": [], "ci_passing": True},
+            {"log": [], "claims": [], "all_ok": True},
+            {"log": [], "claims": [], "everything_green": True},
+            {"log": [], "claims": [], "status_green": True},
+            {"log": [], "claims": [], "build_success": True},
+            {"log": [], "claims": [], "test_success": True},
+            {"log": [], "claims": [], "checks_success": True},
+            {"log": [], "claims": [], "workflow_passed": True},
+            {"log": [], "claims": [], "pipeline_passed": True},
+            {"log": [], "claims": [], "suite_passed": True},
+            {"log": [], "claims": [], "verified_live": True},
+            {"log": [], "claims": [], "proven_live": True},
+            {"log": [], "claims": [], "go_live": True},
+            {"log": [], "claims": [], "production_live": True},
+            {"log": [], "claims": [], "release_live": True},
+            {"log": [], "claims": [],
+             "green": "\U0001f7e9\U0001f7e9"},
+            {"log": [], "claims": [], "green": "\U0001f44c"},
+            {"log": [], "claims": [], "green": "\U0001f197"},
+            {"log": [], "claims": [], "green": "\U0001f4af"},
+            {"log": [], "claims": [], "green": "\U0001f680"},
+            {"log": [], "claims": [], "green": "succeeded"},
+            {"log": [], "claims": [], "gr\u0435en": True},
+            {"log": [], "claims": [],
+             "meta": {"ciPassing": True}},
+            {"log": [], "claims": [],
+             "meta": ["ci_passing", True]}):
         try:
             write_board_snapshot(
                 payload, str(dest), now_s=NOW, build_sha=build,
@@ -528,7 +555,7 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
     dest.write_text(json.dumps({
         "log": [{"id": 1, "text": "hi"}], "claims": [],
         "exported_at": NOW, "max_log_id": 1,
-        "build_sha": build, "tests_passed": True,
+        "build_sha": build, "ci_passing": True,
         "meta": deep}))
     out = load_board_snapshot(
         str(dest), now_s=NOW, expected_build_sha=build)

@@ -133,13 +133,21 @@ def _claimed_live(data):
             "tests_passed", "suite_green", "pipeline_green",
             "workflow_green", "checks_ok", "build_ok",
             "mergeable", "shippable", "deployable",
-            "live_verified", "exact_head_green", "all_passing"}
+            "live_verified", "exact_head_green", "all_passing",
+            "ci_passing", "all_ok", "everything_green",
+            "status_green", "build_success", "test_success",
+            "checks_success", "workflow_passed",
+            "pipeline_passed", "suite_passed", "verified_live",
+            "proven_live", "go_live", "production_live",
+            "release_live"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
               "affirmative", "\u2705", "\U0001f7e2",
               "\U0001f7e9", "\u2714\ufe0f", "\U0001f44d",
-              "\U0001f49a"}
+              "\U0001f49a", "\U0001f7e9\U0001f7e9",
+              "\U0001f44c", "\U0001f197", "\U0001f4af",
+              "\U0001f680", "succeeded"}
 
     def norm(key):
         if isinstance(key, bytes):
@@ -147,6 +155,17 @@ def _claimed_live(data):
         if not isinstance(key, str):
             return None
         key = unicodedata.normalize("NFKC", key)
+        key = key.translate(str.maketrans({
+            "\u0430": "a", "\u0435": "e", "\u043e": "o",
+            "\u0440": "p", "\u0441": "c", "\u0443": "y",
+            "\u0445": "x", "\u0456": "i", "\u0458": "j",
+            "\u0455": "s", "\u04bb": "h", "\u0410": "A",
+            "\u0412": "B", "\u0415": "E", "\u041a": "K",
+            "\u041c": "M", "\u041d": "H", "\u041e": "O",
+            "\u0420": "P", "\u0421": "C", "\u0422": "T",
+            "\u0425": "X", "\u03b1": "a", "\u03bf": "o",
+            "\u03c1": "p", "\u03c4": "t", "\u03bd": "v",
+            "\u03ba": "k", "\u03b9": "i"}))
         key = re.sub(r"[\u200b-\u200d\ufeff]", "", key)
         camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
                        key.strip())
