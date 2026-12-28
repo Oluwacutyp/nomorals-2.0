@@ -304,7 +304,8 @@ _CLAIM_KEYS = frozenset(
      "everything_passed", "all_tests_passed", "pipeline_complete",
      "deployment_complete", "in_prod", "prod_ready",
      "all_checks_ok", "deployment_success", "gone_live",
-     "fully_live", "totally_green"))
+     "fully_live", "totally_green",
+     "good_to_go", "ready_for_launch", "cleared_for_launch", "launch_cleared", "all_good", "ready_to_go", "cleared_to_launch", "ship_it", "send_it", "rollout_complete", "rollout_done", "released", "in_the_wild", "public_live", "customers_live", "serving_traffic", "accepting_traffic", "traffic_live", "no_blockers", "zero_blockers", "blockers_clear", "gate_passed", "gates_passed", "gate_green", "promoted_to_prod", "promotion_complete", "prod_promoted", "live_traffic", "rollout_live", "launch_complete", "launch_done", "deployment_done", "release_complete", "ready_to_launch"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -341,7 +342,8 @@ def _claim_truthy(value: Any) -> bool:
                 "deployed", "in production", "all systems go",
                 "live now", "launch ready", "gone live",
                 "checks passed \U0001f7e2",
-                "\U0001f7e2\u2705"))
+                "\U0001f7e2\u2705",
+                "good to go", "ready for launch", "rollout complete", "serving traffic", "no blockers", "gate passed", "promoted to prod", "ship it", "good to go \U0001f7e2", "\U0001f7e2 good to go"))
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -507,6 +509,7 @@ def _build_identity(service: Any, expected: str | None,
                  "inProd", "prodReady", "allChecksOk",
                  "deploymentSuccess", "goneLive", "fullyLive",
                  "totallyGreen",
+                 "good_to_go", "ready_for_launch", "cleared_for_launch", "launch_cleared", "all_good", "ready_to_go", "cleared_to_launch", "ship_it", "send_it", "rollout_complete", "rollout_done", "released", "in_the_wild", "public_live", "customers_live", "serving_traffic", "accepting_traffic", "traffic_live", "no_blockers", "zero_blockers", "blockers_clear", "gate_passed", "gates_passed", "gate_green", "promoted_to_prod", "promotion_complete", "prod_promoted", "live_traffic", "rollout_live", "launch_complete", "launch_done", "deployment_done", "release_complete", "ready_to_launch", "goodToGo", "readyForLaunch", "clearedForLaunch", "launchCleared", "allGood", "readyToGo", "clearedToLaunch", "shipIt", "sendIt", "rolloutComplete", "rolloutDone", "released", "inTheWild", "publicLive", "customersLive", "servingTraffic", "acceptingTraffic", "trafficLive", "noBlockers", "zeroBlockers", "blockersClear", "gatePassed", "gatesPassed", "gateGreen", "promotedToProd", "promotionComplete", "prodPromoted", "liveTraffic", "rolloutLive", "launchComplete", "launchDone", "deploymentDone", "releaseComplete", "readyToLaunch",
                  "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
