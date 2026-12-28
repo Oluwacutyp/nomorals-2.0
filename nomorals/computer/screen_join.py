@@ -298,7 +298,13 @@ _CLAIM_KEYS = frozenset(
      "in_production", "shipped", "deployed", "green_light",
      "all_clear", "clear_to_ship", "ready_to_ship",
      "deployment_ready", "release_approved", "fully_green",
-     "tests_green"))
+     "tests_green", "ci_status_green", "all_systems_go",
+     "launch_ready", "go_for_launch", "live_in_prod", "now_live",
+     "is_deployed", "has_shipped", "build_is_green",
+     "everything_passed", "all_tests_passed", "pipeline_complete",
+     "deployment_complete", "in_prod", "prod_ready",
+     "all_checks_ok", "deployment_success", "gone_live",
+     "fully_live", "totally_green"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -332,7 +338,10 @@ def _claim_truthy(value: Any) -> bool:
                 "checks passed", "ci green", "all checks passed",
                 "fully green", "green light", "all clear",
                 "clear to ship", "ready to ship", "shipped",
-                "deployed", "in production"))
+                "deployed", "in production", "all systems go",
+                "live now", "launch ready", "gone live",
+                "checks passed \U0001f7e2",
+                "\U0001f7e2\u2705"))
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -346,7 +355,8 @@ _HOMOGLYPHS = str.maketrans({
     "\u04ba": "H", "\u03b1": "a", "\u03bf": "o",
     "\u03c1": "p", "\u03c4": "t", "\u03bd": "n",
     "\u03b5": "e", "\u0395": "E", "\u039d": "N",
-    "\u03ba": "k", "\u03b9": "i"})
+    "\u03ba": "k", "\u03b9": "i", "\u03c2": "s",
+    "\u03c3": "s"})
 
 
 def _claim_key(key: Any) -> str:
@@ -481,6 +491,22 @@ def _build_identity(service: Any, expected: str | None,
                  "greenLight", "allClear", "clearToShip",
                  "readyToShip", "deploymentReady",
                  "releaseApproved", "fullyGreen", "testsGreen",
+                 "ci_status_green", "all_systems_go",
+                 "launch_ready", "go_for_launch", "live_in_prod",
+                 "now_live", "is_deployed", "has_shipped",
+                 "build_is_green", "everything_passed",
+                 "all_tests_passed", "pipeline_complete",
+                 "deployment_complete", "in_prod", "prod_ready",
+                 "all_checks_ok", "deployment_success",
+                 "gone_live", "fully_live", "totally_green",
+                 "ciStatusGreen", "allSystemsGo", "launchReady",
+                 "goForLaunch", "liveInProd", "nowLive",
+                 "isDeployed", "hasShipped", "buildIsGreen",
+                 "everythingPassed", "allTestsPassed",
+                 "pipelineComplete", "deploymentComplete",
+                 "inProd", "prodReady", "allChecksOk",
+                 "deploymentSuccess", "goneLive", "fullyLive",
+                 "totallyGreen",
                  "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
