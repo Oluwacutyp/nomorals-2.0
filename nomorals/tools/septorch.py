@@ -819,15 +819,17 @@ def _browse(state: dict[str, Any], *, kind: str = "",
         return _err("bad_input",
                     f"unknown sort {sort!r} — one of "
                     + "|".join(_BROWSE_SORTS))
-    q_raw = str(query or "")
+    if query is not None and type(query) is not str:
+        return _err("bad_input", "query must be text")
+    q_raw = query or ""
     if len(q_raw) > MAX_BROWSE_QUERY or any(
-            ord(c) < 32 for c in q_raw):
+            ord(c) < 32 or ord(c) == 127 for c in q_raw):
         return _err("bad_input",
                     f"search query must be <={MAX_BROWSE_QUERY} "
                     "printable chars")
     _norm = "".join(c for c in unicodedata.normalize(
         "NFKC", q_raw) if unicodedata.category(c) != "Cf")
-    if _SECRET.search(_norm):
+    if _secret_query(_norm):
         return _err("refused",
                     "secret-shaped search refused, not echoed")
     want = _fold(kind).replace(" ", "-")
@@ -908,15 +910,17 @@ def _shops(state: dict[str, Any], *, query: str = "",
     if isinstance(params, dict):
         return {**params, "action": "shops"}
     page, limit = params
-    q_raw = str(query or "")
+    if query is not None and type(query) is not str:
+        return _err("bad_input", "query must be text")
+    q_raw = query or ""
     if len(q_raw) > MAX_BROWSE_QUERY or any(
-            ord(c) < 32 for c in q_raw):
+            ord(c) < 32 or ord(c) == 127 for c in q_raw):
         return _err("bad_input",
                     f"search query must be <={MAX_BROWSE_QUERY} "
                     "printable chars")
     _norm = "".join(c for c in unicodedata.normalize(
         "NFKC", q_raw) if unicodedata.category(c) != "Cf")
-    if _SECRET.search(_norm):
+    if _secret_query(_norm):
         return _err("refused",
                     "secret-shaped search refused, not echoed")
     rows = _browse_rows(state)
@@ -1101,6 +1105,54 @@ def _setting_key(raw):
 _SECRET = re.compile(
     r"(api[_-]?key|secret|password|passwd|token|private[_-]?key|"
     r"seed phrase|mnemonic)\s*[:=]", re.I)
+
+#: Secret-shaped SEARCH QUERY, any separator shape: keyword
+#: (token/password/key/secret/api key/private key/seed
+#: phrase/mnemonic/passwd/pwd) + separator (space, [:=],
+#: - _ . /, quotes, optional "is"/"equals") + a value.
+#: _SECRET alone caught keyword[:=] only, so query=
+#: "token xyz" passed and echoed verbatim in meta/browse/
+#: shops/armoury query fields.  A bare keyword ("token",
+#: "key") is a legit search and passes; "tokenize xyz" /
+#: "keynote xyz" pass (separator required).  Keyword-
+#: prefixed slugs ("token-xyz") refuse — named false
+#: positive, a search never needs that shape.  Applied to
+#: query only, never player/clan/item names.
+_SECRET_QUERY = re.compile(
+    r"(?<![a-z0-9])(?:api[\s_-]?key|private[\s_-]?key|"
+    r"seed[\s_-]?phrase|access[\s_-]?key|secret|password|"
+    r"passphrase|passcode|passwd|pwd|token|mnemonic|"
+    r"bearer|credentials?|key)"
+    r"(?:s(?=[\s\"']*[:=])"
+    r"|[\s\"']*[:=][\s\"']*\S"
+    r"|s?[\s\-_/.'\"']+(?:(?:is|equals)[\s\"']+)?\S"
+    r"|[\s\"']*[|~@#;,+()\[\]{}<>][\s\"']*\S)",
+    re.I)
+_SECRET_CONFUSABLES = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o",
+    "\u0456": "i", "\u0440": "p", "\u0441": "c",
+    "\u0445": "x", "\u0443": "y", "\u0455": "s",
+    "\u03bf": "o", "\u03b1": "a", "\u03b5": "e",
+    "\u03b9": "i", "\u03c1": "p", "\u03c4": "t",
+    "\u03ba": "k", "\u03bd": "v", "\u03c7": "x"})
+
+
+def _secret_query(text):
+    """True if text is a secret-shaped search query in any
+    separator shape, after NFKC + format-char strip +
+    accent fold + keyword confusable fold (fullwidth /
+    zero-width / accented / homoglyph keyword spellings
+    refuse too).  Refusals never echo the query."""
+    if type(text) is not str:
+        text = str(text or "")
+    _norm = unicodedata.normalize("NFKC", text)
+    _norm = "".join(c for c in _norm
+                    if unicodedata.category(c) != "Cf")
+    _norm = "".join(
+        c for c in unicodedata.normalize("NFD", _norm)
+        if not unicodedata.combining(c))
+    _norm = _norm.translate(_SECRET_CONFUSABLES)
+    return bool(_SECRET_QUERY.search(_norm))
 
 
 #: Living-economy parity: reference floor feature -> Devon creative
@@ -2425,7 +2477,7 @@ def _ux_quote(quote, *, actor, scope):
             or (q_scope == "dm" and scope == "group"):
         return {"state": "redacted",
                 "text": "Quoted message unavailable here."}
-    if _SECRET.search(text):
+    if _secret_query(text):
         return {"state": "refused",
                 "text": "Quoted secret-shaped text not echoed."}
     clean = " ".join(text.split())
@@ -3268,7 +3320,7 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
         return _err("bad_input",
                     f"{action} button must name its "
                     "item — tap a fresh card")
-    if _SECRET.search(json.dumps(payload)):
+    if _secret_query(json.dumps(payload)):
         return _err("refused",
                     "secret-shaped button refused, not echoed")
     # Registry gate + atomic claim: a payload alone never
@@ -4057,7 +4109,7 @@ def _ux_plan(player, actor, query, surface, scope,
             env.get("lines"), list):
         return _err("bad_input", "envelope needs lines[] — "
                     "pass a ux_card result")
-    if _SECRET.search(json.dumps(env)):
+    if _secret_query(json.dumps(env)):
         return _err("refused", "secret-shaped envelope refused")
     surface = surface if surface in UX_SURFACES else "plain"
     scope = "group" if str(scope).lower() == "group" else "dm"
@@ -5120,7 +5172,7 @@ _SEARCH_LIST_FIELDS = (
     "members", "officers", "clans", "entrants", "seeds")
 _SEARCH_HANDLE_FIELDS = (
     "duel_id", "war_id", "tourney_id", "canonical_id",
-    "item")
+    "qualified_id", "item")
 _DETAIL_SEARCH_FIELDS = (
     "symbol", "zone", "location", "target", "setting",
     "clan", "alliance", "country", "name", "kind",
@@ -5191,9 +5243,9 @@ def _page_query_gate(query):
     """Uniform _page query gate, like browse/shops: exact
     str (None/"" = no query), <=64 printable chars, and a
     normalized (NFKC + format-char strip) secret-shape
-    check.  Refusal never echoes the query.  Returns
-    (query_str, None) or (None, err_dict).  Residual:
-    _SECRET catches keyword[:=] shapes only."""
+    check (_secret_query: any separator shape, not just
+    keyword[:=]).  Refusal never echoes the query.
+    Returns (query_str, None) or (None, err_dict)."""
     if query is None:
         return "", None
     if type(query) is not str:
@@ -5207,11 +5259,40 @@ def _page_query_gate(query):
             "printable chars")
     _norm = "".join(c for c in unicodedata.normalize(
         "NFKC", query) if unicodedata.category(c) != "Cf")
-    if _SECRET.search(_norm):
+    if _secret_query(_norm):
         return None, _err(
             "refused",
             "secret-shaped search refused, not echoed")
     return query, None
+
+
+def _query_filter(rows, query):
+    """(kept_rows, search_truncated_rows) for a gated
+    query: visible-fields phrase / token-AND / exact
+    handle, punctuation-only raw per-field.  Shared by
+    _page and composite lists (ranked clan_rows) so every
+    list on a door filters under the same scope."""
+    q_raw = query.strip().lower()
+    q = _fold(query)
+    if not (q or q_raw):
+        return list(rows), 0
+    _tokens = q.split()
+    _kept, _truncated_rows = [], 0
+    for r in rows:
+        _parts, _handles, _trunc = _search_fields(r)
+        if _trunc:
+            _truncated_rows += 1
+        if q:
+            _folded = [_fold(x) for x in _parts]
+            if (any(q in x for x in _folded)
+                    or all(any(t in x for x in _folded)
+                           for t in _tokens)
+                    or any(q == _fold(h)
+                           for h in _handles)):
+                _kept.append(r)
+        elif any(q_raw in x.lower() for x in _parts):
+            _kept.append(r)
+    return _kept, _truncated_rows
 
 
 def _page(rows, query="", page=1, limit=20):
@@ -5228,27 +5309,7 @@ def _page(rows, query="", page=1, limit=20):
     query, _qerr = _page_query_gate(query)
     if _qerr is not None:
         return None, _qerr
-    q_raw = query.strip().lower()
-    q = _fold(query)
-    _truncated_rows = 0
-    if q or q_raw:
-        _tokens = q.split()
-        _kept = []
-        for r in rows:
-            _parts, _handles, _trunc = _search_fields(r)
-            if _trunc:
-                _truncated_rows += 1
-            if q:
-                _folded = [_fold(x) for x in _parts]
-                if (any(q in x for x in _folded)
-                        or all(any(t in x for x in _folded)
-                               for t in _tokens)
-                        or any(q == _fold(h)
-                               for h in _handles)):
-                    _kept.append(r)
-            elif any(q_raw in x.lower() for x in _parts):
-                _kept.append(r)
-        rows = _kept
+    rows, _truncated_rows = _query_filter(rows, query)
     # Pagination explicit, like browse/shops/catalog:
     # page<1, limit<1 or >50, page>10000, bool/fractional/
     # NaN/string/junk page or limit refuse by name — never
@@ -8019,6 +8080,26 @@ def _septorch_dispatch_inner(action: str = "status", *,
         if raw and _SECRET.search(str(raw)):
             return _err("refused",
                         "secret-shaped input refused, not echoed")
+    if action not in ("ux_plan", "ux_tap_host", "tap",
+                      "suggest") \
+            and query and _secret_query(query):
+        # Any separator shape ("token xyz", "key-xyz",
+        # "password is xyz"): refused before any door can
+        # echo it in meta/next-page/format or bind it into
+        # an op fingerprint.  Nothing charged.
+        return _err("refused",
+                    "secret-shaped search refused, not echoed")
+    for _raw in (kind, sort, symbol, country,
+                 symbols if isinstance(symbols, str) else ""):
+        # Closed-vocab fields echo in unknown-value errors
+        # (kind/sort/symbol/country/symbols): same refusal,
+        # never echoed.  Name fields (player/clan/item)
+        # keep the keyword[:=] gate only — a clan may be
+        # named "Secret Society".
+        if _raw and _secret_query(_raw):
+            return _err(
+                "refused",
+                "secret-shaped input refused, not echoed")
     if action in ("units", "vehicles", "armoury",
                   "movement", "rewards", "next_actions"):
         _kinds = {"units": ("", "train", "hire"),
@@ -8244,7 +8325,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
             return {**params, "action": action}
         page, limit = params
         if not isinstance(query, str) or len(query) > 64 or any(
-                ord(c) < 32 for c in query):
+                ord(c) < 32 or ord(c) == 127 for c in query):
             return _err("bad_input",
                         "query must be <=64 printable chars")
         if not isinstance(kind, str):
@@ -8261,7 +8342,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
     if action == "catalog":
         rows = ([{"kind": v[0], "symbol": _market_display(k),
                   "name": _market_display(k),
-                  "canonical_id": k}
+                  "canonical_id": k,
+                  "qualified_id":
+                      f"{v[0]}:{_market_display(k)}"}
                  for k, v in sorted(MARKETS.items())]
                 + [{"kind": "shop", "symbol": k,
                     "name": v["name"],
@@ -8287,7 +8370,22 @@ def _septorch_dispatch_inner(action: str = "status", *,
         syms = [s for s in sorted(MARKETS)
                 if not want_kind
                 or MARKETS[s][0] == want_kind]
-        syms, meta = _page(syms, query, page, limit)
+        # Field rows, never bare string keys: symbol/name
+        # (display) + kind are the visible fields, the
+        # qualified kind:SYMBOL key is an exact handle
+        # only — query=":" matches nothing, query=
+        # "crypto:BTC" finds that colliding entry,
+        # query="btc"/"crypto" search visible text.
+        _mrows = [{"kind": MARKETS[s][0],
+                   "symbol": _market_display(s),
+                   "name": _market_display(s),
+                   "canonical_id":
+                       f"{MARKETS[s][0]}:"
+                       f"{_market_display(s)}",
+                   "_key": s} for s in syms]
+        _mrows, meta = _page(_mrows, query, page, limit)
+        syms = [r["_key"] for r in _mrows] \
+            if _mrows is not None else []
         if meta.get('ok') is False:
             return {**meta, "action": action}
         if not syms:
@@ -8775,9 +8873,6 @@ def _septorch_dispatch_inner(action: str = "status", *,
                             "queued": pk in state.get(
                                 "ranked_queue", {}),
                             "real_money": False}
-                rows, meta = _page(rows, query, page, limit)
-                if meta.get('ok') is False:
-                    return {**meta, "action": action}
                 _citems = [(_ck, c) for _ck, c in state.get(
                     "clans", {}).items()
                     if not _bkey or _ck == _bkey]
@@ -8790,18 +8885,38 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     return _err(
                         "store_corrupt",
                         "clan rating corrupt — named")
-                clan_rows = sorted(
+                _clan_all = sorted(
                     ({"clan": _clan_display(state, _ck),
+                      "canonical_id": _ck,
                       "rating": c.get("rating", RANKED_START),
                       "tier": _tier(c.get("rating",
                                           RANKED_START)),
                       "tourney_wins": c.get("tourney_wins", 0)}
                      for _ck, c in _citems),
                     key=lambda r: (-r["rating"], r["clan"]))
+                rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
+                # clan_rows filters under the SAME query
+                # scope as player rows (visible clan/tier
+                # fields), never returned whole beside a
+                # filtered board.  Still unpaginated, now
+                # with filtered/unfiltered totals named.
+                clan_rows, _clan_trunc = _query_filter(
+                    _clan_all, meta["query"])
+                _q_active = bool(meta["query"].strip())
                 return {"ok": True, "action": action,
                         "rows": rows, "clan_rows": clan_rows,
                         "clan_rows_total": len(clan_rows),
+                        "clan_rows_unfiltered_total":
+                            len(_clan_all),
+                        "clan_rows_shown": len(clan_rows),
                         "clan_rows_paginated": False,
+                        "clan_rows_query_filtered": _q_active,
+                        "clan_rows_query_scope":
+                            "visible_fields+exact_handle",
+                        "clan_search_truncated_rows":
+                            _clan_trunc,
                         "meta_scope": "player_rows",
                         **meta, **_bextra,
                         "k_factor": RANKED_K,
