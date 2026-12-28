@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 from typing import Any, Mapping, Sequence
 
 from nomorals.agents.office_feed import adapt_feed
@@ -113,7 +114,8 @@ def _claimed_live(data):
     (``live-proven``, ``live allowed``), camelCase keys
     (``ciGreen``, ``liveNow``), truthy variants
     (``"passed"``/``"ok"``/``"t"``/check-mark/bytes/emoji/list/
-    positive-number), bytes/suffixed keys, deep nesting,
+    positive-number), bytes/suffixed/synonym/unicode keys,
+    deep nesting,
     and set/pair-shaped claims all count.  Iterative with a node
     budget and cycle guard, so garbage nesting cannot hang or
     crash the door.
@@ -127,17 +129,25 @@ def _claimed_live(data):
             "is_live", "live_now", "ship_ready", "deploy_ready",
             "ci_green_status", "is_ci_green", "green_ci",
             "all_checks_green", "checks_green", "build_passed",
-            "merge_ready", "release_ready", "production_ready"}
+            "merge_ready", "release_ready", "production_ready",
+            "tests_passed", "suite_green", "pipeline_green",
+            "workflow_green", "checks_ok", "build_ok",
+            "mergeable", "shippable", "deployable",
+            "live_verified", "exact_head_green", "all_passing"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
-              "affirmative", "\u2705", "\U0001f7e2"}
+              "affirmative", "\u2705", "\U0001f7e2",
+              "\U0001f7e9", "\u2714\ufe0f", "\U0001f44d",
+              "\U0001f49a"}
 
     def norm(key):
         if isinstance(key, bytes):
             key = key.decode("ascii", "ignore")
         if not isinstance(key, str):
             return None
+        key = unicodedata.normalize("NFKC", key)
+        key = re.sub(r"[\u200b-\u200d\ufeff]", "", key)
         camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
                        key.strip())
         return re.sub(r"[^a-z0-9]+", "_",
@@ -176,11 +186,15 @@ def _claimed_live(data):
                 continue
             seen.add(id(node))
             # Pair-shaped claim: ("green", True) inside a set/list.
-            if (isinstance(node, tuple) and len(node) == 2
+            if (isinstance(node, (list, tuple)) and len(node) == 2
                     and norm(node[0]) in keys
                     and claimed(node[1])):
                 return True
             stack.extend((v, depth + 1) for v in node)
+        elif hasattr(node, "__dict__") and id(node) not in seen:
+            seen.add(id(node))
+            stack.append((dict(vars(type(node)), **vars(node)),
+                          depth + 1))
     return False
 
 def classify_fetch_error(exc: BaseException, mode: str) -> str:

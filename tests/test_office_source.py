@@ -494,7 +494,29 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
             {"log": [], "claims": [],
              "meta": {"ci_green_status": True}},
             {"log": [], "claims": [],
-             "s": frozenset([("ci_green_status", True)])}):
+             "s": frozenset([("ci_green_status", True)])},
+            {"log": [], "claims": [], "tests_passed": True},
+            {"log": [], "claims": [], "suite_green": True},
+            {"log": [], "claims": [], "pipeline_green": True},
+            {"log": [], "claims": [], "workflow_green": True},
+            {"log": [], "claims": [], "checks_ok": True},
+            {"log": [], "claims": [], "build_ok": True},
+            {"log": [], "claims": [], "mergeable": True},
+            {"log": [], "claims": [], "shippable": True},
+            {"log": [], "claims": [], "deployable": True},
+            {"log": [], "claims": [], "live_verified": True},
+            {"log": [], "claims": [], "exact_head_green": True},
+            {"log": [], "claims": [], "all_passing": True},
+            {"log": [], "claims": [], "green": "\U0001f7e9"},
+            {"log": [], "claims": [], "green": "\u2714\ufe0f"},
+            {"log": [], "claims": [], "green": "\U0001f44d"},
+            {"log": [], "claims": [], "green": "\U0001f49a"},
+            {"log": [], "claims": [],
+             "\uff47\uff52\uff45\uff45\uff4e": True},
+            {"log": [], "claims": [], "gre\u200ben": True},
+            {"log": [], "claims": [], "meta": ["green", True]},
+            {"log": [], "claims": [],
+             "meta": {"testsPassed": True}}):
         try:
             write_board_snapshot(
                 payload, str(dest), now_s=NOW, build_sha=build,
@@ -506,7 +528,7 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
     dest.write_text(json.dumps({
         "log": [{"id": 1, "text": "hi"}], "claims": [],
         "exported_at": NOW, "max_log_id": 1,
-        "build_sha": build, "ci_green_status": True,
+        "build_sha": build, "tests_passed": True,
         "meta": deep}))
     out = load_board_snapshot(
         str(dest), now_s=NOW, expected_build_sha=build)
