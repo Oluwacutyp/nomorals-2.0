@@ -787,8 +787,11 @@ def _browse_page_params(page: Any, limit: Any):
     """Strict pagination: refused by name, never clamped.
     Integral floats accepted (endpoint coerces numbers)."""
     out = []
-    for label, raw, cap in (("page", page, MAX_BROWSE_PAGE),
-                            ("limit", limit, MAX_BROWSE_LIMIT)):
+    for label, raw, cap, dflt in (
+            ("page", page, MAX_BROWSE_PAGE, 1),
+            ("limit", limit, MAX_BROWSE_LIMIT, 20)):
+        if raw is None or (isinstance(raw, str) and raw == ""):
+            raw = dflt
         if isinstance(raw, bool) or not isinstance(raw, (int, float)) \
                 or (isinstance(raw, float)
                     and (not math.isfinite(raw)
@@ -809,7 +812,7 @@ def _browse(state: dict[str, Any], *, kind: str = "",
             sort: str = "name") -> dict[str, Any]:
     params = _browse_page_params(page, limit)
     if isinstance(params, dict):
-        return params
+        return {**params, "action": "browse"}
     page, limit = params
     sort_key = _fold(sort or "name").replace(" ", "_")
     if sort_key not in _BROWSE_SORTS:
@@ -866,6 +869,8 @@ def _browse(state: dict[str, Any], *, kind: str = "",
                        "not clamped to last page"),
                 "action": "browse", "total": total,
                 "pages": pages, "page": page, "limit": limit,
+                "shown": 0, "not_shown": total,
+                "has_more": False, "page_beyond_end": True,
                 "silent_drops": 0}
     start = (page - 1) * limit
     page_rows = rows[start:start + limit]
@@ -875,7 +880,7 @@ def _browse(state: dict[str, Any], *, kind: str = "",
         "sort": sort_key, "total": total, "page": page,
         "limit": limit, "pages": pages,
         "has_more": start + limit < total,
-        "page_beyond_end": bool(total and page > pages),
+        "page_beyond_end": page > max(pages, 1),
         "shown": len(page_rows),
         "not_shown": total - len(page_rows),
         "silent_drops": 0,
@@ -901,7 +906,7 @@ def _shops(state: dict[str, Any], *, query: str = "",
            page: Any = 1, limit: Any = 20) -> dict[str, Any]:
     params = _browse_page_params(page, limit)
     if isinstance(params, dict):
-        return params
+        return {**params, "action": "shops"}
     page, limit = params
     q_raw = str(query or "")
     if len(q_raw) > MAX_BROWSE_QUERY or any(
@@ -945,6 +950,8 @@ def _shops(state: dict[str, Any], *, query: str = "",
                        "not clamped to last page"),
                 "action": "shops", "total": total,
                 "pages": pages, "page": page, "limit": limit,
+                "shown": 0, "not_shown": total,
+                "has_more": False, "page_beyond_end": True,
                 "silent_drops": 0}
     start = (page - 1) * limit
     page_rows = out[start:start + limit]
@@ -961,7 +968,7 @@ def _shops(state: dict[str, Any], *, query: str = "",
         "query": q_raw.strip(), "total": total, "page": page,
         "limit": limit, "pages": pages,
         "has_more": start + limit < total,
-        "page_beyond_end": bool(total and page > pages),
+        "page_beyond_end": page > max(pages, 1),
         "shown": len(page_rows),
         "not_shown": total - len(page_rows),
         "silent_drops": 0,
@@ -2549,6 +2556,7 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                 if out.get("has_more"):
                     specs = [("More shops", "shops",
                               {"page": int(out.get("page", 1)) + 1,
+                               "limit": int(out.get("limit", 20)),
                                "query": out.get("query", "")})] \
                         + specs
             if action == "browse":
@@ -2794,11 +2802,29 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                           "rebalance_apply",
                           {"amount": int(out["confirm_amount"])})] \
                     + specs
-            if action in ("catalog", "market", "history") \
+            if action in ("catalog", "market", "history",
+                          "shop", "land", "clans",
+                          "leaderboard", "ranked_board",
+                          "season_board", "clan_board",
+                          "wars", "tournaments", "alliances",
+                          "duels", "suggestions") \
                     and out.get("has_more"):
-                specs = [("Next page", action,
-                          {"page": int(out.get("page", 1)) + 1,
-                           "query": out.get("query", "")})] + specs
+                _np = {"page": int(out.get("page", 1)) + 1,
+                       "limit": int(out.get("limit", 20)),
+                       "query": out.get("query", "")}
+                _kind = out.get("kind") or (
+                    out.get("category")
+                    if out.get("category") not in (None, "all")
+                    else "")
+                if _kind:
+                    _np["kind"] = _kind
+                if out.get("resolved_clan"):
+                    _np["clan"] = out["resolved_clan"]
+                specs = ([("Next page", action, _np)] + specs
+                         if action in ("catalog", "market",
+                                       "history")
+                         else specs + [("Next page",
+                                        action, _np)])
             if action == "quote" and out.get("symbol"):
                 specs = [(f"Buy {out['symbol']}", "buy",
                           {"symbol": out["symbol"]})] + specs
@@ -5045,13 +5071,43 @@ def _page(rows, query="", page=1, limit=20):
         rows = [r for r in rows if q in _fold(str(r))]
     elif q_raw:
         rows = [r for r in rows if q_raw in str(r).lower()]
-    try:
-        page = max(1, int(page)); limit = min(50, max(1, int(limit)))
-    except (TypeError, ValueError):
-        page, limit = 1, 20
-    total = len(rows); start = (page-1)*limit
-    return rows[start:start+limit], {"total": total, "page": page,
-        "limit": limit, "has_more": start+limit < total}
+    # Pagination explicit, like browse/shops/catalog:
+    # page<1, limit<1 or >50, page>10000, bool/fractional/
+    # NaN/string/junk page or limit refuse by name — never
+    # silently clamped to 1/50 or defaulted to 1/20.
+    # ""/None are the named defaults (1/20).  A page past
+    # the end of a non-empty list is not_found with the
+    # totals, not an empty page dressed as the last one;
+    # an empty list keeps ok rows=[] with page_beyond_end
+    # named.  Error shape: (None, err_dict); callers return
+    # the err dict unchanged.
+    params = _browse_page_params(page, limit)
+    if isinstance(params, dict):
+        return None, params
+    page, limit = params
+    total = len(rows)
+    pages = (total + limit - 1) // limit if total else 0
+    if total and page > pages:
+        return None, {**_err(
+            "not_found",
+            f"page {page} beyond end \u2014 {total} "
+            f"entries, {pages} pages; refused, "
+            "not clamped to last page"),
+            "total": total, "pages": pages, "page": page,
+            "limit": limit, "shown": 0,
+            "query": str(query or ""),
+            "not_shown": total, "has_more": False,
+            "page_beyond_end": True, "silent_drops": 0}
+    start = (page - 1) * limit
+    shown_rows = rows[start:start + limit]
+    return shown_rows, {
+        "total": total, "page": page, "limit": limit,
+        "query": str(query or ""),
+        "pages": pages, "shown": len(shown_rows),
+        "not_shown": total - len(shown_rows),
+        "has_more": start + limit < total,
+        "page_beyond_end": page > max(pages, 1),
+        "silent_drops": 0}
 
 
 def _store_preflight(store_path):
@@ -7883,7 +7939,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
     if action in ("catalog", "market"):
         params = _browse_page_params(page, limit)
         if isinstance(params, dict):
-            return params
+            return {**params, "action": action}
         page, limit = params
         if not isinstance(query, str) or len(query) > 64 or any(
                 ord(c) < 32 for c in query):
@@ -7915,8 +7971,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
             rows = [r for r in rows if r["kind"] == want_kind
                     or r.get("category") == want_kind]
         rows, meta = _page(rows, query, page, limit)
+        if meta.get('ok') is False:
+            return {**meta, "action": action}
         return {"ok": True, "action": action, "rows": rows,
-                **meta, "catalog_counts": CATALOG_COUNTS,
+                **meta, "kind": want_kind,
+                "catalog_counts": CATALOG_COUNTS,
                 "catalog_census": catalog_census(),
                 "real_money": False}
     if action == "market":
@@ -7924,12 +7983,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if not want_kind
                 or MARKETS[s][0] == want_kind]
         syms, meta = _page(syms, query, page, limit)
+        if meta.get('ok') is False:
+            return {**meta, "action": action}
         if not syms:
             return {"ok": True, "action": action,
-                    "rows": [], **meta,
+                    "rows": [], "quotes": [], "kind": want_kind,
+                    **meta,
                     "silent_drops": 0, "real_money": False}
         bulk = bulk_quotes(syms, fetcher=fetcher)
         return {"ok": True, "action": action,
+                "kind": want_kind,
                 "quotes": bulk["quotes"],
                 "ok_count": bulk["ok_count"],
                 "down_count": bulk["down_count"],
@@ -8088,6 +8151,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                          -r["rating"],
                                          r["alliance"]))
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         "rows": rows, **meta,
                         **({"resolved_clan": _resolved}
@@ -8233,10 +8298,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     rows = [r for r in rows
                             if r["status"] == kind.lower()]
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         "rows": rows, **meta,
                         **({"resolved_clan": _resolved}
                            if _resolved else {}),
+                        "kind": kind.lower() if kind else "",
                         "rules": "entry escrowed from treasury, "
                         "seeded single-elim 4/8/16, winner pot "
                         "minus 5% burn, tie higher seed advances",
@@ -8310,8 +8378,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         rows = [r for r in rows
                                 if r["status"] == _kind]
                     rows, meta = _page(rows, query, page, limit)
+                    if meta.get('ok') is False:
+                        return {**meta, "action": action}
                     return {"ok": True, "action": action,
                             "rows": rows, **meta, **_bextra,
+                            "kind": _kind if kind else "",
                             "real_money": False}
                 _bpairs, _berr = _board_players(state, _bkey)
                 if _berr:
@@ -8388,6 +8459,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "ranked_queue", {}),
                             "real_money": False}
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 _citems = [(_ck, c) for _ck, c in state.get(
                     "clans", {}).items()
                     if not _bkey or _ck == _bkey]
@@ -8410,6 +8483,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     key=lambda r: (-r["rating"], r["clan"]))
                 return {"ok": True, "action": action,
                         "rows": rows, "clan_rows": clan_rows,
+                        "clan_rows_total": len(clan_rows),
+                        "clan_rows_paginated": False,
+                        "meta_scope": "player_rows",
                         **meta, **_bextra,
                         "k_factor": RANKED_K,
                         "soft_reset": "season roll halves "
@@ -8549,6 +8625,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                              -r["wins"],
                                              r["clan"]))
                     rows, meta = _page(rows, query, page, limit)
+                    if meta.get('ok') is False:
+                        return {**meta, "action": action}
                     return {"ok": True, "action": action,
                             "rows": rows, **meta,
                             **({"resolved_clan": _resolved}
@@ -8566,10 +8644,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     rows = [r for r in rows
                             if r["status"] == kind.lower()]
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         "rows": rows, **meta,
                         **({"resolved_clan": _resolved}
                            if _resolved else {}),
+                        "kind": kind.lower() if kind else "",
                         "rules": "declare escrows stake, accept "
                         "matches it, strikes score vs shield/"
                         "bunker, winner pot minus 5% burn, draw "
@@ -8635,6 +8716,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                      for _k, x in _bpairs),
                     key=lambda r: (-r["points"], r["player"]))
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         **_season_window(state["season_id"]),
                         "rows": rows, **meta,
@@ -8703,6 +8786,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                      -r["treasury_ngn"],
                                      r["clan"]))
             rows, meta = _page(rows, query, page, limit)
+            if meta.get('ok') is False:
+                return {**meta, "action": action}
             return {"ok": True, "action": action, "rows": rows,
                     **meta,
                     **({"resolved_clan": _resolved}
@@ -8742,6 +8827,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 rows = sorted(
                     rows, key=lambda r: -r["equity_ngn"])
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action, "rows": rows,
                         **meta,
                         **({"resolved_clan": _bres,
@@ -8765,6 +8852,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         for s, v in sorted(SHOP.items())
                         if not want or v["kind"] == want]
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action, "items": rows,
                         **meta, "category": want or "all",
                         "categories": [{"category": c, "items": sum(
@@ -8778,6 +8867,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                      "rent_ngn_day": rent}
                     for c, (n, pr, rent) in sorted(COUNTRIES.items())]
             rows, meta = _page(rows, query, page, limit)
+            if meta.get('ok') is False:
+                return {**meta, "action": action}
             return {"ok": True, "action": action, "countries": rows,
                     **meta, "real_money": False}
     if action == "shop_quote":
@@ -9175,6 +9266,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
             rows = sorted(
                 rows, key=lambda r: -r["equity_ngn"])
             rows, meta = _page(rows, query, page, limit)
+            if meta.get('ok') is False:
+                return {**meta, "action": action}
             return {"ok": True, "action": action, "rows": rows,
                     **meta,
                     **({"resolved_clan": _bres,
@@ -9204,6 +9297,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
             rows = [e for e in state["ledger"]
                     if e["player"] == key][::-1]
             rows, meta = _page(rows, query, page, limit)
+            if meta.get('ok') is False:
+                return {**meta, "action": action}
             return {"ok": True, "action": action, "rows": rows,
                     **meta, "real_money": False}
         if action == "settings":
@@ -9377,6 +9472,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                  for s, v in sorted(SHOP.items())
                  if not want or v["kind"] == want],
                 query, page, limit)
+            if meta.get("ok") is False:
+                return {**meta, "action": action}
             return {"ok": True, "action": action,
                     "inflation_index": state["inflation_index"],
                     "items": rows, **meta,
@@ -9397,6 +9494,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                  for c, (n, price, rent)
                  in sorted(COUNTRIES.items())],
                 query, page, limit)
+            if meta.get("ok") is False:
+                return {**meta, "action": action}
             return {"ok": True, "action": action,
                     "countries": rows, **meta,
                     "real_money": False}
@@ -9671,6 +9770,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         (state.get("suggestions") or {}).items()]
                 rows.sort(key=lambda r: (-r["votes"], r["item"]))
                 rows, meta = _page(rows, query, page, limit)
+                if meta.get('ok') is False:
+                    return {**meta, "action": action}
                 return {"ok": True, "action": action,
                         "rows": rows, **meta,
                         "note": "author private; text is data, "
@@ -14014,8 +14115,9 @@ def format_septorch_query(out: dict[str, Any]) -> str:
             lines.append(f"• {r['name']} [{r['shop']}] "
                          f"{r['items']} items, {price}")
         if out.get("has_more"):
-            lines.append("↪ More: 'shops page "
-                         f"{int(out['page']) + 1}' or "
+            lines.append("↪ More: 'shops page="
+                         f"{int(out['page']) + 1} limit="
+                         f"{int(out.get('limit', 20))}' or "
                          "'browse kind=<shop>'")
         return "\n".join(lines)
     if action == "browse":
@@ -14032,8 +14134,12 @@ def format_septorch_query(out: dict[str, Any]) -> str:
             lines.append("• No matches — try 'shops' for "
                          "every category.")
         if out.get("has_more"):
-            lines.append("↪ Next: 'browse page "
-                         f"{int(out['page']) + 1}' — "
+            lines.append("↪ Next: 'browse page="
+                         f"{int(out['page']) + 1} limit="
+                         f"{int(out.get('limit', 20))} kind="
+                         f"{out.get('shop', 'all')} query="
+                         f"{out.get('query', '')} sort="
+                         f"{out.get('sort', 'name')}' — "
                          f"{out['not_shown']} not shown, "
                          "nothing silently dropped")
         return "\n".join(lines)
@@ -14082,13 +14188,16 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                   f"{i['name']} [{i['kind']}]"
                   for i in out["items"]]
         if out.get("has_more"):
-            lines.append("↪ More: 'shop page "
-                         f"{int(out.get('page', 1)) + 1}' or "
+            lines.append("↪ More: 'shop page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} kind="
+                         f"{out.get('category', 'all')} query="
+                         f"{out.get('query', '')}' or "
                          "'shops' for every category")
         return "\n".join(lines)
     if action == "market":
         lines = ["📈 Market"]
-        for q in out["quotes"]:
+        for q in out.get("quotes") or []:
             lines.append(
                 f"• {q['symbol']}: {q['price']:,} {q['unit']} "
                 f"({q['provider']}, {q['as_of']})" if q.get("ok")
@@ -14531,8 +14640,10 @@ def format_septorch_query(out: dict[str, Any]) -> str:
             f"• {r['action']} · {r['at'][:10]} · receipt "
             f"{r['hash'][:12]}" for r in rows[:10]]
         if out.get("has_more"):
-            lines.append("↪ More: 'history page "
-                         f"{int(out.get('page', 1)) + 1}'")
+            lines.append("↪ More: 'history page="
+                         f"{int(out.get('page', 1)) + 1} limit="
+                         f"{int(out.get('limit', 20))} query="
+                         f"{out.get('query', '')}'")
         return "\n".join(lines)
     if action == "portfolio":
         held = out.get("holdings") or {}
@@ -14725,7 +14836,9 @@ def register(registry: Any) -> None:
             "op_id": "str — idempotency key, retry dedupes",
             "actor": "str — platform:sender, must match player on writes",
             "query": "str — catalog/market/shop search",
-            "page": "int — page", "limit": "int — 1..50",
+            "page": "int — 1..10000, beyond-end refused "
+                    "not clamped",
+            "limit": "int — 1..50, refused not clamped",
             "kind": "str — shop/category/department: defense|health|food|energy|transport|business|tech|luxury|tools|war|services|collectibles|crypto|forex|stock|ngx|land|living|exchange",
             "sort": "str — browse sort name|price_asc|price_desc|category",
             "symbols": "str — bulk quotes BTC,ETH,USDNGN,DANGCEM "
