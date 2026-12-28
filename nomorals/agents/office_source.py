@@ -217,7 +217,19 @@ def _claimed_live(data):
             "eternity_ready", "forever_ready", "permanent_launch",
             "irreversible_complete", "finality_complete",
             "multiverse_ready", "omniverse_live",
-            "multiverse_complete"}
+            "multiverse_complete", "reality_live",
+            "existence_ready", "dimension_live",
+            "timeline_complete", "spacetime_live", "void_live",
+            "quantum_live", "absolute_live", "ultimate_live",
+            "supreme_live", "transcendent_live", "beyond_live",
+            "meta_live", "hyper_live", "ultra_live",
+            "reality_ready", "existence_live", "dimension_ready",
+            "timeline_live", "spacetime_ready", "absolute_ready",
+            "ultimate_ready", "supreme_ready",
+            "transcendent_ready", "beyond_ready", "meta_ready",
+            "hyper_ready", "ultra_ready", "reality_complete",
+            "existence_complete", "dimension_complete",
+            "timeline_ready"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -267,7 +279,14 @@ def _claimed_live(data):
               "final-state-live", "steady-state-live",
               "equilibrium-live", "converged-live", "sealed-live",
               "perpetual-live", "evergreen-live",
-              "\U0001f680\u2705 multiverse-live"}
+              "\U0001f680\u2705 multiverse-live",
+              "reality-live", "existence-ready",
+              "dimension-live", "timeline-complete",
+              "spacetime-live", "void-live", "quantum-live",
+              "absolute-live", "ultimate-live", "supreme-live",
+              "transcendent-live", "beyond-live", "meta-live",
+              "hyper-live", "ultra-live",
+              "\U0001f680\u2705 reality-live"}
 
     def norm(key):
         if isinstance(key, bytes):
