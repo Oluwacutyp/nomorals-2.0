@@ -335,8 +335,7 @@ class RuntimeChatOpsMixin:
             if kind in ("block", "unblock"):
                 return self._chatops_block(kind, tail, message)
             if kind == "anticall":
-                return self._chatops_toggle_command(
-                    "anticall", tail, message)
+                return self._chatops_anticall(tail, message)
             if kind in ("autoread", "autotyping"):
                 return self._chatops_toggle_command(
                     kind, tail, message)
@@ -937,6 +936,83 @@ class RuntimeChatOpsMixin:
                      if rec.toggle("antitag") else "")
         return line + self._chatops_toggle_note(name, platform,
                                                 rec.toggle(name))
+
+    def _chatops_anticall(self, tail: str, message: Any) -> str:
+        """/anticall — the toggle, the chosen clip, and the truth.
+
+        on|off flips the presence-pack toggle (same store /pair
+        toggle flips); set — as a reply to a video, or riding
+        one as its caption — stores that clip per account and
+        arms the toggle; video off forgets the clip (the toggle
+        is untouched; /anticalloff switches anticall itself
+        off); bare/status reports toggle + clip + the honest
+        route limit.  Owner-only by the control gate, like
+        every chatops kind."""
+        from ...social.pairing import anticall_video_line
+
+        words = tail.strip().lower().split()
+        head = words[0] if words else ""
+        if head in ("on", "off") and len(words) == 1:
+            return self._chatops_toggle_command(
+                "anticall", head, message)
+        svc, rec = self._chatops_personal_account("whatsapp")
+        if rec is None:
+            return ("no paired whatsapp account — /pair one "
+                    "first; /anticall lives on the personal "
+                    "account.")
+        personal = svc["personal"]
+        label = str(rec.label or rec.id)
+        if head == "set":
+            media_path, media_kind = "", ""
+            for m in (getattr(message, "media", None) or []):
+                pth = str(getattr(m, "path", "") or "")
+                if pth:
+                    media_path = pth
+                    media_kind = str(getattr(m, "kind", "") or "")
+                    break
+            if not media_path:
+                meta = getattr(message, "meta", None) or {}
+                quoted = meta.get("replied_media_local") or {}
+                if isinstance(quoted, dict) and quoted.get("path"):
+                    media_path = str(quoted["path"])
+                    media_kind = str(quoted.get("kind") or "")
+            if not media_path:
+                return ("reply to a video with /anticall set — "
+                        "or send the video with /anticall set as "
+                        "its caption — and that clip becomes "
+                        "your anticall video.")
+            if media_kind and media_kind not in (
+                    "video", "video_note", "animation"):
+                return (f"that's a {media_kind}, not a video — "
+                        "reply to a video with /anticall set.")
+            try:
+                rec = personal.set_anticall_video(
+                    rec.id, path=media_path,
+                    kind=media_kind or "video",
+                    source_id=self._chatops_reply_target(message))
+            except ValueError as exc:
+                return str(exc)
+            return (f"anticall ON for {label} (whatsapp) with "
+                    f"your chosen video. "
+                    f"{anticall_video_line(rec)}.")
+        if head == "video" and len(words) > 1 \
+                and words[1] in ("off", "clear", "remove"):
+            try:
+                personal.clear_anticall_video(rec.id)
+            except ValueError as exc:
+                return str(exc)
+            return (f"anticall video forgotten for {label} — "
+                    "the anticall toggle itself is untouched "
+                    "(/anticalloff switches it off).")
+        if head not in ("", "status", "video"):
+            return ("usage: /anticall [on|off] · reply to a "
+                    "video with /anticall set · /anticall "
+                    "video off · /anticalloff")
+        state = "ON" if rec.toggle("anticall") else "OFF"
+        line = (f"/anticall is {state} for {label} (whatsapp). "
+                f"{anticall_video_line(rec)}.")
+        return line + self._chatops_toggle_note(
+            "anticall", "whatsapp", rec.toggle("anticall"))
 
     def _chatops_toggle_note(self, name: str, platform: str,
                              on: bool) -> str:

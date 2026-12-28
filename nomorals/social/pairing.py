@@ -631,6 +631,16 @@ class AccountRecord:
     status_react_pool: list = field(default_factory=list)
     status_react_cursor: int = 0
     status_react_last: str = ""
+    #: Anticall video (peer-parity upgrade): the owner's chosen
+    #: clip for incoming WhatsApp calls, per account —
+    #: {"path", "kind", "source_id", "set_at"} or {} when none
+    #: is chosen.  Additive with a default, exactly like the
+    #: fields above: older registries load unchanged, and the
+    #: clip is only ever STREAMED when a bridge verb that can
+    #: answer+stream a call actually exists (none does today —
+    #: both engines are reject-only), otherwise the call route
+    #: names that limit and falls back to reject + notify.
+    anticall_video: dict = field(default_factory=dict)
 
     def toggle(self, name: str) -> bool:
         return bool((self.toggles or {}).get(name, False))
@@ -1204,6 +1214,134 @@ def toggle_live_verdicts(rec: AccountRecord, *, stopped: bool,
         else:
             verdicts[name] = _live_with_evidence(name, activity)
     return verdicts
+
+
+#: The honest route limit, named wherever anticall video is
+#: shown or a call is routed: neither bridge engine can answer
+#: a WhatsApp call or stream media into one today (whatsmeow
+#: and Baileys both expose call-offer events + reject only —
+#: bridge/call-spike.mjs).  A chosen clip is stored and ready;
+#: claiming it streamed would be a fake.
+ANTICALL_STREAM_LIMIT = (
+    "no bridge route can answer/stream a WhatsApp call yet "
+    "(both engines see call offers and can reject only)")
+
+
+def anticall_video_of(rec: AccountRecord) -> dict[str, Any]:
+    """The account's chosen anticall clip, normalized — {} when
+    none is chosen or the stored shape is junk (a registry row
+    hand-edited into nonsense reads as no clip, never crashes
+    a surface)."""
+    raw = getattr(rec, "anticall_video", None)
+    if not isinstance(raw, dict):
+        return {}
+    path = str(raw.get("path") or "").strip()
+    if not path:
+        return {}
+    return {"path": path,
+            "kind": str(raw.get("kind") or "video"),
+            "source_id": str(raw.get("source_id") or ""),
+            "set_at": float(raw.get("set_at") or 0.0)}
+
+
+def anticall_video_line(rec: AccountRecord) -> str:
+    """One plain line naming the anticall video state — the
+    wording /anticall, /pair and /pair health all share."""
+    clip = anticall_video_of(rec)
+    if not clip:
+        return ("anticall video: none chosen — reply to a video "
+                "with /anticall set to choose one")
+    name = clip["path"].replace("\\", "/").rsplit("/", 1)[-1]
+    return (f"anticall video: {name} chosen — {ANTICALL_STREAM_LIMIT}; "
+            "calls fall back to reject + notify until a bridge "
+            "stream verb lands")
+
+
+def bridge_version_line(program: str = "",
+                        build: dict | None = None,
+                        stale: Any = ()) -> str:
+    """The running bridge's version in plain words, from the
+    adapter's handshake evidence (program marker + build
+    block).  No evidence reads as unknown — never as current."""
+    build = build if isinstance(build, dict) else {}
+    program = str(program or build.get("program") or "").strip()
+    if not program and not build:
+        return "bridge: version unknown — no bridge handshake seen yet"
+    bits = [program or "bridge"]
+    commit = str(build.get("commit") or "").strip()
+    if commit and commit != "dev":
+        bits.append(f"commit {commit}")
+    whatsmeow = str(build.get("whatsmeow") or "").strip()
+    if whatsmeow and whatsmeow != "unknown":
+        bits.append(f"whatsmeow {whatsmeow}")
+    baileys = str(build.get("baileys") or "").strip()
+    if baileys and baileys != "unknown":
+        bits.append(f"baileys {baileys}")
+    line = "bridge: " + " · ".join(bits)
+    reasons = [str(r) for r in (stale or ()) if str(r).strip()]
+    if reasons:
+        line += " · ⚠ stale — " + "; ".join(reasons)
+    return line
+
+
+def pairing_health(rec: AccountRecord, *, stopped: bool = False,
+                   running: bool = False,
+                   attached: bool | None = None,
+                   connected: bool | None = None,
+                   presence_state: str | None = None,
+                   status_receipt_mode: str | None = None,
+                   activity: dict[str, float] | None = None,
+                   bridge_program: str = "",
+                   bridge_build: dict | None = None,
+                   bridge_stale: Any = ()) -> dict[str, Any]:
+    """One account's pairing health, plain and complete: paired
+    or not (and why), the bridge version evidence, every
+    toggle's set state with its LIVE verdict for the ON ones,
+    and the anticall video state.  Pure — callers pass the legs
+    they can see, exactly like toggle_live_verdicts; a leg the
+    caller cannot see is named unknown, never borrowed."""
+    verdicts = toggle_live_verdicts(
+        rec, stopped=stopped, running=running, attached=attached,
+        connected=connected, presence_state=presence_state,
+        status_receipt_mode=status_receipt_mode, activity=activity)
+    paired = rec.status == "linked"
+    if paired and connected:
+        paired_line = "paired ✓ linked and connected"
+    elif paired and attached is False:
+        paired_line = ("paired ✓ linked, but no live chat surface "
+                       "is attached in this process")
+    elif paired and connected is False:
+        paired_line = "paired ✓ linked, surface attached but not connected"
+    elif paired:
+        paired_line = "paired ✓ linked"
+    else:
+        paired_line = f"not paired — account is {rec.status}, not linked"
+    if stopped:
+        paired_line += " · held by your standing stop"
+    toggles = {name: {"on": bool(rec.toggle(name)),
+                      "live": verdicts.get(name, "")}
+               for name in PERSONAL_TOGGLES}
+    lines = [paired_line,
+             bridge_version_line(bridge_program, bridge_build,
+                                 bridge_stale)]
+    for name in PERSONAL_TOGGLES:
+        state = "ON" if rec.toggle(name) else "off"
+        verdict = verdicts.get(name, "")
+        lines.append(f"{name}: {state}"
+                     + (f" — {verdict}" if verdict else ""))
+    if rec.platform == "whatsapp":
+        lines.append(anticall_video_line(rec))
+    if rec.last_error:
+        lines.append(f"last error: {rec.last_error}")
+    return {"account": rec.id, "platform": rec.platform,
+            "paired": paired, "status": rec.status,
+            "stopped": bool(stopped), "running": bool(running),
+            "attached": attached, "connected": connected,
+            "bridge": bridge_version_line(bridge_program,
+                                          bridge_build, bridge_stale),
+            "toggles": toggles,
+            "anticall_video": anticall_video_of(rec),
+            "lines": lines}
 
 
 @dataclass

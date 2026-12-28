@@ -7423,6 +7423,25 @@ class WhatsAppAdapter(ChatAdapter):
         return self._admin_cmd("reject_call", {
             "call_id": call_id, "from": from_jid}, timeout=15)
 
+    def stream_call(self, call_id: str, from_jid: str,
+                    media_path: str = "") -> dict[str, Any]:
+        """Answer one ringing call and stream the chosen clip
+        into it — the anticall-video verb.  NEITHER bridge
+        engine can do this today: whatsmeow and Baileys both
+        expose call-offer events + reject only, with zero call
+        media (bridge/call-spike.mjs, re-verified 2026-12-25).
+        So this verb exists as the honest seam: it names the
+        route limit and returns ok:False WITHOUT sending any
+        bridge command, and the call router falls back to
+        reject + notify.  When a bridge gains a real
+        answer/stream verb, this method sends it and the
+        router starts streaming with no other change — a
+        stream is claimed only on that verb's ok."""
+        return {"ok": False,
+                "error": "no bridge route can answer/stream a "
+                         "WhatsApp call yet (both engines see "
+                         "call offers and can reject only)"}
+
     def block_user(self, jid: str,
                    action: str) -> dict[str, Any]:
         """Block/unblock one user on this account (bridges'

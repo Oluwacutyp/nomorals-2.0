@@ -1898,6 +1898,30 @@ class RuntimeProvisionMixin:
             if isinstance(res, dict):
                 return bool(res.get("ok"))
             return bool(res)
+        def _call_streamer(rec: Any, item: dict[str, Any]) -> Any:
+            """Stream the chosen anticall clip into one ringing
+            call (anticall-video upgrade): the WhatsApp
+            adapter's stream_call verb.  Today that verb names
+            the honest route limit (both bridges reject-only)
+            and returns ok:False without sending anything, so
+            the organ falls back to reject + notify; a future
+            bridge answer/stream verb lands here unchanged."""
+            adapter = self._adapter_for("whatsapp")
+            fn = getattr(adapter, "stream_call", None)
+            if not callable(fn):
+                return {"ok": False, "error": (
+                    "no bridge route can answer/stream a "
+                    "WhatsApp call yet (both engines see call "
+                    "offers and can reject only)")}
+            clip = item.get("clip") or {}
+            try:
+                return fn(str(item.get("call_id") or ""),
+                          str(item.get("from_id") or ""),
+                          str(clip.get("path") or ""))
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.call_streamer", exc)
+                return {"ok": False, "error": str(exc)}
 
         personal = PersonalSurfaces(
             sup.registry,
@@ -1913,6 +1937,7 @@ class RuntimeProvisionMixin:
             call_rejector=_call_rejector,
             read_marker=_read_marker,
             typing_sender=_typing_sender,
+            call_streamer=_call_streamer,
             status_react_pool=_status_react_pool)
         svc = {
             "supervisor": sup, "registry": sup.registry,
@@ -3131,7 +3156,7 @@ class RuntimeProvisionMixin:
             if not (_floor_out and _floor_out.get("ok")
                     and _floor_out.get("action")
                     == "reject_call"):
-                personal.observe_call(
+                entry = personal.observe_call(
                     platform,
                     from_id=str(getattr(message, "sender_id", "")
                                 or counterpart),
@@ -3139,6 +3164,18 @@ class RuntimeProvisionMixin:
                                   or ""),
                     call_id=str(meta.get("call_id") or ""),
                     ts=ts)
+                if entry and entry.get("deliver"):
+                    # Fallback notify (anticall video chosen
+                    # but no stream route, or reject did not
+                    # land): one DM to the owner's self-chat,
+                    # exactly once — the organ dedupes the
+                    # call id, so a redelivery never re-DMs.
+                    who = str(entry.get("poster_name")
+                              or "someone")
+                    self._antitag_deliver(
+                        platform,
+                        f"📞 anticall: a call from {who} — "
+                        f"{entry.get('note')}.")
             return True
         if service == "status_post":
             self._floor_bridge_route(
@@ -3457,6 +3494,72 @@ class RuntimeProvisionMixin:
                 "runtime_provision.pair_toggle_live", exc)
             return {}
 
+    def _pair_health(self, rec: Any, *, svc: Any = None,
+                     sup: Any = None) -> dict[str, Any]:
+        """One account's pairing health from the legs this
+        runtime can see (the /pair health surface): paired
+        verdict, bridge version from the adapter handshake,
+        every toggle with its live verdict, anticall video.
+        Never raises — a health helper must not kill /pair."""
+        from ...social.pairing import pairing_health
+
+        try:
+            if sup is None:
+                sup = self._pairing_supervisor()
+            stopped = bool(sup.registry.owner_stopped(rec.platform))
+            try:
+                running = bool(sup.is_running(rec.id))
+            except Exception:  # noqa: BLE001
+                running = False
+            attached: bool | None = None
+            connected: bool | None = None
+            program, build, stale = "", {}, []
+            gateway = getattr(self, "gateway", None)
+            if gateway is not None:
+                if rec.platform == "whatsapp":
+                    adapter = gateway.adapters.get("whatsapp")
+                    attached = bool(
+                        adapter is not None
+                        and int(getattr(adapter, "port", 0) or 0)
+                        == int(rec.port or 0))
+                    if attached:
+                        event = getattr(adapter, "connected", None)
+                        connected = bool(
+                            event is not None and event.is_set())
+                        program = str(getattr(
+                            adapter, "bridge_program", "") or "")
+                        build = dict(getattr(
+                            adapter, "bridge_build", {}) or {})
+                        stale = list(getattr(
+                            adapter, "bridge_stale", []) or [])
+                elif rec.platform == "telegram":
+                    attached = gateway.adapters.get(
+                        "telegram") is not None
+                    connected = attached
+            presence = activity = None
+            if svc is not None:
+                try:
+                    presence = svc["personal"].presence_state(rec.id)
+                except Exception:  # noqa: BLE001
+                    presence = None
+                try:
+                    activity = svc["personal"].toggle_activity(rec.id)
+                except Exception:  # noqa: BLE001
+                    activity = None
+            return pairing_health(
+                rec, stopped=stopped, running=running,
+                attached=attached, connected=connected,
+                presence_state=presence,
+                status_receipt_mode=(
+                    getattr(self, "_status_receipt_modes", None)
+                    or {}).get(rec.id),
+                activity=activity, bridge_program=program,
+                bridge_build=build, bridge_stale=stale)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("runtime_provision.pair_health", exc)
+            return {"account": getattr(rec, "id", ""),
+                    "lines": ["health could not be read just now"]}
+
     def _control_pair(self, tail: str, *, chat_key: str = "",
                       message: Any = None):  # type: ignore[no-untyped-def]
         """/pair — the pairing-with-code account pool (§15).
@@ -3525,6 +3628,12 @@ class RuntimeProvisionMixin:
                                            while the bridge runs
         /pair page                         the pairing page (same
                                            state, in a browser)
+        /pair health [id]                  pairing health in plain
+                                           words: paired verdict,
+                                           bridge version, every
+                                           toggle's live verdict,
+                                           anticall video — with
+                                           tap buttons
 
         Owner-only (not a public command): pairing an account in is
         the owner's explicit act, and the pool is his accounts.
@@ -3604,6 +3713,11 @@ class RuntimeProvisionMixin:
                             f"{name} {verdicts[name]}"
                             for name in _TOGGLES
                             if name in verdicts))
+                    if rec.platform == "whatsapp":
+                        from ...social.pairing import anticall_video_line
+
+                        account_lines.append(
+                            "  " + anticall_video_line(rec))
             # Paired-and-linked but surfaceless is a state the owner
             # must be able to SEE: the platform config gates the
             # conversational adapter, never the pairing itself.
@@ -3621,6 +3735,8 @@ class RuntimeProvisionMixin:
                     "have no live chat surface until it's enabled.")
             if account_lines:
                 card.block_lines(account_lines, title="accounts")
+            card.line("health: /pair health — paired verdict, "
+                      "bridge version, toggle live verdicts")
             card.line("pair one: /pair whatsapp number [label] "
                       "· /pair telegram number [label]")
             # The personal-surface command set, sectioned — the
@@ -4265,6 +4381,45 @@ class RuntimeProvisionMixin:
                             "the button-degradation count could "
                             "not be read just now"))
             return "\n".join([head] + lines)
+        if sub == "health":
+            try:
+                svc = self._pairing_personal()
+            except Exception:  # noqa: BLE001 - health still reads
+                svc = None
+            recs = []
+            if len(parts) > 1:
+                found = self._pair_find(sup, parts[1])
+                if found is None:
+                    return "which account? /pair lists them."
+                recs = [found]
+            else:
+                recs = list(sup.registry.all())
+            if not recs:
+                return ("no paired accounts yet — /pair whatsapp "
+                        "number [label] pairs one by code.")
+            blocks: list[str] = []
+            buttons: list = []
+            for rec in recs:
+                health = self._pair_health(rec, svc=svc, sup=sup)
+                label = f" “{rec.label}”" if rec.label else ""
+                blocks.append(
+                    f"📟 {rec.id}{label} ({rec.platform})\n"
+                    + "\n".join("  " + line
+                                 for line in health["lines"]))
+                row = [(f"anticall {'off' if rec.toggle('anticall') else 'on'}",
+                        f"anticall {'off' if rec.toggle('anticall') else 'on'}"),
+                       ("pair list", "pair")]
+                if rec.platform == "whatsapp":
+                    row.append(("anticall video off",
+                                "anticall video off"))
+                buttons.append(row)
+            text = "\n\n".join(blocks)
+            try:
+                from ...social.chat.tgbot_buttons import actionable
+
+                return actionable(text, buttons)
+            except Exception:  # noqa: BLE001 - plain words stand
+                return text
         if sub == "buttons":
             return self._pair_buttons(parts[1:])
         if sub == "guard":

@@ -805,6 +805,8 @@ def command_scope(kind: str, tail: str = "") -> str:
     _peer = resolve_peer_alias(kind, tail)
     if _peer is not None:
         kind, tail = _peer
+    if kind == "anticalloff":
+        kind = "anticall"  # peer door, same owner-only scope
     if kind == "arena":
         # /arena is three arenas in one verb namespace: living-world
         # verbs (and PvP challenge/raid/accept) are public-first,
@@ -1944,7 +1946,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "antiedit": (0, 1),       # /antiedit [on|off] — edit recovery
     "block": (0, None),       # /block <number/@user> or reply in a DM
     "unblock": (0, None),     # /unblock <number/@user>
-    "anticall": (0, 1),       # /anticall [on|off] — reject WA calls
+    "anticall": (0, None),    # /anticall [on|off|set|video off] — reject WA calls / chosen clip
     "autoread": (0, 1),       # /autoread [on|off] — mark incoming DMs read
     "autotyping": (0, 1),     # /autotyping [on|off] — typing pulse on DM arrival
     "disappear": (1, None),   # /disappear <off|24h|7d|90d> [chat]
@@ -3414,6 +3416,13 @@ def parse_control(text: str) -> ControlCommand | None:
     _peer = resolve_peer_alias(kind, tail)
     if _peer is not None:
         kind, tail = _peer
+    if kind == "anticalloff":
+        # Peer-bot muscle memory (FEI-style .anticalloff): a
+        # hidden door onto the anticall department — switches
+        # anticall itself off; the chosen clip is kept
+        # (/anticall video off forgets it).  No catalog/census
+        # entry; anticall's owner-only scope applies unchanged.
+        kind, tail = "anticall", "off"
     if kind not in CONTROL_COMMANDS:
         return None  # unknown slash: treat as a normal message, let her answer
     arg = tail.split()[0] if tail else ""
@@ -6406,9 +6415,9 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/unblock <number or @username>",
               "example": "/unblock +2348012345678",
               "related": "/block"},
-    "anticall": {"what": "while ON, incoming WhatsApp calls to your personal account are rejected as you (both bridge engines can see call offers and reject them). A presence-pack toggle — your standing stop halts it completely. Default off.",
-              "usage": "/anticall [on|off]",
-              "example": "/anticall on",
+    "anticall": {"what": "while ON, incoming WhatsApp calls to your personal account are rejected as you (both bridge engines can see call offers and reject them). Reply to a video with /anticall set to choose your anticall clip (stored per account, arms the toggle); /anticall video off forgets it; /anticalloff switches anticall off. Honest limit: no bridge route can answer/stream a WhatsApp call yet, so a chosen clip is ready but calls fall back to reject + a DM to you naming that limit — never a fake stream. A presence-pack toggle — your standing stop halts it completely. Default off.",
+              "usage": "/anticall [on|off] · /anticall set (reply to a video) · /anticall video off · /anticalloff",
+              "example": "/anticall set",
               "related": "/pair · /statusreact · /antitag"},
     "autoread": {"what": "while ON, incoming DMs on your personal account are marked read as you — read receipts on WhatsApp, read acknowledge on Telegram — exactly once per message, journaled in /pair journal. DMs only: group messages do not reach this organ, so groups are never auto-read. A presence-pack toggle — your standing stop halts it completely. Default off. Note WhatsApp only sends the blue ticks if your account's read-receipts privacy allows them.",
               "usage": "/autoread [on|off]",
@@ -7188,8 +7197,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/prompt | /prompt status [task] | /prompt list",
             "example": "/prompt status",
             "related": "/models /llmguard"},
-    "pair": {"what": "pairing-with-code account pool (§15): pair your own WhatsApp accounts into Devon with an 8-character code — no QR — and Telegram accounts by phone + login code, all in one registry. Each account gets its own supervised session; per-account routing names a default; personal surfaces (status saving, view-once preservation, DM antidelete) toggle per account. The status_saving toggle covers channel posts on both platforms too: WhatsApp followed-channel posts saved by the sweep, and Telegram channel posts kept in the brain-isolated archive /channeltexts pulls from. The pool is the reach behind the group/channel tools. A WhatsApp account can be named at link time (/pair whatsapp <number> <label> — e.g. “personal”, or Devon's own WhatsApp as “devon”): the label is the account's name in Devon's own surfaces and is applied as a WhatsApp label definition once the link lands — pending until then, and a refusal (a consumer account has no labels) is reported with its reason, never claimed as set. A re-pair never overwrites a label; rename it explicitly with /pair rename, retry the apply with /pair label. Owner only.",
-            "usage": "/pair | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing|status_react|anticall|antitag|antiedit|autoread|autotyping> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
+    "pair": {"what": "pairing-with-code account pool (§15): pair your own WhatsApp accounts into Devon with an 8-character code — no QR — and Telegram accounts by phone + login code, all in one registry. Each account gets its own supervised session; per-account routing names a default; personal surfaces (status saving, view-once preservation, DM antidelete) toggle per account. The status_saving toggle covers channel posts on both platforms too: WhatsApp followed-channel posts saved by the sweep, and Telegram channel posts kept in the brain-isolated archive /channeltexts pulls from. The pool is the reach behind the group/channel tools. A WhatsApp account can be named at link time (/pair whatsapp <number> <label> — e.g. “personal”, or Devon's own WhatsApp as “devon”): the label is the account's name in Devon's own surfaces and is applied as a WhatsApp label definition once the link lands — pending until then, and a refusal (a consumer account has no labels) is reported with its reason, never claimed as set. A re-pair never overwrites a label; rename it explicitly with /pair rename, retry the apply with /pair label. Owner only. /pair health [id] shows pairing health in plain words — paired verdict, bridge version, every toggle's live verdict, anticall video — with tap buttons.",
+            "usage": "/pair | /pair health [id] | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing|status_react|anticall|antitag|antiedit|autoread|autotyping> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
             "example": "/pair whatsapp 2348012345678 main",
             "related": "/provision /connectors"},
     "sudo": {"what": "the sudo rung of the owner system (§19 + §20): a sudo holder is recognized on every surface, exempt from automatic actions, and never the owner. A top-level command because the owner reaches for it directly — /sudo on its own answers who holds sudo in plain words; add/remove delegate to the /owner grammar, so there is one edit path and one held audit. Owner only.",
@@ -9679,7 +9688,7 @@ LIST_ONELINERS: dict[str, str] = {
     "antiedit": "edit recovery: originals of edited DMs, held for you — /antiedit [on|off]",
     "block": "block a person on your account — /block <number/@user>",
     "unblock": "unblock a person — /unblock <number/@user>",
-    "anticall": "reject incoming WhatsApp calls as you — /anticall [on|off]",
+    "anticall": "reject incoming WhatsApp calls as you; reply to a video with /anticall set to choose your clip — /anticall [on|off|set|video off], /anticalloff",
     "autoread": "mark incoming DMs read as you — /autoread [on|off]",
     "onlineusers": "who is online in this group — /onlineusers [page]",
     "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
@@ -10018,7 +10027,7 @@ LIST_ONELINERS: dict[str, str] = {
     "a2a": "the A2A client: /a2a status shows which peer agents are enabled and connected; /a2a card <agent> shows the agent's skills; /a2a send <agent> <text> [--wait N] [--skill id] delegates a task to a peer agent (opt-in in config, owner only; peer work — never a substitute for a skill Devon builds herself)",
     "llmguard": "the LLM I/O guardrails: /llmguard status shows each rail on/off plus how many inputs/outputs it allowed, redacted, or blocked; /llmguard recent [n] shows the latest rail findings (owner only; per-rail on/off is in config [guardrails])",
     "prompt": "the prompt compiler: /prompt status shows every compiled task with its version and before/after grades (base grade -> demo grade, validated or not); /prompt list shows the compiled tasks (owner only; compiling happens through `nm prompt compile`)",
-    "pair": "pairing-with-code pool: /pair whatsapp <number> [label] — pair a WhatsApp account by 8-char code (own bridge session each), naming it at link time (e.g. “personal”, or Devon's own WhatsApp); /pair telegram <number> pairs Telegram by login code into the same pool; /pair rename <id> <label> renames an account (a re-pair never overwrites one); /pair label <id> applies the label to WhatsApp now; /pair lists the pool with Registered/Connected/Dropped counts (owner only)",
+    "pair": "pairing-with-code pool: /pair whatsapp <number> [label] — pair a WhatsApp account by 8-char code (own bridge session each), naming it at link time (e.g. “personal”, or Devon's own WhatsApp); /pair telegram <number> pairs Telegram by login code into the same pool; /pair rename <id> <label> renames an account (a re-pair never overwrites one); /pair label <id> applies the label to WhatsApp now; /pair lists the pool with Registered/Connected/Dropped counts; /pair health [id] — paired verdict, bridge version, toggle live verdicts, anticall video (owner only)",
     "sudo": "sudo rung (§19): /sudo — who holds sudo, in plain words; /sudo add|remove <platform> <id> grants or drops it through the owner grammar (owner only)",
     "owner": "the owner system: /owner — the verification card (bound ids per platform + how each was proved + the seal's state); /owner status — uptime, version, pool counts, queues, last briefing; bind/unbind/sudo/deputy/mark edits and the sealed rebind (owner only, DM only — never editable from a group)",
     "massreact": "mass react: /massreact <post link> | <emoji> [| count] [| live] — one reaction on a post from every connected account in your pool (Telegram + WhatsApp channels); arm it once first, first run dry-runs (owner only)",

@@ -73,7 +73,9 @@ from typing import Any, Callable
 
 from ..core.limits import register_cap
 from .failures import record_failure
-from .pairing import PERSONAL_TOGGLES, AccountRecord, PairingRegistry, resolve_account
+from .pairing import (ANTICALL_STREAM_LIMIT, PERSONAL_TOGGLES,
+                      AccountRecord, PairingRegistry,
+                      anticall_video_of, resolve_account)
 
 #: Bounds (constructor-overridable; the values are the shipped caps).
 DM_CACHE_PER_CHAT = 100        # messages kept per conversation
@@ -701,6 +703,10 @@ class PersonalSurfaces:
                                        bool] | None = None,
                  typing_sender: Callable[[AccountRecord, str],
                                          bool] | None = None,
+                 call_streamer: Callable[[AccountRecord,
+                                          dict[str, Any]],
+                                         Any] | None
+                 = None,
                  status_react_pool: Callable[[AccountRecord],
                                              list[str]] | None = None,
                  media_cache_max_bytes: int
@@ -739,6 +745,19 @@ class PersonalSurfaces:
         #: them completely, and absence is journaled, never faked.
         self.read_marker = read_marker
         self.typing_sender = typing_sender
+        #: Anticall video seam: (record, item-with-clip) ->
+        #: True/dict-ok ONLY when a bridge verb actually
+        #: answered the call and streamed the chosen clip.
+        #: None (today's bridges: reject-only) or a refusal
+        #: routes the call to the honest fallback — named
+        #: route limit, reject, notify — never a fake stream.
+        self.call_streamer = call_streamer
+        #: Exactly-once call routing: (account, call_id) pairs
+        #: already routed this process, seeded once from the
+        #: journal so a restart + bridge redelivery of the
+        #: same offer never double-rejects or double-notifies.
+        self._routed_calls: set[tuple[str, str]] = set()
+        self._routed_calls_seeded = False
         #: The channel-stories seams (2026-11-07), same contract
         #: as the story seams: the fetcher returns the followed
         #: channels' recent posts (WhatsApp newsletters), the
@@ -2722,41 +2741,143 @@ class PersonalSurfaces:
         return out
 
     # ── calls & mass tags (chat & privacy wave) ─────────────────
+    def set_anticall_video(self, account_id: str, *, path: str,
+                           kind: str = "video",
+                           source_id: str = "") -> AccountRecord:
+        """Choose one account's anticall clip (the /anticall set
+        door).  The clip is stored per account — tenant state,
+        never shared across accounts — and choosing one also
+        arms the anticall toggle, because a clip nobody routes
+        to is a dead setting.  Empty path / unknown account ->
+        ValueError with the plain reason."""
+        path = str(path or "").strip()
+        if not path:
+            raise ValueError("no video to choose — reply to a "
+                             "video with /anticall set")
+        rec = self.registry.get(str(account_id or ""))
+        if rec is None:
+            raise ValueError(f"no paired account {account_id!r}")
+        rec.anticall_video = {
+            "path": path, "kind": str(kind or "video"),
+            "source_id": str(source_id or ""),
+            "set_at": float(self._clock())}
+        toggles = dict(rec.toggles or {})
+        toggles["anticall"] = True
+        rec.toggles = toggles
+        return self.registry.upsert(rec)
+
+    def clear_anticall_video(self, account_id: str) -> AccountRecord:
+        """Forget the chosen anticall clip (the /anticall video
+        off door).  The toggle itself is untouched — clearing
+        the clip and switching anticall off are separate acts
+        (/anticalloff does the second)."""
+        rec = self.registry.get(str(account_id or ""))
+        if rec is None:
+            raise ValueError(f"no paired account {account_id!r}")
+        rec.anticall_video = {}
+        return self.registry.upsert(rec)
+
+    def _seed_routed_calls(self) -> None:
+        if self._routed_calls_seeded:
+            return
+        self._routed_calls_seeded = True
+        try:
+            for row in self.vault.journal(kind="call_offer"):
+                cid = str(row.get("source_id") or "")
+                if cid:
+                    self._routed_calls.add(
+                        (str(row.get("account") or ""), cid))
+        except Exception:  # noqa: BLE001 - seeding is garnish;
+            pass           # in-process dedupe still holds
+
     def observe_call(self, platform: str, *, from_id: str = "",
                      from_name: str = "", call_id: str = "",
                      account_id: str = "",
                      ts: float = 0.0) -> dict[str, Any] | None:
         """One incoming call offer on the account (WhatsApp — the
-        only surface whose bridges forward call events).  When
-        the anticall toggle is on the call is rejected as the
-        owner through the wired seam and the outcome is journaled
-        either way — a rejection is an ACTION on his account, so
-        an owner stop order standing for the platform suppresses
-        it completely (no seam call, no journal: the surface is
-        stopped, not performing).  Returns the journal entry when
-        a rejection was attempted, else None."""
+        only surface whose bridges forward call events).
+
+        Routing, exactly once per (account, call_id) — a
+        redelivered offer returns None and acts never twice:
+        anticall off or a standing owner stop suppresses
+        everything (no seam, no journal).  With a chosen
+        anticall clip AND a wired streamer seam, the clip is
+        offered to the bridge verb first; only a landed stream
+        is journaled as streamed.  No streamer, or a refusal,
+        is the honest fallback: the named route limit, a
+        reject through the rejector seam, and ``deliver`` set
+        so the runtime notifies the owner — never a fake
+        stream claim.  Without a clip the plain reject path
+        runs, notifying only when the rejection did not land.
+        Returns the journal entry when routing happened."""
         rec = self.resolve_event_account(platform, account_id)
         if not rec.toggle("anticall"):
             return None
         if self.registry.owner_stopped(platform):
             return None
+        call_id = str(call_id or "")
+        if call_id:
+            self._seed_routed_calls()
+            key = (rec.id, call_id)
+            if key in self._routed_calls:
+                return None
+            self._routed_calls.add(key)
         ts = float(ts or self._clock())
+        clip = anticall_video_of(rec)
+        item = {"from_id": from_id, "from_name": from_name,
+                "call_id": call_id, "ts": ts, "clip": clip}
+        streamed = False
+        stream_note = ""
+        if clip and call_id:
+            if self.call_streamer is None:
+                stream_note = ANTICALL_STREAM_LIMIT
+            else:
+                try:
+                    res = self.call_streamer(rec, item)
+                except Exception:  # noqa: BLE001 - seam records
+                    res = False     # its own failures
+                if isinstance(res, dict):
+                    streamed = bool(res.get("ok"))
+                    if not streamed:
+                        stream_note = str(
+                            res.get("error") or ANTICALL_STREAM_LIMIT)
+                else:
+                    streamed = bool(res)
+                    if not streamed:
+                        stream_note = ANTICALL_STREAM_LIMIT
         rejected = False
-        if self.call_rejector is not None and call_id:
+        if not streamed and self.call_rejector is not None \
+                and call_id:
             try:
-                rejected = bool(self.call_rejector(rec, {
-                    "from_id": from_id, "from_name": from_name,
-                    "call_id": str(call_id), "ts": ts}))
+                rejected = bool(self.call_rejector(rec, item))
             except Exception:  # noqa: BLE001 - the wired seam
                 rejected = False       # records its own failures
+        if streamed:
+            note = "streamed the chosen anticall video into the call"
+            deliver = False
+        elif clip:
+            note = (f"anticall video chosen but not streamed — "
+                    f"{stream_note}; "
+                    + ("rejected instead (anticall on)" if rejected
+                       else "and the rejection did not land — "
+                            "no reject verb wired or it refused"))
+            deliver = True
+        elif rejected:
+            note = "rejected (anticall on)"
+            deliver = False
+        else:
+            note = ("anticall on, but the rejection did not land "
+                    "— no reject verb wired or it refused")
+            deliver = True
         entry = {
             "ts": ts, "kind": "call_offer", "account": rec.id,
             "platform": platform, "counterpart_id": from_id,
-            "poster_name": from_name, "media_kind": "",
-            "source_id": str(call_id), "path": "", "bytes": 0,
-            "note": ("rejected (anticall on)" if rejected else
-                     "anticall on, but the rejection did not land "
-                     "— no reject verb wired or it refused"),
+            "poster_name": from_name,
+            "media_kind": clip.get("kind", "") if clip else "",
+            "source_id": call_id,
+            "path": clip.get("path", "") if clip else "",
+            "bytes": 0, "note": note, "deliver": bool(deliver),
+            "streamed": bool(streamed), "rejected": bool(rejected),
         }
         _append_jsonl(self.vault.journal_path, entry)
         return entry
