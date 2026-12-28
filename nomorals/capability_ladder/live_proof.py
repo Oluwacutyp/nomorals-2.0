@@ -694,25 +694,35 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
     if not isinstance(runs, (list, tuple)):
         return bad("runs")
     def _truthy(value):
-        return value is True or (isinstance(value, int)
+        return value is True or (isinstance(value, (int, float))
                 and not isinstance(value, bool) and value == 1) or (
             isinstance(value, str)
-            and value.strip().lower() in ("true", "yes", "on", "1",
+            and value.strip().lower() in ("true", "yes", "y", "on", "1",
                                           "green", "live", "complete",
-                                          "ready"))
+                                          "ready", "passed", "pass",
+                                          "success", "successful", "ok",
+                                          "done", "verified", "proven",
+                                          "enabled", "approved"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
-        # record (meta/status/claim-like nesting, ready/live keys,
-        # truthy on/1) is unproven assertion, never evidence.
-        if depth > 6:
+        # record (variant keys/spellings, deep nesting, set claims)
+        # is unproven assertion, never evidence.
+        if depth > 32:
             return False
         if isinstance(value, Mapping):
-            return any((str(k).lower() in ("live_allowed", "live",
-                        "green", "live_proven", "exact_ci_complete",
-                        "ready") and _truthy(v))
+            return any((re.sub(r"[^a-z0-9]+", "_",
+                        str(k).strip().lower()).strip("_") in (
+                        "live_allowed", "live", "green", "live_proven",
+                        "exact_ci_complete", "ready", "ci_green",
+                        "ci_complete", "all_green", "passed", "success",
+                        "verified", "proven", "complete", "ok", "done",
+                        "live_ready", "deploy_ready") and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
-        if isinstance(value, (list, tuple)):
+        if isinstance(value, (list, tuple, set, frozenset)):
+            if isinstance(value, tuple) and len(value) == 2 and \
+                    _claimed({value[0]: value[1]}, depth + 1):
+                return True
             return any(_claimed(v, depth + 1) for v in value)
         return False
     for r in runs:

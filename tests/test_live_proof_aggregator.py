@@ -251,7 +251,20 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"claims2": [{"ready": True}]},
                  {"green": "on"}, {"green": "1"},
                  {"ready": "on"}, {"live_proven": "on"},
-                 {"meta": {"ready": "true"}}):
+                 {"meta": {"ready": "true"}},
+                 {"ci_green": True}, {"ci_complete": True},
+                 {"all_green": True}, {"passed": True},
+                 {"success": True}, {"verified": True},
+                 {"proven": True}, {"complete": True},
+                 {"ok": True}, {"done": True},
+                 {"live_ready": True}, {"green": 1.0},
+                 {"green": "passed"}, {"green": "success"},
+                 {"green": "ok"}, {"live-proven": True},
+                 {"exact-ci-complete": True},
+                 {"live allowed": True},
+                 {"meta": {"meta": {"meta": {"meta": {"meta":
+                  {"meta": {"meta": {"meta": {"green": True}}}}}}}}},
+                 {"claims": {frozenset({("green", True)})}}):
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD,
             runs=[run(8, "e" * 40, **over)])
