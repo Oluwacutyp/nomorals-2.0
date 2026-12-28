@@ -4886,10 +4886,165 @@ def _own_clan_guard(state, clan, item, mine):
     return None
 
 
+def _board_clan(state, clan, item):
+    """Board clan filter: (ckey, resolved, err).
+
+    Unnamed is (None, "", None) — the whole board.  A named
+    clan/item resolves like every other clan door (exact
+    canon wins, unique fold resolves, ambiguous/conflicting
+    refuses bad_input, unknown is not_found) instead of
+    being silently ignored while the whole board returns.
+    """
+    for _raw in (clan, item):
+        if _raw is not None and _raw != "" and                 not isinstance(_raw, str):
+            return None, "", _err(
+                "bad_input",
+                "clan name must be text — nothing changed")
+    if not str(clan or "").strip() and             not str(item or "").strip():
+        return None, "", None
+    key, err = _write_named(state, clan, item,
+                            _resolve_clan_key, "clan")
+    if err:
+        return None, "", err
+    bad = _clan_record_corrupt(
+        state.get("clans", {}).get(key))
+    if bad:
+        return None, "", bad
+    return key, _clan_display(state, key), None
+
+
+def _in_board_clan(state, ckey, pkey, prec):
+    """Member-list membership, or a legacy player clan field
+    resolving to the same clan (key/display fold variant)."""
+    _listed = [k for k, c in state.get("clans", {}).items()
+               if isinstance(c, dict) and isinstance(
+                   c.get("members"), (list, tuple))
+               and pkey in c["members"]]
+    if _listed:
+        return ckey in _listed
+    raw = prec.get("clan", "") if isinstance(prec, dict) \
+        else ""
+    if isinstance(raw, str) and raw.strip():
+        key, _amb = _resolve_clan_key(state, raw)
+        return key == ckey
+    return False
+
+
+def _board_players(state, ckey):
+    """(key, record) pairs for a board, clan-filtered when
+    ckey is named; junk records are named store_corrupt
+    instead of crashing the board render."""
+    out = []
+    for k, x in state["players"].items():
+        if ckey and not _in_board_clan(state, ckey, k, x):
+            continue
+        if not isinstance(x, dict) or not isinstance(
+                x.get("name"), str) or not isinstance(
+                x.get("clan", ""), str):
+            return None, _err(
+                "store_corrupt",
+                "player record corrupt — named")
+        _raw = x.get("clan", "")
+        if _raw.strip() and not any(
+                isinstance(c, dict) and isinstance(
+                    c.get("members"), (list, tuple))
+                and k in c["members"]
+                for c in state.get("clans", {}).values()):
+            _k2, _amb = _resolve_clan_key(state, _raw)
+            if _amb:
+                return None, _err(
+                    "store_corrupt",
+                    "player clan field ambiguous — named")
+        out.append((k, x))
+    return out, None
+
+
+def _finite_num(v):
+    return not isinstance(v, bool) and isinstance(
+        v, (int, float)) and v == v and v not in (
+            float("inf"), float("-inf"))
+
+
+def _board_ignored(action, kind_ok, **kw):
+    """Refuse non-default params a board does not take,
+    by name, instead of silently returning the board."""
+    for name, val in kw.items():
+        if name == "kind" and kind_ok:
+            continue
+        if val not in (None, "", 0, 1, 24, "name", False):
+            return _err(
+                "bad_input",
+                f"{action} does not take {name}= — "
+                "nothing changed")
+        if name in ("target", "symbol", "country",
+                    "setting", "query") and                 isinstance(val, str) and val.strip():
+            return _err(
+                "bad_input",
+                f"{action} does not take {name}= — "
+                "nothing changed")
+    return None
+
+
+def _equity_row(state, p):
+    """Leaderboard row or None on junk money fields."""
+    for f in ("wallet_kobo", "bank_kobo", "safe_kobo"):
+        if not _finite_num(p.get(f)):
+            return None
+    if not _finite_num(p.get("depot_kobo", 0)):
+        return None
+    land = p.get("land")
+    if not isinstance(land, list) or any(
+            not isinstance(x, dict) or not _finite_num(
+                x.get("paid_ngn", 0)) for x in land):
+        return None
+    try:
+        shares = sum(_shares(state, p)[:2])
+    except Exception:
+        return None
+    if not _finite_num(shares):
+        return None
+    return {"player": p["name"], "equity_ngn": _ngn(
+        p["wallet_kobo"] + p["bank_kobo"] + p["safe_kobo"]
+        + p.get("depot_kobo", 0) + shares
+        + sum(int(x.get("paid_ngn", 0) * 100)
+              for x in land))}
+
+
+def _duel_corrupt(d):
+    if not isinstance(d, dict):
+        return True
+    if not isinstance(d.get("id"), str) or not isinstance(
+            d.get("status"), str) or not isinstance(
+            d.get("challenger"), str) or not isinstance(
+            d.get("opponent"), str):
+        return True
+    if d.get("winner") is not None and not isinstance(
+            d.get("winner"), str):
+        return True
+    if not _finite_num(d.get("stake_kobo")):
+        return True
+    scores = d.get("scores")
+    if not isinstance(scores, dict) or any(
+            not _finite_num(v) for v in scores.values()):
+        return True
+    ratings = d.get("ratings", {})
+    if not isinstance(ratings, dict):
+        return True
+    return False
+
+
 def _page(rows, query="", page=1, limit=20):
-    q = str(query or "").strip().lower()
+    # Fold both sides like browse search: a list query for
+    # "red-lions"/"apo" must find "Red Lions"/"Àpò" rows,
+    # not silently page an empty list.  A query that folds
+    # to nothing (punctuation/format chars only) keeps the
+    # raw substring match instead of matching every row.
+    q_raw = str(query or "").strip().lower()
+    q = _fold(query)
     if q:
-        rows = [r for r in rows if q in str(r).lower()]
+        rows = [r for r in rows if q in _fold(str(r))]
+    elif q_raw:
+        rows = [r for r in rows if q_raw in str(r).lower()]
     try:
         page = max(1, int(page)); limit = min(50, max(1, int(limit)))
     except (TypeError, ValueError):
@@ -7769,6 +7924,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if not want_kind
                 or MARKETS[s][0] == want_kind]
         syms, meta = _page(syms, query, page, limit)
+        if not syms:
+            return {"ok": True, "action": action,
+                    "rows": [], **meta,
+                    "silent_drops": 0, "real_money": False}
         bulk = bulk_quotes(syms, fetcher=fetcher)
         return {"ok": True, "action": action,
                 "quotes": bulk["quotes"],
@@ -7802,7 +7961,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                   "clan_board", "wars", "war", "war_board",
                   "alliances", "alliance", "alliance_board",
                   "tournaments", "tournament", "ranked_board",
-                  "duels"):
+                  "ranked", "duels"):
         # Whole-state RMW (_roll_season/_lazy_all/_save): take
         # the interprocess flock like the main dispatch, else a
         # second process's transfer/claim is lost-updated by
@@ -8083,17 +8242,89 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "minus 5% burn, tie higher seed advances",
                         "real_money": False}
             if action in ("ranked_board", "ranked", "duels"):
+                _berr = _board_ignored(
+                    action, action == "duels",
+                    target=target, symbol=symbol,
+                    symbols=symbols, country=country,
+                    setting=setting, sort=sort,
+                    amount=amount, qty=qty,
+                    leverage=leverage, hours=hours,
+                    fill_slots=fill_slots, value=value,
+                    kind=kind)
+                if _berr:
+                    return _berr
+                _bkey, _bres, _berr = _board_clan(
+                    state, clan, item)
+                if _berr:
+                    return _berr
+                _bextra = ({"resolved_clan": _bres,
+                            "intent_source": "clan_name"}
+                           if _bkey else {})
                 if action == "duels":
-                    rows = [_duel_public(state, d) for d in
-                            reversed(list(
-                                state.get("duels", {}).values()))]
+                    _dvals = list(reversed(list(
+                        state.get("duels", {}).values())))
+                    if any(not isinstance(d, dict) or
+                           not isinstance(
+                               d.get("challenger"), str) or
+                           not isinstance(
+                               d.get("opponent"), str)
+                           for d in _dvals):
+                        return _err(
+                            "store_corrupt",
+                            "duel record corrupt — named")
+                    if _bkey:
+                        _dvals = [
+                            d for d in _dvals
+                            if isinstance(d, dict) and any(
+                                _in_board_clan(
+                                    state, _bkey, d.get(side),
+                                    state["players"].get(
+                                        d.get(side), {}))
+                                for side in ("challenger",
+                                             "opponent"))]
+                    if any(_duel_corrupt(d) or
+                           not isinstance(
+                               state["players"].get(
+                                   d["challenger"], {}),
+                               dict) or
+                           not isinstance(
+                               state["players"].get(
+                                   d["opponent"], {}), dict)
+                           for d in _dvals):
+                        return _err(
+                            "store_corrupt",
+                            "duel record corrupt — named")
+                    rows = [_duel_public(state, d)
+                            for d in _dvals]
                     if kind:
+                        _kind = str(kind).strip().lower()
+                        if _kind not in (
+                                "challenged", "declined",
+                                "active", "settled",
+                                "expired"):
+                            return _err(
+                                "bad_input",
+                                "duels kind must be "
+                                "challenged|declined|active|"
+                                "settled|expired")
                         rows = [r for r in rows
-                                if r["status"] == kind.lower()]
+                                if r["status"] == _kind]
                     rows, meta = _page(rows, query, page, limit)
                     return {"ok": True, "action": action,
-                            "rows": rows, **meta,
+                            "rows": rows, **meta, **_bextra,
                             "real_money": False}
+                _bpairs, _berr = _board_players(state, _bkey)
+                if _berr:
+                    return _berr
+                for _k, _x in _bpairs:
+                    _rt = _x.get("rating", RANKED_START)
+                    if isinstance(_rt, bool) or not isinstance(
+                            _rt, (int, float)) or \
+                            _rt != _rt or _rt in (
+                                float("inf"), float("-inf")):
+                        return _err(
+                            "store_corrupt",
+                            "player rating corrupt — named")
                 rows = sorted(
                     ({"player": x["name"],
                       "rating": x.get("rating", RANKED_START),
@@ -8103,7 +8334,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                       "losses": x.get("ranked_losses", 0),
                       "draws": x.get("ranked_draws", 0),
                       "clan": x.get("clan", "")}
-                     for x in state["players"].values()),
+                     for _k, x in _bpairs),
                     key=lambda r: (-r["rating"], r["player"]))
                 if action == "ranked" and player:
                     pk = _canon(str(player))
@@ -8111,10 +8342,40 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     if me is None:
                         return _err("not_joined",
                                     "not joined — join first")
-                    rank = next(i + 1 for i, r in enumerate(rows)
-                                if _canon(r["player"]) == pk)
+                    if str(query or "").strip():
+                        return _err(
+                            "bad_input",
+                            "ranked does not take query= — "
+                            "ranked_board query= searches")
+                    if _bkey and not _in_board_clan(
+                            state, _bkey, pk, me):
+                        return _err(
+                            "bad_input",
+                            "clan is not your clan — "
+                            "ranked_board clan= lists that "
+                            "clan")
+                    _apairs, _aerr = _board_players(
+                        state, None)
+                    if _aerr:
+                        return _aerr
+                    if any(not _finite_num(
+                            x.get("rating", RANKED_START))
+                           for _k, x in _apairs):
+                        return _err(
+                            "store_corrupt",
+                            "player rating corrupt — named")
+                    _all_rows = sorted(
+                        _apairs,
+                        key=lambda kv: (
+                            -kv[1].get("rating",
+                                       RANKED_START),
+                            kv[1]["name"]))
+                    rank = next(i + 1 for i, (_k, _x) in
+                                enumerate(_all_rows)
+                                if _k == pk)
                     duel = _open_duel(state, pk)
                     return {"ok": True, "action": action,
+                            **_bextra,
                             "player": me["name"], "rank": rank,
                             "rating": me.get("rating",
                                              RANKED_START),
@@ -8127,17 +8388,30 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "ranked_queue", {}),
                             "real_money": False}
                 rows, meta = _page(rows, query, page, limit)
+                _citems = [(_ck, c) for _ck, c in state.get(
+                    "clans", {}).items()
+                    if not _bkey or _ck == _bkey]
+                if any(not isinstance(c, dict) or
+                       not _finite_num(
+                           c.get("rating", RANKED_START)) or
+                       not _finite_num(
+                           c.get("tourney_wins", 0))
+                       for _ck, c in _citems):
+                    return _err(
+                        "store_corrupt",
+                        "clan rating corrupt — named")
                 clan_rows = sorted(
-                    ({"clan": c["name"],
+                    ({"clan": _clan_display(state, _ck),
                       "rating": c.get("rating", RANKED_START),
                       "tier": _tier(c.get("rating",
                                           RANKED_START)),
                       "tourney_wins": c.get("tourney_wins", 0)}
-                     for c in state.get("clans", {}).values()),
+                     for _ck, c in _citems),
                     key=lambda r: (-r["rating"], r["clan"]))
                 return {"ok": True, "action": action,
                         "rows": rows, "clan_rows": clan_rows,
-                        **meta, "k_factor": RANKED_K,
+                        **meta, **_bextra,
+                        "k_factor": RANKED_K,
                         "soft_reset": "season roll halves "
                         "distance from 1200",
                         "real_money": False}
@@ -8302,7 +8576,24 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "refunds both, one open war per clan",
                         "real_money": False}
             if action == "season":
+                _berr = _board_ignored(
+                    action, False, target=target,
+                    symbol=symbol, symbols=symbols,
+                    country=country, setting=setting,
+                    sort=sort, amount=amount, qty=qty,
+                    leverage=leverage, hours=hours,
+                    fill_slots=fill_slots, value=value,
+                    kind=kind, query=query)
+                if _berr:
+                    return _berr
+                _bkey, _bres, _berr = _board_clan(
+                    state, clan, item)
+                if _berr:
+                    return _berr
                 return {"ok": True, "action": action,
+                        **({"resolved_clan": _bres,
+                            "intent_source": "clan_name"}
+                           if _bkey else {}),
                         **_season_window(state["season_id"]),
                         "archive": state.get("season_archive", []),
                         "points_table": _SEASON_POINTS,
@@ -8311,16 +8602,46 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "NGN, >=500pts +1m play NGN + ticket",
                         "real_money": False}
             if action == "season_board":
+                _berr = _board_ignored(
+                    action, False, target=target,
+                    symbol=symbol, symbols=symbols,
+                    country=country, setting=setting,
+                    sort=sort, amount=amount, qty=qty,
+                    leverage=leverage, hours=hours,
+                    fill_slots=fill_slots, value=value,
+                    kind=kind)
+                if _berr:
+                    return _berr
+                _bkey, _bres, _berr = _board_clan(
+                    state, clan, item)
+                if _berr:
+                    return _berr
+                _bpairs, _berr = _board_players(state, _bkey)
+                if _berr:
+                    return _berr
+                for _k, _x in _bpairs:
+                    _pt = _x.get("season_points", 0)
+                    if isinstance(_pt, bool) or not isinstance(
+                            _pt, (int, float)) or \
+                            _pt != _pt or _pt in (
+                                float("inf"), float("-inf")):
+                        return _err(
+                            "store_corrupt",
+                            "season points corrupt — named")
                 rows = sorted(
                     ({"player": x["name"],
                       "points": x.get("season_points", 0),
                       "clan": x.get("clan", "")}
-                     for x in state["players"].values()),
+                     for _k, x in _bpairs),
                     key=lambda r: (-r["points"], r["player"]))
                 rows, meta = _page(rows, query, page, limit)
                 return {"ok": True, "action": action,
                         **_season_window(state["season_id"]),
-                        "rows": rows, **meta, "real_money": False}
+                        "rows": rows, **meta,
+                        **({"resolved_clan": _bres,
+                            "intent_source": "clan_name"}
+                           if _bkey else {}),
+                        "real_money": False}
             clans = state.get("clans", {})
             if action == "clan":
                 _names = [x for x in (clan, item, query)
@@ -8394,18 +8715,39 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "septorch store corrupt — named")
         if True:
             if action == "leaderboard":
+                _berr = _board_ignored(
+                    action, False, target=target,
+                    symbol=symbol, symbols=symbols,
+                    country=country, setting=setting,
+                    sort=sort, amount=amount, qty=qty,
+                    leverage=leverage, hours=hours,
+                    fill_slots=fill_slots, value=value,
+                    kind=kind)
+                if _berr:
+                    return _berr
+                _bkey, _bres, _berr = _board_clan(
+                    state, clan, item)
+                if _berr:
+                    return _berr
+                _bpairs, _berr = _board_players(state, _bkey)
+                if _berr:
+                    return _berr
+                rows = [_equity_row(state, p)
+                        for _k, p in _bpairs]
+                if any(x is None for x in rows):
+                    return _err(
+                        "store_corrupt",
+                        "player money record corrupt "
+                        "— named")
                 rows = sorted(
-                    ({"player": p["name"], "equity_ngn": _ngn(
-                        p["wallet_kobo"]+p["bank_kobo"]
-                        + p["safe_kobo"] + p.get("depot_kobo", 0)
-                        + sum(_shares(state, p)[:2])
-                        + sum(int(x.get("paid_ngn",0)*100)
-                              for x in p["land"]))}
-                     for p in state["players"].values()),
-                    key=lambda r: -r["equity_ngn"])
+                    rows, key=lambda r: -r["equity_ngn"])
                 rows, meta = _page(rows, query, page, limit)
                 return {"ok": True, "action": action, "rows": rows,
-                        **meta, "real_money": False}
+                        **meta,
+                        **({"resolved_clan": _bres,
+                            "intent_source": "clan_name"}
+                           if _bkey else {}),
+                        "real_money": False}
             if action == "shop":
                 want = _fold(kind).replace(" ", "-")
                 cats = sorted({v["kind"] for v in SHOP.values()})
@@ -8807,18 +9149,37 @@ def _septorch_dispatch_inner(action: str = "status", *,
             return {"ok": True, "action": action, **rec,
                     **_public(players[key], state)}
         if action == "leaderboard":
+            _berr = _board_ignored(
+                action, False, target=target,
+                symbol=symbol, symbols=symbols,
+                country=country, setting=setting,
+                sort=sort, amount=amount, qty=qty,
+                leverage=leverage, hours=hours,
+                fill_slots=fill_slots, value=value,
+                kind=kind)
+            if _berr:
+                return _berr
+            _bkey, _bres, _berr = _board_clan(
+                state, clan, item)
+            if _berr:
+                return _berr
+            _bpairs, _berr = _board_players(state, _bkey)
+            if _berr:
+                return _berr
+            rows = [_equity_row(state, p)
+                    for _k, p in _bpairs]
+            if any(x is None for x in rows):
+                return _err(
+                    "store_corrupt",
+                    "player money record corrupt — named")
             rows = sorted(
-                ({"player": p["name"], "equity_ngn": _ngn(
-                    p["wallet_kobo"]+p["bank_kobo"]
-                    + p["safe_kobo"] + p.get("depot_kobo", 0)
-                    + sum(_shares(state, p)[:2])
-                    + sum(int(x.get("paid_ngn",0)*100)
-                          for x in p["land"]))}
-                 for p in players.values()),
-                key=lambda r: -r["equity_ngn"])
+                rows, key=lambda r: -r["equity_ngn"])
             rows, meta = _page(rows, query, page, limit)
             return {"ok": True, "action": action, "rows": rows,
-                    **meta}
+                    **meta,
+                    **({"resolved_clan": _bres,
+                        "intent_source": "clan_name"}
+                       if _bkey else {})}
         if action == "verify":
             prev, bad = "genesis", 0
             for entry in state["ledger"]:
