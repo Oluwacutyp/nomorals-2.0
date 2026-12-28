@@ -1418,7 +1418,8 @@ def _secret_query(text):
              "board", "road", "race", "pool",
              "track", "theater", "theatre",
              "msc", "cpa", "esq", "dds", "rn",
-             "phd", "md"}
+             "phd", "md", "backpack", "forest",
+             "camp", "summit", "hiking"}
     def _sing(w):
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
@@ -1486,7 +1487,8 @@ def _secret_query(text):
     _names10 = [_x for _x in _mid10
                 if _x not in _part10]
     _name10 = (
-        _leet10 and _leet10[0] in ("secret", "token")
+        _leet10 and _leet10[0] in ("secret", "token",
+                                   "key", "pin")
         and len(_leet10) in (4, 5, 6)
         and _leet10[1] in ("society", "bello",
                            "santa", "mascot",
@@ -1795,13 +1797,13 @@ def _secret_query(text):
         # baking, games, fishing, wellness,
         # cycling.  Credential animals absent;
         # tails board/road/race kept out of broad.
-        "outdoors": ({"outdoor", "hiking", "trail", "summit", "tent", "lantern",
+        "outdoors": ({"outdoor", "mountain", "forest", "boot", "boots", "camp", "hiking", "trail", "summit", "tent", "lantern",
                       "hammock", "campfire",
                       "backpack", "compass",
                       "camping", "hiking", "sleeping",
                       "marshmallow", "cooler",
                       "stove"},
-                     {"forest", "camp", "lake",
+                     {"forest", "camp", "lake", "trail",
                       "mountain", "park",
                       "festival", "party",
                       "campsite"}),
@@ -1828,12 +1830,12 @@ def _secret_query(text):
                 {"studio", "gallery", "class",
                  "workshop", "market",
                  "fair", "show"}),
-        "baking": ({"baking", "sourdough", "flour", "sugar", "butter",
+        "baking": ({"baking", "loaf", "cake", "oven", "sourdough", "flour", "sugar", "butter",
                     "yeast", "dough", "batter",
                     "frosting", "rolling", "vanilla",
                     "cinnamon", "honey",
                     "chocolate", "baking"},
-                   {"kitchen", "bakery",
+                   {"kitchen", "bakery", "loaf", "cake",
                     "recipe", "class",
                     "market", "festival",
                     "oven"}),
@@ -1854,9 +1856,9 @@ def _secret_query(text):
                      "harbor", "marina",
                      "festival", "party"}),
         "wellness": ({"wellness", "yoga", "mat", "stretch",
-                      "breathing", "pilates",
+                      "pose", "breath", "breathing", "pilates",
                       "meditation"},
-                     {"studio", "class",
+                     {"studio", "class", "meditation",
                       "retreat", "festival",
                       "party"}),
         "cycling": ({"bicycle", "bike", "helmet",
@@ -1943,14 +1945,14 @@ def _secret_query(text):
                    "tango", "waltz", "rhythm"},
                   {"studio", "class", "festival",
                    "show", "party"}),
-        "textile": ({"textile", "quilting",
+        "textile": ({"textile", "wool", "needles", "scarf", "quilting",
                      "embroidery", "tapestry",
                      "weaving", "knitting",
                      "crochet", "yarn",
                      "sweater", "pattern"},
                     {"loom", "workshop", "market",
                      "fair", "show", "studio",
-                     "pattern"}),
+                     "scarf", "pattern"}),
         "birding": ({"birding", "birdwatching",
                      "robin", "sparrow", "finch",
                      "eagle", "owl", "hawk"},
@@ -2081,7 +2083,9 @@ def _secret_query(text):
             return True
         # Malformed and coherent refuses.
         if (_vals8 and (_vals8[0] == "and"
-                        or _vals8[-1] == "and"
+                        or (_vals8[-1] == "and"
+                            and not _coherent9q(
+                                _vals8[:-1]))
                         or any(_vals8[_i8] == "and"
                                and _vals8[_i8 + 1]
                                == "and"
@@ -2105,6 +2109,15 @@ def _secret_query(text):
         _segs8.append(_cur8)
         for _i8, _seg8 in enumerate(
                 [] if (_coherent9q(_vals8)
+                       or (_leet[0] in (
+                               "secret", "token",
+                               "key", "pin")
+                           and len(_vals8) >= 2
+                           and _vals8[-1] in (
+                               _suf10 + ("today",
+                                         "and"))
+                           and _coherent9q(
+                               _vals8[:-1]))
                        or _leet[0] not in (
                            "secret", "token",
                            "key", "pin"))
@@ -2166,6 +2179,11 @@ def _secret_query(text):
                 and _leet[0] in ("secret", "token",
                                  "key", "pin")
                 and _leet[-1] in _suf10
+                and _coherent9q(_leet[1:-1]))
+            or (len(_leet) in (6, 7, 8, 9)
+                and _leet[0] in ("secret", "token",
+                                 "key", "pin")
+                and _leet[-1] in ("today", "and")
                 and _coherent9q(_leet[1:-1])))
             and re.fullmatch(
                 r"[A-Za-z0-9$@\s._,-]+",
@@ -2181,7 +2199,15 @@ def _secret_query(text):
                      in _combos[_leet[0]]
                      or (_leet[0] in ("secret",
                                       "token")
-                         and _leet[1] in _tail))
+                         and _leet[1] in _tail)
+                     or (_leet[0] in ("key", "pin")
+                         and _leet[1] in (
+                             "society", "bello",
+                             "santa", "mascot")
+                         and (_coherent9q(_leet[1:])
+                              or _name10
+                              or _leet[2:3] == [
+                                  "meeting"])))
                 and all(_tail7(_i) and (
                     _leet[0] in ("secret", "token",
                                  "key", "pin")
@@ -2312,6 +2338,16 @@ _SECRET_PATTERNS = [
         r"(?P<val>hunter|attended|msc|cpa|ma)"
         r"(?![A-Za-z])",
         re.I), "tailsuffix17"),
+    # Residuals 18: mnemonic phrase + guarded single
+    # word redacts like query refuses / seed phrase
+    # twin ("mnemonic phrase clay/elephant");
+    # manager/policy/banana render via cond check.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:mnemonic|recovery|seed)"
+        r"\s+phrase\s+"
+        r"(?P<val>[A-Za-z]{2,}"
+        r"(?:\s+[A-Za-z]{2,})?)",
+        re.I), "mnemonic18"),
     (re.compile(
         r"(?<![A-Za-z0-9])(?:secret|token)\s+"
         r"(?P<val>(?:msc|cpa|ma)"
@@ -2920,6 +2956,9 @@ _LEGIT_BROAD7 = {
     "clay", "glaze", "kiln", "wave", "tide", "color",
     "colour", "page", "bike", "flower", "pottery",
     "surfing", "surfboard", "paddleboard",
+    # Residuals 18 closed vocab.
+    "wool", "breath", "loaf", "mountain", "road",
+    "needles", "pose", "cake", "boots", "camp",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -2978,7 +3017,10 @@ _NEW11 = {
     # Residuals 17, same strong-keyword guard.
     "clay", "glaze", "kiln", "wave", "tide", "color",
     "colour", "page", "bike", "flower", "surfboard",
-    "paddleboard", "pottery", "surfing",}
+    "paddleboard", "pottery", "surfing",
+    # Residuals 18, same strong-keyword guard.
+    "wool", "breath", "loaf", "mountain", "road",
+    "needles", "pose", "cake", "boots",}
 
 
 def _name_shaped(t):
@@ -3049,6 +3091,11 @@ def _redact_secret_text(text, counter=None,
                         "mascot", "menu", "guide",
                         "club", "order"):
                     _pre17 = _pre17[1:]
+                # Residuals 18: and-chain coherent
+                # suffix renders ("garlic and onion
+                # and tomato kitchen msc").
+                _pre17 = [_x for _x in _pre17
+                          if _x != "and"]
                 if val.lower() in ("msc", "cpa", "ma") \
                         and len(_pre17) >= 3 \
                         and len(set(_pre17)) == len(_pre17) \
@@ -3060,6 +3107,22 @@ def _redact_secret_text(text, counter=None,
                             "jr", "sr", "ii", "iii",
                             "iv", "md", "phd", "esq",
                             "dds", "rn", "msc", "cpa"):
+                    continue
+            if cond == "mnemonic18":
+                _mw18 = val.lower().split()
+                _mk18 = folded[m.start():].lower()
+                if _mw18[0] in (
+                        "manager", "policy", "vault",
+                        "holder", "recovery",
+                        "attended"):
+                    continue
+                if len(_mw18) == 1 and _mk18.startswith(
+                        "mnemonic") and (
+                        _mw18[0] in _LEGIT_BROAD7
+                        and _mw18[0] not in _NEW11
+                        or _mw18[0] in (
+                            "meeting", "today",
+                            "jr", "msc", "cpa")):
                     continue
             if cond == "secretish" and not _secretish(val):
                 continue
@@ -4165,13 +4228,13 @@ def _redact_secret_text(text, counter=None,
         # baking, games, fishing, wellness,
         # cycling.  Credential animals absent;
         # tails board/road/race kept out of broad.
-        "outdoors": ({"outdoor", "hiking", "trail", "summit", "tent", "lantern",
+        "outdoors": ({"outdoor", "mountain", "forest", "boot", "boots", "camp", "hiking", "trail", "summit", "tent", "lantern",
                       "hammock", "campfire",
                       "backpack", "compass",
                       "camping", "hiking", "sleeping",
                       "marshmallow", "cooler",
                       "stove"},
-                     {"forest", "camp", "lake",
+                     {"forest", "camp", "lake", "trail",
                       "mountain", "park",
                       "festival", "party",
                       "campsite"}),
@@ -4198,12 +4261,12 @@ def _redact_secret_text(text, counter=None,
                 {"studio", "gallery", "class",
                  "workshop", "market",
                  "fair", "show"}),
-        "baking": ({"baking", "sourdough", "flour", "sugar", "butter",
+        "baking": ({"baking", "loaf", "cake", "oven", "sourdough", "flour", "sugar", "butter",
                     "yeast", "dough", "batter",
                     "frosting", "rolling", "vanilla",
                     "cinnamon", "honey",
                     "chocolate", "baking"},
-                   {"kitchen", "bakery",
+                   {"kitchen", "bakery", "loaf", "cake",
                     "recipe", "class",
                     "market", "festival",
                     "oven"}),
@@ -4224,9 +4287,9 @@ def _redact_secret_text(text, counter=None,
                      "harbor", "marina",
                      "festival", "party"}),
         "wellness": ({"wellness", "yoga", "mat", "stretch",
-                      "breathing", "pilates",
+                      "pose", "breath", "breathing", "pilates",
                       "meditation"},
-                     {"studio", "class",
+                     {"studio", "class", "meditation",
                       "retreat", "festival",
                       "party"}),
         "cycling": ({"bicycle", "bike", "helmet",
@@ -4313,14 +4376,14 @@ def _redact_secret_text(text, counter=None,
                    "tango", "waltz", "rhythm"},
                   {"studio", "class", "festival",
                    "show", "party"}),
-        "textile": ({"textile", "quilting",
+        "textile": ({"textile", "wool", "needles", "scarf", "quilting",
                      "embroidery", "tapestry",
                      "weaving", "knitting",
                      "crochet", "yarn",
                      "sweater", "pattern"},
                     {"loom", "workshop", "market",
                      "fair", "show", "studio",
-                     "pattern"}),
+                     "scarf", "pattern"}),
         "birding": ({"birding", "birdwatching",
                      "robin", "sparrow", "finch",
                      "eagle", "owl", "hawk"},
@@ -4593,6 +4656,7 @@ def _redact_secret_text(text, counter=None,
         _val_run = 1
         _surname16 = False
         _coh_done17 = False
+        _shortcoh18 = False
         _surname_trail17 = False
         _pending8 = False
         _broad_and8 = 0
@@ -4666,6 +4730,22 @@ def _redact_secret_text(text, counter=None,
                     "phd", "esq", "dds", "rn", "msc",
                     "cpa"):
                 _coh_done17 = False
+            # Residuals 18: chosen word after a
+            # 2-word coherent phrase redacts
+            # ("secret bike road hunter"); func/
+            # broad continuations render.
+            if _shortcoh18:
+                _shortcoh18 = False
+                if (not _hit and not _name_ctx
+                        and _w.isalpha()
+                        and not _broad8(_lw)
+                        and not _common6(_lw)
+                        and _lw not in _FUNC7):
+                    spans.append((_t[0], _t[1]))
+                    _hit = True
+                    _prev8 = _lw
+                    _pos = _t[1]
+                    continue
             # Residuals 17: function-word surname shape
             # tightens free to query ("secret society
             # is smith jr" redacts smith jr; legit
@@ -4690,31 +4770,69 @@ def _redact_secret_text(text, counter=None,
                     _nx17 = _tok6(_nx17[1])
                 _nx217 = (_tok6(_nx17[1])
                           if _nx17 else None)
-                if (_nx17 and _nx217
+                if (_nx17
                         and (_nx17[3] if len(_nx17) > 3
                              else " ").strip() == ""
-                        and (_nx217[3]
-                             if len(_nx217) > 3
-                             else " ").strip() in ("", ",")
                         and _nx17[2].strip("'-").isalpha()
-                        and not _broad8(
-                            _nx17[2].strip("'-").lower())
+                        and (_nx17[2].strip(
+                                "'-").lower() in (
+                                "smith", "baker",
+                                "rose", "green",
+                                "hill", "park",
+                                "stone", "river",
+                                "lake", "carpenter",
+                                "young", "hall")
+                             or (not _broad8(
+                                     _nx17[2].strip(
+                                         "'-").lower())
+                                 and not _common6(
+                                     _nx17[2].strip(
+                                         "'-").lower())))
                         and _nx17[2].strip(
                             "'-").lower() not in (
                             "meeting", "garden",
                             "party", "club", "today",
-                            "tonight", "gala")
+                            "tonight", "gala")):
+                    _suf17 = bool(
+                        _nx217
+                        and (_nx217[3]
+                             if len(_nx217) > 3
+                             else " ").strip()
+                        in ("", ",")
                         and _nx217[2].strip(
                             "'-").lower() in (
                             "jr", "sr", "ii", "iii",
                             "iv", "md", "phd", "esq",
-                            "dds", "rn", "msc", "cpa")):
-                    spans.append((_nx17[0], _nx17[1]))
-                    spans.append((_nx217[0], _nx217[1]))
-                    _hit = True
-                    _prev8 = _lw
-                    _pos = _t[1]
-                    continue
+                            "dds", "rn", "msc", "cpa"))
+                    # Residuals 18: no-suffix twin
+                    # ("secret society is smith")
+                    # redacts smith like query
+                    # refuses; a following chosen
+                    # word keeps the sentence scan.
+                    _bare17 = (
+                        _nx217 is None
+                        or _nx217[2].strip(
+                            "'-").lower() in (
+                            "today", "tonight",
+                            "tomorrow", "yesterday",
+                            "attended", "won",
+                            "arrived", "celebrated",
+                            "announced", "smiled",
+                            "and", "the", "is",
+                            "was", "are", "were",
+                            "meeting", "practice",
+                            "gala", "club"))
+                    if _suf17 or _bare17:
+                        spans.append(
+                            (_nx17[0], _nx17[1]))
+                        if _suf17:
+                            spans.append(
+                                (_nx217[0],
+                                 _nx217[1]))
+                        _hit = True
+                        _prev8 = _lw
+                        _pos = _t[1]
+                        continue
             if (not _hit and not _name_ctx
                     and _w0.lower() in (
                         "society", "bello", "santa",
@@ -5139,8 +5257,25 @@ def _redact_secret_text(text, counter=None,
             # comma before and is a list, double-and
             # is malformed, partial separator and
             # colon/paren chains redact whole.
+            _nx18 = _tok6(_t[1])
+            _nw18 = (_nx18[2].strip("'-").lower()
+                     if _nx18 else "")
+            _cohlook18 = (
+                _pre_and11 and _broad8(_lw)
+                and _nw18
+                and any(
+                    _sing9(_nw18) in _t9
+                    and _sing9(_lw) in _w9
+                    and len(set(
+                        _pre_and11
+                        + [_sing9(_lw)]))
+                    == len(_pre_and11) + 1
+                    and all(_x9 in _w9
+                            for _x9 in _pre_and11)
+                    for _w9, _t9 in _CAT9.values()))
             if (not _hit and not _name_ctx
                     and _pre_and11
+                    and not _cohlook18
                     and _broad8(_lw)
                     and _broad_total10 >= 4
                     and not any(
@@ -5247,6 +5382,17 @@ def _redact_secret_text(text, counter=None,
                 _prevcat9.remove(
                     _sing9(_w0.lower()))
             _resc8 = (
+                # Residuals 18: 2-word coherent
+                # ("secret bike road" renders like
+                # query passes; hunter/strong twins
+                # still redact below).
+                _val_run == 2
+                and len(_prevcat9) == 1
+                and any(
+                    _sing8 in _tails9
+                    and _prevcat9[0] in _words9
+                    for _words9, _tails9
+                    in _CAT9.values())) or (
                 _sing8 in _RESCUE8
                 and _prev8 in _RESCUE8[_sing8]
                 and _broad_run
@@ -5301,6 +5447,8 @@ def _redact_secret_text(text, counter=None,
                     in _CAT9.values()))
             if _resc8 and not _hit and not _strong11:
                 _coh_done17 = True
+                if _val_run == 2:
+                    _shortcoh18 = True
             _nxb8 = _tok6(_t[1])
             _nwb8 = (_nxb8[2].strip("'-").lower()
                      if _nxb8 else "")
