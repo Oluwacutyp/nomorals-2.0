@@ -1127,7 +1127,7 @@ _SECRET = re.compile(
 _SECRET_QUERY = re.compile(
     r"(?<![a-z0-9])(?:api[\s_-]?key|private[\s_-]?key|"
     r"seed[\s_-]?phrase|access[\s_-]?key|secret|password|"
-    r"passphrase|passcode|passwd|pwd|token|mnemonic|"
+    r"passphrase|passcode|passwd|pwd|token|mnemonic|pin|otp|"
     r"bearer|credentials?|key)"
     r"(?:s(?=[\s\"']*[:=])"
     r"|[\s\"']*[:=][\s\"']*\S"
@@ -1163,10 +1163,18 @@ def _secret_query(text):
     # Leet/glued/spaced twins of the same gate.
     return bool(re.search(
         r"(?:[t7][o0]k[e3]n|[s5$][e3]cr[e3][t7]|"
-        r"p[a4@][s5$][s5$]w[o0]rd|k[e3]y)"
-        r"(?:\s*[:=]\s*\S"
-        r"|[A-Za-z0-9]{8,})"
-        r"|[t7]\s+[o0]\s+k\s+[e3]\s+n\s*[:=]",
+        r"p[a4@][s5$][s5$]w[o0]rd|k[e3]y|"
+        r"p[i1]n|[o0][t7]p|pwd|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|"
+        r"[s5$][e3][s5$][s5$][i1][o0]n[\s_-]?[i1]d)"
+        r"(?:\s*[:=]\s*\S|\s+\S*\d"
+        r"|[-_./;,:+~|#@()\[\]]\S*\d"
+        r"|[A-Za-z0-9]*\d[A-Za-z0-9]*)"
+        r"|[t7]\s+[o0]\s+k\s+[e3]\s+n(?:\s*[:=]|\s+\S*\d)"
+        r"|p\s+[i1]\s+n\s+\S*\d"
+        r"|p\.i\.n\S*\d|[o0]\s+[t7]\s+p\s+\S*\d"
+        r"|(?:[A-Za-z][\s._-]){2,}[A-Za-z]\s+\S*\d"
+        r"|pass[\s_-]word\s+\S*\d",
         _norm, re.I))
 
 
@@ -1294,10 +1302,167 @@ _SECRET_PATTERNS = [
         r"[\s._-]+[e3][\s._-]+n|[s5$][\s._-]+[e3]"
         r"[\s._-]+c[\s._-]+r[\s._-]+[e3][\s._-]+[t7])"
         r"\s+(?P<val>\S+)", re.I), "secretish"),
+    # Short codes: pin/otp/passcode/pwd + space + short
+    # digit-bearing value is exactly the secret shape
+    # ("pin 4821", "otp 731905", "passcode a1b2c3").
+    # Year-shaped 4-digit values render (Pin 2026 clan).
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|pwd)"
+        r"\s+(?:code\s+|is\s+)?(?P<val>\S+)",
+        re.I), "shortcode"),
+    # Password-family short values: "password hunter2"
+    # (6-7 chars, digit-bearing) — below the secretish
+    # len>=8 bar but still a credential shape.  A clan
+    # literally named "Password Bello1" redacts in free
+    # text (named tradeoff); name fields render it.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
+        r"p[a4@][s5$][s5$]phr[a4@][s5$][e3]|"
+        r"p[a4@][s5$][s5$]wd|pwd)"
+        r"\s+(?:is\s+)?(?P<val>\S+)", re.I), "pwdshort"),
+    # Token/secret/key short mixes with >=3 digits:
+    # "token abc123" redacts; "Token Bello1" (1 digit,
+    # name-shaped) renders.
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"\s+(?:is\s+)?(?P<val>\S+)", re.I), "shortmix"),
+    # Separator/spaced/filler twins of the short shapes:
+    # pin-4821, p.i.n 4821, otp code is 731905,
+    # token-abc123, t o k e n abc123, password-hunter2.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|pwd)"
+        r"[-_./](?P<val>[A-Za-z0-9][A-Za-z0-9._~+/=-]*)",
+        re.I), "shortcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|pwd)"
+        r"(?:\s+(?:code|is)){1,3}\s+(?P<val>\S+)",
+        re.I), "shortcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[\s._-]+[i1][\s._-]+n|"
+        r"[o0][\s._-]+[t7][\s._-]+p)"
+        r"\s+(?P<val>\S+)", re.I), "shortcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"[-_|./#@()](?P<val>[A-Za-z0-9][A-Za-z0-9._~+/=-]*)",
+        re.I), "shortmix"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
+        r"p[a4@][s5$][s5$]phr[a4@][s5$][e3]|"
+        r"p[a4@][s5$][s5$]wd|pwd)"
+        r"[-_|./#@()](?P<val>[A-Za-z0-9][A-Za-z0-9._~+/=-]*)",
+        re.I), "pwdshort"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:[t7][\s._-]+[o0][\s._-]+k"
+        r"[\s._-]+[e3][\s._-]+n|[s5$][\s._-]+[e3]"
+        r"[\s._-]+c[\s._-]+r[\s._-]+[e3][\s._-]+[t7])"
+        r"\s+(?P<val>\S+)", re.I), "shortmix"),
+    # Glued short: pin4821 otp731905 pwdabc123
+    # passwordhunter2 tokenabc123 (pinball4821 renders:
+    # suffix starts alpha, >7 or <3 digits).
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3])"
+        r"(?P<val>[0-9][A-Za-z0-9]{3,7})"
+        r"(?![A-Za-z0-9])",
+        re.I), "gluedcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])pwd"
+        r"(?P<val>[A-Za-z0-9]{4,8})(?![A-Za-z0-9])",
+        re.I), "gluedcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
+        r"p[a4@][s5$][s5$]phr[a4@][s5$][e3]|"
+        r"p[a4@][s5$][s5$]wd)"
+        r"(?P<val>[A-Za-z0-9]{5,8})(?![A-Za-z0-9])",
+        re.I), "gluedpwd"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])[t7][o0]k[e3]ns?"
+        r"(?P<val>[A-Za-z0-9]{5,8})(?![A-Za-z0-9])",
+        re.I), "gluedtoken"),
+    # Filler twins: pin number/for account/code is:/
+    # is the, token code, password for account.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|pwd)"
+        r"(?:\s+(?:code|number|is|for|the|account|"
+        r"login|value)){1,4}\s*[:=]?\s+(?P<val>\S+)",
+        re.I), "shortcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"(?:\s+(?:code|number|is|for|the|account|"
+        r"login|value|my|your)){1,4}\s*[:=]?\s+"
+        r"(?P<val>\S+)", re.I), "shortmix"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[a4@][s5$][s5$]w[o0]rds?|"
+        r"cr[e3]d[e3]n[t7][i1][a4@]ls?|mnemonic)"
+        r"(?:\s+(?:code|number|is|for|the|account|"
+        r"login|value|my|your)){0,4}\s*[:=]?\s+"
+        r"(?P<val>\S+)", re.I), "pwdshort"),
+    # Separator twins for pin/otp + spaced dash.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p|"
+        r"p[a4@][s5$][s5$]c[o0]d[e3]|pwd)"
+        r"(?:[-_./;,:+~|#@()\[\]]|\s+[-\u2014]\s+)"
+        r"(?P<val>[A-Za-z0-9][A-Za-z0-9._~+/=-]*)",
+        re.I), "shortcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"\s+[-\u2014]\s+(?P<val>\S+)", re.I),
+     "shortmix"),
+    # Spaced password/passcode/key/pwd + is-filler,
+    # dotted pin with separator value.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[\s._-]+[a4@][\s._-]+"
+        r"[s5$][\s._-]+[s5$][\s._-]+w[\s._-]+[o0]"
+        r"[\s._-]+r[\s._-]+d|p[\s._-]+[a4@][\s._-]+"
+        r"[s5$][\s._-]+[s5$][\s._-]+c[\s._-]+[o0]"
+        r"[\s._-]+d[\s._-]+[e3])"
+        r"(?:\s+is)?\s+(?P<val>\S+)", re.I), "pwdshort"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:[o0][\s._-]+[t7][\s._-]+p|"
+        r"p[\s._-]+[i1][\s._-]+n)"
+        r"(?:\s+is)?(?:\s+|[-_./])"
+        r"(?P<val>[A-Za-z0-9]\S*)", re.I), "shortcode"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:k[\s._-]+[e3][\s._-]+y|"
+        r"p[\s._-]+w[\s._-]+d|"
+        r"[t7][\s._-]+[o0][\s._-]+k[\s._-]+[e3]"
+        r"[\s._-]+n|[o0][\s._-]+[t7][\s._-]+p|"
+        r"p[\s._-]+[i1][\s._-]+n)"
+        r"(?:\s+is)?(?:\s+|[-_./])"
+        r"(?P<val>[A-Za-z0-9]\S*)", re.I), "shortmix"),
+    # pass-word / pass_word / pass word hunter2.
+    (re.compile(
+        r"(?<![A-Za-z0-9])p[a4@][s5$][s5$][\s_-]?"
+        r"w[o0]rds?\s+(?P<val>\S+)", re.I), "pwdshort"),
+    # pin_code / pin-code as keyword phrase.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:p[i1]n|[o0][t7]p)[\s_-]?"
+        r"c[o0]d[e3](?:\s+is)?\s*[:=]?\s+"
+        r"(?P<val>\S+)", re.I), "shortcode"),
 ]
+
+# Whole-string public-name shape: "Token 12345678" as a
+# clan/player NAME (or its canonical handle) is a chosen
+# public name, not a leaked credential — free text still
+# redacts it, name fields render it, button params
+# naming it mint.  Keyword + digits only, nothing else.
+_NAME_DIGITS = re.compile(
+    r"(?i)^(?:tokens?|secrets?|keys?|passwords?|passwd|"
+    r"passphrase|credentials?|"
+    r"bearer)[\s_-]+\d{5,}\Z")
+
+
+def _name_shaped(t):
+    return type(t) is str and bool(
+        _NAME_DIGITS.match(t.strip()))
 _CONFUSE = {
     "а": "a", "е": "e", "о": "o", "р": "p", "с": "c",
     "х": "x", "у": "y", "і": "i", "ѕ": "s", "һ": "h",
+    "к": "k", "м": "m", "н": "n", "т": "t", "в": "b",
     "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M",
     "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T",
     "Х": "X", "α": "a", "ο": "o", "е": "e", "ρ": "p",
@@ -1333,17 +1498,67 @@ def _redact_secret_text(text, counter=None):
     folded = "".join(folded)
     spans = []
     for pat, cond in _SECRET_PATTERNS:
-        for m in pat.finditer(folded):
+        _pos = 0
+        while _pos < len(folded):
+            m = pat.search(folded, _pos)
+            if m is None:
+                break
+            _pos = m.start() + 1
             val = m.group("val")
             if val.startswith("[redacted"):
                 continue
             if cond == "secretish" and not _secretish(val):
                 continue
+            if cond in ("shortcode", "pwdshort",
+                        "shortmix"):
+                _v = val.strip(".,;:!?()[]{}<>\"'")
+                _digits = sum(c.isdigit() for c in _v)
+                if cond == "shortcode" and not (
+                        4 <= len(_v) <= 8 and _digits
+                        and _v.isalnum()
+                        and not (len(_v) == 4
+                                 and _v.isdigit()
+                                 and 1900 <= int(_v)
+                                 <= 2099)):
+                    continue
+                if cond == "pwdshort" and not (
+                        5 <= len(_v) <= 7 and _digits
+                        and (any(c.isalpha()
+                                 for c in _v)
+                             or len(_v) >= 6)):
+                    continue
+                if cond == "shortmix" and not (
+                        5 <= len(_v) <= 7
+                        and _digits >= 3
+                        and (any(c.isalpha()
+                                 for c in _v)
+                             or len(_v) >= 6)):
+                    continue
+            if cond in ("gluedcode", "gluedpwd",
+                        "gluedtoken"):
+                _v = val.strip(".,;:!?()[]{}<>\"'")
+                _digits = sum(c.isdigit() for c in _v)
+                if not _v.isalnum() or not _digits:
+                    continue
+                if cond == "gluedcode" and not (
+                        _v[0].isdigit() or _digits >= 3):
+                    continue
+                if cond == "gluedpwd" and not (
+                        any(c.isalpha() for c in _v)
+                        and len(_v) <= 8):
+                    continue
+                if cond == "gluedtoken" and _digits < 3:
+                    continue
+            if cond == "glued" and val.lower(
+                    ).startswith(("ball", "point")):
+                continue
             if cond == "glued" and not (
-                    any(c.isdigit() for c in val)
+                    val.isalnum()
+                    and any(c.isdigit() for c in val)
                     and _secretish(val)):
                 continue
             spans.append((m.start("val"), m.end("val")))
+            _pos = max(m.end(), m.start() + 1)
     if spans:
         spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
         kept, last_end = [], -1
@@ -1372,7 +1587,8 @@ def _redact_secret_text(text, counter=None):
 
 def _public_copy(v, counter=None, depth=0, _memo=None,
                  _exempt=False, _ctx=None,
-                 _identity=False):
+                 _identity=False, _scope=None,
+                 _name=False):
     """Deep copy for public dict surfaces: every string
     (keys included) secret-redacted, containers copied
     so callers never hold state references, junk types
@@ -1401,10 +1617,22 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
         # Every other exempt string must be clean —
         # secret-shaped ones redact and count, so the
         # exemption covers only what minting produces.
-        if _identity and not (
-                ("=" in t or ":" in t)
-                and _redact_secret_text(t) != t):
+        # Name fields: whole-string keyword+digits is a
+        # chosen public name, renders verbatim.
+        if _name and _name_shaped(t):
             return t
+        # Bound identity verbatim only where the
+        # recipient is that actor (dm-scoped payload) or
+        # the identity is clean/name-shaped.  Group or
+        # unscoped crafted identity that is secret-shaped
+        # redacts and counts — a group button echo is
+        # visible to everyone, not just the actor.
+        if _identity:
+            _snap = _REDACT_TOTAL[0]
+            _clean = _redact_secret_text(t) == t
+            _REDACT_TOTAL[0] = _snap
+            if _scope == "dm" or _name_shaped(t)                     or _clean:
+                return t
         return _redact_secret_text(t, counter)
     if v is None or type(v) is bool or type(v) is int:
         return v
@@ -1412,11 +1640,26 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
         return v if v == v and abs(v) != float("inf") \
             else "[named: non-finite number]"
     if isinstance(v, (dict, list, tuple, set, frozenset)):
-        mk = (id(v), _exempt, _ctx, _identity)
+        mk = (id(v), _exempt, _ctx, _identity, _scope)
         if mk in _memo:
-            return _memo[mk]
+            _hit = _memo[mk]
+            if type(_hit) is dict and type(
+                    _hit.get("secret_redactions")) is int:
+                _REDACT_TOTAL[0] += _hit[
+                    "secret_redactions"]
+                counter[0] += _hit["secret_redactions"]
+            return _hit
         if isinstance(v, dict):
             before = _REDACT_TOTAL[0]
+            _d_scope = _scope
+            if _scope != "group" and type(
+                    v.get("scope")) is str and (
+                    "buttons" in v or "payload" in v
+                    or "actor" in v):
+                _d_scope = v["scope"]
+            if _scope == "group" or v.get(
+                    "scope") == "group":
+                _d_scope = "group"
             out = {}
             _memo[mk] = out
             items = list(v.items())
@@ -1444,7 +1687,14 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
                     kk in ("actor", "player", "id")
                     and type(x) is str
                     and (child_exempt
-                         or _ctx == "button"))
+                         or _ctx == "button"),
+                    _d_scope,
+                    kk in ("clan", "name",
+                           "canonical_id", "player",
+                           "actor", "target", "item",
+                           "resolved_clan", "clan_name",
+                           "display_name")
+                    and type(x) is str)
             if len(items) > 1024:
                 tk = "_truncated_keys"
                 while tk in out:
@@ -1458,7 +1708,8 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
             return out
         if isinstance(v, (set, frozenset)):
             out = [_public_copy(x, counter, depth + 1,
-                                _memo, _exempt)
+                                _memo, _exempt,
+                                _scope=_scope)
                    for x in sorted(v, key=repr)[:1024]]
             _memo[mk] = out
             return out
@@ -1467,7 +1718,8 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
         for x in v[:1024]:
             out.append(_public_copy(
                 x, counter, depth + 1, _memo, _exempt,
-                "button" if _ctx == "buttons" else None))
+                "button" if _ctx == "buttons" else None,
+                _scope=_scope))
         if len(v) > 1024:
             out.append({"_truncated_items": len(v) - 1024})
         if isinstance(v, tuple):
@@ -2810,11 +3062,28 @@ def _ux_button(label, action, params, *, actor, scope, now):
     _bad_mint = any(
         "[redacted" in str(x)
         or _redact_secret_text(str(x)) != str(x)
-        for x in [action, scope]
-        + [v for k, v in clean.items()
-           if isinstance(v, str)
-           and not (k in ("player", "target")
-                    and v == actor)])
+        for x in [action, scope])
+    # Name-shaped values ("Token 12345678") naming a
+    # clan/target/player/item are public names and
+    # mint; every other secret-shaped param refuses.
+    _bad_mint = _bad_mint or any(
+        "[redacted" in v
+        or (_redact_secret_text(v) != v
+            and not (k in ("clan", "target", "player",
+                           "item")
+                     and _name_shaped(v)))
+        for k, v in clean.items()
+        if isinstance(v, str)
+        and not (k in ("player", "target")
+                 and v == actor))
+    # Secret-shaped actor: dm recipient is the actor
+    # (bound identity, prior contract); group echo is
+    # public, so refuse the mint instead of echoing.
+    if actor and scope != "dm" \
+            and not _name_shaped(str(actor)) \
+            and _redact_secret_text(str(actor)) \
+            != str(actor):
+        _bad_mint = True
     _REDACT_TOTAL[0] = _snap
     if "[redacted" in str(actor or ""):
         _bad_mint = True
@@ -2828,7 +3097,10 @@ def _ux_button(label, action, params, *, actor, scope, now):
                 os.urandom(16)).hexdigest()[:12]}
     bid = "uxb_" + hashlib.sha256(json.dumps(
         body, sort_keys=True).encode()).hexdigest()[:16]
-    return {"id": bid, "label": _redact_secret_text(str(label)), "action": action,
+    _lsnap = _REDACT_TOTAL[0]
+    _label = _redact_secret_text(str(label))
+    _REDACT_TOTAL[0] = _lsnap
+    return {"id": bid, "label": _label, "action": action,
             "params": clean, "kind": "write" if write else "read",
             "requires_confirm": write,
             "actor_bound": bool(actor), "actor": actor or "",
@@ -6336,13 +6608,23 @@ def _pub_players(state):
     return pl if type(pl) is dict else {}
 
 
+def _pub_name_text(v, default=""):
+    """Name-field text: whole-string keyword+digits is
+    a chosen public name and renders; anything else
+    secret-shaped redacts like free text."""
+    if type(v) is not str:
+        return default
+    return v if _name_shaped(v) \
+        else _redact_secret_text(v)
+
+
 def _pub_name(state, key):
     rec = _pub_players(state).get(key) \
         if type(key) is str else None
     if type(rec) is dict and type(rec.get("name")) is str \
             and rec["name"].strip():
-        return _redact_secret_text(rec["name"])
-    return _redact_secret_text(key) \
+        return _pub_name_text(rec["name"])
+    return _pub_name_text(key) \
         if type(key) is str else ""
 
 
@@ -6350,9 +6632,9 @@ def _pub_clan_name(state, key):
     if type(key) is not str:
         return ""
     name = _clan_display(state, key)
-    return _redact_secret_text(name) \
+    return _pub_name_text(name) \
         if type(name) is str \
-        else _redact_secret_text(key)
+        else _pub_name_text(key)
 
 
 def _pub_iso(v):
@@ -6450,7 +6732,7 @@ def _ranked_clan_public(state, key, clan):
     rating = c.get("rating", RANKED_START)         if _finite_num(c.get("rating", RANKED_START))         and 0 <= c.get("rating", RANKED_START) <= 100000         else RANKED_START
     out = {"clan": _pub_clan_name(state, key)
            if type(key) is str else "",
-           "canonical_id": _pub_text(key),
+           "canonical_id": _pub_name_text(key),
            "rating": rating, "tier": _tier(rating),
            "tourney_wins": c.get("tourney_wins", 0)
            if type(c.get("tourney_wins", 0)) is int
@@ -6479,7 +6761,7 @@ def _war_clan_public(state, key, clan):
         c.get("war_draws", 0)) else 0
     out = {"clan": _pub_clan_name(state, key)
            if type(key) is str else "",
-           "canonical_id": _pub_text(key),
+           "canonical_id": _pub_name_text(key),
            "wins": w,
            "losses": c.get("war_losses", 0) if bounded(
                c.get("war_losses", 0)) else 0,
@@ -6516,7 +6798,7 @@ def _clan_public(state: dict[str, Any], clan: dict[str, Any],
         "war_wins": _finite_num, "war_losses": _finite_num,
         "war_draws": _finite_num, "alliance": _is_str,
         "rating": _finite_num, "tourney_wins": _finite_num})
-    out = {"clan": _pub_text(c.get("name"))
+    out = {"clan": _pub_name_text(c.get("name"))
            if _is_str(c.get("name"))
            and c["name"].strip() else "",
            "leader": _pub_text(c.get("leader")),
@@ -9742,6 +10024,20 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 _citems = [(_ck, c) for _ck, c in state.get(
                     "clans", {}).items()
                     if not _bkey or _ck == _bkey]
+                # Builder rows first (total/safe) so the
+                # corrupt summary is exact even when the
+                # door refuses: refused fields are counted
+                # and named, never a misleading zero.
+                _clan_all = sorted(
+                    (_ranked_clan_public(state, _ck, c)
+                     for _ck, c in _citems),
+                    key=lambda r: (-r["rating"], r["clan"]))
+                _ccsum = {
+                    "clan_" + k: v for k, v in
+                    _corrupt_summary(
+                        _clan_all,
+                        policy="door_refuses_record_junk"
+                    ).items()}
                 if any(type(_ck) is not str or
                        not isinstance(c, dict) or
                        ("name" in c and type(
@@ -9753,19 +10049,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
                        not 0 <= c.get("tourney_wins", 0)
                        <= 10 ** 9
                        for _ck, c in _citems):
-                    return _err(
+                    return {**_err(
                         "store_corrupt",
-                        "clan rating corrupt — named")
-                _clan_all = sorted(
-                    (_ranked_clan_public(state, _ck, c)
-                     for _ck, c in _citems),
-                    key=lambda r: (-r["rating"], r["clan"]))
-                _ccsum = {
-                    "clan_" + k: v for k, v in
-                    _corrupt_summary(
-                        _clan_all,
-                        policy="door_refuses_record_junk"
-                    ).items()}
+                        "clan rating corrupt — named"),
+                        **_ccsum,
+                        "clan_corrupt_refused": True}
                 # clan_rows paginates under the SAME
                 # page/limit/query contract as player rows
                 # (composite: clan beyond-end is named in
@@ -9941,28 +10229,33 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                     "action=clans lists them")
                     _resolved = _clan_display(state, ckey)
                 if action == "war_board":
-                    rows = []
-                    for _ck, c in state.get(
-                            "clans", {}).items():
-                        if ckey and _ck != ckey:
-                            continue
-                        if not isinstance(c, dict) or \
-                                type(_ck) is not str or \
-                                ("name" in c and type(
-                                    c["name"]) is not str) or \
-                                any(not _finite_num(
-                                    c.get(_f, 0)) for _f in (
-                                        "war_wins",
-                                        "war_losses",
-                                        "war_draws")) or \
-                                not _is_str_list(
-                                    c.get("members", [])):
-                            return _err(
-                                "store_corrupt",
-                                "clan war record corrupt "
-                                "— named")
-                        rows.append(_war_clan_public(
-                            state, _ck, c))
+                    _witems = [(_ck, c) for _ck, c in
+                               state.get(
+                                   "clans", {}).items()
+                               if not ckey or _ck == ckey]
+                    rows = [_war_clan_public(state, _ck, c)
+                            for _ck, c in _witems]
+                    if any(not isinstance(c, dict) or
+                           type(_ck) is not str or
+                           ("name" in c and type(
+                               c["name"]) is not str) or
+                           any(not _finite_num(
+                               c.get(_f, 0)) for _f in (
+                                   "war_wins",
+                                   "war_losses",
+                                   "war_draws")) or
+                           not _is_str_list(
+                               c.get("members", []))
+                           for _ck, c in _witems):
+                        return {**_err(
+                            "store_corrupt",
+                            "clan war record corrupt "
+                            "— named"),
+                            **_corrupt_summary(
+                                rows,
+                                policy="door_refuses_"
+                                       "record_junk"),
+                            "corrupt_refused": True}
                     rows.sort(key=lambda r: (-r["war_points"],
                                              -r["wins"],
                                              r["clan"]))
