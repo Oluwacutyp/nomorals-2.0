@@ -286,7 +286,12 @@ _CLAIM_KEYS = frozenset(
      "production_ready", "tests_passed", "suite_green",
      "pipeline_green", "workflow_green", "checks_ok",
      "build_ok", "mergeable", "shippable", "deployable",
-     "live_verified", "exact_head_green", "all_passing"))
+     "live_verified", "exact_head_green", "all_passing",
+     "ci_passing", "all_ok", "everything_green", "status_green",
+     "build_success", "test_success", "checks_success",
+     "workflow_passed", "pipeline_passed", "suite_passed",
+     "verified_live", "proven_live", "go_live",
+     "production_live", "release_live"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -309,7 +314,22 @@ def _claim_truthy(value: Any) -> bool:
                 "\u2713", "\u2714", "affirmative",
                 "\u2705", "\U0001f7e2", "\U0001f7e9",
                 "\u2714\ufe0f", "\U0001f44d",
-                "\U0001f49a"))
+                "\U0001f49a", "succeeded",
+                "\U0001f7e9\U0001f7e9", "\U0001f44c",
+                "\U0001f197", "\U0001f4af", "\U0001f680"))
+
+
+_HOMOGLYPHS = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o",
+    "\u0440": "p", "\u0441": "c", "\u0445": "x",
+    "\u0443": "y", "\u0456": "i", "\u0458": "j",
+    "\u0455": "s", "\u04bb": "h", "\u0410": "A",
+    "\u0415": "E", "\u041e": "O", "\u0420": "P",
+    "\u0421": "C", "\u0425": "X", "\u0423": "Y",
+    "\u0406": "I", "\u0408": "J", "\u0405": "S",
+    "\u04ba": "H", "\u03b1": "a", "\u03bf": "o",
+    "\u03c1": "p", "\u03c4": "t", "\u03bd": "v",
+    "\u03ba": "k", "\u03b9": "i"})
 
 
 def _claim_key(key: Any) -> str:
@@ -321,6 +341,7 @@ def _claim_key(key: Any) -> str:
     if not isinstance(key, str):
         return ""
     key = unicodedata.normalize("NFKC", key)
+    key = key.translate(_HOMOGLYPHS)
     key = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", key)
     camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key.strip())
     return re.sub(r"[-\s]+", "_", camel.lower())
@@ -414,7 +435,19 @@ def _build_identity(service: Any, expected: str | None,
                  "all_passing", "testsPassed", "suiteGreen",
                  "pipelineGreen", "workflowGreen", "checksOk",
                  "buildOk", "liveVerified", "exactHeadGreen",
-                 "allPassing",
+                 "allPassing", "ci_passing", "all_ok",
+                 "everything_green", "status_green",
+                 "build_success", "test_success",
+                 "checks_success", "workflow_passed",
+                 "pipeline_passed", "suite_passed",
+                 "verified_live", "proven_live", "go_live",
+                 "production_live", "release_live",
+                 "ciPassing", "allOk", "everythingGreen",
+                 "statusGreen", "buildSuccess", "testSuccess",
+                 "checksSuccess", "workflowPassed",
+                 "pipelinePassed", "suitePassed", "verifiedLive",
+                 "provenLive", "goLive", "productionLive",
+                 "releaseLive",
                  "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",

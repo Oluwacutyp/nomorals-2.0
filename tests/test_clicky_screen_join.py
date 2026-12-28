@@ -618,7 +618,32 @@ class TestWindowsLiveExactBuild:
                       {"meta": {"gre\u200ben": True}},
                       {"meta": {"testsPassed": True}},
                       {"meta": [["green", True]]},
-                      {"tests_passed": True}):
+                      {"tests_passed": True},
+                      {"meta": {"ci_passing": True}},
+                      {"meta": {"all_ok": True}},
+                      {"meta": {"everything_green": True}},
+                      {"meta": {"status_green": True}},
+                      {"meta": {"build_success": True}},
+                      {"meta": {"test_success": True}},
+                      {"meta": {"checks_success": True}},
+                      {"meta": {"workflow_passed": True}},
+                      {"meta": {"pipeline_passed": True}},
+                      {"meta": {"suite_passed": True}},
+                      {"meta": {"verified_live": True}},
+                      {"meta": {"proven_live": True}},
+                      {"meta": {"go_live": True}},
+                      {"meta": {"production_live": True}},
+                      {"meta": {"release_live": True}},
+                      {"green": "\U0001f7e9\U0001f7e9"},
+                      {"green": "\U0001f44c"},
+                      {"green": "\U0001f197"},
+                      {"green": "\U0001f4af"},
+                      {"green": "\U0001f680"},
+                      {"green": "succeeded"},
+                      {"meta": {"gr\u0435en": True}},
+                      {"meta": {"ciPassing": True}},
+                      {"meta": [["ci_passing", True]]},
+                      {"ci_passing": True}):
             svc = self._svc(tmp_path)
             for key, value in attrs.items():
                 setattr(svc, key, value)
