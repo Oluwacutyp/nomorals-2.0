@@ -1133,7 +1133,9 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "global_launch_complete", "world_launch_complete",
     "universe_complete",
     "multiverse_live", "omniverse_ready", "infinity_live", "eternal_live", "forever_live", "permanently_live", "irreversible_launch", "final_state_live", "terminal_complete", "end_state_live", "steady_state_live", "equilibrium_live", "converged_live", "settled_live", "locked_in_live", "sealed_live",
-    "cemented_live", "immutable_live", "perpetual_live", "evergreen_live", "timeless_live", "boundless_live", "limitless_live", "infinite_launch", "eternity_ready", "forever_ready", "permanent_launch", "irreversible_complete", "finality_complete", "multiverse_ready", "omniverse_live", "multiverse_complete"})
+    "cemented_live", "immutable_live", "perpetual_live", "evergreen_live", "timeless_live", "boundless_live", "limitless_live", "infinite_launch", "eternity_ready", "forever_ready", "permanent_launch", "irreversible_complete", "finality_complete", "multiverse_ready", "omniverse_live", "multiverse_complete",
+    "reality_live", "existence_ready", "dimension_live", "timeline_complete", "spacetime_live", "void_live", "quantum_live", "absolute_live", "ultimate_live", "supreme_live", "transcendent_live", "beyond_live", "meta_live", "hyper_live", "ultra_live", "reality_ready", "existence_live", "dimension_ready", "timeline_live", "spacetime_ready", "absolute_ready", "ultimate_ready", "supreme_ready", "transcendent_ready", "beyond_ready", "meta_ready", "hyper_ready", "ultra_ready", "reality_complete", "existence_complete", "dimension_complete", "timeline_ready"})
+
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
@@ -1177,7 +1179,9 @@ _CLAIMED_TRUTHY = frozenset({
     "earth-live", "universe live",
     "universe live \U0001f680",
     "multiverse-live", "omniverse-ready", "infinity-live", "eternal-live", "forever-live", "permanent-live", "irreversible-launch", "final-state-live", "steady-state-live", "equilibrium-live", "converged-live", "sealed-live", "perpetual-live", "evergreen-live",
-    "forever live \U0001f680", "multiverse live"})
+    "forever live \U0001f680", "multiverse live",
+    "reality-live", "existence-ready", "dimension-live", "timeline-complete", "spacetime-live", "void-live", "quantum-live", "absolute-live", "ultimate-live", "supreme-live", "transcendent-live", "beyond-live", "meta-live", "hyper-live", "ultra-live", "reality live \U0001f680", "reality live"})
+
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -1489,6 +1493,8 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "world_launch_complete", "universe_complete",
                  "multiverse_live", "omniverse_ready", "infinity_live", "eternal_live", "forever_live", "permanently_live", "irreversible_launch", "final_state_live", "terminal_complete", "end_state_live", "steady_state_live", "equilibrium_live", "converged_live", "settled_live", "locked_in_live", "sealed_live", "cemented_live", "immutable_live", "perpetual_live", "evergreen_live", "timeless_live", "boundless_live", "limitless_live", "infinite_launch", "eternity_ready", "forever_ready", "permanent_launch", "irreversible_complete", "finality_complete", "multiverse_ready", "omniverse_live", "multiverse_complete",
                  "multiverseLive", "omniverseReady", "infinityLive", "eternalLive", "foreverLive", "permanentlyLive", "irreversibleLaunch", "finalStateLive", "terminalComplete", "endStateLive", "steadyStateLive", "equilibriumLive", "convergedLive", "settledLive", "lockedInLive", "sealedLive", "cementedLive", "immutableLive", "perpetualLive", "evergreenLive", "timelessLive", "boundlessLive", "limitlessLive", "infiniteLaunch", "eternityReady", "foreverReady", "permanentLaunch", "irreversibleComplete", "finalityComplete", "multiverseReady", "omniverseLive", "multiverseComplete",
+                 "reality_live", "existence_ready", "dimension_live", "timeline_complete", "spacetime_live", "void_live", "quantum_live", "absolute_live", "ultimate_live", "supreme_live", "transcendent_live", "beyond_live", "meta_live", "hyper_live", "ultra_live", "reality_ready", "existence_live", "dimension_ready", "timeline_live", "spacetime_ready", "absolute_ready", "ultimate_ready", "supreme_ready", "transcendent_ready", "beyond_ready", "meta_ready", "hyper_ready", "ultra_ready", "reality_complete", "existence_complete", "dimension_complete", "timeline_ready",
+                 "realityLive", "existenceReady", "dimensionLive", "timelineComplete", "spacetimeLive", "voidLive", "quantumLive", "absoluteLive", "ultimateLive", "supremeLive", "transcendentLive", "beyondLive", "metaLive", "hyperLive", "ultraLive", "realityReady", "existenceLive", "dimensionReady", "timelineLive", "spacetimeReady", "absoluteReady", "ultimateReady", "supremeReady", "transcendentReady", "beyondReady", "metaReady", "hyperReady", "ultraReady", "realityComplete", "existenceComplete", "dimensionComplete", "timelineReady",
                  "universeLive", "cosmosReady", "galaxyLive",
                  "transitionComplete", "handoverComplete",
                  "cutoverComplete",
