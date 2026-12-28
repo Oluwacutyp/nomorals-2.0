@@ -1158,7 +1158,16 @@ def _secret_query(text):
         c for c in unicodedata.normalize("NFD", _norm)
         if not unicodedata.combining(c))
     _norm = _norm.translate(_SECRET_CONFUSABLES)
-    return bool(_SECRET_QUERY.search(_norm))
+    if _SECRET_QUERY.search(_norm):
+        return True
+    # Leet/glued/spaced twins of the same gate.
+    return bool(re.search(
+        r"(?:[t7][o0]k[e3]n|[s5$][e3]cr[e3][t7]|"
+        r"p[a4@][s5$][s5$]w[o0]rd|k[e3]y)"
+        r"(?:\s*[:=]\s*\S"
+        r"|[A-Za-z0-9]{8,})"
+        r"|[t7]\s+[o0]\s+k\s+[e3]\s+n\s*[:=]",
+        _norm, re.I))
 
 
 #: Secret-shaped FREE TEXT in public dicts/renderers.
@@ -1174,20 +1183,47 @@ def _secret_query(text):
 #: hash/settled_how/detail echoing to API callers.
 #: Button payloads are the one named exemption (see
 #: _public_copy): redacting them breaks tap binding.
-_REDACT_TOTAL = [0]
+class _RedactTotal:
+    """secret_redactions counter, per execution context.
+
+    A module list interleaved counts across concurrent
+    doors (naming only, but wrong names).  An int in a
+    ContextVar: threads/tasks each count their own
+    redactions, copy_context snapshots do not leak back,
+    nested doors in one context still share the delta
+    the since-entry merge rule expects."""
+
+    _var = contextvars.ContextVar(
+        "septorch_redact_total", default=0)
+
+    def __getitem__(self, _i):
+        return self._var.get()
+
+    def __setitem__(self, _i, value):
+        self._var.set(int(value))
+
+
+_REDACT_TOTAL = _RedactTotal()
+# Leet spellings count as the keyword (t0ken=, p4ssw0rd,
+# s3cr3t, k3y): each letter admits its common leet twin.
+# Legit words are safe: a separator/glued-secretish value
+# is still required after the keyword.
 _SECRET_KW = (
-    r"(?:api[\s_-]?keys?|access[\s_-]?tokens?|"
-    r"auth[\s_-]?tokens?|private[\s_-]?keys?|"
-    r"secret[\s_-]?keys?|tokens?|secrets?|passwords?|"
-    r"passphrase|passcode|passwd|pwd|credentials?|"
-    r"session[\s_-]?ids?|otp|pin|key)")
+    r"(?:[a4@]p[i1][\s_-]?k[e3]ys?|"
+    r"[a4@]cc[e3]ss[\s_-]?t[o0]k[e3]ns?|"
+    r"[a4@]uth[\s_-]?t[o0]k[e3]ns?|"
+    r"pr[i1]v[a4@][t7][e3][\s_-]?k[e3]ys?|"
+    r"[s5$][e3]cr[e3][t7][\s_-]?k[e3]ys?|[t7][o0]k[e3]ns?|"
+    r"[s5$][e3]cr[e3][t7]s?|p[a4@][s5$][s5$]w[o0]rds?|p[a4@][s5$][s5$]phr[a4@][s5$][e3]|"
+    r"p[a4@][s5$][s5$]c[o0]d[e3]|p[a4@][s5$][s5$]wd|pwd|cr[e3]d[e3]n[t7][i1][a4@]ls?|"
+    r"[s5$][e3][s5$][s5$][i1][o0]n[\s_-]?[i1]ds?|[o0][t7]p|p[i1]n|k[e3]y)")
 _SECRET_PATTERNS = [
     (re.compile(
-        r"(?<![A-Za-z0-9])[\"']?" + _SECRET_KW +
+        r"[\"']?" + _SECRET_KW +
         r"[\"']?\s*[:=]\s*[\"'](?P<val>[^\"'\n]{1,200})[\"']",
         re.I), None),
     (re.compile(
-        r"(?<![A-Za-z0-9])[\"']?" + _SECRET_KW +
+        r"[\"']?" + _SECRET_KW +
         r"[\"']?\s*[:=]\s*(?P<val>[^\s\"',}\]]+)", re.I),
      None),
     (re.compile(
@@ -1219,6 +1255,45 @@ _SECRET_PATTERNS = [
         r"(?:AKIA|ASIA)[0-9A-Z]{12,}|"
         r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."
         r"[A-Za-z0-9_-]{4,})\b)"), None),
+    # Intervening filler words: "token is the canary123456",
+    # "password for my account is hunter2x9y8".  Bounded
+    # filler vocabulary, value must still look secret-ish,
+    # so "Secret Society" / "key to the city" render.
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"(?:\s*[:=]\s*|\s+)(?:is|was|equals?|for|the|a|an|my|your|"
+        r"this|that|account|value|code|now|really|actually|currently|to)"
+        r"(?:\s+(?:is|was|equals?|for|the|a|an|my|your|this|that|account|value|code|now|really|actually|currently|to)){0,4}\s+"
+        r"(?P<val>\S+)", re.I), "secretish"),
+    # Glued value, no separator: tokenABC12345678,
+    # password12345678.  Suffix must start digit/uppercase
+    # and carry a digit at len>=8, so tokenize / secretary /
+    # Token2026 (suffix too short) still render.
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"(?P<val>[A-Za-z0-9][A-Za-z0-9._~+/=-]{7,})",
+        re.I), "glued"),
+    # Separator-glued: token.canary123456, token/canary,
+    # token#canary, token@canary, token(canary).
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"[./#@()](?P<val>[A-Za-z0-9][A-Za-z0-9._~+/=-]*)",
+        re.I), "secretish"),
+    # Spaced/dotted keyword letters: "t o k e n = value",
+    # "p.a.s.s.w.o.r.d: value".  [:=] required.
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:[t7][\s._-]+[o0][\s._-]+k"
+        r"[\s._-]+[e3][\s._-]+n|p[\s._-]+[a4@][\s._-]+"
+        r"[s5$][\s._-]+[s5$][\s._-]+w[\s._-]+[o0]"
+        r"[\s._-]+r[\s._-]+d|[s5$][\s._-]+[e3][\s._-]+c"
+        r"[\s._-]+r[\s._-]+[e3][\s._-]+[t7]|k[\s._-]+"
+        r"[e3][\s._-]+y|p[\s._-]+[i1][\s._-]+n)"
+        r"\s*[:=]\s*(?P<val>[^\s\"',}\]]+)", re.I), None),
+    (re.compile(
+        r"(?<![A-Za-z0-9])(?:[t7][\s._-]+[o0][\s._-]+k"
+        r"[\s._-]+[e3][\s._-]+n|[s5$][\s._-]+[e3]"
+        r"[\s._-]+c[\s._-]+r[\s._-]+[e3][\s._-]+[t7])"
+        r"\s+(?P<val>\S+)", re.I), "secretish"),
 ]
 _CONFUSE = {
     "а": "a", "е": "e", "о": "o", "р": "p", "с": "c",
@@ -1249,6 +1324,9 @@ def _redact_secret_text(text, counter=None):
         if unicodedata.category(c) == "Cf":
             continue
         c = _CONFUSE.get(c, c)
+        c = "".join(
+            d for d in unicodedata.normalize("NFD", c)
+            if not unicodedata.combining(d))
         for d in unicodedata.normalize("NFKC", c):
             folded.append(d)
             idx.append(i)
@@ -1261,6 +1339,10 @@ def _redact_secret_text(text, counter=None):
                 continue
             if cond == "secretish" and not _secretish(val):
                 continue
+            if cond == "glued" and not (
+                    any(c.isdigit() for c in val)
+                    and _secretish(val)):
+                continue
             spans.append((m.start("val"), m.end("val")))
     if spans:
         spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
@@ -1268,6 +1350,9 @@ def _redact_secret_text(text, counter=None):
         for a, b in spans:
             if a >= last_end:
                 kept.append((a, b))
+                last_end = b
+            elif b > last_end:
+                kept[-1] = (kept[-1][0], b)
                 last_end = b
         out, prev = [], 0
         for a, b in kept:
@@ -1286,17 +1371,22 @@ def _redact_secret_text(text, counter=None):
 
 
 def _public_copy(v, counter=None, depth=0, _memo=None,
-                 _exempt=False, _ctx=None):
+                 _exempt=False, _ctx=None,
+                 _identity=False):
     """Deep copy for public dict surfaces: every string
     (keys included) secret-redacted, containers copied
     so callers never hold state references, junk types
     named by marker instead of echoing, key collisions
     suffixed named, shared subtrees copied once.
     Depth/size caps named in-band, never silent.
-    Exemption (named): button payload/params/actor/id
-    and activation_token copy verbatim — redacting a
-    payload breaks its tap id binding; the payload is
-    minted for the bound actor only."""
+    Exemption (named, scoped): button payload/params/
+    actor/id and activation_token copy verbatim ONLY
+    while clean — minted payloads refuse secret-shaped
+    params/actor at mint (_ux_button) and activation
+    tokens are machine-minted hex, so a clean exempt
+    string is proof-carrying; a secret-shaped string
+    inside an exempt subtree (crafted, never minted)
+    redacts and counts like any other, never echoes."""
     if counter is None:
         counter = [0]
     if _memo is None:
@@ -1305,15 +1395,24 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
         return "[redacted: depth — named]"
     if type(v) is str or isinstance(v, str):
         t = str.__str__(v)
-        return t if _exempt else _redact_secret_text(
-            t, counter)
+        # Bound identity (actor/player/id inside a
+        # payload/button) passes verbatim: recipient is
+        # that actor, redacting breaks tap binding.
+        # Every other exempt string must be clean —
+        # secret-shaped ones redact and count, so the
+        # exemption covers only what minting produces.
+        if _identity and not (
+                ("=" in t or ":" in t)
+                and _redact_secret_text(t) != t):
+            return t
+        return _redact_secret_text(t, counter)
     if v is None or type(v) is bool or type(v) is int:
         return v
     if type(v) is float:
         return v if v == v and abs(v) != float("inf") \
             else "[named: non-finite number]"
     if isinstance(v, (dict, list, tuple, set, frozenset)):
-        mk = (id(v), _exempt, _ctx)
+        mk = (id(v), _exempt, _ctx, _identity)
         if mk in _memo:
             return _memo[mk]
         if isinstance(v, dict):
@@ -1324,8 +1423,7 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
             for k, x in items[:1024]:
                 if isinstance(k, str):
                     kk = str.__str__(k)
-                    if not _exempt:
-                        kk = _redact_secret_text(kk, counter)
+                    kk = _redact_secret_text(kk, counter)
                 elif k is None or type(k) in (bool, int):
                     kk = k
                 else:
@@ -1342,7 +1440,11 @@ def _public_copy(v, counter=None, depth=0, _memo=None,
                 out[kk] = _public_copy(
                     x, counter, depth + 1, _memo,
                     child_exempt,
-                    "buttons" if kk == "buttons" else None)
+                    "buttons" if kk == "buttons" else None,
+                    kk in ("actor", "player", "id")
+                    and type(x) is str
+                    and (child_exempt
+                         or _ctx == "button"))
             if len(items) > 1024:
                 tk = "_truncated_keys"
                 while tk in out:
@@ -2694,6 +2796,30 @@ def _ux_button(label, action, params, *, actor, scope, now):
              and not isinstance(v, bool)}
     if actor and "player" not in clean:
         clean["player"] = actor
+    # Mint refusal: payload/params/actor ride verbatim
+    # under the boundary exemption, so they must never
+    # carry secret-shaped free text.  A secret-shaped
+    # param/actor/action drops the button (named count
+    # on the card), never mints an echoing payload.
+    # Legit names (Token Bello) mint fine.
+    # Bound identity (actor, params player==actor) is
+    # exempt: the payload recipient is that actor, and
+    # redacting it breaks tap binding (prior contract).
+    # Every other param is free text and must be clean.
+    _snap = _REDACT_TOTAL[0]
+    _bad_mint = any(
+        "[redacted" in str(x)
+        or _redact_secret_text(str(x)) != str(x)
+        for x in [action, scope]
+        + [v for k, v in clean.items()
+           if isinstance(v, str)
+           and not (k in ("player", "target")
+                    and v == actor)])
+    _REDACT_TOTAL[0] = _snap
+    if "[redacted" in str(actor or ""):
+        _bad_mint = True
+    if _bad_mint:
+        return None
     write = action in _WRITE_ACTIONS
     body = {"action": action, "params": clean,
             "actor": actor or "", "scope": scope,
@@ -3293,9 +3419,17 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
     prefs = _settings_of({"settings": settings}
                          if isinstance(settings, dict) else {})
     cap = UX_SURFACES[surface] if prefs["ux_buttons"] else 0
-    buttons = [_ux_button(label, act, params, actor=who,
-                          scope=scope, now=now)
-               for label, act, params in specs[:cap]]
+    buttons = []
+    _buttons_refused_count = 0
+    for label, act, params in specs:
+        if len(buttons) >= cap:
+            break
+        _b = _ux_button(label, act, params, actor=who,
+                        scope=scope, now=now)
+        if _b is None:
+            _buttons_refused_count += 1
+        else:
+            buttons.append(_b)
     lines = [_redact_secret_text(ln) for ln in lines]
     feedback = ({**instant_feedback(action),
                  "final_state": state}
@@ -3312,6 +3446,8 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
         "title": lines[0] if lines else "",
         "lines": lines,
         "buttons": buttons,
+        "buttons_refused_count":
+            _buttons_refused_count,
         "numbered_fallback": [
             f"{i + 1}. {_redact_secret_text(label)}"
             for i, (label, _a, _p)
@@ -4687,6 +4823,13 @@ def _ux_plan(player, actor, query, surface, scope,
             # stay pending forever.
             import secrets as _secrets
             _act_token = _secrets.token_hex(16)
+            if not re.fullmatch(
+                    r"[0-9a-f]{32,}", _act_token):
+                return _err(
+                    "refused",
+                    "activation token shape "
+                    "refused — nothing "
+                    "registered")
             _act_hash = hashlib.sha256(
                 _act_token.encode()).hexdigest()
             for b in _reg_buttons:
@@ -6283,6 +6426,74 @@ def _history_public(e):
         bad.append("detail")
     if bad:
         out["corrupt_fields"] = sorted(bad)
+        out["corrupt_naming"] = "builder_corrupt_fields"
+    return out
+
+
+
+def _ranked_clan_public(state, key, clan):
+    """Ranked clan_rows builder: emitted name/id pass
+    _pub_text at build time (not boundary-only), junk
+    fields safe-default + corrupt_fields named, same
+    closed vocab as _clan_public.  Door policy stays
+    door_refuses_record_junk for record junk it checks;
+    builder naming covers the rest (bounds/magnitude)."""
+    c = _pub_dict(clan)
+    bad = _pub_corrupt(clan, {
+        "name": _is_str,
+        "rating": lambda v: _finite_num(v)
+        and 0 <= v <= 100000,
+        "tourney_wins": lambda v: type(v) is int
+        and 0 <= v <= 10 ** 9})
+    if type(key) is not str:
+        bad = sorted(set(bad) | {"canonical_id"})
+    rating = c.get("rating", RANKED_START)         if _finite_num(c.get("rating", RANKED_START))         and 0 <= c.get("rating", RANKED_START) <= 100000         else RANKED_START
+    out = {"clan": _pub_clan_name(state, key)
+           if type(key) is str else "",
+           "canonical_id": _pub_text(key),
+           "rating": rating, "tier": _tier(rating),
+           "tourney_wins": c.get("tourney_wins", 0)
+           if type(c.get("tourney_wins", 0)) is int
+           and 0 <= c.get("tourney_wins", 0) <= 10 ** 9
+           else 0}
+    if bad:
+        out["corrupt_fields"] = bad
+        out["corrupt_naming"] = "builder_corrupt_fields"
+    return out
+
+
+def _war_clan_public(state, key, clan):
+    """War-board clan row builder, same naming contract
+    as _ranked_clan_public."""
+    c = _pub_dict(clan)
+    bounded = lambda v: type(v) is int         and 0 <= v <= 10 ** 9
+    bad = _pub_corrupt(clan, {
+        "name": _is_str, "war_wins": bounded,
+        "war_losses": bounded, "war_draws": bounded,
+        "members": _is_str_list})
+    if type(key) is not str:
+        bad = sorted(set(bad) | {"canonical_id"})
+    w = c.get("war_wins", 0) if bounded(
+        c.get("war_wins", 0)) else 0
+    d = c.get("war_draws", 0) if bounded(
+        c.get("war_draws", 0)) else 0
+    out = {"clan": _pub_clan_name(state, key)
+           if type(key) is str else "",
+           "canonical_id": _pub_text(key),
+           "wins": w,
+           "losses": c.get("war_losses", 0) if bounded(
+               c.get("war_losses", 0)) else 0,
+           "draws": d, "war_points": w * 3 + d,
+           "members": len(set(_pub_str_list(
+               c.get("members", []))))}
+    _mem = c.get("members", [])
+    if type(_mem) in (list, tuple) and (
+            len(_mem) > 512
+            or len(set(_pub_str_list(_mem)))
+            != len(_pub_str_list(_mem))):
+        bad = sorted(set(bad) | {"members"})
+    if bad:
+        out["corrupt_fields"] = bad
         out["corrupt_naming"] = "builder_corrupt_fields"
     return out
 
@@ -9546,14 +9757,15 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "store_corrupt",
                         "clan rating corrupt — named")
                 _clan_all = sorted(
-                    ({"clan": _clan_display(state, _ck),
-                      "canonical_id": _ck,
-                      "rating": c.get("rating", RANKED_START),
-                      "tier": _tier(c.get("rating",
-                                          RANKED_START)),
-                      "tourney_wins": c.get("tourney_wins", 0)}
+                    (_ranked_clan_public(state, _ck, c)
                      for _ck, c in _citems),
                     key=lambda r: (-r["rating"], r["clan"]))
+                _ccsum = {
+                    "clan_" + k: v for k, v in
+                    _corrupt_summary(
+                        _clan_all,
+                        policy="door_refuses_record_junk"
+                    ).items()}
                 # clan_rows paginates under the SAME
                 # page/limit/query contract as player rows
                 # (composite: clan beyond-end is named in
@@ -9563,7 +9775,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 clan_rows, _cmeta = _page_composite(
                     _clan_all, query, page, limit)
                 if clan_rows is None:
-                    return {**_cmeta, "action": action}
+                    return {**_cmeta, "action": action,
+                            **_ccsum}
                 _clan_fields = {
                     "clan_rows_total": _cmeta["total"],
                     "clan_rows_unfiltered_total":
@@ -9588,7 +9801,8 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 rows, meta = _page_composite(
                     rows, query, page, limit)
                 if rows is None:
-                    return {**meta, "action": action}
+                    return {**meta, "action": action,
+                            **_ccsum}
                 if meta["page_beyond_end"] and \
                         meta["total"] and \
                         _cmeta["page_beyond_end"] and \
@@ -9600,10 +9814,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "clamped"),
                         "action": action, "rows": [],
                         "clan_rows": clan_rows,
-                        **_clan_fields, **meta}
+                        **_clan_fields, **_ccsum, **meta}
                 return {"ok": True, "action": action,
                         "rows": rows, "clan_rows": clan_rows,
-                        **_clan_fields,
+                        **_clan_fields, **_ccsum,
                         "meta_scope": "player_rows",
                         **meta, **_bextra,
                         "k_factor": RANKED_K,
@@ -9747,26 +9961,20 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "store_corrupt",
                                 "clan war record corrupt "
                                 "— named")
-                        w = c.get("war_wins", 0)
-                        d = c.get("war_draws", 0)
-                        rows.append({
-                            "clan": _clan_display(
-                                state, _ck),
-                            "canonical_id": _ck,
-                            "wins": w,
-                            "losses": c.get("war_losses", 0),
-                            "draws": d,
-                            "war_points": w * 3 + d,
-                            "members": len(
-                                c.get("members", []))})
+                        rows.append(_war_clan_public(
+                            state, _ck, c))
                     rows.sort(key=lambda r: (-r["war_points"],
                                              -r["wins"],
                                              r["clan"]))
+                    _csum = _corrupt_summary(
+                        rows,
+                        policy="door_refuses_record_junk")
                     rows, meta = _page(rows, query, page, limit)
                     if meta.get('ok') is False:
-                        return {**meta, "action": action}
+                        return {**meta, "action": action,
+                                **_csum}
                     return {"ok": True, "action": action,
-                            "rows": rows, **meta,
+                            "rows": rows, **_csum, **meta,
                             **({"resolved_clan": _resolved}
                                if _resolved else {}),
                             "real_money": False}
