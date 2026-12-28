@@ -560,7 +560,25 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
             {"log": [], "claims": [],
              "meta": {"ciIsGreen": True}},
             {"log": [], "claims": [],
-             "meta": ["shipped", True]}):
+             "meta": ["shipped", True]},
+            {"log": [], "claims": [], "all_systems_go": True},
+            {"log": [], "claims": [], "launch_ready": True},
+            {"log": [], "claims": [], "live_in_prod": True},
+            {"log": [], "claims": [], "now_live": True},
+            {"log": [], "claims": [], "is_deployed": True},
+            {"log": [], "claims": [], "has_shipped": True},
+            {"log": [], "claims": [],
+             "green": "all-systems-go"},
+            {"log": [], "claims": [], "green": "live-now"},
+            {"log": [], "claims": [],
+             "green": "\U0001f7e2\u2705"},
+            {"log": [], "claims": [], "live_i\u03bd_prod": True},
+            {"log": [], "claims": [],
+             "all_system\u03c2_go": True},
+            {"log": [], "claims": [],
+             "meta": {"allSystemsGo": True}},
+            {"log": [], "claims": [],
+             "meta": ["all_systems_go", True]}):
         try:
             write_board_snapshot(
                 payload, str(dest), now_s=NOW, build_sha=build,

@@ -145,7 +145,15 @@ def _claimed_live(data):
             "deployment_live", "prod_live", "in_production",
             "shipped", "deployed", "green_light", "all_clear",
             "clear_to_ship", "ready_to_ship", "deployment_ready",
-            "release_approved", "fully_green", "tests_green"}
+            "release_approved", "fully_green", "tests_green",
+            "ci_status_green", "all_systems_go", "launch_ready",
+            "go_for_launch", "live_in_prod", "now_live",
+            "is_deployed", "has_shipped", "build_is_green",
+            "everything_passed", "all_tests_passed",
+            "pipeline_complete", "deployment_complete",
+            "in_prod", "prod_ready", "all_checks_ok",
+            "deployment_success", "gone_live", "fully_live",
+            "totally_green"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -155,7 +163,10 @@ def _claimed_live(data):
               "\U0001f44c", "\U0001f197", "\U0001f4af",
               "\U0001f680", "succeeded",
               "\U0001f7e2\U0001f7e2", "all green",
-              "all-green", "checks green", "ci green"}
+              "all-green", "checks green", "ci green",
+              "all-systems-go", "all systems go", "live-now",
+              "live now", "all clear", "fully green",
+              "checks passed", "\U0001f7e2\u2705"}
 
     def norm(key):
         if isinstance(key, bytes):
@@ -174,7 +185,8 @@ def _claimed_live(data):
             "\u0425": "X", "\u03b1": "a", "\u03bf": "o",
             "\u03c1": "p", "\u03c4": "t", "\u03bd": "v",
             "\u03ba": "k", "\u03b9": "i", "\u03b5": "e",
-            "\u03b2": "b", "\u03b7": "n", "\u03c5": "u"}))
+            "\u03b2": "b", "\u03b7": "n", "\u03c5": "u",
+            "\u03c3": "s", "\u03c2": "s"}))
         key = re.sub(r"[\u200b-\u200d\ufeff]", "", key)
         camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
                        key.strip())
@@ -201,9 +213,12 @@ def _claimed_live(data):
 
     def is_key(key):
         normed = norm(key)
-        return normed in keys or (
-            normed is not None
-            and normed.replace("v", "n") in keys)
+        if normed is None:
+            return False
+        if normed in keys or normed.replace("v", "n") in keys:
+            return True
+        return any(normed[:i] + "n" + normed[i + 1:] in keys
+                   for i, ch in enumerate(normed) if ch == "v")
 
     stack = [(data, 0)]
     seen = set()
