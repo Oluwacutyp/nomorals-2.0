@@ -80,6 +80,7 @@ CHATOPS_COMMANDS = frozenset({
     "sendonce", "sendnote",
     "chanstory", "channeltexts", "convtexts", "convtxt",
     "block", "unblock", "anticall", "disappear",
+    "autoread", "autotyping",
     "statusreact", "banchecker", "gcstatus", "statusinfo",
     "pollres", "tagall", "hidetag", "antitag",
     "viewonce", "vv",

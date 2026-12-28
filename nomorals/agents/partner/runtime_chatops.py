@@ -335,6 +335,9 @@ class RuntimeChatOpsMixin:
             if kind == "anticall":
                 return self._chatops_toggle_command(
                     "anticall", tail, message)
+            if kind in ("autoread", "autotyping"):
+                return self._chatops_toggle_command(
+                    kind, tail, message)
             if kind == "statusreact":
                 return self._chatops_statusreact(tail, message)
             if kind in ("viewonce", "vv"):
@@ -763,6 +766,16 @@ class RuntimeChatOpsMixin:
             line += (" Incoming WhatsApp calls are rejected "
                      "as you while it's on."
                      if rec.toggle("anticall") else "")
+        elif name == "autoread":
+            line += (" Incoming DMs on this account are marked "
+                     "read as you, once per message. Groups are "
+                     "not auto-read — only DMs reach this organ."
+                     if rec.toggle("autoread") else "")
+        elif name == "autotyping":
+            line += (" A typing pulse shows in a DM when a "
+                     "message lands (at most one per chat per "
+                     "12 seconds). Groups get no pulse."
+                     if rec.toggle("autotyping") else "")
         elif name == "antitag":
             line += (" Mass tags that include you get flagged "
                      "to your DM (at most one flag per chat "

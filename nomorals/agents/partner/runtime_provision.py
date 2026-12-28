@@ -1844,6 +1844,61 @@ class RuntimeProvisionMixin:
                 return bool(res.get("ok"))
             return bool(res)
 
+        def _chat_ref_for(rec: Any, chat_key: str) -> Any:
+            from ...social.chat.base import ChatKind, ChatRef
+            platform = str(getattr(rec, "platform", "") or "")
+            head, _, rest = str(chat_key or "").partition(":")
+            if rest and head in ("whatsapp", "telegram"):
+                return ChatRef(platform=head, chat_id=rest,
+                               kind=ChatKind.DM)
+            return ChatRef(platform=platform,
+                           chat_id=str(chat_key or ""),
+                           kind=ChatKind.DM)
+
+        def _read_marker(rec: Any, chat_key: str) -> bool:
+            """Mark one DM read as the owner (autoread toggle):
+            the adapter's mark_read — bridge read receipts on
+            WhatsApp, MTProto read-acknowledge on Telegram.
+            No adapter / no verb / refused = not landed."""
+            adapter = self._adapter_for(
+                str(getattr(rec, "platform", "") or ""))
+            fn = getattr(adapter, "mark_read", None)
+            if not callable(fn):
+                return False
+            try:
+                res = fn(_chat_ref_for(rec, chat_key))
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.read_marker", exc)
+                return False
+            if isinstance(res, dict):
+                if not res.get("ok"):
+                    record_failure(
+                        "runtime_provision.read_marker",
+                        RuntimeError(str(
+                            res.get("error")
+                            or "mark_read verb refused")))
+                return bool(res.get("ok"))
+            return bool(res)
+
+        def _typing_sender(rec: Any, chat_key: str) -> bool:
+            """One typing pulse in one DM (autotyping toggle):
+            the adapter's typing verb, same absence honesty."""
+            adapter = self._adapter_for(
+                str(getattr(rec, "platform", "") or ""))
+            fn = getattr(adapter, "typing", None)
+            if not callable(fn):
+                return False
+            try:
+                res = fn(_chat_ref_for(rec, chat_key), 5.0)
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.typing_sender", exc)
+                return False
+            if isinstance(res, dict):
+                return bool(res.get("ok"))
+            return bool(res)
+
         personal = PersonalSurfaces(
             sup.registry,
             PersonalVault(ws / "data" / "social" / "personal"),
@@ -1856,6 +1911,8 @@ class RuntimeProvisionMixin:
             channel_viewer=_channel_viewer,
             status_reactor=_status_reactor,
             call_rejector=_call_rejector,
+            read_marker=_read_marker,
+            typing_sender=_typing_sender,
             status_react_pool=_status_react_pool)
         svc = {
             "supervisor": sup, "registry": sup.registry,
@@ -3433,7 +3490,8 @@ class RuntimeProvisionMixin:
                                            always_online |
                                            status_viewing |
                                            status_react | anticall |
-                                           antitag | antiedit
+                                           antitag | antiedit |
+                                           autoread | autotyping
         /pair saved [id]                   saved statuses/view-once
         /pair recovered [id]               DM delete/edit recoveries
         /pair journal [kind] [count]     the surfaces' journal —
@@ -4022,7 +4080,7 @@ class RuntimeProvisionMixin:
             return "\n".join(lines)
         if sub == "toggle":
             if len(parts) < 4:
-                # All nine toggles named, bracket-free: the
+                # All eleven toggles named, bracket-free: the
                 # WhatsApp presentation strips tag-shaped text,
                 # so a <a|b|c> list would reach the owner's
                 # phone with the names eaten (truth pass,
@@ -4034,7 +4092,7 @@ class RuntimeProvisionMixin:
                         "status_saving, view_once, antidelete, "
                         "always_online, status_viewing, "
                         "status_react, anticall, antitag, "
-                        "antiedit")
+                        "antiedit, autoread, autotyping")
             name = parts[2].lower()
             from ...social.pairing import TOGGLE_SHORT_NAMES as _TSN
 

@@ -10,19 +10,19 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-27, exact tree main `6de4df93`
-- **Census re-measured** at main `6de4df93` (full recursive tree 10,757 entries, every `.py` blob sha-verified; recount on base 6de4df93 plus empire/floor convergence lane).
-- **Test files:** 3,657 (`tests/test_*.py`)
-- **Test functions:** 72,986 test functions (`def test_` in
+- **Date:** 2026-12-28, exact tree main `5f3f7c77`
+- **Census re-measured** at main `5f3f7c77` (full recursive tree 10,026 entries, every `.py` blob sha-verified; recount on base 5f3f7c77 plus presence-parity lane).
+- **Test files:** 3,658 (`tests/test_*.py`)
+- **Test functions:** 73,008 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 3,579,412 non-blank, non-comment lines across 8,056 files (2,394,638 lines in `nomorals/` across 4,405 files)
-- **Tool census:** 1223 tools (measured exact tree 2026-12-27
+- **Python in repo :** 3,620,113 non-blank, non-comment lines across 8,106 files (2,417,954 lines in `nomorals/` across 4,405 files)
+- **Tool census:** 1223 tools (measured exact tree 2026-12-28
   duplicates/hash `c3deb4b6` + graph pins `58036634` + merge_gate wiring): 1223 names, 0 failed
   modules, 84 needs-brain; 258 `nm` CLI
-  commands / 131 aliases; 1330 chat commands (874 public) — pinned in
+  commands / 131 aliases; 1332 chat commands (874 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -318,5 +318,5 @@ executed 66,656, passed 66,656, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 72,986 test functions / 3,608 test files; commands 1330
+Census 73,008 test functions / 3,658 test files; commands 1332
 (874 public), parity missing 0.

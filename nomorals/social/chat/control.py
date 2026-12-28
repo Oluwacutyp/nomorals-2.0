@@ -1892,6 +1892,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "block": (0, None),       # /block <number/@user> or reply in a DM
     "unblock": (0, None),     # /unblock <number/@user>
     "anticall": (0, 1),       # /anticall [on|off] — reject WA calls
+    "autoread": (0, 1),       # /autoread [on|off] — mark incoming DMs read
+    "autotyping": (0, 1),     # /autotyping [on|off] — typing pulse on DM arrival
     "disappear": (1, None),   # /disappear <off|24h|7d|90d> [chat]
     "statusreact": (0, None),  # /statusreact [on|off|emoji <e>]
     "viewonce": (0, None),     # /viewonce [n] — reveal a captured view-once
@@ -6348,6 +6350,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/anticall [on|off]",
               "example": "/anticall on",
               "related": "/pair · /statusreact · /antitag"},
+    "autoread": {"what": "while ON, incoming DMs on your personal account are marked read as you — read receipts on WhatsApp, read acknowledge on Telegram — exactly once per message, journaled in /pair journal. DMs only: group messages do not reach this organ, so groups are never auto-read. A presence-pack toggle — your standing stop halts it completely. Default off. Note WhatsApp only sends the blue ticks if your account's read-receipts privacy allows them.",
+              "usage": "/autoread [on|off]",
+              "example": "/autoread on",
+              "related": "/pair · /autotyping · /readchat"},
+    "autotyping": {"what": "while ON, a typing pulse shows in a DM on your personal account when a message lands — WhatsApp composing presence, Telegram typing action — at most one pulse per chat per 12 seconds, so a busy chat never spams presence. DMs only; groups get no pulse. A presence-pack toggle — your standing stop halts it completely. Default off.",
+              "usage": "/autotyping [on|off]",
+              "example": "/autotyping on",
+              "related": "/pair · /autoread · /anticall"},
     "disappear": {"what": "set a chat's disappearing-messages timer on your personal account: off, 24h, 7d, 90d (WhatsApp's presets) or raw seconds. The Go bridge sets DMs and groups; the Baileys rung carries groups only and says so.",
               "usage": "/disappear <off|24h|7d|90d> [chat name]",
               "example": "/disappear 7d",
@@ -7115,7 +7125,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "example": "/prompt status",
             "related": "/models /llmguard"},
     "pair": {"what": "pairing-with-code account pool (§15): pair your own WhatsApp accounts into Devon with an 8-character code — no QR — and Telegram accounts by phone + login code, all in one registry. Each account gets its own supervised session; per-account routing names a default; personal surfaces (status saving, view-once preservation, DM antidelete) toggle per account. The status_saving toggle covers channel posts on both platforms too: WhatsApp followed-channel posts saved by the sweep, and Telegram channel posts kept in the brain-isolated archive /channeltexts pulls from. The pool is the reach behind the group/channel tools. A WhatsApp account can be named at link time (/pair whatsapp <number> <label> — e.g. “personal”, or Devon's own WhatsApp as “devon”): the label is the account's name in Devon's own surfaces and is applied as a WhatsApp label definition once the link lands — pending until then, and a refusal (a consumer account has no labels) is reported with its reason, never claimed as set. A re-pair never overwrites a label; rename it explicitly with /pair rename, retry the apply with /pair label. Owner only.",
-            "usage": "/pair | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
+            "usage": "/pair | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing|status_react|anticall|antitag|antiedit|autoread|autotyping> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
             "example": "/pair whatsapp 2348012345678 main",
             "related": "/provision /connectors"},
     "sudo": {"what": "the sudo rung of the owner system (§19 + §20): a sudo holder is recognized on every surface, exempt from automatic actions, and never the owner. A top-level command because the owner reaches for it directly — /sudo on its own answers who holds sudo in plain words; add/remove delegate to the /owner grammar, so there is one edit path and one held audit. Owner only.",
@@ -8964,6 +8974,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "forward",
       "unsend", "edit", "editmsg", "antiedit",
       "block", "unblock", "anticall", "disappear",
+      "autoread", "autotyping",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
@@ -9592,6 +9603,8 @@ LIST_ONELINERS: dict[str, str] = {
     "block": "block a person on your account — /block <number/@user>",
     "unblock": "unblock a person — /unblock <number/@user>",
     "anticall": "reject incoming WhatsApp calls as you — /anticall [on|off]",
+    "autoread": "mark incoming DMs read as you — /autoread [on|off]",
+    "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
     "statusreact": "react to contacts' statuses as you — /statusreact [on|off]",
     "viewonce": "see a view-once sent to you — it was kept in your vault; /viewonce [n]",

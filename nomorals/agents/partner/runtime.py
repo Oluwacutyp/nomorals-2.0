@@ -18881,6 +18881,7 @@ class PartnerRuntime(
                 "forward",
                 "unsend", "edit", "editmsg", "antiedit",
                 "block", "unblock", "anticall", "disappear",
+                "autoread", "autotyping",
                 "statusreact", "poststatus", "gstatus", "sendonce",
                 "sendnote", "chanstory",
                 "statusaud", "statusviewers",

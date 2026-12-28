@@ -9,7 +9,7 @@ keeps what the owner told it to keep, and answers the owner in his
 DM (via ``/pair saved`` / ``/pair recovered``).  A counterpart never
 sees any of it; nothing is reposted into a conversation, ever.
 
-Five surfaces, each behind a PER-ACCOUNT toggle in the pairing
+Surfaces, each behind a PER-ACCOUNT toggle in the pairing
 registry (all default OFF — the owner enables them account by
 account):
 
@@ -38,6 +38,10 @@ account):
   only: no replies, no reactions, each post viewed at most once
   per process.  Independent of saving: a man can have his
   statuses read without Devon keeping copies, and vice versa.
+- **Autoread / autotyping** (``autoread`` / ``autotyping``) —
+  incoming DMs are marked read as the owner exactly once per
+  message, and/or a throttled typing pulse shows in the DM when
+  a message lands.  DM surface only; owner stop halts both.
 - **Status posting** — not a toggle and not this organ's act:
   the owner's /poststatus command posts through the adapters'
   own verbs (bridge status_send / Telethon SendStory) and the
@@ -693,6 +697,10 @@ class PersonalSurfaces:
                  call_rejector: Callable[[AccountRecord,
                                           dict[str, Any]], bool] | None
                  = None,
+                 read_marker: Callable[[AccountRecord, str],
+                                       bool] | None = None,
+                 typing_sender: Callable[[AccountRecord, str],
+                                         bool] | None = None,
                  status_react_pool: Callable[[AccountRecord],
                                              list[str]] | None = None,
                  media_cache_max_bytes: int
@@ -724,6 +732,13 @@ class PersonalSurfaces:
         #: owner's sticky stop — a stopped platform never acts.
         self.status_reactor = status_reactor
         self.call_rejector = call_rejector
+        #: Presence-parity seams, same contract: read_marker marks
+        #: one DM read as the owner (autoread toggle), typing_sender
+        #: shows one typing pulse in one DM (autotyping toggle).
+        #: Both are ACTIONS on his account — owner stop suppresses
+        #: them completely, and absence is journaled, never faked.
+        self.read_marker = read_marker
+        self.typing_sender = typing_sender
         #: The channel-stories seams (2026-11-07), same contract
         #: as the story seams: the fetcher returns the followed
         #: channels' recent posts (WhatsApp newsletters), the
@@ -812,6 +827,13 @@ class PersonalSurfaces:
         #: Mass-tag DM flags: (account, chat_key) → last delivered
         #: flag ts, and the count suppressed since (carried into
         #: the next delivered flag so he sees the volume, once).
+        #: Autoread exactly-once: (account, chat, message) already
+        #: attempted this process (bounded, oldest evicted), plus
+        #: autotyping's per-chat throttle + first-pulse journal
+        #: guards — a redelivery never re-fires either verb.
+        self._autoread_done: dict[tuple[str, str, str], None] = {}
+        self._autotyping_last: dict[tuple[str, str], float] = {}
+        self._autotyping_journaled: set[tuple[str, str]] = set()
         self._mass_tag_last: dict[tuple[str, str], float] = {}
         self._mass_tag_suppressed: dict[tuple[str, str], int] = {}
         #: account_id -> {"asserted": bool, "state": str} — the
@@ -943,6 +965,11 @@ class PersonalSurfaces:
                 "sender_name": sender_name, "text": text,
                 "media": [str(m.get("path") or "") for m in media],
                 "incoming": bool(incoming), "ts": ts})
+        if incoming and message_id and chat_key:
+            self._presence_parity(platform, rec, chat_key=chat_key,
+                                  message_id=str(message_id),
+                                  counterpart_id=counterpart_id
+                                  or sender_id, ts=ts)
         ephemeral = bool(view_once) or int(ttl_seconds or 0) > 0
         if ephemeral:
             # Message ids repeat across chats (Telegram numbers
@@ -1103,6 +1130,100 @@ class PersonalSurfaces:
                              f"{'on' if vo_toggle else 'OFF'}; "
                              f"outcome {vo_outcome}")})
         return out
+
+    #: Autotyping throttle: one typing pulse per chat per window.
+    AUTOTYPING_WINDOW_S = 12.0
+    #: Bound on the autoread dedupe ledger (oldest evicted).
+    AUTOREAD_DEDUPE_CAP = 4000
+
+    def _presence_parity(self, platform: str, rec: AccountRecord,
+                         *, chat_key: str, message_id: str,
+                         counterpart_id: str = "",
+                         ts: float = 0.0) -> None:
+        """Autoread + autotyping on one incoming DM.
+
+        Both toggles default OFF, both are ACTIONS on the owner's
+        account (a standing owner stop suppresses them completely
+        — no seam call, no journal), and neither ever sends a
+        message.  Autoread fires exactly once per (account, chat,
+        message): a bridge redelivery of the same arrival is a
+        no-op, and the outcome — landed, refused, or no verb
+        wired — is journaled so /pair can tell live from broken.
+        Autotyping is throttled per chat and journals only its
+        first landed/refused pulse per chat per process (a pulse
+        is garnish, not per-message evidence; the throttle state
+        is the record).  DM surface only: group arrivals reach
+        this organ solely as view-once captures, and those are
+        not auto-read or typed at — the help text says so."""
+        autoread = bool(rec.toggle("autoread"))
+        autotyping = bool(rec.toggle("autotyping"))
+        if not (autoread or autotyping):
+            return
+        # DM only, enforced here not just in prose: a group
+        # view-once capture also reaches observe_message, and it
+        # must never be auto-read or typed at.  Group keys are
+        # WhatsApp @g.us JIDs and negative Telegram chat ids.
+        _cid = str(chat_key).partition(":")[2] or str(chat_key)
+        if _cid.endswith("@g.us") or _cid.startswith("-"):
+            return
+        if self.registry.owner_stopped(platform):
+            return
+        ts = float(ts or self._clock())
+        if autoread:
+            key = (rec.id, str(chat_key), str(message_id))
+            if key not in self._autoread_done:
+                self._autoread_done[key] = None
+                while len(self._autoread_done) > \
+                        self.AUTOREAD_DEDUPE_CAP:
+                    self._autoread_done.pop(
+                        next(iter(self._autoread_done)))
+                landed = False
+                if self.read_marker is not None:
+                    try:
+                        landed = bool(self.read_marker(
+                            rec, str(chat_key)))
+                    except Exception:  # noqa: BLE001 - seam records
+                        landed = False
+                _append_jsonl(self.vault.journal_path, {
+                    "ts": ts, "kind": "autoread",
+                    "account": rec.id, "platform": platform,
+                    "counterpart_id": counterpart_id,
+                    "poster_name": "", "media_kind": "",
+                    "source_id": str(message_id), "path": "",
+                    "bytes": 0,
+                    "note": ("marked read (autoread on)"
+                             if landed else
+                             "autoread on, but the read mark did "
+                             "not land — no read verb wired or "
+                             "it refused")})
+        if autotyping:
+            tkey = (rec.id, str(chat_key))
+            last = self._autotyping_last.get(tkey, 0.0)
+            if ts - last < self.AUTOTYPING_WINDOW_S:
+                return
+            self._autotyping_last[tkey] = ts
+            landed = False
+            if self.typing_sender is not None:
+                try:
+                    landed = bool(self.typing_sender(
+                        rec, str(chat_key)))
+                except Exception:  # noqa: BLE001 - seam records
+                    landed = False
+            if tkey not in self._autotyping_journaled:
+                self._autotyping_journaled.add(tkey)
+                _append_jsonl(self.vault.journal_path, {
+                    "ts": ts, "kind": "autotyping",
+                    "account": rec.id, "platform": platform,
+                    "counterpart_id": counterpart_id,
+                    "poster_name": "", "media_kind": "",
+                    "source_id": str(message_id), "path": "",
+                    "bytes": 0,
+                    "note": ("typing pulse shown (autotyping on; "
+                             "further pulses throttled, not "
+                             "journaled)" if landed else
+                             "autotyping on, but the typing pulse "
+                             "did not land — no typing verb wired "
+                             "or it refused")})
 
     def observe_delete(self, platform: str, *, chat_key: str,
                        counterpart_id: str = "",
@@ -2407,6 +2528,10 @@ class PersonalSurfaces:
                 name = "view_once_arrival"
             elif kind == "status_react":
                 name = "status_react"
+            elif kind in ("autoread", "autotyping") and \
+                    "did not land" not in str(row.get("note")
+                                              or ""):
+                name = kind
             elif kind in ("status", "story", "channel_post",
                           "tg_channel_post"):
                 name = "status_saving"

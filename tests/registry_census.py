@@ -403,7 +403,7 @@ SCHEMA_HANDLER_CEILING = {
 #: same lane: universal_devon question declared + receipt passed,
 #: agency/workspace explicit params — accepted 41->40, unknown
 #: 27->25, ceilings unchanged (never raised).
-CONTROL_COMMAND_CENSUS = 1330
+CONTROL_COMMAND_CENSUS = 1332
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
