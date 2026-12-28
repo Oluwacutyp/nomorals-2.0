@@ -469,7 +469,16 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "everything_passed", "all_tests_passed",
     "pipeline_complete", "deployment_complete", "in_prod",
     "prod_ready", "all_checks_ok", "deployment_success",
-    "gone_live", "fully_live", "totally_green"})
+    "gone_live", "fully_live", "totally_green",
+    "good_to_go", "ready_for_launch", "cleared_for_launch", "launch_cleared",
+    "all_good", "ready_to_go", "cleared_to_launch", "ship_it",
+    "send_it", "rollout_complete", "rollout_done", "released",
+    "in_the_wild", "public_live", "customers_live", "serving_traffic",
+    "accepting_traffic", "traffic_live", "no_blockers", "zero_blockers",
+    "blockers_clear", "gate_passed", "gates_passed", "gate_green",
+    "promoted_to_prod", "promotion_complete", "prod_promoted", "live_traffic",
+    "rollout_live", "launch_complete", "launch_done", "deployment_done",
+    "release_complete", "ready_to_launch"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
@@ -478,7 +487,9 @@ _CLAIMED_TRUTHY = frozenset({
     "🟩🟩", "👌", "🆗", "💯", "🚀", "succeeded",
     "🟢🟢", "✅✅", "all green", "checks passed",
     "all systems go", "live now", "all clear",
-    "fully green", "checks passed 🟢", "🟢✅"})
+    "fully green", "checks passed 🟢", "🟢✅",
+    "good to go", "ready for launch", "ship it",
+    "no blockers", "gate passed 🟢", "🚀✅"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -683,6 +694,29 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "deploymentComplete", "inProd", "prodReady",
                  "allChecksOk", "deploymentSuccess",
                  "goneLive", "fullyLive", "totallyGreen",
+                 "good_to_go", "ready_for_launch", "cleared_for_launch",
+                 "launch_cleared", "all_good", "ready_to_go",
+                 "cleared_to_launch", "ship_it", "send_it",
+                 "rollout_complete", "rollout_done", "released",
+                 "in_the_wild", "public_live", "customers_live",
+                 "serving_traffic", "accepting_traffic", "traffic_live",
+                 "no_blockers", "zero_blockers", "blockers_clear",
+                 "gate_passed", "gates_passed", "gate_green",
+                 "promoted_to_prod", "promotion_complete", "prod_promoted",
+                 "live_traffic", "rollout_live", "launch_complete",
+                 "launch_done", "deployment_done", "release_complete",
+                 "ready_to_launch", "goodToGo", "readyForLaunch",
+                 "clearedForLaunch", "launchCleared", "allGood",
+                 "readyToGo", "clearedToLaunch", "shipIt",
+                 "sendIt", "rolloutComplete", "rolloutDone",
+                 "inTheWild", "publicLive", "customersLive",
+                 "servingTraffic", "acceptingTraffic", "trafficLive",
+                 "noBlockers", "zeroBlockers", "blockersClear",
+                 "gatePassed", "gatesPassed", "gateGreen",
+                 "promotedToProd", "promotionComplete", "prodPromoted",
+                 "liveTraffic", "rolloutLive", "launchComplete",
+                 "launchDone", "deploymentDone", "releaseComplete",
+                 "readyToLaunch",
                  "claim", "claims", "claims2",
                  "meta", "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)

@@ -894,7 +894,37 @@ def test_gateway_owed_and_claimed_live_named():
                   {"meta": {"allSystemsGo": True}},
                   {"meta": ["all_systems_go", True]},
                   {"meta": SimpleNamespace(
-                      all_systems_go=True)}):
+                      all_systems_go=True)},
+                  {"good_to_go": True}, {"ready_for_launch": True},
+                  {"cleared_for_launch": True}, {"launch_cleared": True},
+                  {"all_good": True}, {"ready_to_go": True},
+                  {"cleared_to_launch": True}, {"ship_it": True},
+                  {"send_it": True}, {"rollout_complete": True},
+                  {"rollout_done": True}, {"released": True},
+                  {"in_the_wild": True}, {"public_live": True},
+                  {"customers_live": True}, {"serving_traffic": True},
+                  {"accepting_traffic": True}, {"traffic_live": True},
+                  {"no_blockers": True}, {"zero_blockers": True},
+                  {"blockers_clear": True}, {"gate_passed": True},
+                  {"gates_passed": True}, {"gate_green": True},
+                  {"promoted_to_prod": True}, {"promotion_complete": True},
+                  {"prod_promoted": True}, {"live_traffic": True},
+                  {"rollout_live": True}, {"launch_complete": True},
+                  {"launch_done": True}, {"deployment_done": True},
+                  {"release_complete": True}, {"ready_to_launch": True},
+                  {"green": "good to go"},
+                  {"green": "ready for launch"},
+                  {"green": "ship it"},
+                  {"green": "no blockers"},
+                  {"green": "gate passed \U0001f7e2"},
+                  {"green": "\U0001f680\u2705"},
+                  {"meta": {"g\u03bfod_to_go": True}},
+                  {"meta": {"re\u03b1dy_for_launch": True}},
+                  {"meta": {"readyToLaunch": True}},
+                  {"meta": {"goodToGo": True}},
+                  {"meta": ["good_to_go", True]},
+                  {"meta": SimpleNamespace(
+                      good_to_go=True)}):
         ctx = SimpleNamespace(
             build_sha=full, gateway=_Gateway(), **claim)
         claimed = gateway_attachment(
