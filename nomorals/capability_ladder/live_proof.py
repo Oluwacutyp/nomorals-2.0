@@ -697,14 +697,16 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
         if isinstance(value, (bytes, bytearray)):
             try: value = bytes(value).decode()
             except Exception: return False
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return bool(value) and all(_truthy(v) for v in value)
         return value is True or (isinstance(value, (int, float))
-                and not isinstance(value, bool) and value == 1) or (
+                and not isinstance(value, bool) and value > 0) or (
             isinstance(value, str)
             and value.strip().lower().strip("!.") in (
                 "true", "yes", "y", "t", "on", "1", "✓", "✔",
-                "green", "live", "complete", "ready", "passed",
-                "pass", "success", "successful", "ok", "done",
-                "verified", "proven", "enabled", "approved",
+                "✅", "🟢", "green", "live", "complete", "ready",
+                "passed", "pass", "success", "successful", "ok",
+                "done", "verified", "proven", "enabled", "approved",
                 "affirmative"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
@@ -714,6 +716,9 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
             return False
         if isinstance(value, Mapping):
             def _norm(k):
+                if isinstance(k, (bytes, bytearray)):
+                    try: k = bytes(k).decode()
+                    except Exception: k = ""
                 k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(k).strip())
                 k = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", k)
                 return re.sub(r"[^a-z0-9]+", "_", k.lower()).strip("_")
@@ -725,7 +730,10 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "live_ready", "deploy_ready", "is_green",
                         "all_passed", "checks_passed", "ci_passed",
                         "build_green", "is_live", "live_now",
-                        "ship_ready") and _truthy(v))
+                        "ship_ready", "ci_green_status", "is_ci_green",
+                        "green_ci", "all_checks_green", "checks_green",
+                        "build_passed", "merge_ready", "release_ready",
+                        "production_ready") and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple, set, frozenset)):

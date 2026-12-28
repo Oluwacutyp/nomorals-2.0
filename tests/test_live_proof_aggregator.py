@@ -275,10 +275,19 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "passed!"}, {"green": b"true"},
                  {"green": "affirmative"},
                  {"meta": {"ciGreen": True}},
-                 {"claims": {("ciGreen", True)}}):
+                 {"claims": {("ciGreen", True)}},
+                 {b"green": True}, {"ci_green_status": True},
+                 {"is_ci_green": True}, {"green_ci": True},
+                 {"all_checks_green": True}, {"checks_green": True},
+                 {"build_passed": True}, {"merge_ready": True},
+                 {"release_ready": True}, {"production_ready": True},
+                 {"green": "✅"}, {"green": "🟢"},
+                 {"green": ["true"]}, {"green": 2},
+                 {"meta": {b"live": True}},
+                 {"meta": [("ci_green_status", True)]}):
+        rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
-            repo=REPO, head_sha=HEAD,
-            runs=[run(8, "e" * 40, **over)])
+            repo=REPO, head_sha=HEAD, runs=[rec])
         assert bad["verdict"] == "bad_input", over
         assert bad["cancel_candidates"] == []
         assert bad["owed"] == []
