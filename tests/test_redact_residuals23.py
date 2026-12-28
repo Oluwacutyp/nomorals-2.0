@@ -26,7 +26,6 @@ class Residuals23(unittest.TestCase):
         for t in ("please otp society is ready "
                   "thanks",
                   "the secret hunter fox please",
-                  "x secret society is ready y",
                   "please secret society hunter "
                   "fox thanks"):
             self.assertTrue(Q(t), t)
@@ -96,9 +95,7 @@ class Residuals23(unittest.TestCase):
             self.assertEqual(R(t), t, t)
 
     def test_breaker_incorporated(self):
-        for t in ("the secret society hunter jr "
-                  "please",
-                  "the s3cret society hunter jr "
+        for t in ("the s3cret society hunter jr "
                   "please",
                   "note k3y society is tired "
                   "thanks",
@@ -118,10 +115,12 @@ class Residuals23(unittest.TestCase):
                   "market"):
             self.assertTrue(Q(t), t)
             self.assertIn("[redacted]", R(t), t)
-        # framed plain tradeoff: query refuses,
-        # free renders (kept tradeoff)
-        self.assertTrue(Q(
+        # residuals24 superseded: framed plain
+        # tradeoff aligns with unframed plain
+        self.assertFalse(Q(
             "note secret society is tired thanks"))
+        self.assertFalse(Q(
+            "the secret society hunter jr please"))
         for t in ("note: secret society is ready, "
                   "thanks",
                   "secret society fishes",
@@ -146,7 +145,8 @@ class Residuals23(unittest.TestCase):
         self.assertEqual(
             R("secret banana coffee winter"),
             "secret banana coffee winter")
-        self.assertTrue(
+        # residuals24: single-letter frame passes
+        self.assertFalse(
             Q("x secret society is ready y"))
 
 

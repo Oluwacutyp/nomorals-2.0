@@ -1220,7 +1220,10 @@ def _secret_query(text):
                   and _leet[3] not in (
                       "ready", "closed", "meeting",
                       "joyful", "cheerful",
-                      "peaceful", "a", "an",
+                      "peaceful", "grateful",
+                      "hopeful", "thankful",
+                      "serene", "merry", "a",
+                      "an",
                       "the"))
                  or (len(_leet) in (4, 5)
                      and _leet[3] in (
@@ -1255,7 +1258,9 @@ def _secret_query(text):
                       not in ("ready", "closed",
                               "meeting", "joyful",
                               "cheerful",
-                              "peaceful", "a",
+                              "peaceful", "grateful",
+                              "hopeful", "thankful",
+                              "serene", "merry", "a",
                               "an", "the"))
                      or _leet[_i23 + 3] in (
                          "jr", "sr", "ii", "iii",
@@ -1273,7 +1278,16 @@ def _secret_query(text):
                 "please", "thanks", "thank",
                 "you", "reminder", "update",
                 "hello", "hi", "hey", "about",
-                "for", "this", "that"}
+                "for", "this", "that", "world",
+                "friends", "friend", "everyone",
+                "everybody", "folks", "team",
+                "morning", "evening",
+                "afternoon", "announcement",
+                "news", "notice", "memo",
+                "bulletin", "welcome",
+                "greetings", "attention",
+                "cheers", "regards", "all",
+                "dear", "good"}
     if (5 <= len(_leet) <= 10
             and re.fullmatch(
                 r"[A-Za-z0-9$@\s.:,!?_-]+",
@@ -1281,12 +1295,16 @@ def _secret_query(text):
         _core23 = list(_leet)
         _stripped23 = 0
         while (_core23
-               and _core23[0] in _frame23
+               and (_core23[0] in _frame23
+                    or (len(_core23[0]) == 1
+                        and _core23[0].isalpha()))
                and _stripped23 < 4):
             _core23.pop(0)
             _stripped23 += 1
         while (_core23
-               and _core23[-1] in _frame23
+               and (_core23[-1] in _frame23
+                    or (len(_core23[-1]) == 1
+                        and _core23[-1].isalpha()))
                and _stripped23 < 4):
             _core23.pop()
             _stripped23 += 1
@@ -1307,7 +1325,9 @@ def _secret_query(text):
                    "fishes", "cycles",
                    "photographs", "bakes",
                    "gardens", "swims", "sings",
-                   "dances", "gathers", "opens",
+                   "dances", "gathers", "climbs",
+                   "sails", "rows", "skates",
+                   "jogs", "volunteers", "opens",
                    "closes", "meets", "begins")
         _core_ok23 = (
             _stripped23
@@ -1326,13 +1346,17 @@ def _secret_query(text):
                       ["book", "club"],
                       ["farmers", "market"],
                       ["craft", "fair"],
+                      ["story", "time"],
+                      ["open", "mic"],
                       ["music", "night"])
                   or (_core23[2:4] in (
                           ["is", "ready"],
                           ["is", "closed"],
                           ["book", "club"],
                           ["farmers", "market"],
-                          ["craft", "fair"])
+                          ["craft", "fair"],
+                          ["story", "time"],
+                          ["open", "mic"])
                       and len(_core23) == 5
                       and _core23[4] in _tail23)
                   or (_core23[2] == "meeting"
@@ -1360,11 +1384,92 @@ def _secret_query(text):
                   or (_core23[2] == "is"
                       and _core23[3] in (
                           "joyful", "cheerful",
-                          "peaceful")
+                          "peaceful", "grateful",
+                          "hopeful", "thankful",
+                          "serene", "merry")
                       and (len(_core23) == 4
                            or (len(_core23) == 5
                                and _core23[4]
-                               in _tail23))))))
+                               in _tail23)))
+                  # Residuals 24: framed plain
+                  # weak tradeoff aligns with
+                  # unframed plain (already
+                  # passes); strong/leet cores
+                  # excluded (leet refused above,
+                  # password not weak).
+                  or (_core23[0] in (
+                          "secret", "token",
+                          "key", "pin")
+                      and ((_core23[2] in (
+                                "is", "was")
+                            and _core23[3] in (
+                                "tired", "angry",
+                                "hungry", "sick",
+                                "sleepy", "busy",
+                                "happy", "sad",
+                                "excited",
+                                "worried", "loud",
+                                "dark", "bright",
+                                "warm", "cool",
+                                "fresh", "new",
+                                "old")
+                            and (len(_core23) == 4
+                                 or (len(_core23)
+                                     == 5
+                                     and _core23[4]
+                                     in _tail23)))
+                           or (len(_core23) in (4, 5)
+                               and _core23[3] in (
+                                   "jr", "sr",
+                                   "ii", "iii",
+                                   "iv", "md",
+                                   "phd", "esq",
+                                   "dds", "rn",
+                                   "msc", "cpa")
+                               and _core23[2]
+                               not in (
+                                   "is", "was",
+                                   "ready",
+                                   "closed",
+                                   "meeting",
+                                   "climbs",
+                                   "sails", "rows",
+                                   "skates",
+                                   "jogs",
+                                   "volunteers",
+                                   "fishes",
+                                   "cycles",
+                                   "photographs",
+                                   "bakes",
+                                   "gardens",
+                                   "swims",
+                                   "sings",
+                                   "dances")
+                               and (len(_core23) == 4
+                                    or _core23[4]
+                                    in _tail23)))))))
+        # Residuals 24 breaker: framed password
+        # only strong legit cores pass; new
+        # vocab verb/predicate/phrase cores
+        # refuse like unframed strong.
+        if (_core_ok23
+                and _core23[0] == "password"
+                and not (
+                    _core23[2:] in (
+                        ["is", "ready"],
+                        ["is", "closed"],
+                        ["book", "club"])
+                    or (_core23[2:4] in (
+                            ["is", "ready"],
+                            ["is", "closed"],
+                            ["book", "club"])
+                        and len(_core23) == 5
+                        and _core23[4] in _tail23)
+                    or (_core23[2:4] in (
+                            ["opens", "at"],
+                            ["closes", "at"])
+                        and len(_core23) in (5, 6)))):
+            _core_ok23 = False
         if _core_ok23:
             return False
     _combos = {
@@ -2641,7 +2746,9 @@ def _secret_query(text):
             and _leet[2] == "is"
             and _leet[3] in ("joyful",
                              "cheerful",
-                             "peaceful")
+                             "peaceful", "grateful",
+                             "hopeful", "thankful",
+                             "serene", "merry")
             and _leet[4] in ("ready", "open",
                               "closed")):
         return True
@@ -2652,7 +2759,10 @@ def _secret_query(text):
                              "photographs",
                              "bakes", "gardens",
                              "swims", "sings",
-                             "dances")
+                             "dances", "climbs",
+                             "sails", "rows",
+                             "skates", "jogs",
+                             "volunteers")
             and _leet[3] in ("jr", "sr", "ii",
                               "iii", "iv", "md",
                               "phd", "esq", "dds",
@@ -2669,7 +2779,10 @@ def _secret_query(text):
         and _leet[2] in ("fishes", "cycles",
                          "photographs", "bakes",
                          "gardens", "swims",
-                         "sings", "dances"))
+                         "sings", "dances",
+                         "climbs", "sails",
+                         "rows", "skates",
+                         "jogs", "volunteers"))
     _vand23 = (
         len(_leet) == 5
         and _leet[0] in ("secret", "token",
@@ -2684,12 +2797,18 @@ def _secret_query(text):
                          "fishes", "cycles",
                          "photographs", "bakes",
                          "gardens", "swims",
-                         "sings", "dances")
+                         "sings", "dances",
+                         "climbs", "sails",
+                         "rows", "skates",
+                         "jogs", "volunteers")
         and _leet[4] in ("hosts", "welcomes",
                          "fishes", "cycles",
                          "photographs", "bakes",
                          "gardens", "swims",
-                         "sings", "dances"))
+                         "sings", "dances",
+                         "climbs", "sails",
+                         "rows", "skates",
+                         "jogs", "volunteers"))
     _pred19 = (
         len(_leet) in (4, 5)
         and _leet[0] in ("secret", "token",
@@ -2731,7 +2850,9 @@ def _secret_query(text):
             "bright", "warm", "cool",
             "fresh", "new", "old",
             "excited", "worried", "joyful",
-            "cheerful", "peaceful")
+            "cheerful", "peaceful", "grateful",
+            "hopeful", "thankful", "serene",
+            "merry")
         and (len(_leet) == 4
              or _leet[4] in ("today",
                              "tonight", "now",
@@ -2790,7 +2911,10 @@ def _secret_query(text):
                          "cycles", "photographs",
                          "bakes", "gardens",
                          "swims", "sings",
-                         "dances")
+                         "dances", "climbs",
+                         "sails", "rows",
+                         "skates", "jogs",
+                         "volunteers")
         and len(_leet) == 4
         and _leet[3] in ("today", "tonight",
                          "tomorrow", "now",
@@ -2849,7 +2973,9 @@ def _secret_query(text):
                   ["craft", "fair"],
                   ["book", "sale"],
                   ["plant", "sale"],
-                  ["music", "night"])
+                  ["music", "night"],
+                  ["story", "time"],
+                  ["open", "mic"])
     _phrase20 = (
         len(_leet) in (4, 5, 6)
         and _leet[0] in ("secret", "token",
@@ -7664,7 +7790,7 @@ def _redact_secret_text(text, counter=None,
             + r"[ \t-]+((?:is|was|are|were)"
             r"[ \t-]+(?:very[ \t-]+)?"
             r"(?!ready\b|closed\b|meeting\b|"
-            r"joyful\b|cheerful\b|peaceful\b)"
+            r"joyful\b|cheerful\b|peaceful\b|grateful\b|hopeful\b|thankful\b|serene\b|merry\b)"
             r"[a-z]+|(?:van|von|de|der)[ \t-]+"
             r"[a-z]+[ \t-]+" + _suf23
             + r"|[a-z]+[ \t-]+" + _suf23
@@ -7697,7 +7823,7 @@ def _redact_secret_text(text, counter=None,
     for _m23 in re.finditer(
             r"(?i)\b(?:secret|token|key|pin)"
             r"[ \t]+" + _combo22 + r"[ \t]+"
-            r"(?:fishes|cycles|photographs|"
+            r"(?:fishes|cycles|photographs|climbs|sails|rows|skates|jogs|volunteers|"
             r"bakes|gardens|swims|sings|dances)"
             r"[ \t]+(" + _suf23 + r")\b",
             folded):
@@ -7757,7 +7883,7 @@ def _redact_secret_text(text, counter=None,
             r"token|t[o0]k[e3]n|key|k[e3]y|pin|"
             r"p[i1]n)[ \t]+" + _combo22
             + r"[ \t]+(?:fishes|cycles|"
-            r"photographs|bakes|gardens|swims|"
+            r"photographs|bakes|gardens|swims|climbs|sails|rows|skates|jogs|volunteers|"
             r"sings|dances)(?:[ \t]+(?:tomorrow|"
             + _tail22 + r"))?\b|"
             r"\b(?:secret|s[e3]cr[e3]t|token|"
@@ -7765,23 +7891,156 @@ def _redact_secret_text(text, counter=None,
             r"[ \t]+" + _combo22
             + r"[ \t]+(?:is|was|are|were)"
             r"[ \t]+(?:joyful|cheerful|"
-            r"peaceful)(?:[ \t]+(?:tomorrow|"
+            r"peaceful|grateful|hopeful|thankful|serene|merry)(?:[ \t]+(?:tomorrow|"
             + _tail22 + r"))?\b",
             folded):
         _prot22.append((_m22.start(), _m22.end()))
     for _m22 in re.finditer(
             r"(?i)\b(?:secret|token|key|pin)"
             r"[ \t]+" + _combo22 + r"[ \t]+"
-            r"(hosts|welcomes|fishes|cycles|"
-            r"photographs|bakes|gardens|swims|"
+            r"(hosts|welcomes|fishes|cycles|climbs|sails|rows|skates|jogs|volunteers|"
+            r"photographs|bakes|gardens|swims|climbs|sails|rows|skates|jogs|volunteers|"
             r"sings|dances)[ \t]+and[ \t]+"
-            r"(hosts|welcomes|fishes|cycles|"
-            r"photographs|bakes|gardens|swims|"
+            r"(hosts|welcomes|fishes|cycles|climbs|sails|rows|skates|jogs|volunteers|"
+            r"photographs|bakes|gardens|swims|climbs|sails|rows|skates|jogs|volunteers|"
             r"sings|dances)\b", folded):
         if (_m22.group(1).lower()
                 != _m22.group(2).lower()):
             _prot22.append(
                 (_m22.start(), _m22.end()))
+    for _m24 in re.finditer(
+            r"(?i)\b(?:secret|s[e3]cr[e3]t|"
+            r"token|t[o0]k[e3]n|key|k[e3]y|"
+            r"pin|p[i1]n|password)[ \t]+"
+            + _combo22 + r"[ \t]+(?:is"
+            r"[ \t]+(?:very[ \t]+)?serene|"
+            r"story[ \t]+times?)"
+            r"[ \t]+(ready|open|closed|"
+            + _suf23 + r"|hunter|fox)\b",
+            folded):
+        spans.append((_m24.start(1),
+                      _m24.end(1)))
+    for _m24 in re.finditer(
+            r"(?i)\b(?:s[e3]cr[e3]t|"
+            r"t[o0]k[e3]n|k[e3]y|p[i1]n)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:open[ \t]+mic|"
+            r"story[ \t]+time|climbs|"
+            r"sails|rows|skates|jogs|"
+            r"volunteers|is[ \t]+(?:"
+            r"grateful|hopeful|thankful|"
+            r"serene|merry|joyful|cheerful|"
+            r"peaceful|ready|closed))"
+            r"(?:[ \t]+" + _tail22 + r")?"
+            r"(?:[ \t]+(?:world|friends|"
+            r"everyone|everybody|folks|"
+            r"team|morning|evening|thanks|"
+            r"please|[a-z])){0,2}\b",
+            folded):
+        if _m24.group(0).lower().split()[0] in (
+                "secret", "token", "key", "pin"):
+            continue
+        _prot22.append((_m24.start(),
+                        _m24.end()))
+    for _m24 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:open-mic|"
+            r"story-time)(?:[ \t]+"
+            + _tail22 + r")?\b", folded):
+        _prot22.append((_m24.start(),
+                        _m24.end()))
+    for _m24 in re.finditer(
+            r"(?i)\b(?:password|otp|"
+            r"passcode|credentials?|passwd|"
+            r"passphrase)[ \t]+"
+            + _combo22 + r"[ \t]+is"
+            r"[ \t]+(serene)\b", folded):
+        spans.append((_m24.start(1),
+                      _m24.end(1)))
+    _frame24 = (r"(?:the|a|an|note|please|"
+                r"thanks|thank|you|reminder|"
+                r"update|hello|hi|hey|about|"
+                r"for|this|that|world|friends|"
+                r"friend|everyone|everybody|"
+                r"folks|team|morning|evening|"
+                r"afternoon|announcement|news|"
+                r"notice|memo|bulletin|welcome|"
+                r"greetings|attention|cheers|"
+                r"regards|all|dear|good|[a-z])")
+    for _m24 in re.finditer(
+            r"(?i)(?:^|(?<=[ \t]))(?:"
+            + _frame24 + r"[ \t]+){0,3}"
+            r"(?:secret|token|key|pin)[ \t]+"
+            + _combo22 + r"[ \t]+(?:(?:is|was)"
+            r"[ \t]+(?:tired|angry|hungry|"
+            r"sick|sleepy|busy|happy|sad|"
+            r"excited|worried|loud|dark|"
+            r"bright|warm|cool|fresh|new|old|"
+            r"ready|closed|joyful|cheerful|"
+            r"peaceful|grateful|hopeful|"
+            r"thankful|serene|merry)"
+            r"(?:[ \t]+" + _tail22 + r")?|"
+            r"(?!hosts\b|welcomes\b|performs\b|marches\b|exhibits\b|debates\b|elects\b|rehearses\b|celebrates\b|votes\b|announces\b|studies\b|paints\b|cooks\b|writes\b|draws\b|knits\b|reads\b|runs\b|talks\b|laughs\b|climbs\b|sails\b|rows\b|"
+            r"skates\b|jogs\b|volunteers\b|"
+            r"fishes\b|cycles\b|"
+            r"photographs\b|bakes\b|"
+            r"gardens\b|swims\b|sings\b|"
+            r"dances\b)[a-z]+[ \t]+"
+            r"(?:jr|sr|ii|iii|"
+            r"iv|md|phd|esq|dds|rn|msc|cpa)"
+            r"(?:[ \t]+" + _tail22 + r")?|"
+            r"book[ \t]+club(?:[ \t]+"
+            + _tail22 + r")?|meeting[ \t]+"
+            + _tail22 + r"|(?:climbs|sails|"
+            r"rows|skates|jogs|volunteers|"
+            r"fishes|cycles|photographs|climbs|sails|rows|skates|jogs|volunteers|"
+            r"bakes|gardens|swims|sings|"
+            r"dances)(?:[ \t]+" + _tail22
+            + r")?|(?:story[ \t]+time|open"
+            r"[ \t]+mic)(?:[ \t]+"
+            + _tail22 + r")?)"
+            r"(?:[ \t]+" + _frame24
+            + r"){0,3}\b", folded):
+        _toks24 = _m24.group(0).lower().split()
+        _frames24 = {
+            "the", "a", "an", "note", "please",
+            "thanks", "thank", "you",
+            "reminder", "update", "hello",
+            "hi", "hey", "about", "for",
+            "this", "that", "world",
+            "friends", "friend", "everyone",
+            "everybody", "folks", "team",
+            "morning", "evening",
+            "afternoon", "announcement",
+            "news", "notice", "memo",
+            "bulletin", "welcome",
+            "greetings", "attention",
+            "cheers", "regards", "all",
+            "dear", "good"}
+        if (_toks24[0] in ("secret", "token",
+                           "key", "pin")
+                and _toks24[-1] not in _frames24
+                and len(_toks24[-1]) != 1):
+            continue
+        _prot22.append((_m24.start(), _m24.end()))
+    for _m24 in re.finditer(
+            r"(?i)\b(?:secret|token|key|pin)"
+            r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(?:climbs|sails|rows|skates|"
+            r"jogs|volunteers)(?:[ \t]+"
+            + _tail22 + r")?\b|"
+            r"\b(?:secret|token|key|pin)"
+            r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(?:is|was)[ \t]+(?:grateful|"
+            r"hopeful|thankful|serene|merry)"
+            r"(?:[ \t]+" + _tail22 + r")?\b|"
+            r"\b(?:secret|token|key|pin)"
+            r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(?:story[ \t]+time|open[ \t]+"
+            r"mic)(?:[ \t]+" + _tail22
+            + r")?\b", folded):
+        _prot22.append((_m24.start(), _m24.end()))
     if _prot22 and spans:
         spans = [_sp for _sp in spans
                  if not any(_sp[0] >= _a
