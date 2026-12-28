@@ -439,15 +439,23 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "passed", "success", "verified", "proven", "complete", "ok",
     "done", "live_ready", "is_green", "all_passed",
     "checks_passed", "ci_passed", "build_green", "is_live",
-    "live_now", "ship_ready", "deploy_ready"})
+    "live_now", "ship_ready", "deploy_ready",
+    "ci_green_status", "is_ci_green", "green_ci",
+    "all_checks_green", "checks_green", "build_passed",
+    "merge_ready", "release_ready", "production_ready"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
     "verified", "done", "t", "✓", "✔", "passed!",
-    "affirmative"})
+    "affirmative", "✅", "🟢"})
 
 
 def _claimed_key(key: Any) -> str:
+    if isinstance(key, (bytes, bytearray)):
+        try:
+            key = bytes(key).decode("utf-8")
+        except Exception:  # noqa: BLE001
+            return ""
     if not isinstance(key, str):
         return ""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ",
@@ -457,12 +465,16 @@ def _claimed_key(key: Any) -> str:
                     .replace("_", " ").split())
 
 
-def _claimed_truthy(value: Any) -> bool:
+def _claimed_truthy(value: Any, depth: int = 0) -> bool:
     if value is True:
         return True
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return depth <= 8 and any(
+            _claimed_truthy(item, depth + 1)
+            for item in list(value)[:64])
     if isinstance(value, (int, float)) \
             and not isinstance(value, bool):
-        return value == 1
+        return value > 0
     if isinstance(value, (bytes, bytearray)):
         try:
             value = bytes(value).decode("utf-8")
@@ -519,7 +531,12 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "exactCiComplete", "isGreen", "allPassed",
                  "checksPassed", "ciPassed", "buildGreen",
                  "is_live", "liveNow", "shipReady",
-                 "deployReady", "claim", "claims", "claims2",
+                 "deployReady", "ci_green_status",
+                 "is_ci_green", "green_ci",
+                 "all_checks_green", "checks_green",
+                 "build_passed", "merge_ready",
+                 "release_ready", "production_ready",
+                 "claim", "claims", "claims2",
                  "meta", "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)
         if raised:
