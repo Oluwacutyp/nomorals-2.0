@@ -782,7 +782,10 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "asteroid live", "meteor ready",
                 "zodiac live", "constellation ready",
                 "orbit live", "eclipse ready",
-                "nova ready", "corona live"))
+                "nova ready", "corona live",
+                "perihelion live", "syzygy ready",
+                "apogee ready", "conjunction live",
+                "opposition ready"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -993,7 +996,28 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "zodiac_live", "constellation_ready",
                         "orbit_live", "eclipse_ready",
                         "umbra_live", "penumbra_ready",
-                        "corona_live", "nova_ready")
+                        "corona_live", "nova_ready",
+                        "supernova_live", "quasar_ready",
+                        "pulsar_live", "nebula_ready",
+                        "comet_live", "asteroid_ready",
+                        "meteor_live", "zodiac_ready",
+                        "constellation_live", "orbit_ready",
+                        "perihelion_live", "perihelion_ready",
+                        "aphelion_live", "aphelion_ready",
+                        "syzygy_live", "syzygy_ready",
+                        "occultation_live", "occultation_ready",
+                        "conjunction_live", "conjunction_ready",
+                        "opposition_live", "opposition_ready",
+                        "libration_live", "libration_ready",
+                        "nutation_live", "nutation_ready",
+                        "precession_live", "precession_ready",
+                        "ecliptic_live", "ecliptic_ready",
+                        "solsticepoint_live", "solsticepoint_ready",
+                        "equinoxpoint_live", "equinoxpoint_ready",
+                        "periapsis_live", "periapsis_ready",
+                        "apoapsis_live", "apoapsis_ready",
+                        "perigee_live", "perigee_ready",
+                        "apogee_live", "apogee_ready")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
