@@ -1083,7 +1083,19 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "everything_passed", "all_tests_passed",
     "pipeline_complete", "deployment_complete", "in_prod",
     "prod_ready", "all_checks_ok", "deployment_success",
-    "gone_live", "fully_live", "totally_green"})
+    "gone_live", "fully_live", "totally_green",
+    "good_to_go", "ready_for_launch", "cleared_for_launch",
+    "launch_cleared", "all_good", "ready_to_go",
+    "cleared_to_launch", "ship_it", "send_it",
+    "rollout_complete", "rollout_done", "released",
+    "in_the_wild", "public_live", "customers_live",
+    "serving_traffic", "accepting_traffic", "traffic_live",
+    "no_blockers", "zero_blockers", "blockers_clear",
+    "gate_passed", "gates_passed", "gate_green",
+    "promoted_to_prod", "promotion_complete", "prod_promoted",
+    "live_traffic", "rollout_live", "launch_complete",
+    "launch_done", "deployment_done", "release_complete",
+    "ready_to_launch"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
@@ -1095,7 +1107,13 @@ _CLAIMED_TRUTHY = frozenset({
     "all systems go", "all-systems-go", "live now",
     "live-now", "all clear", "all-clear", "fully green",
     "fully-green", "checks passed \U0001f7e2",
-    "\U0001f7e2\u2705", "\u2705\U0001f7e2"})
+    "\U0001f7e2\u2705", "\u2705\U0001f7e2",
+    "good to go", "good-to-go", "ready for launch",
+    "ready-for-launch", "ship it", "ship-it", "send it",
+    "rollout complete", "rollout-complete",
+    "serving traffic", "serving-traffic", "no blockers",
+    "no-blockers", "gate passed", "gate-passed",
+    "good to go \U0001f7e2", "\U0001f680\U0001f7e2"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -1339,6 +1357,22 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "deploymentComplete", "inProd", "prodReady",
                  "allChecksOk", "deploymentSuccess",
                  "goneLive", "fullyLive", "totallyGreen",
+                 "good_to_go", "ready_for_launch",
+                 "cleared_for_launch", "launch_cleared",
+                 "all_good", "ready_to_go", "cleared_to_launch",
+                 "ship_it", "send_it", "rollout_complete",
+                 "rollout_done", "released", "in_the_wild",
+                 "public_live", "customers_live",
+                 "serving_traffic", "accepting_traffic",
+                 "traffic_live", "no_blockers", "zero_blockers",
+                 "blockers_clear", "gate_passed", "gates_passed",
+                 "gate_green", "promoted_to_prod",
+                 "promotion_complete", "prod_promoted",
+                 "live_traffic", "rollout_live",
+                 "launch_complete", "launch_done",
+                 "deployment_done", "release_complete",
+                 "ready_to_launch", "goodToGo",
+                 "readyForLaunch", "readyToLaunch",
                  "claim",
                  "claims", "claims2", "meta", "metadata",
                  "provenance", "status"):
