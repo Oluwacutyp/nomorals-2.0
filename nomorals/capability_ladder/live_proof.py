@@ -749,7 +749,14 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "timeline complete", "spacetime live",
                 "void live", "quantum live", "absolute live",
                 "ultimate live", "supreme live",
-                "transcendent live", "beyond live"))
+                "transcendent live", "beyond live",
+                "singularity live", "ascension ready",
+                "apotheosis live", "omega live", "zenith ready",
+                "apex live", "pinnacle ready", "summit live",
+                "nirvana ready", "enlightened live",
+                "awakened ready", "celestial live",
+                "divine ready", "godmode live",
+                "omnipotent ready", "omniscient live"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -912,7 +919,19 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "spacetime_ready", "absolute_ready",
                         "ultimate_ready", "supreme_ready",
                         "transcendent_ready", "beyond_ready",
-                        "meta_ready", "hyper_ready", "ultra_ready")
+                        "meta_ready", "hyper_ready", "ultra_ready",
+                        "singularity_live", "ascension_ready",
+                        "apotheosis_live", "omega_live",
+                        "zenith_ready", "apex_live",
+                        "pinnacle_ready", "summit_live",
+                        "nirvana_ready", "enlightened_live",
+                        "awakened_ready", "celestial_live",
+                        "divine_ready", "godmode_live",
+                        "omnipotent_ready", "omniscient_live",
+                        "singularity_ready", "ascension_live",
+                        "omega_ready", "zenith_live", "apex_ready",
+                        "celestial_ready", "divine_live",
+                        "godmode_ready")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
