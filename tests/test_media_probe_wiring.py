@@ -339,7 +339,31 @@ class MediaOperatorAttachTests(unittest.TestCase):
                         {"meta": ["green", True]},
                         {"meta": types.SimpleNamespace(
                             green=True)},
-                        {"meta": {"testsPassed": True}}):
+                        {"meta": {"testsPassed": True}},
+                        {"ci_passing": True},
+                        {"all_ok": True},
+                        {"everything_green": True},
+                        {"status_green": True},
+                        {"build_success": True},
+                        {"test_success": True},
+                        {"checks_success": True},
+                        {"workflow_passed": True},
+                        {"pipeline_passed": True},
+                        {"suite_passed": True},
+                        {"verified_live": True},
+                        {"proven_live": True},
+                        {"go_live": True},
+                        {"production_live": True},
+                        {"release_live": True},
+                        {"green": "🟩🟩"},
+                        {"green": "👌"}, {"green": "🆗"},
+                        {"green": "💯"}, {"green": "🚀"},
+                        {"green": "succeeded"},
+                        {"meta": {"gr\u0435\u0435n": True}},
+                        {"meta": {"ciPassing": True}},
+                        {"meta": ["ci_passing", True]},
+                        {"meta": types.SimpleNamespace(
+                            ci_passing=True)}):
             ctx2 = types.SimpleNamespace(**claimed)
             refused = attach_media_backends(
                 ctx2, _backends(),
