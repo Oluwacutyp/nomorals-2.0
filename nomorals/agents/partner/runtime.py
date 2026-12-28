@@ -16044,10 +16044,12 @@ class PartnerRuntime(
             return self._control_nolog(arg, message)
 
         if kind == "lock":
-            return self._control_lock(arg, message)
+            # tail, not arg: /lock links delete carries its action
+            # in the second word (arg-only dispatch dropped it).
+            return self._control_lock(command.tail, message)
 
         if kind == "unlock":
-            return self._control_unlock(arg, message)
+            return self._control_unlock(command.tail, message)
 
         if kind == "locks":
             return self._control_locks(arg, message)
@@ -16351,6 +16353,12 @@ class PartnerRuntime(
 
         if kind == "kick":
             return self._control_kick(command.tail, message)
+
+        if kind == "promote":
+            return self._control_promote(command.tail, message)
+
+        if kind == "demote":
+            return self._control_demote(command.tail, message)
 
         if kind == "warn":
             return self._control_warn(command.tail, message)

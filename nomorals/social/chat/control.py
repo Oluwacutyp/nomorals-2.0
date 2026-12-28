@@ -75,7 +75,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "DESIGN_COMMANDS",
            "DESIGN_MENU_COMMANDS",
            "FLEET_COMMANDS",
-           "caller_may_run",
+           "caller_may_run", "PEER_ALIAS_COMMANDS",
+           "resolve_peer_alias",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
            "callback_may_run", "private_reply_required",
@@ -442,6 +443,54 @@ LEGACY_COMMAND_ALIASES.update({
     "arena_monopoly_roll": "arena_board_roll",
     "arena_monopoly_buy": "arena_board_buy",
 })
+
+#: Peer-bot muscle-memory doors (WhatsApp-bot parity sweep,
+#: 2026-12-27): words people type from other bots, resolved at
+#: parse time onto the Devon department that already owns the
+#: capability — never a parallel surface. Hidden like legacy
+#: aliases (no catalog/menu/census entry); the resolved kind's
+#: scope and authority apply unchanged, so an alias can never
+#: widen who may run the underlying command. ``toimg`` is
+#: deliberately absent: no sticker-to-image conversion exists
+#: yet, and a door onto nothing would be a fake.
+PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
+    "antilink", "antidelete", "tomp3", "ytmp3", "savestatus",
+})
+
+
+def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
+    """(kind, tail) a peer-bot alias door resolves to, or None.
+
+    antilink [on|off|<action>] -> the links lock; antidelete
+    [on|off|mode ...] -> the group defense toggle; tomp3 ->
+    the replied video's audio conversion; ytmp3 <url> -> the
+    downloader's audio want; savestatus [id] -> the saved
+    statuses the status_saving sweep already keeps (owner-only
+    via /pair, exactly like the department itself).
+    """
+    kind = str(kind or "").strip().lower()
+    tail = str(tail or "").strip()
+    if kind == "antilink":
+        word = tail.split()[0].lower() if tail else ""
+        if not word:
+            return "locks", ""
+        if word == "off":
+            return "unlock", "links"
+        if word == "on":
+            return "lock", "links"
+        return "lock", f"links {tail}"
+    if kind == "antidelete":
+        return "gsettings", ("antidelete " + tail).strip()
+    if kind == "tomp3":
+        return "convert", "mp4-to-mp3"
+    if kind == "ytmp3":
+        if tail and tail.split()[-1].lower() != "audio":
+            tail = f"{tail} audio"
+        return "download", tail
+    if kind == "savestatus":
+        return "pair", ("saved " + tail).strip()
+    return None
+
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_COMMANDS + ARENA_DEPARTMENT_COMMANDS \
     + ARENA_LIFE_COMMANDS + ARENA_EMPIRE_COMMANDS \
@@ -622,6 +671,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "listproperty", "auctions", "mortgage", "insure",
     "drop", "claim",
     "mute", "unmute", "ban", "unban", "kick", "warn", "unwarn",
+    "promote", "demote",
     "perms", "pin",
     "unpin", "purge", "slowmode", "report", "appeal", "massreport",
     "tban", "resetwarns",
@@ -752,6 +802,9 @@ def command_scope(kind: str, tail: str = "") -> str:
     """
     kind = str(kind or "").strip().lower()
     kind = LEGACY_COMMAND_ALIASES.get(kind, kind)
+    _peer = resolve_peer_alias(kind, tail)
+    if _peer is not None:
+        kind, tail = _peer
     if kind == "arena":
         # /arena is three arenas in one verb namespace: living-world
         # verbs (and PvP challenge/raid/accept) are public-first,
@@ -2155,6 +2208,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "ban": (0, None),         # /ban [@member] [reason] — admin: reply or name
     "unban": (0, 1),          # /unban [@member] — admin: lift a ban
     "kick": (0, None),        # /kick [@member] [reason] — admin: out now, may rejoin
+    "promote": (0, None),     # /promote [@member] — admin: make them a group admin (reply or name)
+    "demote": (0, None),      # /demote [@member] — admin: back to member (reply or name)
     "warn": (0, None),        # /warn [@member] [reason] — admin: warns escalate to an auto-mute at the limit
     "unwarn": (0, 1),         # /unwarn [@member] — admin: undo a member's latest warning (the warn reply's Undo)
     "perms": (0, 1),          # /perms [@member] — admin: show a member's live status + Devon's record (the warn reply's Permissions)
@@ -3355,9 +3410,12 @@ def parse_control(text: str) -> ControlCommand | None:
         kind, _, addressee = kind.partition("@")
         addressee = addressee.strip().lower()
     kind = LEGACY_COMMAND_ALIASES.get(kind, kind)
+    tail = words[1].strip() if len(words) > 1 else ""
+    _peer = resolve_peer_alias(kind, tail)
+    if _peer is not None:
+        kind, tail = _peer
     if kind not in CONTROL_COMMANDS:
         return None  # unknown slash: treat as a normal message, let her answer
-    tail = words[1].strip() if len(words) > 1 else ""
     arg = tail.split()[0] if tail else ""
     n = len(tail.split()) if tail else 0
     min_args, max_args = CONTROL_COMMANDS[kind]
@@ -7522,6 +7580,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/kick as a reply, or /kick @member",
             "example": "/kick @ada",
             "related": "/ban /warn"},
+    "promote": {"what": "promote a member to group admin (admins): the platform's own admin grant, applied through whichever route Devon holds in this group — WhatsApp group admin, Telegram admin rights. Reply to their message or name them. If Devon is not herself an admin here, or the route cannot grant it, the reply says so plainly and nothing is claimed.",
+            "usage": "/promote as a reply, or /promote @member",
+            "example": "/promote @ada",
+            "related": "/demote /perms /kick"},
+    "demote": {"what": "demote a group admin back to member (admins): strips the platform admin grant through whichever route Devon holds here. Reply to their message or name them. Devon never demotes herself or the owner, and a route that cannot do it refuses honestly instead of claiming it.",
+            "usage": "/demote as a reply, or /demote @member",
+            "example": "/demote @ada",
+            "related": "/promote /perms"},
     "warn": {"what": "warn a member (admins). Warns are counted on the member's card; at the limit (default 3, set in /gsettings) the member is auto-muted for an hour and the count resets.",
             "usage": "/warn as a reply, or /warn @member [reason]",
             "example": "/warn @ada caps",
@@ -8689,6 +8755,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "contributions", "boards", "webshot",
                             "webrec",
                             "mute", "unmute", "ban", "unban", "kick",
+                            "promote", "demote",
                             "warn", "unwarn", "perms", "tban",
                             "resetwarns",
                             "newfed", "delfed", "fban", "funban",
@@ -9043,7 +9110,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "poll", "vote", "milestones", "contributions", "boards",
       "webshot", "webrec",
       "mute", "unmute", "ban", "unban", "kick", "warn", "unwarn",
-      "perms", "pin",
+      "promote", "demote", "perms", "pin",
       "unpin", "purge", "slowmode", "report", "appeal", "massreport",
       "tban", "resetwarns",
       "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",

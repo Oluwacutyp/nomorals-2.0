@@ -32,9 +32,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Wave 224 lane, originally 39a40941 / TOOL_CENSUS 1187), mirrored from
 # tests/registry_census.py so a pin edit there without a
 # reachability re-check fails here.
-EXPECTED_TOOL_CENSUS = 1188
-EXPECTED_CONTROL_CENSUS = 1016
-EXPECTED_PUBLIC_CENSUS = 566
+EXPECTED_TOOL_CENSUS = 1223
+EXPECTED_CONTROL_CENSUS = 1336
+EXPECTED_PUBLIC_CENSUS = 877
 EXPECTED_SURFACES = 13
 EXPECTED_MEDIA_PY = 546
 SIGNED_CALLBACK_LIMIT = 47

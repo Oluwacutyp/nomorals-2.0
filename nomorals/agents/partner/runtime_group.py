@@ -16780,6 +16780,7 @@ class RuntimeGroupMixin:
         "gsettings", "glog", "member", "rules", "strikes",
         "recheck", "joinq", "console", "undonotice", "flag",
         "rep", "mute", "unmute", "ban", "unban", "kick", "warn",
+        "promote", "demote",
         "tban", "resetwarns",
         "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
         "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
@@ -19733,6 +19734,63 @@ class RuntimeGroupMixin:
             + (f" — {rest}" if rest.strip() else "")
             + " (they can rejoin).",
             tag_user_id=user_id)
+
+    def _control_promote(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        return self._control_admin_rank(tail, message, demote=False)
+
+    def _control_demote(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        return self._control_admin_rank(tail, message, demote=True)
+
+    def _control_admin_rank(self, tail, message, *, demote: bool) -> str:  # type: ignore[no-untyped-def]
+        """ /promote|/demote [@member] — the group-admin rank
+        doors (WhatsApp-bot parity sweep 2026-12-27): every
+        peer bot has them in the group menu; Devon had the
+        adapter verbs (admin_promote/admin_demote on WhatsApp,
+        Telegram userbot and Bot API alike) with no command
+        surface. Same authority shape as /kick: the room's
+        admins only (_mod_gate), target by reply or name (the
+        §29 resolver), one adapter call audited either way
+        (_mod_run), and a platform refusal reported as a
+        refusal — never a claimed grant. A route with no rank
+        verb refuses by name. Demoting Devon herself or the
+        owner is self-guarded inside _mod_run. """
+        verb = "demote" if demote else "promote"
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        res = self._mod_target(surface, key, tail, message)
+        if not res.found:
+            note = self._mod_no_target(res, verb)
+            if note:
+                return note
+            return (f"who should I {verb}? Reply to their message "
+                    "or " + cmd(f"/{verb} @member") + ".")
+        user_id, label = res.member.user_id, res.member.label
+
+        def call(adapter):  # type: ignore[no-untyped-def]
+            fn = getattr(adapter, f"admin_{verb}", None)
+            if fn is None:
+                raise RuntimeError(
+                    f"this platform path cannot {verb} — it has "
+                    "no admin-rank verb")
+            return fn(message.chat, user_id)
+
+        if not self._mod_run(surface, key, message, verb,
+                             user_id, call):
+            return (f"the {verb} didn't go through — the platform "
+                    "refused it (Devon may not be an admin here, "
+                    "or this route cannot grant rank; it's in "
+                    + cmd("/glog") + ").")
+        if demote:
+            text = f"⬇️ {label} is a member again."
+            buttons = [("⬆️ Promote", f"promote {user_id}")]
+        else:
+            text = f"⬆️ {label} is an admin now."
+            buttons = [("⬇️ Demote", f"demote {user_id}")]
+        return self._admin_reply(message, verb, text,
+                                 tag_user_id=user_id,
+                                 buttons=buttons)
 
     def _control_warn(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._mod_gate(message)
@@ -27788,6 +27846,10 @@ class RuntimeGroupMixin:
     })
     _SELF_GUARD_MOD_PENALTIES = frozenset({
         "mute", "ban", "kick", "tban", "fban", "restrict",
+        # demoting Devon herself (or the owner) strips the very
+        # admin grant every other door rides — never reaches the
+        # platform, same as the penalties above.
+        "demote",
     })
 
     def _is_protected_enforcement_target(
