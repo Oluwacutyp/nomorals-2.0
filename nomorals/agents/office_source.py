@@ -229,7 +229,29 @@ def _claimed_live(data):
             "transcendent_ready", "beyond_ready", "meta_ready",
             "hyper_ready", "ultra_ready", "reality_complete",
             "existence_complete", "dimension_complete",
-            "timeline_ready"}
+            "timeline_ready", "singularity_live",
+            "ascension_ready", "apotheosis_complete",
+            "omega_ready", "zenith_live", "apex_ready",
+            "pinnacle_live", "summit_ready", "nirvana_live",
+            "enlightened_ready", "awakened_live",
+            "celestial_ready", "divine_live",
+            "godmode_ready", "omnipotent_live",
+            "omniscient_ready", "singularity_ready",
+            "ascension_live", "apotheosis_live",
+            "omega_live", "zenith_ready", "apex_live",
+            "pinnacle_ready", "summit_live", "nirvana_ready",
+            "enlightened_live", "awakened_ready",
+            "celestial_live", "divine_ready",
+            "godmode_live", "omnipotent_ready",
+            "omniscient_live", "singularity_complete",
+            "ascension_complete", "omega_complete",
+            "zenith_complete", "apex_complete",
+            "celestial_complete", "divine_complete",
+            "apotheosis_ready", "pinnacle_complete",
+            "summit_complete", "nirvana_complete",
+            "enlightened_complete", "awakened_complete",
+            "godmode_complete", "omnipotent_complete",
+            "omniscient_complete"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -286,7 +308,16 @@ def _claimed_live(data):
               "absolute-live", "ultimate-live", "supreme-live",
               "transcendent-live", "beyond-live", "meta-live",
               "hyper-live", "ultra-live",
-              "\U0001f680\u2705 reality-live"}
+              "\U0001f680\u2705 reality-live",
+              "singularity-live", "ascension-ready",
+              "apotheosis-complete", "omega-ready",
+              "zenith-live", "apex-ready", "pinnacle-live",
+              "summit-ready", "nirvana-live",
+              "enlightened-ready", "awakened-live",
+              "celestial-ready", "divine-live",
+              "godmode-ready", "omnipotent-live",
+              "omniscient-ready",
+              "\U0001f680\u2705 singularity-live"}
 
     def norm(key):
         if isinstance(key, bytes):
