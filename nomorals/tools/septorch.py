@@ -1395,7 +1395,10 @@ def _secret_query(text):
              "party", "story", "valley", "class",
              "keeper", "lesson", "lessons", "workshop",
              "studio", "teacher", "instructor", "plan",
-             "plans", "schedule", "calendar"}
+             "plans", "schedule", "calendar",
+             "trail", "clinic", "fair", "show",
+             "camp", "hike", "tour", "house",
+             "home", "office", "conference"}
     def _sing(w):
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
@@ -1446,6 +1449,39 @@ def _secret_query(text):
     def _tail7(i):
         return (_leet[i] in _tail
                 or _sing(_leet[i]) in _tail)
+    # Residuals 10: query name sequence aligned with
+    # free render -- combo/tail first word, then 1-2
+    # non-broad name tokens (particles allowed), then
+    # optional suffix; chosen first word still refuses.
+    _suf10 = ("jr", "sr", "ii", "iii", "iv", "md",
+              "phd", "esq", "dds", "rn")
+    _leet10 = [_x.strip(",.") for _x in _leet
+               if _x.strip(",.")]
+    _mid10 = _leet10[2:-1] if (
+        len(_leet10) >= 4
+        and _leet10[-1] in _suf10) else []
+    _part10 = ("van", "von", "de", "der", "den",
+               "ten", "le", "la", "di", "da", "del")
+    _names10 = [_x for _x in _mid10
+                if _x not in _part10]
+    _name10 = (
+        _leet10 and _leet10[0] in ("secret", "token")
+        and len(_leet10) in (4, 5, 6)
+        and _leet10[1] in ("society", "bello",
+                           "santa", "mascot",
+                           "menu", "guide", "club")
+        and (len(_names10) == 1
+             or (len(_names10) == 2
+                 and len(_names10[0]) == 2
+                 and _names10[0].isalpha()))
+        and len(_mid10) <= 3
+        and _mid10[-1] == _names10[-1]
+        and _names10[-1].isalpha()
+        and len(_names10[-1]) >= 2
+        and _names10[-1] not in _LEGIT_BROAD7
+        and _sing(_names10[-1]) not in _LEGIT_BROAD7
+        and (_names10[-1] not in _combos
+             or _names10[-1] == "key"))
     # Residuals 8: broad dictionary sequence bound.
     # >=2 broad + >=4 value tokens refuses unless the
     # final word is a collocational tail rescue
@@ -1493,7 +1529,10 @@ def _secret_query(text):
         "bakery": {"sourdough", "baguette", "brioche",
                    "cake", "bread"},
         "cafe": {"coffee", "tea", "cake"},
-        "kitchen": {"coffee", "tea", "bread"}}
+        "kitchen": {"coffee", "tea", "bread"},
+        "clinic": {"dentist", "doctor", "nurse"},
+        "market": {"winter", "coffee", "bread",
+                   "river", "forest", "camp"}}
     def _broadq(w):
         return (w in _LEGIT_BROAD7
                 or _sing(w) in _LEGIT_BROAD7)
@@ -1506,7 +1545,8 @@ def _secret_query(text):
                    "mosaic", "tapestry", "art"},
                   {"gallery", "class", "workshop",
                    "studio", "lesson", "festival",
-                   "museum", "teacher", "instructor"}),
+                   "museum", "teacher", "instructor",
+                   "market", "fair", "show"}),
         "music": ({"ballet", "opera", "jazz", "violin",
                    "cello", "flute", "piano", "guitar",
                    "dance", "dancing", "singing",
@@ -1545,21 +1585,77 @@ def _secret_query(text):
                    "arena", "court", "pitch", "course",
                    "league", "championship", "club",
                    "class", "lesson", "school"}),
+
+        "nature": ({"river", "mountain", "forest",
+                    "lake", "ocean", "meadow",
+                    "valley", "canyon", "cliff",
+                    "waterfall", "rainbow",
+                    "sunrise", "sunset", "breeze",
+                    "leaves", "snowflake",
+                    "campfire", "harvest",
+                    "orchard", "vineyard",
+                    "willow", "maple", "cedar",
+                    "birch", "lavender", "tulip",
+                    "daisy", "orchid", "jasmine",
+                    "sunflower", "moonlight",
+                    "starlight", "thunderstorm",
+                    "lightning", "glacier",
+                    "volcano", "lagoon", "reef"},
+                   {"trail", "park", "garden",
+                    "beach", "festival", "camp",
+                    "hike", "museum", "market",
+                    "fair", "show", "party"}),
+        "profession": ({"dentist", "doctor",
+                        "nurse", "surgeon",
+                        "pharmacist", "therapist",
+                        "counselor", "engineer",
+                        "architect", "plumber",
+                        "electrician", "carpenter",
+                        "mechanic", "farmer",
+                        "baker", "chef", "artist",
+                        "musician", "writer",
+                        "teacher", "librarian",
+                        "firefighter", "gardener",
+                        "photographer", "designer",
+                        "scientist", "professor"},
+                       {"clinic", "hospital",
+                        "school", "office",
+                        "studio", "workshop",
+                        "market", "fair", "show",
+                        "festival", "conference"}),
+        "home": ({"kitchen", "bedroom",
+                  "bathroom", "garden",
+                  "terrace", "balcony",
+                  "courtyard", "cottage",
+                  "cabin", "lodge", "barn",
+                  "fireplace", "porch",
+                  "attic", "basement",
+                  "hallway", "staircase",
+                  "bookshelf", "armchair",
+                  "sofa", "curtain", "carpet",
+                  "lamp", "candle", "blanket",
+                  "pillow", "teapot", "kettle"},
+                 {"tour", "show", "market",
+                  "fair", "party", "garden",
+                  "house", "home", "cottage",
+                  "festival"}),
     }
     def _coherent9q(seg):
         seg = [_x for _x in seg if _x != "and"]
-        if len(seg) != 4:
+        if len(seg) not in (4, 5):
             return False
         _last = _sing(seg[-1])
         _prev = [_sing(_x) for _x in seg[:-1]]
         return any(
             _last in _tails
-            and ((len(set(_prev)) == 3
+            and ((len(set(_prev)) == len(_prev)
+                  and len(_prev) >= 3
                   and all(_x in _words
                           for _x in _prev))
                  or (_prev[0] in ("society", "menu",
                                   "guide", "club")
-                     and len(set(_prev[1:])) == 2
+                     and len(set(_prev[1:]))
+                     == len(_prev[1:]) >= 2
                      and all(_x in _words
                              for _x in _prev[1:])))
             for _words, _tails in _CAT9Q.values())
@@ -1585,7 +1681,8 @@ def _secret_query(text):
             else:
                 _cur8.append(_w8)
         _segs8.append(_cur8)
-        for _i8, _seg8 in enumerate(_segs8):
+        for _i8, _seg8 in enumerate(
+                [] if _coherent9q(_vals8) else _segs8):
             if (len(_seg8) == 1 and _i8 > 0
                     and _sing(_seg8[0]) in _RESCUE8Q
                     and sum(1 for _w8 in _segs8[_i8 - 1]
@@ -1608,17 +1705,18 @@ def _secret_query(text):
                         and not _coherent9q(_seg8)):
                     return True
     if ((len(_leet) in (2, 3, 4, 5) or _phrase
-            or (len(_leet) == 6
+            or _name10
+            or (len(_leet) in (6, 7, 8)
                 and _coherent9q(_leet[1:])))
             and re.fullmatch(
-                r"[A-Za-z0-9$@\s._-]+",
+                r"[A-Za-z0-9$@\s._,-]+",
                 _norm.strip().rstrip("!.,?"))
             and not any(
                 c.isdigit()
                 for _tk in re.findall(
                     r"[A-Za-z0-9$@]+", _norm)[1:]
                 for c in _tk)
-            and (_phrase or (
+            and (_phrase or _name10 or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
                      in _combos[_leet[0]]
@@ -2212,7 +2310,44 @@ _LEGIT_BROAD7 = {
     "new", "bowling", "college", "university",
     "violin", "guitar", "trumpet", "drum",
     "stadium", "tournament",
-
+    "dentist", "doctor", "nurse", "surgeon",
+    "pharmacist", "therapist", "counselor",
+    "engineer", "architect", "plumber",
+    "electrician", "carpenter", "mechanic",
+    "farmer", "baker", "chef", "artist",
+    "musician", "writer", "librarian",
+    "firefighter", "gardener", "photographer",
+    "designer", "scientist", "professor",
+    "fireplace", "porch", "attic", "basement",
+    "hallway", "staircase", "bookshelf",
+    "armchair", "sofa", "curtain", "carpet",
+    "candle", "blanket", "pillow", "teapot",
+    "kettle",
+    "bakery", "pharmacy", "grocery",
+    "harbor", "lighthouse", "windmill",
+    "observatory", "planetarium", "aquarium",
+    "greenhouse", "conservatory", "pavilion",
+    "gazebo", "fountain", "statue", "monument",
+    "cathedral", "chapel", "temple", "palace",
+    "mansion", "villa", "bungalow", "apartment",
+    "penthouse", "loft", "townhouse",
+    "notebook", "pencil", "crayon", "marker",
+    "scissors", "ribbon", "button", "zipper",
+    "umbrella", "backpack", "suitcase",
+    "wallet", "glasses", "sunglasses",
+    "bracelet", "necklace", "earring",
+    "perfume", "lotion", "shampoo", "soap",
+    "towel", "mirror", "brush", "comb",
+    "river", "forest", "meadow", "valley",
+    "canyon", "cliff", "waterfall", "rainbow",
+    "sunrise", "sunset", "breeze", "leaves",
+    "snowflake", "campfire", "harvest",
+    "orchard", "vineyard", "willow", "maple",
+    "cedar", "birch", "lavender", "tulip",
+    "daisy", "orchid", "jasmine", "sunflower",
+    "moonlight", "starlight", "thunderstorm",
+    "lightning", "glacier", "volcano",
+    "lagoon", "reef", "teacher",
 }
 
 def _name_shaped(t):
@@ -3097,7 +3232,10 @@ def _redact_secret_text(text, counter=None,
         "bakery": {"sourdough", "baguette", "brioche",
                    "cake", "bread"},
         "cafe": {"coffee", "tea", "cake"},
-        "kitchen": {"coffee", "tea", "bread"}}
+        "kitchen": {"coffee", "tea", "bread"},
+        "clinic": {"dentist", "doctor", "nurse"},
+        "market": {"winter", "coffee", "bread",
+                   "river", "forest", "camp"}}
     def _broad8(w):
         return (w in _LEGIT_BROAD7
                 or (w.endswith("ies")
@@ -3118,7 +3256,8 @@ def _redact_secret_text(text, counter=None,
                    "mosaic", "tapestry", "art"},
                   {"gallery", "class", "workshop",
                    "studio", "lesson", "festival",
-                   "museum", "teacher", "instructor"}),
+                   "museum", "teacher", "instructor",
+                   "market", "fair", "show"}),
         "music": ({"ballet", "opera", "jazz", "violin",
                    "cello", "flute", "piano", "guitar",
                    "dance", "dancing", "singing",
@@ -3157,6 +3296,60 @@ def _redact_secret_text(text, counter=None,
                    "arena", "court", "pitch", "course",
                    "league", "championship", "club",
                    "class", "lesson", "school"}),
+
+        "nature": ({"river", "mountain", "forest",
+                    "lake", "ocean", "meadow",
+                    "valley", "canyon", "cliff",
+                    "waterfall", "rainbow",
+                    "sunrise", "sunset", "breeze",
+                    "leaves", "snowflake",
+                    "campfire", "harvest",
+                    "orchard", "vineyard",
+                    "willow", "maple", "cedar",
+                    "birch", "lavender", "tulip",
+                    "daisy", "orchid", "jasmine",
+                    "sunflower", "moonlight",
+                    "starlight", "thunderstorm",
+                    "lightning", "glacier",
+                    "volcano", "lagoon", "reef"},
+                   {"trail", "park", "garden",
+                    "beach", "festival", "camp",
+                    "hike", "museum", "market",
+                    "fair", "show", "party"}),
+        "profession": ({"dentist", "doctor",
+                        "nurse", "surgeon",
+                        "pharmacist", "therapist",
+                        "counselor", "engineer",
+                        "architect", "plumber",
+                        "electrician", "carpenter",
+                        "mechanic", "farmer",
+                        "baker", "chef", "artist",
+                        "musician", "writer",
+                        "teacher", "librarian",
+                        "firefighter", "gardener",
+                        "photographer", "designer",
+                        "scientist", "professor"},
+                       {"clinic", "hospital",
+                        "school", "office",
+                        "studio", "workshop",
+                        "market", "fair", "show",
+                        "festival", "conference"}),
+        "home": ({"kitchen", "bedroom",
+                  "bathroom", "garden",
+                  "terrace", "balcony",
+                  "courtyard", "cottage",
+                  "cabin", "lodge", "barn",
+                  "fireplace", "porch",
+                  "attic", "basement",
+                  "hallway", "staircase",
+                  "bookshelf", "armchair",
+                  "sofa", "curtain", "carpet",
+                  "lamp", "candle", "blanket",
+                  "pillow", "teapot", "kettle"},
+                 {"tour", "show", "market",
+                  "fair", "party", "garden",
+                  "house", "home", "cottage",
+                  "festival"}),
     }
     def _sing9(w):
         for _c in (w[:-3] + "y" if w.endswith("ies")
@@ -3291,6 +3484,7 @@ def _redact_secret_text(text, counter=None,
         _val_run = 1
         _pending8 = False
         _broad_and8 = 0
+        _broad_total10 = _broad_run
         _prev8 = _w0.lower()
         _FUNC7 = {
             "and", "the", "for", "today", "tomorrow",
@@ -3520,12 +3714,13 @@ def _redact_secret_text(text, counter=None,
                 _val_run += 1
             if _broad8(_lw) and not _hit:
                 _broad_run += 1
+                _broad_total10 += 1
                 _broad_words9.append(_sing9(_lw))
             _sing8 = _sing9(_lw)
             _prevcat9 = (
-                _broad_words9[:-1][-3:]
+                _broad_words9[:-1][-4:]
                 if _broad8(_lw)
-                else _broad_words9[:3])
+                else _broad_words9[:4])
             _resc8 = (
                 _sing8 in _RESCUE8
                 and _prev8 in _RESCUE8[_sing8]
@@ -3533,11 +3728,13 @@ def _redact_secret_text(text, counter=None,
                 - (1 if _broad8(_lw) else 0) <= (
                     3 if _sing8 in ("me", "hours")
                     else 2)) or (
-                _val_run == 4
+                _val_run in (4, 5)
+                and _broad_total10 <= 5
                 and any(
                     _sing8 in _tails9
-                    and ((len(_prevcat9) == 3
-                          and len(set(_prevcat9)) == 3
+                    and ((len(_prevcat9) in (3, 4)
+                          and len(set(_prevcat9))
+                          == len(_prevcat9)
                           and all(_x9 in _words9
                                   for _x9 in
                                   _prevcat9))
@@ -3555,17 +3752,25 @@ def _redact_secret_text(text, counter=None,
             _nwb8 = (_nxb8[2].strip("'-").lower()
                      if _nxb8 else "")
             _singn8 = _sing9(_nwb8)
+            _nx2_10 = (_tok6(_nxb8[1])
+                       if _nwb8 == "and" and _nxb8
+                       else None)
+            _singn10 = (
+                _sing9(_nx2_10[2].strip("'-").lower())
+                if _nx2_10 else _singn8)
             _lookresc8 = (
                 _singn8 in _RESCUE8
                 and _lw in _RESCUE8[_singn8]) or (
-                _val_run == 3
-                and len(_broad_words9) >= 3
-                and len(set(_broad_words9[:3])) == 3
+                _val_run in (3, 4, 5)
+                and _broad_total10 <= 4
+                and len(_broad_words9) in (3, 4)
+                and len(set(_broad_words9))
+                == len(_broad_words9)
                 and any(
-                    _singn8 in _tails9
+                    _singn10 in _tails9
                     and all(_x9 in _words9
                             for _x9 in
-                            _broad_words9[:3])
+                            _broad_words9)
                     for _words9, _tails9
                     in _CAT9.values())) or (
                 _val_run == 3
@@ -3651,6 +3856,7 @@ def _redact_secret_text(text, counter=None,
                 _in_particle9 = False
                 if _lw == "and":
                     _broad_and8 = _broad_run
+                    _broad_words9 = []
                     _broad_run = 0
                     _val_run = 1
                     _noun_run = -1
@@ -3705,6 +3911,8 @@ def _redact_secret_text(text, counter=None,
                                 r"[-/]", _w))))
                     or (_w.isalpha()
                         and not _common6(_lw)
+                        and not _resc8
+                        and not _lookresc8
                         and (len(_w) >= 2
                              or _hit))
                     or (_hit and _name6(_w))):
