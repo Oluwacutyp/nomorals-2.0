@@ -595,7 +595,7 @@ def _resolve_market(raw: Any, *, legacy: bool = False):
             "real_money": False}
 
 
-def catalog_census() -> dict[str, Any]:
+def _catalog_census_inner() -> dict[str, Any]:
     """Reconcile declared V4 entries with reachable entries.
 
     Every declared market/shop/land entry must be reachable
@@ -732,6 +732,12 @@ _BROWSE_SORTS = ("name", "price_asc", "price_desc", "category")
 MAX_BROWSE_LIMIT = 50
 MAX_BROWSE_PAGE = 10_000
 MAX_BROWSE_QUERY = 64
+
+
+
+def catalog_census() -> dict[str, Any]:
+    _s = _REDACT_TOTAL[0]
+    return _public_dict(_catalog_census_inner(), _s)
 
 
 def _fold(text: Any) -> str:
@@ -1155,6 +1161,237 @@ def _secret_query(text):
     return bool(_SECRET_QUERY.search(_norm))
 
 
+#: Secret-shaped FREE TEXT in public dicts/renderers.
+#: keyword[:=]value always redacts (quoted multi-word
+#: values whole); keyword<sep/space>value redacts when
+#: the value looks secret-ish (digit+len>=8 or
+#: len>=16), so legit names like Secret Society /
+#: Token Bello / Token 2026 still render.  Bare token
+#: shapes redact anywhere.  Keyword matching folds
+#: homoglyphs/fullwidth/zero-width first, so obfuscated
+#: keywords cannot slip the value past.  Dict-level
+#: twin of the format renderer: format alone left
+#: hash/settled_how/detail echoing to API callers.
+#: Button payloads are the one named exemption (see
+#: _public_copy): redacting them breaks tap binding.
+_REDACT_TOTAL = [0]
+_SECRET_KW = (
+    r"(?:api[\s_-]?keys?|access[\s_-]?tokens?|"
+    r"auth[\s_-]?tokens?|private[\s_-]?keys?|"
+    r"secret[\s_-]?keys?|tokens?|secrets?|passwords?|"
+    r"passphrase|passcode|passwd|pwd|credentials?|"
+    r"session[\s_-]?ids?|otp|pin|key)")
+_SECRET_PATTERNS = [
+    (re.compile(
+        r"(?<![A-Za-z0-9])[\"']?" + _SECRET_KW +
+        r"[\"']?\s*[:=]\s*[\"'](?P<val>[^\"'\n]{1,200})[\"']",
+        re.I), None),
+    (re.compile(
+        r"(?<![A-Za-z0-9])[\"']?" + _SECRET_KW +
+        r"[\"']?\s*[:=]\s*(?P<val>[^\s\"',}\]]+)", re.I),
+     None),
+    (re.compile(
+        r"\b(?:seed[\s_-]?phrase|mnemonic|"
+        r"recovery[\s_-]?phrase)(?:\s*[:=]\s*|\s+)"
+        r"(?P<val>(?:[A-Za-z]{2,}\s+){2,}[A-Za-z]{2,})",
+        re.I), None),
+    (re.compile(
+        r"\b(?:authorization\s*[:=]\s*(?:bearer|basic)|"
+        r"bearer)\s+(?P<val>[A-Za-z0-9._~+/=-]{6,})",
+        re.I), None),
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"[-_|](?P<val>[A-Za-z0-9][A-Za-z0-9._~+/=-]*)",
+        re.I), "secretish"),
+    (re.compile(
+        r"(?<![A-Za-z0-9])" + _SECRET_KW +
+        r"\s+(?:is\s+)?(?P<val>\S+)", re.I), "secretish"),
+    (re.compile(
+        r"(?P<val>-----BEGIN [A-Z ]*PRIVATE KEY-----"
+        r"(?:.*?-----END [A-Z ]*PRIVATE KEY-----)?)",
+        re.S), None),
+    (re.compile(
+        r"(?P<val>\b(?:sk[-_](?:live|test|proj|ant)?[-_]?"
+        r"[A-Za-z0-9_-]{8,}|rk_live_[A-Za-z0-9]{8,}|"
+        r"whsec_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|"
+        r"github_pat_[A-Za-z0-9_]{8,}|glpat-[\w-]{8,}|"
+        r"xox[baprs]-[\w-]{8,}|AIza[\w-]{10,}|"
+        r"(?:AKIA|ASIA)[0-9A-Z]{12,}|"
+        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."
+        r"[A-Za-z0-9_-]{4,})\b)"), None),
+]
+_CONFUSE = {
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c",
+    "х": "x", "у": "y", "і": "i", "ѕ": "s", "һ": "h",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M",
+    "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T",
+    "Х": "X", "α": "a", "ο": "o", "е": "e", "ρ": "p",
+    "τ": "t", "κ": "k", "ν": "v", "ι": "i",
+}
+
+
+def _secretish(val):
+    v = val.strip(".,;:!?()[]{}<>\"'")
+    return (len(v) >= 8
+            and any(c.isdigit() for c in v)) or len(v) >= 16
+
+
+def _redact_secret_text(text, counter=None):
+    """Redact secret-shaped values in one exact string;
+    never echo them.  Counts into counter (list) and
+    the module total so boundaries can name
+    secret_redactions instead of silently rewriting.
+    Idempotent: [redacted] does not recount."""
+    if type(text) is not str:
+        text = str.__str__(text)
+    folded, idx = [], []
+    for i, c in enumerate(text):
+        if unicodedata.category(c) == "Cf":
+            continue
+        c = _CONFUSE.get(c, c)
+        for d in unicodedata.normalize("NFKC", c):
+            folded.append(d)
+            idx.append(i)
+    folded = "".join(folded)
+    spans = []
+    for pat, cond in _SECRET_PATTERNS:
+        for m in pat.finditer(folded):
+            val = m.group("val")
+            if val.startswith("[redacted"):
+                continue
+            if cond == "secretish" and not _secretish(val):
+                continue
+            spans.append((m.start("val"), m.end("val")))
+    if spans:
+        spans.sort(key=lambda sp: (sp[0], -(sp[1] - sp[0])))
+        kept, last_end = [], -1
+        for a, b in spans:
+            if a >= last_end:
+                kept.append((a, b))
+                last_end = b
+        out, prev = [], 0
+        for a, b in kept:
+            oa, ob = idx[a], idx[b - 1] + 1
+            out.append(text[prev:oa])
+            out.append("[redacted]")
+            prev = ob
+        out.append(text[prev:])
+        text = "".join(out)
+        _REDACT_TOTAL[0] += len(kept)
+        if counter is not None:
+            counter[0] += len(kept)
+    if len(text) > 20000:
+        text = text[:20000] + " [truncated — named]"
+    return text
+
+
+def _public_copy(v, counter=None, depth=0, _memo=None,
+                 _exempt=False, _ctx=None):
+    """Deep copy for public dict surfaces: every string
+    (keys included) secret-redacted, containers copied
+    so callers never hold state references, junk types
+    named by marker instead of echoing, key collisions
+    suffixed named, shared subtrees copied once.
+    Depth/size caps named in-band, never silent.
+    Exemption (named): button payload/params/actor/id
+    and activation_token copy verbatim — redacting a
+    payload breaks its tap id binding; the payload is
+    minted for the bound actor only."""
+    if counter is None:
+        counter = [0]
+    if _memo is None:
+        _memo = {}
+    if depth > 12:
+        return "[redacted: depth — named]"
+    if type(v) is str or isinstance(v, str):
+        t = str.__str__(v)
+        return t if _exempt else _redact_secret_text(
+            t, counter)
+    if v is None or type(v) is bool or type(v) is int:
+        return v
+    if type(v) is float:
+        return v if v == v and abs(v) != float("inf") \
+            else "[named: non-finite number]"
+    if isinstance(v, (dict, list, tuple, set, frozenset)):
+        mk = (id(v), _exempt, _ctx)
+        if mk in _memo:
+            return _memo[mk]
+        if isinstance(v, dict):
+            before = _REDACT_TOTAL[0]
+            out = {}
+            _memo[mk] = out
+            items = list(v.items())
+            for k, x in items[:1024]:
+                if isinstance(k, str):
+                    kk = str.__str__(k)
+                    if not _exempt:
+                        kk = _redact_secret_text(kk, counter)
+                elif k is None or type(k) in (bool, int):
+                    kk = k
+                else:
+                    kk = "[redacted: key — named]"
+                if kk in out:
+                    n = 2
+                    while f"{kk} [collision {n}]" in out:
+                        n += 1
+                    kk = f"{kk} [collision {n}]"
+                child_exempt = _exempt or kk in (
+                    "payload", "activation_token") or (
+                    _ctx == "button" and kk in (
+                        "params", "actor", "id"))
+                out[kk] = _public_copy(
+                    x, counter, depth + 1, _memo,
+                    child_exempt,
+                    "buttons" if kk == "buttons" else None)
+            if len(items) > 1024:
+                tk = "_truncated_keys"
+                while tk in out:
+                    tk += " [collision]"
+                out[tk] = len(items) - 1024
+            delta = _REDACT_TOTAL[0] - before
+            if delta and not _exempt:
+                base = out.get("secret_redactions")
+                out["secret_redactions"] = (
+                    base if type(base) is int else 0) + delta
+            return out
+        if isinstance(v, (set, frozenset)):
+            out = [_public_copy(x, counter, depth + 1,
+                                _memo, _exempt)
+                   for x in sorted(v, key=repr)[:1024]]
+            _memo[mk] = out
+            return out
+        out = []
+        _memo[mk] = out
+        for x in v[:1024]:
+            out.append(_public_copy(
+                x, counter, depth + 1, _memo, _exempt,
+                "button" if _ctx == "buttons" else None))
+        if len(v) > 1024:
+            out.append({"_truncated_items": len(v) - 1024})
+        if isinstance(v, tuple):
+            out = tuple(out)
+            _memo[mk] = out
+        return out
+    return f"[named: {type(v).__name__} not echoed]"
+
+
+def _public_dict(v, since=None):
+    """Public-boundary dict: deep-redacted copy.
+    secret_redactions names the subtree delta, or the
+    since-entry total (builder + boundary redactions)
+    when the door passes its entry snapshot — one
+    merge rule, nested counts preserved not summed
+    twice.  Idempotent on [redacted]."""
+    start = _REDACT_TOTAL[0]
+    out = _public_copy(v)
+    delta = _REDACT_TOTAL[0] - (
+        since if since is not None else start)
+    if delta and type(out) is dict:
+        out["secret_redactions"] = delta
+    return out
+
+
+
 #: Living-economy parity: reference floor feature -> Devon creative
 #: name -> canonical capability id -> proving actions. Creative
 #: names contribute 0 to the numerator; only distinct canonical
@@ -1254,7 +1491,7 @@ PARITY_ROWS = (
 REFERENCE_CATALOG_FLOOR = 289
 
 
-def parity_matrix() -> dict[str, Any]:
+def _parity_matrix_inner() -> dict[str, Any]:
     rows, seen_ids, seen_names, bad = [], set(), set(), []
     for ref, name, cid, actions, status in PARITY_ROWS:
         if cid in seen_ids:
@@ -1280,12 +1517,18 @@ def parity_matrix() -> dict[str, Any]:
             "live_rung_rows": sum(1 for r in rows
                                   if r["status"] == "live_rung"),
             "catalog_counts": CATALOG_COUNTS,
-            "catalog_census": catalog_census(),
+            "catalog_census": _catalog_census_inner(),
             "reference_catalog_floor": REFERENCE_CATALOG_FLOOR,
             "catalog_surpass": CATALOG_COUNTS["total"]
                 > REFERENCE_CATALOG_FLOOR,
             "problems": bad, "silent_drops": 0,
             "fixture_counts_as_live": False, "real_money": False}
+
+
+
+def parity_matrix() -> dict[str, Any]:
+    _s = _REDACT_TOTAL[0]
+    return _public_dict(_parity_matrix_inner(), _s)
 
 
 def _fp_num(v, default=None):
@@ -1818,7 +2061,7 @@ def _store_lock(path, shared=False):
             held.remove(_entry)
 
 
-def living_benchmark() -> dict[str, Any]:
+def _living_benchmark_inner() -> dict[str, Any]:
     """Fixture benchmark on an isolated temp store. Proves
     exactly-once / conservation / parity accounting in-run;
     fixture=True, live=False, gating_authorized=False always.
@@ -2120,7 +2363,7 @@ def living_benchmark() -> dict[str, Any]:
           and not run("browse", kind="no-such-shop").get("ok")
           and not run("browse", limit=51).get("ok"),
           shops_out.get("total"))
-    pm = parity_matrix()
+    pm = _parity_matrix_inner()
     check("parity_distinct_canonical_no_alias_inflation",
           not pm["problems"]
           and pm["distinct_canonical_ids"] == pm["reference_total"]
@@ -2427,9 +2670,17 @@ _UX_RECOVERY = {
 }
 
 
+
+def living_benchmark() -> dict[str, Any]:
+    _s = _REDACT_TOTAL[0]
+    return _public_dict(_living_benchmark_inner(), _s)
+
+
 def instant_feedback(action: str = "") -> dict[str, Any]:
     """Ack the host sends BEFORE work: in-flight, never success."""
     verb = str(action or "").strip().lower()
+    if _redact_secret_text(verb) != verb:
+        verb = "[redacted]"
     return {"ack_text": "\u23f3 Working on it\u2026",
             "state": "in_flight", "action": verb,
             "fake_success": False,
@@ -2451,7 +2702,7 @@ def _ux_button(label, action, params, *, actor, scope, now):
                 os.urandom(16)).hexdigest()[:12]}
     bid = "uxb_" + hashlib.sha256(json.dumps(
         body, sort_keys=True).encode()).hexdigest()[:16]
-    return {"id": bid, "label": label, "action": action,
+    return {"id": bid, "label": _redact_secret_text(str(label)), "action": action,
             "params": clean, "kind": "write" if write else "read",
             "requires_confirm": write,
             "actor_bound": bool(actor), "actor": actor or "",
@@ -2477,7 +2728,7 @@ def _ux_quote(quote, *, actor, scope):
             or (q_scope == "dm" and scope == "group"):
         return {"state": "redacted",
                 "text": "Quoted message unavailable here."}
-    if _secret_query(text):
+    if _secret_query(text) or _redact_secret_text(text) != text:
         return {"state": "refused",
                 "text": "Quoted secret-shaped text not echoed."}
     clean = " ".join(text.split())
@@ -2496,7 +2747,12 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
     surface = surface if surface in UX_SURFACES else "plain"
     scope = "group" if str(scope).lower() == "group" else "dm"
     action = str(out.get("action") or "")
+    if _redact_secret_text(action) != action:
+        action = "[redacted]"
     ok = bool(out.get("ok"))
+    _lines_total = 0
+    _clan_below_fold = 0
+    _lines_below = 0
     who = actor or str(out.get("player") or "")
     # Group surface: private detail never renders; DM pointer only.
     if scope == "group" and action in (
@@ -2529,12 +2785,57 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
     else:
         text = format_septorch_query(out)
         all_lines = text.splitlines()
+        _lines_total = len(all_lines)
         lines = all_lines[:UX_CARD_MAX_LINES]
-        if len(all_lines) > UX_CARD_MAX_LINES:
+        # Clan section above the fold: at a full player
+        # page the clan header sat below line 12, so the
+        # card showed players only.  Pull header + first
+        # clan rows into the card and name how many clan
+        # rows stay below the fold.
+        _chead = next(
+            (i for i, ln in enumerate(all_lines)
+             if ln.startswith("🏰 Clans")), None)
+        _shown_orig = min(_lines_total, UX_CARD_MAX_LINES)
+        if _chead is not None:
+            _sec = []
+            for ln in all_lines[_chead + 1:]:
+                if ln.startswith("• "):
+                    _sec.append(ln)
+                elif "clan page beyond end" in ln:
+                    continue
+                else:
+                    break
+            _ctotal = out.get("clan_rows_total")
+            _ctotal = _ctotal if type(_ctotal) is int                 and _ctotal >= len(_sec) else len(_sec)
+            if _chead > UX_CARD_MAX_LINES - 4:
+                # Header + 3 clan rows would not fit:
+                # pull them above the fold within the
+                # 12-line card (6 head + header + 3 rows
+                # + below/omitted naming lines).
+                lines = (all_lines[:6]
+                         + all_lines[_chead:_chead + 1]
+                         + _sec[:3])
+                _shown_orig = 6 + 1 + min(3, len(_sec))
+                _visible = min(3, len(_sec))
+            else:
+                _visible = max(0, min(
+                    len(_sec),
+                    UX_CARD_MAX_LINES - _chead - 1))
+            _clan_below_fold = max(0, _ctotal - _visible)
+            if _clan_below_fold:
+                lines.append(
+                    f"… {_clan_below_fold} clan rows "
+                    "below fold — 'ranked_board' "
+                    "pages them, nothing silently "
+                    "dropped")
+        _omitted = _lines_total - _shown_orig
+        _lines_below = max(0, _omitted)
+        if _omitted > 0:
             lines.append(
-                f"\u2026 +{len(all_lines) - UX_CARD_MAX_LINES} "
-                "more lines \u2014 ask for a page/search, "
+                f"… +{_omitted} "
+                "more lines — ask for a page/search, "
                 "nothing silently dropped")
+        lines = lines[:UX_CARD_MAX_LINES + 2]
         state = ("confirmed" if ok else "failed")
         if out.get("deduped"):
             state = "already_done"
@@ -2995,6 +3296,7 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
     buttons = [_ux_button(label, act, params, actor=who,
                           scope=scope, now=now)
                for label, act, params in specs[:cap]]
+    lines = [_redact_secret_text(ln) for ln in lines]
     feedback = ({**instant_feedback(action),
                  "final_state": state}
                 if prefs["instant_feedback"] else
@@ -3011,13 +3313,18 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
         "lines": lines,
         "buttons": buttons,
         "numbered_fallback": [
-            f"{i + 1}. {label}" for i, (label, _a, _p)
+            f"{i + 1}. {_redact_secret_text(label)}"
+            for i, (label, _a, _p)
             in enumerate(specs[:max(cap, 3)])] if cap == 0 else [],
+        "lines_total": _lines_total or len(lines),
+        "lines_shown": len(lines),
+        "lines_below_fold": _lines_below,
+        "clan_rows_below_fold": _clan_below_fold,
         "quote_context": (_ux_quote(quote, actor=who, scope=scope)
                           if prefs["quote_context"] else
                           {"state": "off_by_user",
                            "text": ""} if quote else None),
-        "receipt_hash": out.get("receipt_hash"),
+        "receipt_hash": _redact_secret_text(out["receipt_hash"]) if type(out.get("receipt_hash")) is str else out.get("receipt_hash"),
         "real_money": False,
         "live": False,
         "host_wiring_owed": "ack/buttons/quote send on "
@@ -4708,9 +5015,10 @@ def ux_activation(player, actor, query, store_path="",
     if _pre_err is not None:
         return {**_pre_err, "live": False}
     try:
-        return _ux_activation(player, actor, query, _pinned,
-                              chat_key=chat_key,
-                              activate=activate)
+        _s = _REDACT_TOTAL[0]
+        return _public_dict(_ux_activation(
+            player, actor, query, _pinned,
+            chat_key=chat_key, activate=activate), _s)
     except _StorePathError as exc:
         return _store_err(exc)
 
@@ -4727,10 +5035,12 @@ def ux_host_plan(player, actor, query, surface, scope,
     if _pre_err is not None:
         return {**_pre_err, "live": False}
     try:
-        return _ux_plan(player, actor, query, surface, scope,
+        _s = _REDACT_TOTAL[0]
+        return _public_dict(_ux_plan(
+            player, actor, query, surface, scope,
                         _host_token=True,
                         store_path=_pinned,
-                        chat_key=chat_key)
+                        chat_key=chat_key), _s)
     except _StorePathError as exc:
         return _store_err(exc)
 
@@ -5836,6 +6146,38 @@ def _pub_str(v, default=""):
     return v if type(v) is str else default
 
 
+def _pub_text(v, default=""):
+    """Output free text: exact str, secret-shaped values
+    redacted never echoed (legit names render).  Internal
+    lookup keys stay raw via _pub_str; only emitted
+    fields pass here."""
+    return _redact_secret_text(v) \
+        if type(v) is str else default
+
+
+def _corrupt_summary(rows, scope="filtered_pre_query_pre_page",
+                     policy="builder_safe_defaults"):
+    """Door corrupt naming, one closed vocab with the
+    builders: field junk safe-defaults with
+    corrupt_fields (builder_corrupt_fields); doors
+    that refuse record junk use error_kind
+    store_corrupt (policy names which, per door).
+    Summary always present (clean = zeros), scope
+    named exactly: filtered rows, pre-query, pre-page
+    for list doors; all player rows pre-page for
+    history.  Never a second vocabulary."""
+    bad = [r for r in rows if type(r) is dict
+           and r.get("corrupt_fields")]
+    fields = sorted({f for r in bad
+                     for f in r["corrupt_fields"]
+                     if type(f) is str})
+    return {"corrupt_rows": len(bad),
+            "corrupt_fields": fields,
+            "corrupt_scope": scope,
+            "corrupt_naming": "builder_corrupt_fields",
+            "corrupt_policy": policy}
+
+
 def _pub_num(v, default=0):
     return v if _finite_num(v) else default
 
@@ -5856,15 +6198,18 @@ def _pub_name(state, key):
         if type(key) is str else None
     if type(rec) is dict and type(rec.get("name")) is str \
             and rec["name"].strip():
-        return rec["name"]
-    return key if type(key) is str else ""
+        return _redact_secret_text(rec["name"])
+    return _redact_secret_text(key) \
+        if type(key) is str else ""
 
 
 def _pub_clan_name(state, key):
     if type(key) is not str:
         return ""
     name = _clan_display(state, key)
-    return name if type(name) is str else key
+    return _redact_secret_text(name) \
+        if type(name) is str \
+        else _redact_secret_text(key)
 
 
 def _pub_iso(v):
@@ -5894,6 +6239,54 @@ def _is_str_list(v):
         type(x) is str for x in v)
 
 
+def _history_public(e):
+    """One ledger entry as a public row: allowlisted
+    fields, detail deep-redacted copy, junk-typed
+    fields named corrupt_fields (closed vocab)."""
+    if type(e) is not dict:
+        return {"player": "", "action": "", "at": "",
+                "hash": "", "prev": "", "op_id": "",
+                "bridge": {},
+                "detail": {},
+                "corrupt_fields": ["record"],
+                "corrupt_naming":
+                    "builder_corrupt_fields"}
+    bad = []
+    out = {}
+    _counter = [0]
+    for f in ("player", "action", "at", "hash", "prev",
+              "op_id"):
+        v = e.get(f)
+        if type(v) is str:
+            out[f] = _redact_secret_text(v, _counter)
+        else:
+            out[f] = ""
+            if f in e:
+                bad.append(f)
+    _bridge = e.get("bridge")
+    if type(_bridge) is dict:
+        out["bridge"] = _public_copy(_bridge, _counter)
+    elif type(_bridge) is str:
+        out["bridge"] = _redact_secret_text(
+            _bridge, _counter)
+    else:
+        out["bridge"] = {}
+        if "bridge" in e:
+            bad.append("bridge")
+    detail = e.get("detail", {})
+    if type(detail) is dict:
+        out["detail"] = _public_copy(detail, _counter)
+        if _counter[0]:
+            out["secret_redactions"] = _counter[0]
+    else:
+        out["detail"] = {}
+        bad.append("detail")
+    if bad:
+        out["corrupt_fields"] = sorted(bad)
+        out["corrupt_naming"] = "builder_corrupt_fields"
+    return out
+
+
 def _clan_public(state: dict[str, Any], clan: dict[str, Any],
                  ) -> dict[str, Any]:
     """Total/safe: junk-typed fields render defaults and
@@ -5912,12 +6305,14 @@ def _clan_public(state: dict[str, Any], clan: dict[str, Any],
         "war_wins": _finite_num, "war_losses": _finite_num,
         "war_draws": _finite_num, "alliance": _is_str,
         "rating": _finite_num, "tourney_wins": _finite_num})
-    out = {"clan": c["name"] if _is_str(c.get("name"))
+    out = {"clan": _pub_text(c.get("name"))
+           if _is_str(c.get("name"))
            and c["name"].strip() else "",
-           "leader": _pub_str(c.get("leader")),
+           "leader": _pub_text(c.get("leader")),
            "members": [_pub_name(state, m) for m in members],
            "member_count": len(members),
-           "officers": _pub_str_list(c.get("officers")),
+           "officers": [_pub_text(x) for x in
+                        _pub_str_list(c.get("officers"))],
            "treasury_ngn": _ngn(_pub_num(
                c.get("treasury_kobo", 0))),
            "season_points": points,
@@ -5925,15 +6320,17 @@ def _clan_public(state: dict[str, Any], clan: dict[str, Any],
                "wins": _pub_num(c.get("war_wins", 0)),
                "losses": _pub_num(c.get("war_losses", 0)),
                "draws": _pub_num(c.get("war_draws", 0))},
-           "alliance": _pub_str(c.get("alliance")),
+           "alliance": _pub_text(c.get("alliance")),
            "rating": rating, "tier": _tier(rating),
            "tourney_wins": _pub_num(c.get("tourney_wins", 0)),
            "created_at": c.get("created_at")
            if _finite_num(c.get("created_at"))
-           or _is_str(c.get("created_at")) else None,
+           else _pub_text(c.get("created_at")) or None,
            "real_money": False}
     if bad:
         out["corrupt_fields"] = bad
+        out["corrupt_naming"] = \
+            "builder_corrupt_fields"
     return out
 
 
@@ -5957,8 +6354,8 @@ def _war_public(state: dict[str, Any], war: dict[str, Any],
         "winner": lambda v: v is None or _is_str(v),
         "settled_how": lambda v: v is None or _is_str(v),
         "hash": lambda v: v is None or _is_str(v)})
-    out = {"war_id": _pub_str(w.get("id")),
-           "status": _pub_str(w.get("status")),
+    out = {"war_id": _pub_text(w.get("id")),
+           "status": _pub_text(w.get("status")),
            "attacker": _pub_clan_name(state, atk),
            "defender": _pub_clan_name(state, dfn),
            "stake_ngn_each": _ngn(stake),
@@ -5976,12 +6373,14 @@ def _war_public(state: dict[str, Any], war: dict[str, Any],
            "winner": (_pub_clan_name(state, w["winner"])
                       if _is_str(w.get("winner"))
                       and w["winner"] else None),
-           "settled_how": _pub_str(w.get("settled_how"))
+           "settled_how": _pub_text(w.get("settled_how"))
            or None,
-           "hash": _pub_str(w.get("hash")) or None,
+           "hash": _pub_text(w.get("hash")) or None,
            "real_money": False}
     if bad:
         out["corrupt_fields"] = bad
+        out["corrupt_naming"] = \
+            "builder_corrupt_fields"
     return out
 
 
@@ -6123,9 +6522,9 @@ def _alliance_public(state, al):
         "clans": _is_str_list, "vault_kobo": _finite_num,
         "invites": lambda v: type(v) is dict,
         "created_at": lambda v: _finite_num(v) or _is_str(v)})
-    out = {"alliance": _pub_str(a.get("name")),
+    out = {"alliance": _pub_text(a.get("name")),
            "founder_clan": _pub_clan_name(state, founder)
-           if founder in clans else founder,
+           if founder in clans else _pub_text(founder),
            "clans": [_pub_clan_name(state, k)
                      for k in members],
            "clan_count": len(members),
@@ -6138,10 +6537,12 @@ def _alliance_public(state, al):
            if type(a.get("invites")) is dict else 0,
            "created_at": a.get("created_at")
            if _finite_num(a.get("created_at"))
-           or _is_str(a.get("created_at")) else None,
+           else _pub_text(a.get("created_at")) or None,
            "real_money": False}
     if bad:
         out["corrupt_fields"] = bad
+        out["corrupt_naming"] = \
+            "builder_corrupt_fields"
     return out
 
 
@@ -6194,7 +6595,7 @@ def _tourney_public(state, t):
                     _pub_num(mscores.get(ma, 0)),
                     _pub_clan_name(state, mb):
                     _pub_num(mscores.get(mb, 0))},
-                "status": _pub_str(mm.get("status")),
+                "status": _pub_text(mm.get("status")),
                 "winner": (_pub_clan_name(state, mm["winner"])
                            if _is_str(mm.get("winner"))
                            and mm["winner"] else None),
@@ -6210,9 +6611,9 @@ def _tourney_public(state, t):
         "winner": lambda v: v is None or _is_str(v),
         "payout_ngn": lambda v: v is None or _finite_num(v),
         "hash": lambda v: v is None or _is_str(v)})
-    out = {"tourney_id": _pub_str(rec.get("id")),
-           "name": _pub_str(rec.get("name")),
-           "status": _pub_str(rec.get("status")),
+    out = {"tourney_id": _pub_text(rec.get("id")),
+           "name": _pub_text(rec.get("name")),
+           "status": _pub_text(rec.get("status")),
            "size": _pub_num(rec.get("size", 0)),
            "entry_ngn_each": _ngn(entry),
            "pot_ngn": _ngn(entry * len(entrants)),
@@ -6229,10 +6630,12 @@ def _tourney_public(state, t):
                       and rec["winner"] else None),
            "payout_ngn": _pub_num(rec["payout_ngn"])
            if _finite_num(rec.get("payout_ngn")) else None,
-           "hash": _pub_str(rec.get("hash")) or None,
+           "hash": _pub_text(rec.get("hash")) or None,
            "real_money": False}
     if bad:
         out["corrupt_fields"] = bad
+        out["corrupt_naming"] = \
+            "builder_corrupt_fields"
     return out
 
 
@@ -6382,8 +6785,8 @@ def _duel_public(state, d):
         "winner": lambda v: v is None or _is_str(v),
         "ends_at": lambda v: v is None or _finite_num(v),
         "hash": lambda v: v is None or _is_str(v)})
-    out = {"duel_id": _pub_str(rec.get("id")),
-           "status": _pub_str(rec.get("status")),
+    out = {"duel_id": _pub_text(rec.get("id")),
+           "status": _pub_text(rec.get("status")),
            "challenger": _pub_name(state, chal),
            "opponent": _pub_name(state, opp),
            "stake_ngn_each": _ngn(stake),
@@ -6404,16 +6807,23 @@ def _duel_public(state, d):
            "winner": (_pub_name(state, rec["winner"])
                       if _is_str(rec.get("winner"))
                       and rec["winner"] else None),
-           "rating_delta": rec.get("rating_delta")
-           if _finite_num(rec.get("rating_delta"))
-           or type(rec.get("rating_delta")) is dict
-           and all(_finite_num(v) for v in
-                   rec["rating_delta"].values()) else None,
+           "rating_delta": (
+               {_redact_secret_text(k): v
+                for k, v in rec["rating_delta"].items()
+                if type(k) is str}
+               if type(rec.get("rating_delta")) is dict
+               and all(_finite_num(v) for v in
+                       rec["rating_delta"].values())
+               else rec.get("rating_delta")
+               if _finite_num(rec.get("rating_delta"))
+               else None),
            "ends_at": _pub_iso(rec.get("ends_at")),
-           "hash": _pub_str(rec.get("hash")) or None,
+           "hash": _pub_text(rec.get("hash")) or None,
            "real_money": False}
     if bad:
         out["corrupt_fields"] = bad
+        out["corrupt_naming"] = \
+            "builder_corrupt_fields"
     return out
 
 
@@ -6819,7 +7229,7 @@ _IN_FETCH = contextvars.ContextVar(
 #: Trade quotes prefetched before the main flock, keyed
 #: (canonical symbol, legacy) -> (fetch-start monotonic,
 #: quote dict). Set only for one buy/sell/long/short/close
-#: dispatch attempt; quote() inside the flock serves only
+#: dispatch attempt; _quote_inner() inside the flock serves only
 #: this cache (miss/stale = named stale_quote, door retries
 #: with a fresh prefetch) and never fetches under the flock.
 #: Age bound from fetch START (conservative: rung as_of may
@@ -6905,7 +7315,7 @@ def _as_of_verdict(kind, sym, as_of):
 
 #: Quotes served from the prefetch cache inside the flock
 #: for THIS dispatch, revalidated at commit. Serve-time
-#: checks alone let the hold between quote() and the
+#: checks alone let the hold between _quote_inner() and the
 #: os.replace commit (FX serve, mutation, receipt,
 #: whole-state dumps/write/fsync, GIL/CPU starvation)
 #: cross MAX_PREFETCH_AGE_S / the as_of bound and still
@@ -7107,7 +7517,7 @@ def _fetch(url: str, fetcher: Any = None) -> str:
     return box["value"]
 
 
-def quote(symbol: str, *, fetcher: Any = None,
+def _quote_inner(symbol: str, *, fetcher: Any = None,
           _legacy: bool = False) -> dict[str, Any]:
     """One pinned rung per market; down is named, never invented."""
     resolved = _resolve_market(symbol, legacy=_legacy)
@@ -7224,6 +7634,12 @@ def quote(symbol: str, *, fetcher: Any = None,
             "live": kind == "crypto", "real_money": False}
 
 
+
+def quote(symbol: str, **kw: Any) -> dict[str, Any]:
+    _s = _REDACT_TOTAL[0]
+    return _public_dict(_quote_inner(symbol, **kw), _s)
+
+
 def _prefetch_trade_quotes_inner(action, symbol, item, key,
                            store_path, fetcher, op_id="",
                            qty=0, leverage=1, amount=0):
@@ -7240,7 +7656,7 @@ def _prefetch_trade_quotes_inner(action, symbol, item, key,
     flock every state fact is revalidated on live state
     (identity, dedupe, joined, balance/holdings/position);
     only the price comes from here, age-bounded in
-    quote(). Symbol+FX fetch in parallel (sequential
+    _quote_inner(). Symbol+FX fetch in parallel (sequential
     11s+11s would age the first past the bound and make
     slow-rung trades impossible). Fetch deadline reserves
     door budget for flock+RMW so a hung rung returns
@@ -7315,7 +7731,7 @@ def _prefetch_trade_quotes_inner(action, symbol, item, key,
                     pos.get("symbol"), str):
                 return cache
             start = time.monotonic()
-            q = quote(pos["symbol"], fetcher=fetcher,
+            q = _quote_inner(pos["symbol"], fetcher=fetcher,
                       _legacy=True)
             resolved = _resolve_market(pos["symbol"],
                                        legacy=True)
@@ -7333,7 +7749,7 @@ def _prefetch_trade_quotes_inner(action, symbol, item, key,
         box = {}
 
         def _one(name, sym):
-            box[name] = quote(sym, fetcher=fetcher)
+            box[name] = _quote_inner(sym, fetcher=fetcher)
 
         threads = [threading.Thread(
             target=contextvars.copy_context().run,
@@ -7367,7 +7783,7 @@ def _prefetch_trade_quotes(*args: Any, **kw: Any):
         _PREFETCHED_QUOTES.set(_prior)
 
 
-def bulk_quotes(symbols: Any, *, fetcher: Any = None,
+def _bulk_quotes_inner(symbols: Any, *, fetcher: Any = None,
                 ) -> dict[str, Any]:
     """Bulk rung: one fetch per provider group where the rung
     supports it (Binance symbols list, Frankfurter multi-quote
@@ -7539,7 +7955,7 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
                            resolve_errors[s]["error_kind"],
                        "error": resolve_errors[s]["error"]}
         elif s not in rows:
-            q = quote(s, fetcher=fetcher)
+            q = _quote_inner(s, fetcher=fetcher)
             rows[s] = q if q.get("ok") else {
                 "ok": False, "symbol": s,
                 "error_kind": q.get("error_kind"),
@@ -7556,7 +7972,13 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
             "real_money": False}
 
 
-def cbn_rate(*, fetcher: Any = None) -> dict[str, Any]:
+
+def bulk_quotes(symbols: Any, **kw: Any) -> dict[str, Any]:
+    _s = _REDACT_TOTAL[0]
+    return _public_dict(_bulk_quotes_inner(symbols, **kw), _s)
+
+
+def _cbn_rate_inner(*, fetcher: Any = None) -> dict[str, Any]:
     url = "https://www.cbn.gov.ng/MonetaryPolicy/decisions.html"
     try:
         html = _fetch(url, fetcher)
@@ -7576,7 +7998,7 @@ def cbn_rate(*, fetcher: Any = None) -> dict[str, Any]:
             "note": "first MPC block only; scrape rung, no CBN API"}
 
 
-def nigeria_cpi(*, fetcher: Any = None) -> dict[str, Any]:
+def _nigeria_cpi_inner(*, fetcher: Any = None) -> dict[str, Any]:
     url = ("https://api.worldbank.org/v2/country/NGA/indicator/"
            "FP.CPI.TOTL.ZG?format=json&per_page=5")
     try:
@@ -7590,6 +8012,17 @@ def nigeria_cpi(*, fetcher: Any = None) -> dict[str, Any]:
             "year": row["date"], "provider": "world-bank-wdi",
             "url": url, "fetched_at": _iso(_now()),
             "note": "annual CPI, not a daily tick"}
+
+
+
+def cbn_rate(**kw: Any) -> dict[str, Any]:
+    _s = _REDACT_TOTAL[0]
+    return _public_dict(_cbn_rate_inner(**kw), _s)
+
+
+def nigeria_cpi(**kw: Any) -> dict[str, Any]:
+    _s = _REDACT_TOTAL[0]
+    return _public_dict(_nigeria_cpi_inner(**kw), _s)
 
 
 def _bulk_qty(qty: Any) -> int | dict[str, Any]:
@@ -8332,7 +8765,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
         return {"ok": True, "action": action,
                 "actions": list(SEPTORCH_ACTIONS),
                 "catalog_counts": CATALOG_COUNTS,
-                "catalog_census": catalog_census(),
+                "catalog_census": _catalog_census_inner(),
                 "starting_ngn": STARTING_NGN,
                 "max_leverage": MAX_LEVERAGE,
                 "currency": "NGN (play)", "real_money": False,
@@ -8356,7 +8789,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 "reads": reads, "writes_post_only":
                 sorted(_WRITE_ACTIONS),
                 "catalog_counts": CATALOG_COUNTS,
-                "catalog_census": catalog_census(),
+                "catalog_census": _catalog_census_inner(),
                 "caps": {"max_leverage": MAX_LEVERAGE,
                          "max_order_ngn": MAX_ORDER_NGN},
                 "examples": ["help", "catalog query=btc",
@@ -8377,7 +8810,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 "next": "catalog search, then quote, then trade",
                 "real_money": False}
     if action == "parity":
-        return {"ok": True, "action": action, **parity_matrix()}
+        return {"ok": True, "action": action, **_parity_matrix_inner()}
     if action == "assassins":
         _tier_f, _tsrc, _terr = _default_slug(
             item, symbol, query, set(ASSASSIN_TIERS),
@@ -8428,7 +8861,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "never a farm (play NGN)",
                 "real_money": False}
     if action == "benchmark":
-        return living_benchmark()
+        return _living_benchmark_inner()
     if action not in ("catalog", "market", "quotes", "quote",
                       "cbn"):
         _pinned_store, _pre_err = _store_preflight(store_path)
@@ -8575,7 +9008,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
         return {"ok": True, "action": action, "rows": rows,
                 **meta, "kind": want_kind,
                 "catalog_counts": CATALOG_COUNTS,
-                "catalog_census": catalog_census(),
+                "catalog_census": _catalog_census_inner(),
                 "real_money": False}
     if action == "market":
         syms = [s for s in sorted(MARKETS)
@@ -8604,7 +9037,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     "rows": [], "quotes": [], "kind": want_kind,
                     **meta,
                     "silent_drops": 0, "real_money": False}
-        bulk = bulk_quotes(syms, fetcher=fetcher)
+        bulk = _bulk_quotes_inner(syms, fetcher=fetcher)
         return {"ok": True, "action": action,
                 "kind": want_kind,
                 "quotes": bulk["quotes"],
@@ -8612,16 +9045,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 "down_count": bulk["down_count"],
                 "silent_drops": 0, **meta, "real_money": False}
     if action == "quotes":
-        return bulk_quotes(symbols or symbol or query,
+        return _bulk_quotes_inner(symbols or symbol or query,
                            fetcher=fetcher)
     if action == "quote":
-        q = quote(symbol, fetcher=fetcher)
+        q = _quote_inner(symbol, fetcher=fetcher)
         return {**q, "action": action} if q.get("ok") else q
     if action == "cbn":
-        out = cbn_rate(fetcher=fetcher)
+        out = _cbn_rate_inner(fetcher=fetcher)
         return {**out, "action": action} if out.get("ok") else out
     if action == "inflation":
-        cpi = nigeria_cpi(fetcher=fetcher)
+        cpi = _nigeria_cpi_inner(fetcher=fetcher)
         state = _locked_snapshot(store_path)
         if state.get("_corrupt"):
             return _err("store_corrupt",
@@ -8765,11 +9198,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 rows.sort(key=lambda r: (-r["season_points"],
                                          -r["rating"],
                                          r["alliance"]))
+                _csum = _corrupt_summary(rows, policy="door_refuses_record_junk")
                 rows, meta = _page(rows, query, page, limit)
                 if meta.get('ok') is False:
-                    return {**meta, "action": action}
+                    return {**meta, "action": action, **_csum}
                 return {"ok": True, "action": action,
-                        "rows": rows, **meta,
+                        "rows": rows, **_csum, **meta,
                         **({"resolved_clan": _resolved}
                            if _resolved else {}),
                         "rules": "allied clans cannot war each "
@@ -8918,11 +9352,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if kind:
                     rows = [r for r in rows
                             if r["status"] == kind.lower()]
+                _csum = _corrupt_summary(rows, policy="door_refuses_record_junk")
                 rows, meta = _page(rows, query, page, limit)
                 if meta.get('ok') is False:
-                    return {**meta, "action": action}
+                    return {**meta, "action": action, **_csum}
                 return {"ok": True, "action": action,
-                        "rows": rows, **meta,
+                        "rows": rows, **_csum, **meta,
                         **({"resolved_clan": _resolved}
                            if _resolved else {}),
                         "kind": kind.lower() if kind else "",
@@ -8998,11 +9433,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "settled|expired")
                         rows = [r for r in rows
                                 if r["status"] == _kind]
+                    _csum = _corrupt_summary(rows, policy="door_refuses_record_junk")
                     rows, meta = _page(rows, query, page, limit)
                     if meta.get('ok') is False:
-                        return {**meta, "action": action}
+                        return {**meta, "action": action,
+                                **_csum}
                     return {"ok": True, "action": action,
-                            "rows": rows, **meta, **_bextra,
+                            "rows": rows, **_csum, **meta,
+                            **_bextra,
                             "kind": _kind if kind else "",
                             "real_money": False}
                 _bpairs, _berr = _board_players(state, _bkey)
@@ -9343,11 +9781,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if kind:
                     rows = [r for r in rows
                             if r["status"] == kind.lower()]
+                _csum = _corrupt_summary(rows, policy="door_refuses_record_junk")
                 rows, meta = _page(rows, query, page, limit)
                 if meta.get('ok') is False:
-                    return {**meta, "action": action}
+                    return {**meta, "action": action, **_csum}
                 return {"ok": True, "action": action,
-                        "rows": rows, **meta,
+                        "rows": rows, **_csum, **meta,
                         **({"resolved_clan": _resolved}
                            if _resolved else {}),
                         "kind": kind.lower() if kind else "",
@@ -9485,11 +9924,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
             rows.sort(key=lambda r: (-r["season_points"],
                                      -r["treasury_ngn"],
                                      r["clan"]))
+            _csum = _corrupt_summary(rows)
             rows, meta = _page(rows, query, page, limit)
             if meta.get('ok') is False:
-                return {**meta, "action": action}
+                return {**meta, "action": action, **_csum}
             return {"ok": True, "action": action, "rows": rows,
-                    **meta,
+                    **_csum, **meta,
                     **({"resolved_clan": _resolved}
                        if _resolved else {}),
                     "real_money": False}
@@ -9780,7 +10220,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 "same market as symbol — nothing "
                 "traded")
     if action in ("buy", "sell", "long", "short", "close"):
-        # Fetch outside the flock; quote() inside serves
+        # Fetch outside the flock; _quote_inner() inside serves
         # only this age-bounded cache. Wrapper clears it
         # per attempt and retries stale_quote bounded.
         _PREFETCHED_QUOTES.set(_prefetch_trade_quotes(
@@ -9988,7 +10428,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                        if _bkey else {})}
         if action == "verify":
             prev, bad = "genesis", 0
-            for entry in state["ledger"]:
+            _vledger = state.get("ledger")
+            for entry in (_vledger
+                          if type(_vledger) is list
+                          else []):
+                if type(entry) is not dict or any(
+                        k not in entry for k in
+                        ("player", "action", "detail",
+                         "op_id", "at", "prev", "hash")):
+                    bad += 1
+                    continue
                 body = {k: entry[k] for k in
                         ("player", "action", "detail", "op_id", "at",
                          "prev")}
@@ -9997,8 +10446,11 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if entry["prev"] != prev or digest != entry["hash"]:
                     bad += 1
                 prev = entry["hash"]
-            return {"ok": bad == 0, "action": action,
-                    "ledger_len": len(state["ledger"]),
+            return {"ok": bad == 0
+                    and type(_vledger) is list,
+                    "action": action,
+                    "ledger_len": len(_vledger)
+                    if type(_vledger) is list else 0,
                     "broken_links": bad,
                     "note": "unkeyed SHA-256 = consistency, "
                             "not authenticity"}
@@ -10007,12 +10459,35 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         f"{name} has not joined — action=join first")
         p = players[key]
         if action == "history":
-            rows = [e for e in state["ledger"]
-                    if e["player"] == key][::-1]
-            rows, meta = _page(rows, query, page, limit)
+            _ledger = state.get("ledger")
+            _ledger_bad = _ledger is not None and                 type(_ledger) is not list
+            _ledger = _ledger if type(_ledger) is list                 else []
+            _junk = sum(1 for e in _ledger
+                        if type(e) is not dict
+                        or type(e.get("player")) is not str)
+            # Public rows BEFORE search/page: filtering
+            # raw rows was a presence oracle for secret
+            # substrings in detail.  Search runs over
+            # the redacted allowlist only.
+            pub_all = [_history_public(e) for e in _ledger
+                       if type(e) is dict
+                       and e.get("player") == key][::-1]
+            _csum = _corrupt_summary(
+                pub_all, scope="all_player_rows_pre_page")
+            if _ledger_bad:
+                _csum["corrupt_rows"] += 1
+                _csum["corrupt_fields"] = sorted(
+                    set(_csum["corrupt_fields"])
+                    | {"ledger"})
+            rows, meta = _page(pub_all, query, page, limit)
+            _extra = {"corrupt_ledger_rows": _junk,
+                      "corrupt_ledger_scope":
+                          "unattributable_or_junk_player"}
             if meta.get('ok') is False:
-                return {**meta, "action": action}
-            return {"ok": True, "action": action, "rows": rows,
+                return {**meta, "action": action,
+                        **_csum, **_extra}
+            return {"ok": True, "action": action,
+                    "rows": rows, **_csum, **_extra,
                     **meta, "real_money": False}
         if action == "settings":
             return {"ok": True, "action": action,
@@ -10758,7 +11233,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         f"{action} item does not name "
                         "the same market as symbol — "
                         "nothing traded")
-            q = quote(symbol, fetcher=fetcher)
+            q = _quote_inner(symbol, fetcher=fetcher)
             if not q.get("ok"):
                 return q
             sym = q["symbol"]
@@ -10783,7 +11258,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 # NGN cost via USDNGN rung for non-NGN quotes.
                 fx = 1.0
                 if q["unit"] != "NGN":
-                    fq = quote("USDNGN", fetcher=fetcher)
+                    fq = _quote_inner("USDNGN", fetcher=fetcher)
                     if not fq.get("ok"):
                         return fq
                     fx = fq["price"]
@@ -10929,7 +11404,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                             f"close named {symbol} but the "
                             f"position is {pos['symbol']} — "
                             "nothing closed")
-            q = quote(pos["symbol"], fetcher=fetcher,
+            q = _quote_inner(pos["symbol"], fetcher=fetcher,
                       _legacy=True)
             if not q.get("ok"):
                 return q
@@ -14603,7 +15078,7 @@ def _septorch_dispatch(*args: Any, **kw: Any) -> dict[str, Any]:
     point and returns from dozens of branches; the door
     wrapper restored it, but a direct dispatch caller
     leaked the cache into the ambient context, where a
-    later quote() served stale/miss instead of fetching
+    later _quote_inner() served stale/miss instead of fetching
     and a later non-trade dispatch inherited a dead
     cache. Save/restore here so every caller — door,
     tap execute, direct — leaves the context exactly as
@@ -14650,10 +15125,11 @@ def septorch(action: str = "status", *, player: str = "",
     Only that named class maps; real bugs still raise.
     """
     if _IN_FETCH.get():
-        return _err("refused",
-                    "septorch re-entry from inside a "
-                    "fetcher refused; fetchers are pure "
-                    "GETs and must not write the store")
+        return _public_dict(_err(
+            "refused",
+            "septorch re-entry from inside a "
+            "fetcher refused; fetchers are pure "
+            "GETs and must not write the store"))
     try:
         with _door_deadline():
             _prior_cache = _PREFETCHED_QUOTES.get()
@@ -14665,8 +15141,9 @@ def septorch(action: str = "status", *, player: str = "",
             # call (tap execute) rebinds its own and
             # restores the outer on exit.
             _CLOSE_INTENT.set("")
+            _since = _REDACT_TOTAL[0]
             try:
-                return _septorch_door_attempts(
+                return _public_dict(_septorch_door_attempts(
                     action, player=player, target=target,
                     symbol=symbol, amount=amount, qty=qty,
                     leverage=leverage, item=item,
@@ -14677,11 +15154,11 @@ def septorch(action: str = "status", *, player: str = "",
                     fill_slots=fill_slots, value=value,
                     sort=sort, store_path=store_path,
                     fetcher=fetcher, _prior_cache=_prior_cache,
-                    **_kw)
+                    **_kw), _since)
             finally:
                 _CLOSE_INTENT.set(_prior_intent)
     except _StorePathError as exc:
-        return _store_err(exc)
+        return _public_dict(_store_err(exc))
 
 
 def _septorch_door_attempts(action, *, _prior_cache, **kw):
@@ -14745,9 +15222,11 @@ def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
     # One door budget across dispatch + prefs snapshot.
     try:
         with _door_deadline():
-            return _septorch_query_inner(action, **kw)
+            _since = _REDACT_TOTAL[0]
+            return _public_dict(
+                _septorch_query_inner(action, **kw), _since)
     except _StorePathError as exc:
-        return _store_err(exc)
+        return _public_dict(_store_err(exc))
 
 
 def _septorch_query_inner(action: str = "status",
@@ -15573,39 +16052,16 @@ def _format_septorch_query_inner(out) -> str:
             "'shop', 'market' or 'devon help'.")
 
 
-_RENDER_SECRET = re.compile(
-    r"(?<![A-Za-z0-9])(api[\s_-]?key|private[\s_-]?key|"
-    r"seed[\s_-]?phrase|access[\s_-]?key|secret|password|"
-    r"passphrase|passcode|passwd|pwd|token|mnemonic|"
-    r"bearer|credentials?|key)"
-    r"(\s*[:=]\s*|\s+(?:is\s+)?)(\S+)",
-    re.I)
-
-
 def _redact_render(text):
-    """Never echo secret-shaped values in rendered text:
-    keyword[:=]value always redacts; keyword<space>value
-    redacts when the value looks secret-ish (digit or
-    long), so legit names like Secret Society / Token
-    Bello still render.  Control/format chars stripped
+    """Rendered text twin of the dict boundary: same
+    secret redaction, control/format chars stripped
     (no fake-line injection), output capped named."""
-    def _sub(m):
-        sep, val = m.group(2), m.group(3)
-        if ":" in sep or "=" in sep or len(val) >= 12 \
-                or any(c.isdigit() for c in val):
-            return m.group(1) + sep + "[redacted]"
-        return m.group(0)
-    text = _RENDER_SECRET.sub(_sub, text)
-    text = re.sub(
-        r"\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|"
-        r"github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{12,}|"
-        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."
-        r"[A-Za-z0-9_-]{4,})\b", "[redacted]", text)
+    text = _redact_secret_text(text)
     text = "".join(c for c in text if c in "\n\t" or
                    unicodedata.category(c) not in
                    ("Cc", "Cf"))
     if len(text) > 16000:
-        text = text[:16000] + "\n↪ render truncated — named"
+        text = text[:16000] + "\n\u21aa render truncated \u2014 named"
     return text
 
 
@@ -15853,13 +16309,13 @@ def register(registry: Any) -> None:
                 not in _public:
             player, _err, _host = registry.bind_host_identity(player)
             if _err is not None:
-                return {**_err, "action": action,
+                return {**_err, "action": _redact_secret_text(str(action)),
                         "real_money": False}
             if actor:
                 _bound_actor, _err, _ = \
                     registry.bind_host_identity(actor)
                 if _err is not None:
-                    return {**_err, "action": action,
+                    return {**_err, "action": _redact_secret_text(str(action)),
                             "real_money": False}
             actor = _host["actor"]
             if _host["chat_kind"] == "group":
