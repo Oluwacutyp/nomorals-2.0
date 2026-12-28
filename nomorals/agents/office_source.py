@@ -194,7 +194,17 @@ def _claimed_live(data):
             "live_for_everyone", "live_worldwide",
             "serving_everyone", "open_to_everyone",
             "public_access_live", "customer_access_live",
-            "fully_launched", "fully_released"}
+            "fully_launched", "fully_released",
+            "universe_live", "cosmos_ready", "galaxy_live",
+            "all_humans_live", "everyone_live",
+            "open_access_live", "migration_done",
+            "switch_done", "transition_complete",
+            "handover_complete", "rollout_finished",
+            "launch_finished", "release_finished",
+            "deployment_finished", "serving_world",
+            "serving_planet", "humanity_live", "earth_live",
+            "global_launch_complete", "world_launch_complete",
+            "universe_complete"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -231,7 +241,13 @@ def _claimed_live(data):
               "release-complete", "users-live",
               "customers-live", "public-launch", "world-live",
               "global-live", "planet-ready", "everyone-ready",
-              "\U0001f680\u2705 cutover-complete"}
+              "\U0001f680\u2705 cutover-complete",
+              "universe-live", "cosmos-ready", "galaxy-live",
+              "transition-complete", "handover-complete",
+              "migration-done", "switch-done",
+              "rollout-finished", "launch-finished",
+              "serving-world", "earth-live",
+              "\U0001f680\u2705 universe-live"}
 
     def norm(key):
         if isinstance(key, bytes):
