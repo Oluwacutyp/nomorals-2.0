@@ -694,15 +694,18 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
     if not isinstance(runs, (list, tuple)):
         return bad("runs")
     def _truthy(value):
+        if isinstance(value, (bytes, bytearray)):
+            try: value = bytes(value).decode()
+            except Exception: return False
         return value is True or (isinstance(value, (int, float))
                 and not isinstance(value, bool) and value == 1) or (
             isinstance(value, str)
-            and value.strip().lower() in ("true", "yes", "y", "on", "1",
-                                          "green", "live", "complete",
-                                          "ready", "passed", "pass",
-                                          "success", "successful", "ok",
-                                          "done", "verified", "proven",
-                                          "enabled", "approved"))
+            and value.strip().lower().strip("!.") in (
+                "true", "yes", "y", "t", "on", "1", "✓", "✔",
+                "green", "live", "complete", "ready", "passed",
+                "pass", "success", "successful", "ok", "done",
+                "verified", "proven", "enabled", "approved",
+                "affirmative"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -710,13 +713,19 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
         if depth > 32:
             return False
         if isinstance(value, Mapping):
-            return any((re.sub(r"[^a-z0-9]+", "_",
-                        str(k).strip().lower()).strip("_") in (
+            def _norm(k):
+                k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(k).strip())
+                k = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", k)
+                return re.sub(r"[^a-z0-9]+", "_", k.lower()).strip("_")
+            return any((_norm(k) in (
                         "live_allowed", "live", "green", "live_proven",
                         "exact_ci_complete", "ready", "ci_green",
                         "ci_complete", "all_green", "passed", "success",
                         "verified", "proven", "complete", "ok", "done",
-                        "live_ready", "deploy_ready") and _truthy(v))
+                        "live_ready", "deploy_ready", "is_green",
+                        "all_passed", "checks_passed", "ci_passed",
+                        "build_green", "is_live", "live_now",
+                        "ship_ready") and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple, set, frozenset)):
