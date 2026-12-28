@@ -1076,7 +1076,14 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "deployment_live", "prod_live", "in_production",
     "shipped", "deployed", "green_light", "all_clear",
     "clear_to_ship", "ready_to_ship", "deployment_ready",
-    "release_approved", "fully_green", "tests_green"})
+    "release_approved", "fully_green", "tests_green",
+    "ci_status_green", "all_systems_go", "launch_ready",
+    "go_for_launch", "live_in_prod", "now_live",
+    "is_deployed", "has_shipped", "build_is_green",
+    "everything_passed", "all_tests_passed",
+    "pipeline_complete", "deployment_complete", "in_prod",
+    "prod_ready", "all_checks_ok", "deployment_success",
+    "gone_live", "fully_live", "totally_green"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
@@ -1084,7 +1091,11 @@ _CLAIMED_TRUTHY = frozenset({
     "affirmative", "✅", "🟢", "🟩", "✔️", "👍", "💚",
     "🟩🟩", "👌", "🆗", "💯", "🚀", "succeeded",
     "🟢🟢", "✅✅", "all green", "all-green",
-    "checks passed", "checks green", "ci green"})
+    "checks passed", "checks green", "ci green",
+    "all systems go", "all-systems-go", "live now",
+    "live-now", "all clear", "all-clear", "fully green",
+    "fully-green", "checks passed \U0001f7e2",
+    "\U0001f7e2\u2705", "\u2705\U0001f7e2"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -1100,7 +1111,7 @@ _HOMOGLYPHS = str.maketrans({
     "\u03b1": "a", "\u03b5": "e", "\u03bf": "o",
     "\u03c1": "p", "\u03c4": "t", "\u03c5": "u",
     "\u03c7": "x", "\u03b9": "i", "\u03ba": "k",
-    "\u03bd": "v"})
+    "\u03bd": "v", "\u03c3": "s", "\u03c2": "s"})
 
 
 def _claimed_key(key: Any) -> str:
@@ -1124,8 +1135,13 @@ def _claimed_key(key: Any) -> str:
 
 def _is_claimed_key(key: Any) -> bool:
     normed = _claimed_key(key)
-    return normed in _CLAIMED_LIVE_KEYS or \
-        normed.replace("v", "n") in _CLAIMED_LIVE_KEYS
+    if normed in _CLAIMED_LIVE_KEYS:
+        return True
+    # Greek nu normalizes to v; try each v as n singly so
+    # live_i<nu>_prod matches without mangling live itself.
+    return any(normed[:i] + "n" + normed[i + 1:]
+               in _CLAIMED_LIVE_KEYS
+               for i, ch in enumerate(normed) if ch == "v")
 
 
 def _claimed_live(value: Any, depth: int = 0) -> bool:
@@ -1306,6 +1322,23 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "greenLight", "allClear", "clearToShip",
                  "readyToShip", "deploymentReady",
                  "releaseApproved", "fullyGreen", "testsGreen",
+                 "ci_status_green", "all_systems_go",
+                 "launch_ready", "go_for_launch",
+                 "live_in_prod", "now_live", "is_deployed",
+                 "has_shipped", "build_is_green",
+                 "everything_passed", "all_tests_passed",
+                 "pipeline_complete", "deployment_complete",
+                 "in_prod", "prod_ready", "all_checks_ok",
+                 "deployment_success", "gone_live",
+                 "fully_live", "totally_green",
+                 "ciStatusGreen", "allSystemsGo",
+                 "launchReady", "goForLaunch", "liveInProd",
+                 "nowLive", "isDeployed", "hasShipped",
+                 "buildIsGreen", "everythingPassed",
+                 "allTestsPassed", "pipelineComplete",
+                 "deploymentComplete", "inProd", "prodReady",
+                 "allChecksOk", "deploymentSuccess",
+                 "goneLive", "fullyLive", "totallyGreen",
                  "claim",
                  "claims", "claims2", "meta", "metadata",
                  "provenance", "status"):
