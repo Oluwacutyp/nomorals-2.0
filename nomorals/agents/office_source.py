@@ -153,7 +153,19 @@ def _claimed_live(data):
             "pipeline_complete", "deployment_complete",
             "in_prod", "prod_ready", "all_checks_ok",
             "deployment_success", "gone_live", "fully_live",
-            "totally_green"}
+            "totally_green", "good_to_go", "ready_for_launch",
+            "cleared_for_launch", "launch_cleared", "all_good",
+            "ready_to_go", "ready_to_launch", "cleared_to_launch", "ship_it",
+            "send_it", "rollout_complete", "rollout_done",
+            "released", "in_the_wild", "public_live",
+            "customers_live", "serving_traffic",
+            "accepting_traffic", "traffic_live", "no_blockers",
+            "zero_blockers", "blockers_clear", "gate_passed",
+            "gates_passed", "gate_green", "promoted_to_prod",
+            "promotion_complete", "prod_promoted",
+            "live_traffic", "rollout_live", "launch_complete",
+            "launch_done", "deployment_done",
+            "release_complete"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -166,7 +178,11 @@ def _claimed_live(data):
               "all-green", "checks green", "ci green",
               "all-systems-go", "all systems go", "live-now",
               "live now", "all clear", "fully green",
-              "checks passed", "\U0001f7e2\u2705"}
+              "checks passed", "\U0001f7e2\u2705",
+              "good-to-go", "good to go", "ready for launch",
+              "ship it", "send it", "rollout complete",
+              "serving traffic", "no blockers", "gate passed",
+              "\U0001f680\u2705", "\U0001f7e2\U0001f680"}
 
     def norm(key):
         if isinstance(key, bytes):
