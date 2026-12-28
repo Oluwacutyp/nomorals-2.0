@@ -185,7 +185,16 @@ def _claimed_live(data):
             "go_now", "launch_it", "deploy_it", "release_it",
             "ship_today", "launch_today", "production_launch",
             "release_day", "launch_day", "go_public",
-            "public_launch", "customer_launch"}
+            "public_launch", "customer_launch",
+            "cutover_complete", "traffic_cutover", "world_live",
+            "global_live", "planet_ready", "everyone_ready",
+            "all_users_live", "cutover_done",
+            "migration_complete", "switch_complete",
+            "traffic_switched", "release_done",
+            "live_for_everyone", "live_worldwide",
+            "serving_everyone", "open_to_everyone",
+            "public_access_live", "customer_access_live",
+            "fully_launched", "fully_released"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -216,7 +225,13 @@ def _claimed_live(data):
               "customer-safe", "user-ready", "public-ready",
               "market-ready", "rollout-ready", "final-approval",
               "final-signoff", "world-ready",
-              "\U0001f680\u2705 ship-now"}
+              "\U0001f680\u2705 ship-now", "cutover-complete",
+              "traffic-cutover", "launch-complete",
+              "deployment-done", "rollout-live",
+              "release-complete", "users-live",
+              "customers-live", "public-launch", "world-live",
+              "global-live", "planet-ready", "everyone-ready",
+              "\U0001f680\u2705 cutover-complete"}
 
     def norm(key):
         if isinstance(key, bytes):
