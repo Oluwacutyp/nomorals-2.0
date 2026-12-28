@@ -705,8 +705,8 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
             isinstance(value, str)
             and value.strip().lower().replace("\ufe0f", "").strip("!.") in (
                 "true", "yes", "y", "t", "on", "1", "✓", "✔",
-                "✅", "🟢", "🟩", "☑", "👍", "💚", "green", "live", "complete", "ready",
-                "passed", "pass", "success", "successful", "ok",
+                "✅", "🟢", "🟩", "🟩🟩", "☑", "👍", "💚", "👌", "🆗", "💯", "🚀", "green", "live", "complete", "ready",
+                "passed", "pass", "success", "successful", "succeeded", "ok",
                 "done", "verified", "proven", "enabled", "approved",
                 "affirmative"))
     def _claimed(value, depth=0):
@@ -721,6 +721,8 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                     try: k = bytes(k).decode()
                     except Exception: k = ""
                 k = unicodedata.normalize("NFKC", str(k).strip())
+                k = k.translate(str.maketrans(
+                    "аеорсхуАВЕКМНОРСТХ", "aeopcxyABEKMHOPCTX"))
                 k = re.sub(r"[\u200b-\u200d\ufeff]", "", k)
                 k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", k)
                 k = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", k)
@@ -742,7 +744,13 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "mergeable", "shippable", "deployable",
                         "live_verified", "exact_head_green",
                         "all_passing", "passing", "ci_verified",
-                        "head_green", "main_green", "green_build") and _truthy(v))
+                        "head_green", "main_green", "green_build",
+                        "ci_passing", "all_ok", "everything_green",
+                        "status_green", "build_success", "test_success",
+                        "checks_success", "workflow_passed",
+                        "pipeline_passed", "suite_passed",
+                        "verified_live", "proven_live", "go_live",
+                        "production_live", "release_live") and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple, set, frozenset)):
