@@ -275,7 +275,8 @@ def _clean_expected(raw: Any) -> str | None:
 
 _CLAIM_KEYS = frozenset(
     ("live_allowed", "live", "live_proven", "green", "ready",
-     "exact_ci_complete"))
+     "exact_ci_complete", "ci_green", "passed", "success",
+     "verified", "complete", "ok", "done", "live_ready"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -286,22 +287,33 @@ def _claim_truthy(value: Any) -> bool:
     return (isinstance(value, str)
             and value.strip().lower()
             in ("true", "1", "yes", "on", "green", "live",
-                "complete", "ready"))
+                "complete", "ready", "passed", "success", "ok",
+                "y", "enabled", "done", "verified"))
+
+
+def _claim_key(key: Any) -> str:
+    if not isinstance(key, str):
+        return ""
+    return re.sub(r"[-\s]+", "_", key.strip().lower())
 
 
 def _claimed_live(value: Any, depth: int = 0) -> bool:
-    """Bounded recursive claimed-live scan (mapping/list)."""
-    if depth > 4:
+    """Bounded recursive claimed-live scan (mapping/sequence/set)."""
+    if depth > 32:
         return False
     if isinstance(value, dict):
         for key, item in list(value.items())[:32]:
-            if (isinstance(key, str)
-                    and key.strip().lower() in _CLAIM_KEYS
+            if (_claim_key(key) in _CLAIM_KEYS
                     and _claim_truthy(item)):
                 return True
             if _claimed_live(item, depth + 1):
                 return True
-    elif isinstance(value, (list, tuple)):
+    elif isinstance(value, tuple) and len(value) == 2:
+        if (_claim_key(value[0]) in _CLAIM_KEYS
+                and _claim_truthy(value[1])):
+            return True
+        return any(_claimed_live(item, depth + 1) for item in value)
+    elif isinstance(value, (list, tuple, set, frozenset)):
         return any(_claimed_live(item, depth + 1)
                    for item in list(value)[:32])
     return False
@@ -348,7 +360,9 @@ def _build_identity(service: Any, expected: str | None,
     # Nested claim/meta/status containers count too — a claim
     # buried one level down is still only a claim.
     for attr in ("live_allowed", "live", "live_proven", "green",
-                 "ready", "exact_ci_complete", "claim", "claims",
+                 "ready", "exact_ci_complete", "ci_green", "passed",
+                 "success", "verified", "complete", "ok", "done",
+                 "live_ready", "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
                  "health", "proof", "evidence"):
