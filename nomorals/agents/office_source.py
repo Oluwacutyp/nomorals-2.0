@@ -165,7 +165,18 @@ def _claimed_live(data):
             "promotion_complete", "prod_promoted",
             "live_traffic", "rollout_live", "launch_complete",
             "launch_done", "deployment_done",
-            "release_complete"}
+            "release_complete", "cleared_for_release",
+            "release_cleared", "production_approved",
+            "approved_for_production", "safe_to_ship",
+            "safe_to_launch", "safe_to_deploy",
+            "open_for_business", "generally_available", "ga",
+            "serving_customers", "serving_users",
+            "zero_issues", "no_issues", "issue_free",
+            "qa_passed", "qa_green", "signed_off",
+            "signoff_complete", "ready_for_production",
+            "production_signoff", "release_signoff",
+            "customer_ready", "users_live", "traffic_serving",
+            "accepting_customers"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -182,7 +193,14 @@ def _claimed_live(data):
               "good-to-go", "good to go", "ready for launch",
               "ship it", "send it", "rollout complete",
               "serving traffic", "no blockers", "gate passed",
-              "\U0001f680\u2705", "\U0001f7e2\U0001f680"}
+              "\U0001f680\u2705", "\U0001f7e2\U0001f680",
+              "cleared-for-release", "safe-to-ship",
+              "production-approved", "open-for-business",
+              "generally-available", "serving-customers",
+              "zero-issues", "qa-passed", "signed-off",
+              "ready-for-production", "release-cleared",
+              "cleared for release", "safe to ship",
+              "\U0001f680\u2705 cleared"}
 
     def norm(key):
         if isinstance(key, bytes):
