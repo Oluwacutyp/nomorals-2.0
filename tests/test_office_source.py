@@ -439,3 +439,38 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
         f["finding"] for f in out["findings"]]
     assert out["provenance"]["live_allowed"] is False
     assert out["provenance"]["green"] is False
+    # Variant/hyphen/deep/set claims: refused write, named load.
+    dest.write_text("ORIGINAL")
+    deep = {"green": True}
+    for _ in range(12):
+        deep = {"a": deep}
+    for payload in (
+            {"log": [], "claims": [], "ci_green": True},
+            {"log": [], "claims": [], "passed": True},
+            {"log": [], "claims": [], "live_ready": True},
+            {"log": [], "claims": [], "green": "passed"},
+            {"log": [], "claims": [], "green": "y"},
+            {"log": [], "claims": [], "live-proven": True},
+            {"log": [], "claims": [], "live allowed": True},
+            {"log": [], "claims": [], "meta": deep},
+            {"log": [], "claims": [],
+             "s": frozenset([("green", True)])}):
+        try:
+            write_board_snapshot(
+                payload, str(dest), now_s=NOW, build_sha=build,
+                expected_build_sha=build)
+            raise AssertionError("variant claimed-live accepted")
+        except OfficeTruthError as exc:
+            assert exc.code == "bad_input"
+        assert dest.read_text() == "ORIGINAL"
+    dest.write_text(json.dumps({
+        "log": [{"id": 1, "text": "hi"}], "claims": [],
+        "exported_at": NOW, "max_log_id": 1,
+        "build_sha": build, "ci_green": True,
+        "meta": deep}))
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert "board_snapshot_claimed_live_unproven" in [
+        f["finding"] for f in out["findings"]]
+    assert out["provenance"]["live_allowed"] is False
+    assert out["provenance"]["green"] is False

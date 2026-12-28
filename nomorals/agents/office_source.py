@@ -108,40 +108,64 @@ def _claimed_live(data):
     """Claimed live/green anywhere nested, bounded search.
 
     A snapshot/export can never claim its own live/green proof,
-    however deeply the claim is buried (``claim{green:True}``,
-    ``meta{nested{live_proven:1}}``).  Iterative with a node
+    however deeply or oddly the claim is buried: variant keys
+    (``ci_green``/``passed``/``live_ready``), hyphen/space keys
+    (``live-proven``, ``live allowed``), truthy variants
+    (``"passed"``/``"ok"``/``"y"``/``"enabled"``), deep nesting,
+    and set/pair-shaped claims all count.  Iterative with a node
     budget and cycle guard, so garbage nesting cannot hang or
-    crash the door; truthy means True / 1 / "true" / "yes" /
-    "on" / "green" / "live" / "complete" / "ready".
+    crash the door.
     """
-    keys = ("live_allowed", "green", "live_proven", "live",
-            "ready", "exact_ci_complete")
-    truthy = ("true", "yes", "on", "green", "live",
-              "complete", "ready")
+    keys = {"live_allowed", "green", "live_proven", "live",
+            "ready", "exact_ci_complete", "ci_green",
+            "ci_complete", "all_green", "passed", "success",
+            "verified", "proven", "complete", "ok", "done",
+            "live_ready"}
+    truthy = {"true", "yes", "on", "green", "live",
+              "complete", "ready", "passed", "success", "ok",
+              "y", "enabled"}
+
+    def norm(key):
+        if not isinstance(key, str):
+            return None
+        return re.sub(r"[^a-z0-9]+", "_",
+                      key.strip().lower()).strip("_")
+
+    def claimed(value):
+        return (value is True
+                or (isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and value == 1)
+                or (isinstance(value, str)
+                    and value.strip().lower() in truthy))
+
     stack = [(data, 0)]
     seen = set()
     budget = 10000
     while stack and budget > 0:
         node, depth = stack.pop()
         budget -= 1
+        if depth > 32:
+            continue
         if isinstance(node, Mapping):
-            if id(node) in seen or depth > 8:
+            if id(node) in seen:
                 continue
             seen.add(id(node))
-            for key in keys:
-                value = node.get(key)
-                if value is True or value == 1 and not isinstance(
-                        value, bool) or isinstance(value, str) \
-                        and value.strip().lower() in truthy:
+            for key, value in node.items():
+                if norm(key) in keys and claimed(value):
                     return True
             stack.extend((v, depth + 1) for v in node.values())
-        elif isinstance(node, (list, tuple)):
-            if id(node) in seen or depth > 8:
+        elif isinstance(node, (list, tuple, set, frozenset)):
+            if id(node) in seen:
                 continue
             seen.add(id(node))
+            # Pair-shaped claim: ("green", True) inside a set/list.
+            if (isinstance(node, tuple) and len(node) == 2
+                    and norm(node[0]) in keys
+                    and claimed(node[1])):
+                return True
             stack.extend((v, depth + 1) for v in node)
     return False
-
 
 def classify_fetch_error(exc: BaseException, mode: str) -> str:
     """Named fetch-failure kind; exception text never echoed."""
