@@ -1056,15 +1056,23 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "passed", "success", "verified", "proven", "complete", "ok",
     "done", "live_ready", "is_green", "all_passed",
     "checks_passed", "ci_passed", "build_green", "is_live",
-    "live_now", "ship_ready", "deploy_ready"})
+    "live_now", "ship_ready", "deploy_ready",
+    "ci_green_status", "is_ci_green", "green_ci",
+    "all_checks_green", "checks_green", "build_passed",
+    "merge_ready", "release_ready", "production_ready"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
     "verified", "done", "t", "✓", "✔",
-    "affirmative"})
+    "affirmative", "✅", "🟢"})
 
 
 def _claimed_key(key: Any) -> str:
+    if isinstance(key, (bytes, bytearray)):
+        try:
+            key = bytes(key).decode("utf-8", "strict")
+        except Exception:  # noqa: BLE001
+            return ""
     if not isinstance(key, str):
         return ""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ",
@@ -1106,9 +1114,12 @@ def _claimed_live(value: Any, depth: int = 0) -> bool:
 def _claimed_truthy(value: Any) -> bool:
     if value is True:
         return True
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_claimed_truthy(item)
+                   for item in list(value)[:64])
     if isinstance(value, (int, float)) \
             and not isinstance(value, bool):
-        return value == 1
+        return value > 0 and value != float("inf")
     if isinstance(value, (bytes, bytearray)):
         try:
             value = bytes(value).decode("utf-8", "strict")
@@ -1170,7 +1181,12 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "exactCiComplete", "isGreen", "allPassed",
                  "checksPassed", "ciPassed", "buildGreen",
                  "is_live", "liveNow", "shipReady",
-                 "deployReady", "claim",
+                 "deployReady", "ci_green_status",
+                 "is_ci_green", "green_ci",
+                 "all_checks_green", "checks_green",
+                 "build_passed", "merge_ready",
+                 "release_ready", "production_ready",
+                 "claim",
                  "claims", "claims2", "meta", "metadata",
                  "provenance", "status"):
         present, raw = _safe_attr(context, attr)
