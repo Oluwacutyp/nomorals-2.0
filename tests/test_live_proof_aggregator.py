@@ -284,7 +284,18 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "✅"}, {"green": "🟢"},
                  {"green": ["true"]}, {"green": 2},
                  {"meta": {b"live": True}},
-                 {"meta": [("ci_green_status", True)]}):
+                 {"meta": [("ci_green_status", True)]},
+                 {"tests_passed": True}, {"suite_green": True},
+                 {"pipeline_green": True}, {"workflow_green": True},
+                 {"checks_ok": True}, {"build_ok": True},
+                 {"mergeable": True}, {"shippable": True},
+                 {"deployable": True}, {"live_verified": True},
+                 {"exact_head_green": True}, {"all_passing": True},
+                 {"green": "🟩"}, {"green": "✔️"},
+                 {"green": "👍"}, {"green": "💚"},
+                 {"ｇｒｅｅｎ": True}, {"gre\u200ben": True},
+                 {"claims": [["green", True]]},
+                 {"meta": {"testsPassed": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])

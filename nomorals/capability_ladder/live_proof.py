@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+import unicodedata
 from typing import Any, Mapping, Sequence
 
 SCHEMA = "nomorals.live_proof/v1"
@@ -702,9 +703,9 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
         return value is True or (isinstance(value, (int, float))
                 and not isinstance(value, bool) and value > 0) or (
             isinstance(value, str)
-            and value.strip().lower().strip("!.") in (
+            and value.strip().lower().replace("\ufe0f", "").strip("!.") in (
                 "true", "yes", "y", "t", "on", "1", "✓", "✔",
-                "✅", "🟢", "green", "live", "complete", "ready",
+                "✅", "🟢", "🟩", "☑", "👍", "💚", "green", "live", "complete", "ready",
                 "passed", "pass", "success", "successful", "ok",
                 "done", "verified", "proven", "enabled", "approved",
                 "affirmative"))
@@ -719,7 +720,9 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 if isinstance(k, (bytes, bytearray)):
                     try: k = bytes(k).decode()
                     except Exception: k = ""
-                k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(k).strip())
+                k = unicodedata.normalize("NFKC", str(k).strip())
+                k = re.sub(r"[\u200b-\u200d\ufeff]", "", k)
+                k = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", k)
                 k = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", k)
                 return re.sub(r"[^a-z0-9]+", "_", k.lower()).strip("_")
             return any((_norm(k) in (
@@ -733,14 +736,22 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "ship_ready", "ci_green_status", "is_ci_green",
                         "green_ci", "all_checks_green", "checks_green",
                         "build_passed", "merge_ready", "release_ready",
-                        "production_ready") and _truthy(v))
+                        "production_ready", "tests_passed", "test_passed",
+                        "suite_green", "pipeline_green",
+                        "workflow_green", "checks_ok", "build_ok",
+                        "mergeable", "shippable", "deployable",
+                        "live_verified", "exact_head_green",
+                        "all_passing", "passing", "ci_verified",
+                        "head_green", "main_green", "green_build") and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
         if isinstance(value, (list, tuple, set, frozenset)):
-            if isinstance(value, tuple) and len(value) == 2 and \
+            if isinstance(value, (list, tuple)) and len(value) == 2 and \
                     _claimed({value[0]: value[1]}, depth + 1):
                 return True
             return any(_claimed(v, depth + 1) for v in value)
+        if hasattr(value, "__dict__"):
+            return _claimed(vars(value), depth + 1)
         return False
     for r in runs:
         if not isinstance(r, Mapping) or _claimed(r):
