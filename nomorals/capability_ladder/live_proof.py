@@ -765,7 +765,15 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "heaven live", "eden ready",
                 "arcadia live", "liberation ready",
                 "salvation live", "redemption ready",
-                "dawn live", "sunrise ready"))
+                "dawn live", "sunrise ready",
+                "aurora live", "meridian ready",
+                "horizon live", "daybreak ready",
+                "firstlight live", "morningstar ready",
+                "solstice live", "equinox ready",
+                "starlight live", "moonrise ready",
+                "twilight live", "twilight ready",
+                "golden hour ready", "blue hour live",
+                "eventide ready", "vesper live"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -952,7 +960,17 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "sunrise_ready", "genesis_ready",
                         "phoenix_live", "utopia_ready",
                         "paradise_live", "heaven_ready",
-                        "eden_live")
+                        "eden_live", "aurora_live",
+                        "meridian_ready", "horizon_live",
+                        "daybreak_ready", "firstlight_live",
+                        "morningstar_ready", "solstice_live",
+                        "equinox_ready", "starlight_live",
+                        "moonrise_ready", "twilight_live",
+                        "golden_hour_ready", "blue_hour_live",
+                        "eventide_ready", "vesper_live",
+                        "aurora_ready", "meridian_live",
+                        "horizon_ready", "daybreak_live",
+                        "firstlight_ready")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
