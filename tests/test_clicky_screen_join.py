@@ -597,7 +597,28 @@ class TestWindowsLiveExactBuild:
                       {"meta": {"x": {"ci_green_status": True}}},
                       {"meta": [("merge_ready", True)]},
                       {"ci_green_status": True},
-                      {"meta": {"ciGreenStatus": True}}):
+                      {"meta": {"ciGreenStatus": True}},
+                      {"meta": {"tests_passed": True}},
+                      {"meta": {"suite_green": True}},
+                      {"meta": {"pipeline_green": True}},
+                      {"meta": {"workflow_green": True}},
+                      {"meta": {"checks_ok": True}},
+                      {"meta": {"build_ok": True}},
+                      {"meta": {"mergeable": True}},
+                      {"meta": {"shippable": True}},
+                      {"meta": {"deployable": True}},
+                      {"meta": {"live_verified": True}},
+                      {"meta": {"exact_head_green": True}},
+                      {"meta": {"all_passing": True}},
+                      {"green": "\U0001f7e9"},
+                      {"green": "\u2714\ufe0f"},
+                      {"green": "\U0001f44d"},
+                      {"green": "\U0001f49a"},
+                      {"meta": {"\uff47\uff52\uff45\uff45\uff4e": True}},
+                      {"meta": {"gre\u200ben": True}},
+                      {"meta": {"testsPassed": True}},
+                      {"meta": [["green", True]]},
+                      {"tests_passed": True}):
             svc = self._svc(tmp_path)
             for key, value in attrs.items():
                 setattr(svc, key, value)

@@ -48,6 +48,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 from typing import Any
 
 from . import loop as _loop
@@ -282,7 +283,10 @@ _CLAIM_KEYS = frozenset(
      "deploy_ready", "ci_green_status", "is_ci_green",
      "green_ci", "all_checks_green", "checks_green",
      "build_passed", "merge_ready", "release_ready",
-     "production_ready"))
+     "production_ready", "tests_passed", "suite_green",
+     "pipeline_green", "workflow_green", "checks_ok",
+     "build_ok", "mergeable", "shippable", "deployable",
+     "live_verified", "exact_head_green", "all_passing"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -298,12 +302,14 @@ def _claim_truthy(value: Any) -> bool:
         except Exception:  # noqa: BLE001 - garbage is not truthy
             return False
     return (isinstance(value, str)
-            and value.strip().lower().rstrip("!.")
+            and value.strip().lower().rstrip("!.\ufe0f")
             in ("true", "1", "yes", "on", "green", "live",
                 "complete", "ready", "passed", "success", "ok",
                 "y", "enabled", "done", "verified", "t",
                 "\u2713", "\u2714", "affirmative",
-                "\u2705", "\U0001f7e2"))
+                "\u2705", "\U0001f7e2", "\U0001f7e9",
+                "\u2714\ufe0f", "\U0001f44d",
+                "\U0001f49a"))
 
 
 def _claim_key(key: Any) -> str:
@@ -314,6 +320,8 @@ def _claim_key(key: Any) -> str:
             return ""
     if not isinstance(key, str):
         return ""
+    key = unicodedata.normalize("NFKC", key)
+    key = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", key)
     camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key.strip())
     return re.sub(r"[-\s]+", "_", camel.lower())
 
@@ -330,6 +338,11 @@ def _claimed_live(value: Any, depth: int = 0) -> bool:
             if _claimed_live(item, depth + 1):
                 return True
     elif isinstance(value, tuple) and len(value) == 2:
+        if (_claim_key(value[0]) in _CLAIM_KEYS
+                and _claim_truthy(value[1])):
+            return True
+        return any(_claimed_live(item, depth + 1) for item in value)
+    elif isinstance(value, list) and len(value) == 2:
         if (_claim_key(value[0]) in _CLAIM_KEYS
                 and _claim_truthy(value[1])):
             return True
@@ -394,6 +407,14 @@ def _build_identity(service: Any, expected: str | None,
                  "isCiGreen", "greenCi", "allChecksGreen",
                  "checksGreen", "buildPassed", "mergeReady",
                  "releaseReady", "productionReady",
+                 "tests_passed", "suite_green", "pipeline_green",
+                 "workflow_green", "checks_ok", "build_ok",
+                 "mergeable", "shippable", "deployable",
+                 "live_verified", "exact_head_green",
+                 "all_passing", "testsPassed", "suiteGreen",
+                 "pipelineGreen", "workflowGreen", "checksOk",
+                 "buildOk", "liveVerified", "exactHeadGreen",
+                 "allPassing",
                  "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
@@ -408,6 +429,15 @@ def _build_identity(service: Any, expected: str | None,
                          else {attr: claimed}):
             if "dom_claimed_live_unproven" not in findings:
                 findings.append("dom_claimed_live_unproven")
+    try:
+        _attrs = vars(service)
+    except Exception:  # noqa: BLE001 - no instance dict, no scan
+        _attrs = {}
+    if isinstance(_attrs, dict) and _claimed_live(
+            {k: v for k, v in list(_attrs.items())[:64]
+             if k not in ("manager", "build_sha")}):
+        if "dom_claimed_live_unproven" not in findings:
+            findings.append("dom_claimed_live_unproven")
     status = ("configured" if build
               else "invalid" if findings else "unconfigured")
     match = None
