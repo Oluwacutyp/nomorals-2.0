@@ -5082,18 +5082,173 @@ def _duel_corrupt(d):
     return False
 
 
+#: Declared visible/searchable row fields for _page query
+#: matching.  Query matches ONLY these human name/text
+#: fields (exact str values, plus exact-str items of the
+#: list fields) — never dict keys, hashes, prev/op_id,
+#: amounts, dates, booleans, params, scores/ratings or
+#: nested records, so query="hash"/"status"/"real_money"/
+#: "false"/"ngn"/an amount or hash substring cannot return
+#: rows whose visible text does not contain it.  Visible
+#: handles (_SEARCH_HANDLE_FIELDS: duel_id/war_id/
+#: tourney_id/canonical_id/suggestion item) match ONLY on
+#: exact folded equality — query="duel-7" finds that duel,
+#: query="duel"/"war" does not match every row via its id.
+#: History ledger rows recurse one level into ``detail``
+#: with _DETAIL_SEARCH_FIELDS (its own allowlist: symbol/
+#: zone/location/target/setting/claimed/...; never unit=
+#: NGN, from/to=wallet_kobo, leader/winner keys, op_id/
+#: hash/prev; detail item is an exact handle like the
+#: suggestions list).  Tourney match statuses are visible
+#: state and searchable.  ``from`` (movement origin,
+#: constant per door) is excluded; destination country/to
+#: search.  A row with no searchable field never matches a
+#: non-empty query; plain string rows (market symbols)
+#: search themselves.  Matching is per-field phrase, or
+#: token-AND across visible fields — never a concatenated
+#: string.  Per-field/list caps bound junk rows; rows cut
+#: by a cap are counted in meta search_truncated_rows.
+_SEARCH_FIELDS = (
+    "name", "player", "clan", "alliance", "founder_clan",
+    "leader", "attacker", "defender", "winner",
+    "challenger", "opponent", "country", "to",
+    "slug", "symbol", "category", "kind", "status", "tier",
+    "action", "reason", "text", "unit", "terrain",
+    "limited_by", "settled_how", "shop", "shop_name",
+    "department")
+_SEARCH_LIST_FIELDS = (
+    "members", "officers", "clans", "entrants", "seeds")
+_SEARCH_HANDLE_FIELDS = (
+    "duel_id", "war_id", "tourney_id", "canonical_id",
+    "item")
+_DETAIL_SEARCH_FIELDS = (
+    "symbol", "zone", "location", "target", "setting",
+    "clan", "alliance", "country", "name", "kind",
+    "status", "provider", "covers", "match_rule")
+_SEARCH_FIELD_CAP = 512
+_SEARCH_LIST_CAP = 64
+
+
+def _search_fields(row):
+    """(visible field values, handle values, truncated)
+    for one _page row.  Exact types only: subclass/junk
+    values contribute nothing and never crash; row keys
+    are never iterated, only allowlisted lookups."""
+    if type(row) is str:
+        return [row], [], False
+    if type(row) is not dict:
+        return [], [], False
+    parts, handles, truncated = [], [], False
+
+    def add(v):
+        nonlocal truncated
+        if type(v) is str and v:
+            if len(v) > _SEARCH_FIELD_CAP:
+                truncated = True
+                v = v[:_SEARCH_FIELD_CAP]
+            parts.append(v)
+
+    for f in _SEARCH_FIELDS:
+        add(row.get(f))
+    for f in _SEARCH_LIST_FIELDS:
+        v = row.get(f)
+        if type(v) in (list, tuple):
+            if len(v) > _SEARCH_LIST_CAP:
+                truncated = True
+            for x in v[:_SEARCH_LIST_CAP]:
+                add(x)
+    for f in _SEARCH_HANDLE_FIELDS:
+        v = row.get(f)
+        if type(v) is str and v:
+            handles.append(v)
+    matches = row.get("matches")
+    if type(matches) in (list, tuple):
+        for m in matches[:_SEARCH_LIST_CAP]:
+            if type(m) is dict:
+                add(m.get("status"))
+    detail = row.get("detail")
+    if type(detail) is dict:
+        for f in _DETAIL_SEARCH_FIELDS:
+            add(detail.get(f))
+        claimed = detail.get("claimed")
+        if type(claimed) in (list, tuple):
+            for x in claimed[:_SEARCH_LIST_CAP]:
+                add(x)
+        v = detail.get("item")
+        if type(v) is str and v:
+            handles.append(v)
+    return parts, handles, truncated
+
+
+def _search_text(row):
+    """Visible searchable text (space-joined fields) —
+    display/debug view of _search_fields; matching itself
+    is per-field/token-AND, never this concatenation."""
+    return " ".join(_search_fields(row)[0])
+
+
+def _page_query_gate(query):
+    """Uniform _page query gate, like browse/shops: exact
+    str (None/"" = no query), <=64 printable chars, and a
+    normalized (NFKC + format-char strip) secret-shape
+    check.  Refusal never echoes the query.  Returns
+    (query_str, None) or (None, err_dict).  Residual:
+    _SECRET catches keyword[:=] shapes only."""
+    if query is None:
+        return "", None
+    if type(query) is not str:
+        return None, _err("bad_input",
+                          "query must be text")
+    if len(query) > MAX_BROWSE_QUERY or any(
+            ord(c) < 32 or ord(c) == 127 for c in query):
+        return None, _err(
+            "bad_input",
+            f"search query must be <={MAX_BROWSE_QUERY} "
+            "printable chars")
+    _norm = "".join(c for c in unicodedata.normalize(
+        "NFKC", query) if unicodedata.category(c) != "Cf")
+    if _SECRET.search(_norm):
+        return None, _err(
+            "refused",
+            "secret-shaped search refused, not echoed")
+    return query, None
+
+
 def _page(rows, query="", page=1, limit=20):
     # Fold both sides like browse search: a list query for
     # "red-lions"/"apo" must find "Red Lions"/"Àpò" rows,
-    # not silently page an empty list.  A query that folds
-    # to nothing (punctuation/format chars only) keeps the
-    # raw substring match instead of matching every row.
-    q_raw = str(query or "").strip().lower()
+    # not silently page an empty list.  Matching is over
+    # declared visible fields only (_search_fields), never
+    # the whole dict repr: per-field folded phrase, or
+    # token-AND across visible fields, or exact folded
+    # handle equality.  A query that folds to nothing
+    # (punctuation/format chars only) keeps the raw
+    # per-field substring match over visible text instead
+    # of matching every row.
+    query, _qerr = _page_query_gate(query)
+    if _qerr is not None:
+        return None, _qerr
+    q_raw = query.strip().lower()
     q = _fold(query)
-    if q:
-        rows = [r for r in rows if q in _fold(str(r))]
-    elif q_raw:
-        rows = [r for r in rows if q_raw in str(r).lower()]
+    _truncated_rows = 0
+    if q or q_raw:
+        _tokens = q.split()
+        _kept = []
+        for r in rows:
+            _parts, _handles, _trunc = _search_fields(r)
+            if _trunc:
+                _truncated_rows += 1
+            if q:
+                _folded = [_fold(x) for x in _parts]
+                if (any(q in x for x in _folded)
+                        or all(any(t in x for x in _folded)
+                               for t in _tokens)
+                        or any(q == _fold(h)
+                               for h in _handles)):
+                    _kept.append(r)
+            elif any(q_raw in x.lower() for x in _parts):
+                _kept.append(r)
+        rows = _kept
     # Pagination explicit, like browse/shops/catalog:
     # page<1, limit<1 or >50, page>10000, bool/fractional/
     # NaN/string/junk page or limit refuse by name — never
@@ -5118,14 +5273,18 @@ def _page(rows, query="", page=1, limit=20):
             "not clamped to last page"),
             "total": total, "pages": pages, "page": page,
             "limit": limit, "shown": 0,
-            "query": str(query or ""),
+            "query": query,
+            "query_scope": "visible_fields+exact_handle",
+            "search_truncated_rows": _truncated_rows,
             "not_shown": total, "has_more": False,
             "page_beyond_end": True, "silent_drops": 0}
     start = (page - 1) * limit
     shown_rows = rows[start:start + limit]
     return shown_rows, {
         "total": total, "page": page, "limit": limit,
-        "query": str(query or ""),
+        "query": query,
+        "query_scope": "visible_fields+exact_handle",
+        "search_truncated_rows": _truncated_rows,
         "pages": pages, "shown": len(shown_rows),
         "not_shown": total - len(shown_rows),
         "has_more": start + limit < total,
@@ -5155,9 +5314,12 @@ def _page_composite(rows, query="", page=1, limit=20):
     error that kills the sibling list's real page."""
     shown, meta = _page(rows, query, page, limit)
     if shown is None:
+        if not meta.get("page_beyond_end"):
+            return None, meta
         meta = {k: meta[k] for k in (
             "total", "pages", "page", "limit", "shown",
-            "query", "not_shown", "has_more",
+            "query", "query_scope", "search_truncated_rows",
+            "not_shown", "has_more",
             "page_beyond_end", "silent_drops")}
         return [], meta
     return shown, meta
@@ -8098,13 +8260,16 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "category")
     if action == "catalog":
         rows = ([{"kind": v[0], "symbol": _market_display(k),
+                  "name": _market_display(k),
                   "canonical_id": k}
                  for k, v in sorted(MARKETS.items())]
                 + [{"kind": "shop", "symbol": k,
+                    "name": v["name"],
                     "canonical_id": f"shop:{k}",
                     "category": v["kind"]}
                    for k, v in sorted(SHOP.items())]
                 + [{"kind": "land", "symbol": k,
+                    "name": k.replace("-", " ").title(),
                     "canonical_id": f"land:{k}"}
                    for k in sorted(COUNTRIES)])
         if want_kind:
@@ -9607,8 +9772,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         if k2 in _WAR_ITEM_POWER and v}
             mech_rows, mech_meta = _page_composite(
                 mech_rows, query, page, limit)
+            if mech_rows is None:
+                return {**mech_meta, "action": action}
             veh_rows, veh_meta = _page_composite(
                 veh_rows, query, page, limit)
+            if veh_rows is None:
+                return {**veh_meta, "action": action}
             _tot = mech_meta["total"] + veh_meta["total"]
             _pages = max(mech_meta["pages"],
                          veh_meta["pages"])
