@@ -738,7 +738,13 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "live for everyone", "live worldwide",
                 "serving everyone", "open to everyone",
                 "public access live", "fully launched",
-                "fully released", "universe live"))
+                "fully released", "universe live",
+                "multiverse live", "omniverse ready",
+                "infinity live", "eternal live", "forever live",
+                "permanently live", "irreversible launch",
+                "final state live", "steady state live",
+                "locked in live", "perpetual live",
+                "infinite launch"))
     def _claimed(value, depth=0):
         # Recursive bounded claimed green/live anywhere in the run
         # record (variant keys/spellings, deep nesting, set claims)
@@ -873,7 +879,23 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                         "galaxy_live", "all_humans_live",
                         "everyone_live", "open_access_live",
                         "migration_done", "switch_done",
-                        "transition_complete", "handover_complete")
+                        "transition_complete", "handover_complete",
+                        "multiverse_live", "omniverse_ready",
+                        "infinity_live", "eternal_live",
+                        "forever_live", "permanently_live",
+                        "irreversible_launch", "final_state_live",
+                        "terminal_complete", "end_state_live",
+                        "steady_state_live", "equilibrium_live",
+                        "converged_live", "settled_live",
+                        "locked_in_live", "sealed_live",
+                        "cemented_live", "immutable_live",
+                        "perpetual_live", "evergreen_live",
+                        "timeless_live", "boundless_live",
+                        "limitless_live", "infinite_launch",
+                        "eternity_ready", "forever_ready",
+                        "permanent_launch", "irreversible_complete",
+                        "finality_complete", "multiverse_ready",
+                        "omniverse_live")
                         for _n in (_norm(k), _norm(k).replace("v", "n"), _norm(k).replace("p", "r"), _norm(k).replace("v", "n").replace("p", "r"))) and _truthy(v))
                        or _claimed(v, depth + 1)
                        for k, v in value.items())
