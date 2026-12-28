@@ -1162,7 +1162,7 @@ def _secret_query(text):
     # text ("Secret Society, Hunter attended"), so
     # query passes it too; lowercase twin refuses.
     if re.fullmatch(
-            r"\s*(?:Secret|Token)\s+"
+            r"\s*(?:Secret|Token|Key|Pin)\s+"
             r"(?:Society|Mascot|Bello|Santa|[A-Z][a-z]+),\s+"
             r"[A-Z][a-z]+(?:\s+and\s+[A-Z][a-z]+)?"
             r"\s+(?:attended|won|arrived|celebrated|"
@@ -1419,7 +1419,8 @@ def _secret_query(text):
              "track", "theater", "theatre",
              "msc", "cpa", "esq", "dds", "rn",
              "phd", "md", "backpack", "forest",
-             "camp", "summit", "hiking"}
+             "camp", "summit", "hiking",
+             "court", "pitch"}
     def _sing(w):
         if w in _LEGIT_BROAD7 or w.endswith("ss"):
             return w
@@ -1605,8 +1606,15 @@ def _secret_query(text):
                   "butter", "cream", "pastry",
                   "cookie", "brownie", "muffin",
                   "pancake", "waffle", "croissant",
-                  "bagel", "pretzel", "popcorn"},
+                  "bagel", "pretzel", "popcorn", "bean",
+                  "roast", "leaves", "kettle",
+                  "dough", "seaweed", "greens",
+                  "cucumber", "broth", "vegetable",
+                  "leaf", "green",
+                  "basil", "pasta", "pizza",
+                  "sushi", "salad", "soup"},
                  {"bakery", "cafe", "kitchen",
+                  "oven",
                   "recipe", "book", "shop", "cake",
                   "market", "festival"}),
         "sport": ({"sport", "football", "basketball", "tennis",
@@ -1620,7 +1628,9 @@ def _secret_query(text):
                    "cycling", "running", "climbing",
                    "soccer", "baseball",
                    "softball", "lacrosse",
-                   "handball"},
+                   "handball", "racket", "ball",
+                   "goal", "hoop", "boots",
+                   "boot"},
                   {"tournament", "festival", "stadium",
                    "arena", "court", "pitch", "course",
                    "league", "championship", "club",
@@ -1746,7 +1756,11 @@ def _secret_query(text):
                      "baking", "cooking", "pan",
                      "grill", "rice", "bean",
                      "corn", "soup", "salad",
-                     "sandwich"},
+                     "sandwich", "pasta", "pizza",
+                     "sushi", "greens", "broth",
+                     "vegetable", "seaweed",
+                     "bean", "roast", "leaves",
+                     "kettle", "dough", "cheese"},
                     {"kitchen", "garden", "market",
                      "recipe", "class", "workshop",
                      "festival"}),
@@ -1804,7 +1818,7 @@ def _secret_query(text):
                       "marshmallow", "cooler",
                       "stove"},
                      {"forest", "camp", "lake", "trail",
-                      "mountain", "park",
+                      "mountain", "park", "summit",
                       "festival", "party",
                       "campsite"}),
         "garden": ({"garden", "rose", "tulip", "daisy",
@@ -1834,7 +1848,8 @@ def _secret_query(text):
                     "yeast", "dough", "batter",
                     "frosting", "rolling", "vanilla",
                     "cinnamon", "honey",
-                    "chocolate", "baking"},
+                    "chocolate", "baking", "bread",
+                    "pizza", "cheese"},
                    {"kitchen", "bakery", "loaf", "cake",
                     "recipe", "class",
                     "market", "festival",
@@ -1872,13 +1887,16 @@ def _secret_query(text):
         # reading, celebration.  Tails pool/
         # track/theater kept out of broad.
         "swimming": ({"swim", "goggles", "lane",
-                      "stroke", "freestyle",
+                      "stroke", "freestyle", "lap",
+                      "pool",
                       "backstroke", "swimming"},
                      {"pool", "beach", "class",
+                      "goggles",
                       "lesson", "festival",
                       "party"}),
         "running": ({"sprint", "relay", "hurdle",
                      "jogging", "marathon",
+                     "training",
                      "running"},
                     {"track", "race", "trail",
                      "park", "festival",
@@ -1907,6 +1925,7 @@ def _secret_query(text):
                        "festival", "atlas"}),
         "reading": ({"reading", "novel", "chapter", "author", "page",
                      "bookmark", "story", "poem",
+                     "book",
                      "bookshelf"},
                     {"library", "bookstore",
                      "club", "class",
@@ -1960,6 +1979,7 @@ def _secret_query(text):
                      "sanctuary", "festival"}),
         "wintersport": ({"wintersport", "skiing",
                          "skating", "snowboarding",
+                         "slope", "snow",
                          "sledding"},
                         {"snow", "mountain",
                          "festival", "party"}),
@@ -1986,6 +2006,7 @@ def _secret_query(text):
                      "teacher"}),
         "surfing": ({"surfing", "wave", "tide",
                      "surfboard", "paddleboard",
+                     "board",
                      "ocean"},
                     {"beach", "festival", "party",
                      "class", "lesson"}),
@@ -2171,6 +2192,49 @@ def _secret_query(text):
                                  "policy", "vault",
                                  "holder")):
         return True
+    _pred19 = (
+        len(_leet) in (4, 5)
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[2] in ("is", "was", "are",
+                         "were")
+        and _leet[3] in (
+            "ready", "meeting", "open",
+            "closed", "today", "tonight",
+            "full", "empty", "busy", "free",
+            "happy", "good", "great", "fine",
+            "okay", "ok", "here", "there",
+            "home", "away", "back", "live",
+            "early", "late", "garden",
+            "party", "club", "gala",
+            "quiet", "available", "now",
+            "practice")
+        and (len(_leet) == 4
+             or _leet[4] in ("today",
+                             "tonight", "now",
+                             "open", "ready",
+                             "closed")))
+    _surn19 = (
+        len(_leet) == 3
+        and _leet[0] in ("secret", "token",
+                         "key", "pin")
+        and _leet[1] in ("society", "bello",
+                         "santa", "mascot", "menu",
+                         "guide", "club", "order")
+        and _leet[2] in (
+            "smith", "baker", "rose", "green",
+            "hill", "park", "stone", "river",
+            "lake", "carpenter", "young",
+            "hall", "james", "price", "page",
+            "black", "bishop", "knight",
+            "eagle", "barnes", "west",
+            "lane", "hunt", "burns",
+            "fields", "abbey",
+            "temple", "ready", "open",
+            "closed"))
     if ((len(_leet) in (2, 3, 4, 5) or _phrase
             or _name10
             or (len(_leet) in (6, 7, 8)
@@ -2193,7 +2257,8 @@ def _secret_query(text):
                 for _tk in re.findall(
                     r"[A-Za-z0-9$@]+", _norm)[1:]
                 for c in _tk)
-            and (_phrase or _name10 or (
+            and (_phrase or _name10 or _pred19
+                 or _surn19 or (
                 _leet[0] in _combos
                 and (_sing(_leet[1])
                      in _combos[_leet[0]]
@@ -2203,11 +2268,89 @@ def _secret_query(text):
                      or (_leet[0] in ("key", "pin")
                          and _leet[1] in (
                              "society", "bello",
-                             "santa", "mascot")
+                             "santa", "mascot",
+                             "menu", "guide", "club",
+                             "order")
                          and (_coherent9q(_leet[1:])
                               or _name10
-                              or _leet[2:3] == [
-                                  "meeting"])))
+                              or len(_leet) == 2
+                              or _leet[2:] in (
+                                  ["today"],
+                                  ["tonight"],
+                                  ["meeting"],
+                                  ["ready"],
+                                  ["open"],
+                                  ["closed"],
+                                  ["club"],
+                                  ["party"],
+                                  ["event"],
+                                  ["gala"],
+                                  ["notes"],
+                                  ["hours"],
+                                  ["meeting",
+                                   "today"])))
+                     # Residuals 19: legit predicate
+                     # sentence passes query like free
+                     # renders ("secret society is
+                     # ready/meeting/open/closed");
+                     # surname predicates still refuse
+                     # (not in the predicate set).
+                     or (_leet[0] in (
+                             "secret", "token",
+                             "key", "pin")
+                         and _leet[1] in (
+                             "society", "bello",
+                             "santa", "mascot",
+                             "menu", "guide",
+                             "club", "order")
+                         and len(_leet) in (4, 5)
+                         and _leet[2] in (
+                             "is", "was", "are",
+                             "were")
+                         and _leet[3] in (
+                             "ready", "meeting",
+                             "open", "closed",
+                             "today", "tonight",
+                             "full", "empty",
+                             "busy", "free",
+                             "happy", "good",
+                             "great", "fine",
+                             "okay", "ok", "here",
+                             "there", "home",
+                             "away", "back",
+                             "live", "early",
+                             "late", "garden",
+                             "party", "club",
+                             "gala", "practice")
+                         and (len(_leet) == 4
+                              or _leet[4] in (
+                                  "today",
+                                  "tonight")))
+                     # Residuals 19: society +
+                     # closed-set surname passes
+                     # query like free renders
+                     # ("secret society smith");
+                     # hunter/fox still refuse.
+                     or (_leet[0] in (
+                             "secret", "token",
+                             "key", "pin")
+                         and _leet[1] in (
+                             "society", "bello",
+                             "santa", "mascot",
+                             "menu", "guide",
+                             "club", "order")
+                         and len(_leet) == 3
+                         and _leet[2] in (
+                             "smith", "baker",
+                             "rose", "green",
+                             "hill", "park",
+                             "stone", "river",
+                             "lake", "carpenter",
+                             "young", "hall",
+                             "james", "price",
+                             "page", "black",
+                             "bishop", "knight",
+                             "eagle")))
                 and all(_tail7(_i) and (
                     _leet[0] in ("secret", "token",
                                  "key", "pin")
@@ -2959,6 +3102,27 @@ _LEGIT_BROAD7 = {
     # Residuals 18 closed vocab.
     "wool", "breath", "loaf", "mountain", "road",
     "needles", "pose", "cake", "boots", "camp",
+    # Residuals 19 closed vocab.
+    "goal", "hoop", "lap", "training", "slope",
+    "bean", "roast", "seaweed", "greens", "broth",
+    "vegetable", "basil", "pasta",
+    # Residuals 19 breaker closed vocab.
+    "sketching", "sculpting", "acting",
+    "poker", "bingo", "trivia", "karaoke",
+    "hunting", "walking", "scrapbooking",
+    "journaling", "metalworking",
+    "glassblowing", "beekeeping", "magic",
+    "crossword", "sudoku", "coding",
+    "robotics", "electronics",
+    "woodcarving", "leatherwork",
+    "jewelry", "brewing", "winemaking",
+    "pudding", "custard", "smoothie",
+    "juice", "wine", "beer", "cocktail",
+    "mocktail", "pickling", "fermenting",
+    "canning", "lasagna", "spaghetti",
+    "enchilada", "kimchi", "pho", "udon",
+    "toast", "cereal", "oatmeal",
+    "meatball",
 }
 # Residuals 11 breaker: new broad words render only
 # after secret/token/key/pin; strong keywords
@@ -3020,7 +3184,28 @@ _NEW11 = {
     "paddleboard", "pottery", "surfing",
     # Residuals 18, same strong-keyword guard.
     "wool", "breath", "loaf", "mountain", "road",
-    "needles", "pose", "cake", "boots",}
+    "needles", "pose", "cake", "boots",
+    # Residuals 19, same strong-keyword guard.
+    "goal", "hoop", "lap", "training", "slope",
+    "roast", "seaweed", "greens", "broth",
+    "basil", "pasta", "court", "pitch",
+    # Residuals 19 breaker, same guard.
+    "sketching", "sculpting", "acting",
+    "poker", "bingo", "trivia", "karaoke",
+    "hunting", "walking", "scrapbooking",
+    "journaling", "metalworking",
+    "glassblowing", "beekeeping", "magic",
+    "crossword", "sudoku", "coding",
+    "robotics", "electronics",
+    "woodcarving", "leatherwork",
+    "jewelry", "brewing", "winemaking",
+    "pudding", "custard", "smoothie",
+    "juice", "wine", "beer", "cocktail",
+    "mocktail", "pickling", "fermenting",
+    "canning", "lasagna", "spaghetti",
+    "enchilada", "kimchi", "pho", "udon",
+    "toast", "cereal", "oatmeal",
+    "meatball",}
 
 
 def _name_shaped(t):
@@ -3852,7 +4037,11 @@ def _redact_secret_text(text, counter=None,
         "created", "spoke", "read", "storm",
         "forecast", "toolbox", "workbench",
         "recital", "habitat", "sanctuary",
-        "depot"} | _LEGIT_BROAD7
+        "depot",
+        # Residuals 19 legit predicates.
+        "open", "fine", "okay", "ok", "away",
+        "live", "dead", "early", "late",
+        } | _LEGIT_BROAD7
     _EXEMPT6 = _COMMON6 | {
         "society", "bello", "santa", "mascot", "order"}
     _HARD6 = {
@@ -4036,8 +4225,15 @@ def _redact_secret_text(text, counter=None,
                   "butter", "cream", "pastry",
                   "cookie", "brownie", "muffin",
                   "pancake", "waffle", "croissant",
-                  "bagel", "pretzel", "popcorn"},
+                  "bagel", "pretzel", "popcorn", "bean",
+                  "roast", "leaves", "kettle",
+                  "dough", "seaweed", "greens",
+                  "cucumber", "broth", "vegetable",
+                  "leaf", "green",
+                  "basil", "pasta", "pizza",
+                  "sushi", "salad", "soup"},
                  {"bakery", "cafe", "kitchen",
+                  "oven",
                   "recipe", "book", "shop", "cake",
                   "market", "festival"}),
         "sport": ({"sport", "football", "basketball", "tennis",
@@ -4051,7 +4247,9 @@ def _redact_secret_text(text, counter=None,
                    "cycling", "running", "climbing",
                    "soccer", "baseball",
                    "softball", "lacrosse",
-                   "handball"},
+                   "handball", "racket", "ball",
+                   "goal", "hoop", "boots",
+                   "boot"},
                   {"tournament", "festival", "stadium",
                    "arena", "court", "pitch", "course",
                    "league", "championship", "club",
@@ -4177,7 +4375,11 @@ def _redact_secret_text(text, counter=None,
                      "baking", "cooking", "pan",
                      "grill", "rice", "bean",
                      "corn", "soup", "salad",
-                     "sandwich"},
+                     "sandwich", "pasta", "pizza",
+                     "sushi", "greens", "broth",
+                     "vegetable", "seaweed",
+                     "bean", "roast", "leaves",
+                     "kettle", "dough", "cheese"},
                     {"kitchen", "garden", "market",
                      "recipe", "class", "workshop",
                      "festival"}),
@@ -4235,7 +4437,7 @@ def _redact_secret_text(text, counter=None,
                       "marshmallow", "cooler",
                       "stove"},
                      {"forest", "camp", "lake", "trail",
-                      "mountain", "park",
+                      "mountain", "park", "summit",
                       "festival", "party",
                       "campsite"}),
         "garden": ({"garden", "rose", "tulip", "daisy",
@@ -4265,7 +4467,8 @@ def _redact_secret_text(text, counter=None,
                     "yeast", "dough", "batter",
                     "frosting", "rolling", "vanilla",
                     "cinnamon", "honey",
-                    "chocolate", "baking"},
+                    "chocolate", "baking", "bread",
+                    "pizza", "cheese"},
                    {"kitchen", "bakery", "loaf", "cake",
                     "recipe", "class",
                     "market", "festival",
@@ -4303,13 +4506,16 @@ def _redact_secret_text(text, counter=None,
         # reading, celebration.  Tails pool/
         # track/theater kept out of broad.
         "swimming": ({"swim", "goggles", "lane",
-                      "stroke", "freestyle",
+                      "stroke", "freestyle", "lap",
+                      "pool",
                       "backstroke", "swimming"},
                      {"pool", "beach", "class",
+                      "goggles",
                       "lesson", "festival",
                       "party"}),
         "running": ({"sprint", "relay", "hurdle",
                      "jogging", "marathon",
+                     "training",
                      "running"},
                     {"track", "race", "trail",
                      "park", "festival",
@@ -4338,6 +4544,7 @@ def _redact_secret_text(text, counter=None,
                        "festival", "atlas"}),
         "reading": ({"reading", "novel", "chapter", "author", "page",
                      "bookmark", "story", "poem",
+                     "book",
                      "bookshelf"},
                     {"library", "bookstore",
                      "club", "class",
@@ -4391,6 +4598,7 @@ def _redact_secret_text(text, counter=None,
                      "sanctuary", "festival"}),
         "wintersport": ({"wintersport", "skiing",
                          "skating", "snowboarding",
+                         "slope", "snow",
                          "sledding"},
                         {"snow", "mountain",
                          "festival", "party"}),
@@ -4417,6 +4625,7 @@ def _redact_secret_text(text, counter=None,
                      "teacher"}),
         "surfing": ({"surfing", "wave", "tide",
                      "surfboard", "paddleboard",
+                     "board",
                      "ocean"},
                     {"beach", "festival", "party",
                      "class", "lesson"}),
@@ -4781,6 +4990,19 @@ def _redact_secret_text(text, counter=None,
                                 "hill", "park",
                                 "stone", "river",
                                 "lake", "carpenter",
+                                # Residuals 19
+                                # common-word
+                                # surnames.
+                                "james", "price",
+                                "page", "black",
+                                "bishop",
+                                "knight",
+                                "eagle",
+                                "barnes", "west",
+                                "lane", "hunt",
+                                "burns", "fields",
+                                "abbey",
+                                "temple",
                                 "young", "hall")
                              or (not _broad8(
                                      _nx17[2].strip(
@@ -4792,6 +5014,22 @@ def _redact_secret_text(text, counter=None,
                             "'-").lower() not in (
                             "meeting", "garden",
                             "party", "club", "today",
+                            # Residuals 19 legit
+                            # predicates render
+                            # ("is open/fine/away/
+                            # live/early/late").
+                            "open", "closed",
+                            "ready", "fine",
+                            "okay", "ok", "away",
+                            "live", "dead",
+                            "early", "late",
+                            "on", "off", "up",
+                            "down", "full",
+                            "empty", "busy",
+                            "free", "happy",
+                            "here", "there",
+                            "home", "back",
+                            "practice",
                             "tonight", "gala")):
                     _suf17 = bool(
                         _nx217

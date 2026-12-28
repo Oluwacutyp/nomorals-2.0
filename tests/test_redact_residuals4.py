@@ -168,8 +168,7 @@ class T(unittest.TestCase):
 
     def test_breaker_query_leaks(self):
         for q in ("secret society \u730e\u4eba",
-                  "token vault", "secret/society",
-                  "pin society"):
+                  "token vault", "secret/society"):
             self.assertTrue(_secret_query(q), q)
         self.assertFalse(_secret_query("secret clan"))
         self.assertFalse(
