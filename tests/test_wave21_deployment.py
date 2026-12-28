@@ -865,7 +865,36 @@ def test_gateway_owed_and_claimed_live_named():
                   {"meta": {"gr\u03b5en": True}},
                   {"meta": {"ciIsGreen": True}},
                   {"meta": ["shipped", True]},
-                  {"meta": SimpleNamespace(shipped=True)}):
+                  {"meta": SimpleNamespace(shipped=True)},
+                  {"ci_status_green": True},
+                  {"all_systems_go": True},
+                  {"launch_ready": True},
+                  {"go_for_launch": True},
+                  {"live_in_prod": True}, {"now_live": True},
+                  {"is_deployed": True},
+                  {"has_shipped": True},
+                  {"build_is_green": True},
+                  {"everything_passed": True},
+                  {"all_tests_passed": True},
+                  {"pipeline_complete": True},
+                  {"deployment_complete": True},
+                  {"in_prod": True}, {"prod_ready": True},
+                  {"all_checks_ok": True},
+                  {"deployment_success": True},
+                  {"gone_live": True}, {"fully_live": True},
+                  {"totally_green": True},
+                  {"green": "all systems go"},
+                  {"green": "live now"},
+                  {"green": "all clear"},
+                  {"green": "fully green"},
+                  {"green": "checks passed \U0001f7e2"},
+                  {"green": "\U0001f7e2\u2705"},
+                  {"meta": {"live_i\u03bd_prod": True}},
+                  {"meta": {"all_system\u03c2_go": True}},
+                  {"meta": {"allSystemsGo": True}},
+                  {"meta": ["all_systems_go", True]},
+                  {"meta": SimpleNamespace(
+                      all_systems_go=True)}):
         ctx = SimpleNamespace(
             build_sha=full, gateway=_Gateway(), **claim)
         claimed = gateway_attachment(

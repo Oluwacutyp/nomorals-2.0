@@ -462,14 +462,23 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "deployed", "green_light", "all_clear",
     "clear_to_ship", "ready_to_ship",
     "deployment_ready", "release_approved",
-    "fully_green", "tests_green"})
+    "fully_green", "tests_green",
+    "ci_status_green", "all_systems_go", "launch_ready",
+    "go_for_launch", "live_in_prod", "now_live",
+    "is_deployed", "has_shipped", "build_is_green",
+    "everything_passed", "all_tests_passed",
+    "pipeline_complete", "deployment_complete", "in_prod",
+    "prod_ready", "all_checks_ok", "deployment_success",
+    "gone_live", "fully_live", "totally_green"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
     "verified", "done", "t", "✓", "✔", "passed!",
     "affirmative", "✅", "🟢", "🟩", "✔️", "👍", "💚",
     "🟩🟩", "👌", "🆗", "💯", "🚀", "succeeded",
-    "🟢🟢", "✅✅", "all green", "checks passed"})
+    "🟢🟢", "✅✅", "all green", "checks passed",
+    "all systems go", "live now", "all clear",
+    "fully green", "checks passed 🟢", "🟢✅"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -485,7 +494,7 @@ _HOMOGLYPHS = str.maketrans({
     "\u03b1": "a", "\u03b5": "e", "\u03bf": "o",
     "\u03c1": "p", "\u03c4": "t", "\u03c5": "u",
     "\u03c7": "x", "\u03b9": "i", "\u03ba": "k",
-    "\u03bd": "n"})
+    "\u03bd": "n", "\u03c2": "s", "\u03c3": "s"})
 
 
 def _claimed_key(key: Any) -> str:
@@ -657,6 +666,23 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "clearToShip", "readyToShip",
                  "deploymentReady", "releaseApproved",
                  "fullyGreen", "testsGreen",
+                 "ci_status_green", "all_systems_go",
+                 "launch_ready", "go_for_launch",
+                 "live_in_prod", "now_live", "is_deployed",
+                 "has_shipped", "build_is_green",
+                 "everything_passed", "all_tests_passed",
+                 "pipeline_complete", "deployment_complete",
+                 "in_prod", "prod_ready", "all_checks_ok",
+                 "deployment_success", "gone_live",
+                 "fully_live", "totally_green",
+                 "ciStatusGreen", "allSystemsGo",
+                 "launchReady", "goForLaunch", "liveInProd",
+                 "nowLive", "isDeployed", "hasShipped",
+                 "buildIsGreen", "everythingPassed",
+                 "allTestsPassed", "pipelineComplete",
+                 "deploymentComplete", "inProd", "prodReady",
+                 "allChecksOk", "deploymentSuccess",
+                 "goneLive", "fullyLive", "totallyGreen",
                  "claim", "claims", "claims2",
                  "meta", "metadata", "provenance", "status"):
         raw, raised = _safe_getattr(context, attr)
