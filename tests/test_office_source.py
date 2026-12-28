@@ -543,7 +543,24 @@ def test_claimed_live_write_refused_nested_load_named(tmp_path):
             {"log": [], "claims": [],
              "meta": {"ciPassing": True}},
             {"log": [], "claims": [],
-             "meta": ["ci_passing", True]}):
+             "meta": ["ci_passing", True]},
+            {"log": [], "claims": [], "ci_is_green": True},
+            {"log": [], "claims": [], "shipped": True},
+            {"log": [], "claims": [], "deployed": True},
+            {"log": [], "claims": [], "all_clear": True},
+            {"log": [], "claims": [], "clear_to_ship": True},
+            {"log": [], "claims": [], "in_production": True},
+            {"log": [], "claims": [],
+             "green": "\U0001f7e2\U0001f7e2"},
+            {"log": [], "claims": [], "green": "all green"},
+            {"log": [], "claims": [],
+             "green": {"status": "green"}},
+            {"log": [], "claims": [], "gr\u03b5en": True},
+            {"log": [], "claims": [], "gree\u03bd": True},
+            {"log": [], "claims": [],
+             "meta": {"ciIsGreen": True}},
+            {"log": [], "claims": [],
+             "meta": ["shipped", True]}):
         try:
             write_board_snapshot(
                 payload, str(dest), now_s=NOW, build_sha=build,

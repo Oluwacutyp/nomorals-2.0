@@ -139,7 +139,13 @@ def _claimed_live(data):
             "checks_success", "workflow_passed",
             "pipeline_passed", "suite_passed", "verified_live",
             "proven_live", "go_live", "production_live",
-            "release_live"}
+            "release_live", "ci_is_green", "checks_are_green",
+            "all_checks_passed", "workflow_success",
+            "pipeline_success", "ci_success", "checks_complete",
+            "deployment_live", "prod_live", "in_production",
+            "shipped", "deployed", "green_light", "all_clear",
+            "clear_to_ship", "ready_to_ship", "deployment_ready",
+            "release_approved", "fully_green", "tests_green"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -147,7 +153,9 @@ def _claimed_live(data):
               "\U0001f7e9", "\u2714\ufe0f", "\U0001f44d",
               "\U0001f49a", "\U0001f7e9\U0001f7e9",
               "\U0001f44c", "\U0001f197", "\U0001f4af",
-              "\U0001f680", "succeeded"}
+              "\U0001f680", "succeeded",
+              "\U0001f7e2\U0001f7e2", "all green",
+              "all-green", "checks green", "ci green"}
 
     def norm(key):
         if isinstance(key, bytes):
@@ -165,16 +173,23 @@ def _claimed_live(data):
             "\u0420": "P", "\u0421": "C", "\u0422": "T",
             "\u0425": "X", "\u03b1": "a", "\u03bf": "o",
             "\u03c1": "p", "\u03c4": "t", "\u03bd": "v",
-            "\u03ba": "k", "\u03b9": "i"}))
+            "\u03ba": "k", "\u03b9": "i", "\u03b5": "e",
+            "\u03b2": "b", "\u03b7": "n", "\u03c5": "u"}))
         key = re.sub(r"[\u200b-\u200d\ufeff]", "", key)
         camel = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
                        key.strip())
         return re.sub(r"[^a-z0-9]+", "_",
                       camel.lower()).strip("_")
 
-    def claimed(value):
+    def claimed(value, depth=0):
+        if depth > 8:
+            return False
+        if isinstance(value, Mapping):
+            return any(claimed(item, depth + 1)
+                       for item in value.values())
         if isinstance(value, (list, tuple, set, frozenset)):
-            return any(claimed(item) for item in value)
+            return any(claimed(item, depth + 1)
+                       for item in value)
         return (value is True
                 or (isinstance(value, (int, float))
                     and not isinstance(value, bool)
@@ -183,6 +198,12 @@ def _claimed_live(data):
                     and (value.decode("ascii", "ignore")
                          if isinstance(value, bytes) else value)
                     .strip().lower().rstrip("!.") in truthy))
+
+    def is_key(key):
+        normed = norm(key)
+        return normed in keys or (
+            normed is not None
+            and normed.replace("v", "n") in keys)
 
     stack = [(data, 0)]
     seen = set()
@@ -197,7 +218,7 @@ def _claimed_live(data):
                 continue
             seen.add(id(node))
             for key, value in node.items():
-                if norm(key) in keys and claimed(value):
+                if is_key(key) and claimed(value):
                     return True
             stack.extend((v, depth + 1) for v in node.values())
         elif isinstance(node, (list, tuple, set, frozenset)):
@@ -206,7 +227,7 @@ def _claimed_live(data):
             seen.add(id(node))
             # Pair-shaped claim: ("green", True) inside a set/list.
             if (isinstance(node, (list, tuple)) and len(node) == 2
-                    and norm(node[0]) in keys
+                    and is_key(node[0])
                     and claimed(node[1])):
                 return True
             stack.extend((v, depth + 1) for v in node)
