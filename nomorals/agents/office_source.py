@@ -204,7 +204,20 @@ def _claimed_live(data):
             "deployment_finished", "serving_world",
             "serving_planet", "humanity_live", "earth_live",
             "global_launch_complete", "world_launch_complete",
-            "universe_complete"}
+            "universe_complete", "multiverse_live",
+            "omniverse_ready", "infinity_live", "eternal_live",
+            "forever_live", "permanently_live",
+            "irreversible_launch", "final_state_live",
+            "terminal_complete", "end_state_live",
+            "steady_state_live", "equilibrium_live",
+            "converged_live", "settled_live", "locked_in_live",
+            "sealed_live", "cemented_live", "immutable_live",
+            "perpetual_live", "evergreen_live", "timeless_live",
+            "boundless_live", "limitless_live", "infinite_launch",
+            "eternity_ready", "forever_ready", "permanent_launch",
+            "irreversible_complete", "finality_complete",
+            "multiverse_ready", "omniverse_live",
+            "multiverse_complete"}
     truthy = {"true", "yes", "on", "green", "live",
               "complete", "ready", "passed", "success", "ok",
               "y", "enabled", "t", "\u2713", "\u2714",
@@ -247,7 +260,14 @@ def _claimed_live(data):
               "migration-done", "switch-done",
               "rollout-finished", "launch-finished",
               "serving-world", "earth-live",
-              "\U0001f680\u2705 universe-live"}
+              "\U0001f680\u2705 universe-live",
+              "multiverse-live", "omniverse-ready",
+              "infinity-live", "eternal-live", "forever-live",
+              "permanent-live", "irreversible-launch",
+              "final-state-live", "steady-state-live",
+              "equilibrium-live", "converged-live", "sealed-live",
+              "perpetual-live", "evergreen-live",
+              "\U0001f680\u2705 multiverse-live"}
 
     def norm(key):
         if isinstance(key, bytes):
