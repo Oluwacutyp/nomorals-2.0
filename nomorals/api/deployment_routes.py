@@ -584,6 +584,18 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "magnetite_live", "magnetite_ready", "magnetite_complete",
     "pyrite_live", "pyrite_ready", "pyrite_complete",
     "galena_live", "galena_ready", "galena_complete",
+    "ruby_live", "ruby_ready", "ruby_complete",
+    "sapphire_live", "sapphire_ready", "sapphire_complete",
+    "emerald_live", "emerald_ready", "emerald_complete",
+    "topaz_live", "topaz_ready", "topaz_complete",
+    "opal_live", "opal_ready", "opal_complete",
+    "jade_live", "jade_ready", "jade_complete",
+    "pearl_live", "pearl_ready", "pearl_complete",
+    "amber_live", "amber_ready", "amber_complete",
+    "coral_live", "coral_ready", "coral_complete",
+    "turquoise_live", "turquoise_ready", "turquoise_complete",
+    "garnet_live", "garnet_ready", "garnet_complete",
+    "peridot_live", "peridot_ready", "peridot_complete",
     "orbit_complete", "permanent_live", "irreversible_live", "final_state",
     "steady_state", "quantum_ready", "void_ready", "permanent_ready", })
 _CLAIMED_TRUTHY = frozenset({
@@ -597,7 +609,7 @@ _CLAIMED_TRUTHY = frozenset({
     "fully green", "checks passed 🟢", "🟢✅",
     "good to go", "ready for launch", "ship it",
     "no blockers", "gate passed 🟢", "🚀✅",
-    "cleared for release", "safe to ship", "production approved", "open for business", "generally available", "serving customers", "zero issues", "qa passed", "signed off", "ready for production", "cleared for release 🟢", "safe to ship 🚀", "production approved ✅", "open for business 🟢", "qa passed ✅", "signed off 🟢", "ship now", "launch now", "deploy now", "release now", "final approval", "final signoff", "ready to deploy", "approved for release", "go for release", "customer safe", "public ready", "market ready", "ship now 🟢", "launch now 🚀", "deploy now ✅", "final approval 🟢", "ready to deploy 🚀", "approved for release ✅", "cutover complete", "traffic cutover", "world live", "global live", "planet ready", "everyone ready", "fully launched", "fully released", "live for everyone", "live worldwide", "serving everyone", "cutover complete 🟢", "world live 🚀", "fully launched ✅", "universe live", "cosmos ready", "galaxy live", "transition complete", "handover complete", "universe live 🚀", "galaxy live ✅", "transition complete 🟢", "multiverse live", "forever live", "steady state live", "final state live", "multiverse live 🚀", "forever live ✅", "steady state live 🟢", "reality live", "existence ready", "dimension live", "timeline complete", "reality live 🚀", "existence ready ✅", "dimension live 🟢", "singularity live", "omega ready", "zenith live", "apex ready", "singularity live 🚀", "omega ready ✅", "zenith live 🟢", "genesis live", "phoenix ready", "utopia live", "genesis live 🚀", "phoenix ready ✅", "utopia live 🟢", "aurora live", "meridian ready", "horizon live", "aurora live 🚀", "meridian ready ✅", "horizon live 🟢", "aurora-live", "eclipse live", "nova ready", "quasar live", "eclipse live 🚀", "nova ready ✅", "quasar live 🟢", "eclipse-live", "perihelion live", "syzygy ready", "conjunction live", "perihelion live 🚀", "syzygy ready ✅", "conjunction live 🟢", "perihelion-live", "nadir live", "azimuth ready", "sidereal live", "nadir live 🚀", "azimuth ready ✅", "sidereal live 🟢", "nadir-live", "exosphere live", "stratosphere ready", "geosphere live", "exosphere live \U0001f680", "stratosphere ready \u2705", "geosphere live \U0001f7e2", "exosphere-live", "cryosphere live", "pedosphere ready", "sphere live", "cryosphere live \U0001f680", "pedosphere ready \u2705", "sphere live \U0001f7e2", "cryosphere-live", "crust live", "mantle ready", "core live", "crust live \U0001f680", "mantle ready \u2705", "core live \U0001f7e2", "crust-live", "plate live", "tectonic ready", "magma live", "plate live \U0001f680", "tectonic ready \u2705", "magma live \U0001f7e2", "plate-live", "basalt live", "granite ready", "obsidian live", "basalt live \U0001f680", "granite ready \u2705", "obsidian live \U0001f7e2", "basalt-live", "feldspar live", "mica ready", "pyroxene live", "feldspar live \U0001f680", "mica ready \u2705", "pyroxene live \U0001f7e2", "feldspar-live" })
+    "cleared for release", "safe to ship", "production approved", "open for business", "generally available", "serving customers", "zero issues", "qa passed", "signed off", "ready for production", "cleared for release 🟢", "safe to ship 🚀", "production approved ✅", "open for business 🟢", "qa passed ✅", "signed off 🟢", "ship now", "launch now", "deploy now", "release now", "final approval", "final signoff", "ready to deploy", "approved for release", "go for release", "customer safe", "public ready", "market ready", "ship now 🟢", "launch now 🚀", "deploy now ✅", "final approval 🟢", "ready to deploy 🚀", "approved for release ✅", "cutover complete", "traffic cutover", "world live", "global live", "planet ready", "everyone ready", "fully launched", "fully released", "live for everyone", "live worldwide", "serving everyone", "cutover complete 🟢", "world live 🚀", "fully launched ✅", "universe live", "cosmos ready", "galaxy live", "transition complete", "handover complete", "universe live 🚀", "galaxy live ✅", "transition complete 🟢", "multiverse live", "forever live", "steady state live", "final state live", "multiverse live 🚀", "forever live ✅", "steady state live 🟢", "reality live", "existence ready", "dimension live", "timeline complete", "reality live 🚀", "existence ready ✅", "dimension live 🟢", "singularity live", "omega ready", "zenith live", "apex ready", "singularity live 🚀", "omega ready ✅", "zenith live 🟢", "genesis live", "phoenix ready", "utopia live", "genesis live 🚀", "phoenix ready ✅", "utopia live 🟢", "aurora live", "meridian ready", "horizon live", "aurora live 🚀", "meridian ready ✅", "horizon live 🟢", "aurora-live", "eclipse live", "nova ready", "quasar live", "eclipse live 🚀", "nova ready ✅", "quasar live 🟢", "eclipse-live", "perihelion live", "syzygy ready", "conjunction live", "perihelion live 🚀", "syzygy ready ✅", "conjunction live 🟢", "perihelion-live", "nadir live", "azimuth ready", "sidereal live", "nadir live 🚀", "azimuth ready ✅", "sidereal live 🟢", "nadir-live", "exosphere live", "stratosphere ready", "geosphere live", "exosphere live \U0001f680", "stratosphere ready \u2705", "geosphere live \U0001f7e2", "exosphere-live", "cryosphere live", "pedosphere ready", "sphere live", "cryosphere live \U0001f680", "pedosphere ready \u2705", "sphere live \U0001f7e2", "cryosphere-live", "crust live", "mantle ready", "core live", "crust live \U0001f680", "mantle ready \u2705", "core live \U0001f7e2", "crust-live", "plate live", "tectonic ready", "magma live", "plate live \U0001f680", "tectonic ready \u2705", "magma live \U0001f7e2", "plate-live", "basalt live", "granite ready", "obsidian live", "basalt live \U0001f680", "granite ready \u2705", "obsidian live \U0001f7e2", "basalt-live", "feldspar live", "mica ready", "pyroxene live", "feldspar live \U0001f680", "mica ready \u2705", "pyroxene live \U0001f7e2", "feldspar-live", "ruby live", "sapphire ready", "emerald live", "ruby live \U0001f680", "sapphire ready \u2705", "emerald live \U0001f7e2", "ruby-live" })
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -1010,6 +1022,18 @@ def _claimed_live_findings(context: Any) -> list[str]:
                  "magnetite_live", "magnetite_ready", "magnetite_complete", "magnetiteLive", "magnetiteReady", "magnetiteComplete",
                  "pyrite_live", "pyrite_ready", "pyrite_complete", "pyriteLive", "pyriteReady", "pyriteComplete",
                  "galena_live", "galena_ready", "galena_complete", "galenaLive", "galenaReady", "galenaComplete",
+                 "ruby_live", "ruby_ready", "ruby_complete", "rubyLive", "rubyReady", "rubyComplete",
+                 "sapphire_live", "sapphire_ready", "sapphire_complete", "sapphireLive", "sapphireReady", "sapphireComplete",
+                 "emerald_live", "emerald_ready", "emerald_complete", "emeraldLive", "emeraldReady", "emeraldComplete",
+                 "topaz_live", "topaz_ready", "topaz_complete", "topazLive", "topazReady", "topazComplete",
+                 "opal_live", "opal_ready", "opal_complete", "opalLive", "opalReady", "opalComplete",
+                 "jade_live", "jade_ready", "jade_complete", "jadeLive", "jadeReady", "jadeComplete",
+                 "pearl_live", "pearl_ready", "pearl_complete", "pearlLive", "pearlReady", "pearlComplete",
+                 "amber_live", "amber_ready", "amber_complete", "amberLive", "amberReady", "amberComplete",
+                 "coral_live", "coral_ready", "coral_complete", "coralLive", "coralReady", "coralComplete",
+                 "turquoise_live", "turquoise_ready", "turquoise_complete", "turquoiseLive", "turquoiseReady", "turquoiseComplete",
+                 "garnet_live", "garnet_ready", "garnet_complete", "garnetLive", "garnetReady", "garnetComplete",
+                 "peridot_live", "peridot_ready", "peridot_complete", "peridotLive", "peridotReady", "peridotComplete",
                  "orbitReady", "orbitComplete", "permanent_live", "irreversible_live",
                  "final_state", "steady_state", "quantum_ready", "void_ready",
                  "permanent_ready", "permanentLive", "irreversibleLive", "finalState",
