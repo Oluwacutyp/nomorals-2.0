@@ -1114,7 +1114,15 @@ _CLAIMED_LIVE_KEYS = frozenset({
     "world_ready", "go_now", "launch_it", "deploy_it",
     "release_it", "ship_today", "launch_today",
     "production_launch", "release_day", "launch_day",
-    "go_public", "public_launch", "customer_launch"})
+    "go_public", "public_launch", "customer_launch",
+    "cutover_complete", "traffic_cutover", "world_live",
+    "global_live", "planet_ready", "everyone_ready",
+    "all_users_live", "cutover_done", "migration_complete",
+    "switch_complete", "traffic_switched", "release_done",
+    "live_for_everyone", "live_worldwide",
+    "serving_everyone", "open_to_everyone",
+    "public_access_live", "customer_access_live",
+    "fully_launched", "fully_released"})
 _CLAIMED_TRUTHY = frozenset({
     "true", "yes", "1", "on", "green", "live", "complete",
     "ready", "passed", "success", "ok", "y", "enabled",
@@ -1146,7 +1154,12 @@ _CLAIMED_TRUTHY = frozenset({
     "user-ready", "public-ready", "market-ready",
     "rollout-ready", "final-approval", "final-signoff",
     "world-ready", "ship now", "final approval",
-    "ship now \U0001f680", "final approval \u2705"})
+    "ship now \U0001f680", "final approval \u2705",
+    "cutover-complete", "traffic-cutover", "world-live",
+    "global-live", "planet-ready", "everyone-ready",
+    "cutover complete", "world live",
+    "cutover complete \U0001f680",
+    "world live \u2705"})
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -1434,7 +1447,20 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  "ship_today", "launch_today",
                  "production_launch", "release_day",
                  "launch_day", "go_public", "public_launch",
-                 "customer_launch", "shipNow", "launchNow",
+                 "customer_launch",
+                 "cutover_complete", "traffic_cutover",
+                 "world_live", "global_live", "planet_ready",
+                 "everyone_ready", "all_users_live",
+                 "cutover_done", "migration_complete",
+                 "switch_complete", "traffic_switched",
+                 "release_done", "live_for_everyone",
+                 "live_worldwide", "serving_everyone",
+                 "open_to_everyone", "public_access_live",
+                 "customer_access_live", "fully_launched",
+                 "fully_released", "cutoverComplete",
+                 "trafficCutover", "worldLive", "globalLive",
+                 "planetReady", "everyoneReady",
+                 "shipNow", "launchNow",
                  "deployNow", "releaseNow", "finalApproval",
                  "finalSignoff", "worldReady",
                  "claim",
