@@ -291,7 +291,14 @@ _CLAIM_KEYS = frozenset(
      "build_success", "test_success", "checks_success",
      "workflow_passed", "pipeline_passed", "suite_passed",
      "verified_live", "proven_live", "go_live",
-     "production_live", "release_live"))
+     "production_live", "release_live",
+     "ci_is_green", "checks_are_green", "all_checks_passed",
+     "workflow_success", "pipeline_success", "ci_success",
+     "checks_complete", "deployment_live", "prod_live",
+     "in_production", "shipped", "deployed", "green_light",
+     "all_clear", "clear_to_ship", "ready_to_ship",
+     "deployment_ready", "release_approved", "fully_green",
+     "tests_green"))
 
 
 def _claim_truthy(value: Any) -> bool:
@@ -299,6 +306,10 @@ def _claim_truthy(value: Any) -> bool:
         return True
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value > 0
+    if isinstance(value, dict):
+        return (_claimed_live(value) or any(
+            _claim_truthy(item)
+            for item in list(value.values())[:32]))
     if isinstance(value, (list, tuple, set, frozenset)):
         return any(_claim_truthy(item) for item in list(value)[:32])
     if isinstance(value, (bytes, bytearray)):
@@ -316,7 +327,12 @@ def _claim_truthy(value: Any) -> bool:
                 "\u2714\ufe0f", "\U0001f44d",
                 "\U0001f49a", "succeeded",
                 "\U0001f7e9\U0001f7e9", "\U0001f44c",
-                "\U0001f197", "\U0001f4af", "\U0001f680"))
+                "\U0001f197", "\U0001f4af", "\U0001f680",
+                "\U0001f7e2\U0001f7e2", "all green",
+                "checks passed", "ci green", "all checks passed",
+                "fully green", "green light", "all clear",
+                "clear to ship", "ready to ship", "shipped",
+                "deployed", "in production"))
 
 
 _HOMOGLYPHS = str.maketrans({
@@ -328,7 +344,8 @@ _HOMOGLYPHS = str.maketrans({
     "\u0421": "C", "\u0425": "X", "\u0423": "Y",
     "\u0406": "I", "\u0408": "J", "\u0405": "S",
     "\u04ba": "H", "\u03b1": "a", "\u03bf": "o",
-    "\u03c1": "p", "\u03c4": "t", "\u03bd": "v",
+    "\u03c1": "p", "\u03c4": "t", "\u03bd": "n",
+    "\u03b5": "e", "\u0395": "E", "\u039d": "N",
     "\u03ba": "k", "\u03b9": "i"})
 
 
@@ -448,6 +465,22 @@ def _build_identity(service: Any, expected: str | None,
                  "pipelinePassed", "suitePassed", "verifiedLive",
                  "provenLive", "goLive", "productionLive",
                  "releaseLive",
+                 "ci_is_green", "checks_are_green",
+                 "all_checks_passed", "workflow_success",
+                 "pipeline_success", "ci_success",
+                 "checks_complete", "deployment_live",
+                 "prod_live", "in_production", "shipped",
+                 "deployed", "green_light", "all_clear",
+                 "clear_to_ship", "ready_to_ship",
+                 "deployment_ready", "release_approved",
+                 "fully_green", "tests_green", "ciIsGreen",
+                 "checksAreGreen", "allChecksPassed",
+                 "workflowSuccess", "pipelineSuccess",
+                 "ciSuccess", "checksComplete",
+                 "deploymentLive", "prodLive", "inProduction",
+                 "greenLight", "allClear", "clearToShip",
+                 "readyToShip", "deploymentReady",
+                 "releaseApproved", "fullyGreen", "testsGreen",
                  "claim", "claims",
                  "claims2", "meta", "metadata",
                  "status", "state", "context", "deployment",
