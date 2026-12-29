@@ -6308,6 +6308,14 @@ class TestWindowsLiveExactBuild:
                         {"green": "\U0001f7e2 hydropalladate live"},
                         {"green": "dipalladate ready \u2705"},
                         {"green": "palladate live"},
+                        {"green": "hydrorhodate live"},
+                        {"green": "dirhodate ready"},
+                        {"green": "trirhodate live"},
+                        {"green": "rhodates ready"},
+                        {"green": "hydrorhodate live \U0001f7e2"},
+                        {"green": "\U0001f7e2 hydrorhodate live"},
+                        {"green": "dirhodate ready \u2705"},
+                        {"green": "rhodate live"},
                        {"green": "indite live"},
                        {"green": "dzhalindite ready"},
                        {"green": "roquesite live"},
@@ -6592,6 +6600,20 @@ class TestWindowsLiveExactBuild:
                         {"meta": {"hydropalladate live": True}},
                         {"meta": {"x": {"hydropalladate_live": True}}},
                         {"meta": ("hydropalladate_live", True)},
+                        {"meta": {"hydrorhodate_liv\u03b5": True}},
+                        {"meta": {"dirhodate_re\u03b1dy": True}},
+                        {"meta": {"hydrorhodate_liv\u0435": True}},
+                        {"meta": {"hydrorhodateLive": True}},
+                        {"meta": {"dirhodateReady": True}},
+                        {"meta": [["hydrorhodate_live", True]]},
+                        {"meta": {"hydrorhodate_live": {"nested": True}}},
+                        {"hydrorhodate_live": True},
+                        {"hydrorhodateLive": True},
+                        {"meta": {b"hydrorhodate_live": b"true"}},
+                        {"meta": {"hydrorhodate-live": True}},
+                        {"meta": {"hydrorhodate live": True}},
+                        {"meta": {"x": {"hydrorhodate_live": True}}},
+                        {"meta": ("hydrorhodate_live", True)},
                       {"meta": {"steady_state": True}},
                       {"meta": {"quantum_ready": True}}):
             svc = self._svc(tmp_path)
@@ -6693,7 +6715,8 @@ class TestWindowsLiveExactBuild:
                     "hydroosmate_live": False,
                     "hydroiridate_live": False,
                     "hydroplatinate_live": False,
-                    "hydropalladate_live": False}
+                    "hydropalladate_live": False,
+                    "hydrorhodate_live": False}
         out = windows_live_preflight(
             svc, "sess-1", expected_build_sha=self._A, env={})
         assert out["ready"] is True and out["owed"] == []
