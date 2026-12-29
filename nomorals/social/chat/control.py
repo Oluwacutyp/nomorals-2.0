@@ -77,6 +77,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "FLEET_COMMANDS",
            "caller_may_run", "PEER_ALIAS_COMMANDS",
            "ANTI_LOCK_DOORS", "GSETTINGS_DOORS",
+           "command_prefix", "set_command_prefix",
+           "COMMAND_PREFIX_CHARS",
            "resolve_peer_alias",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
@@ -582,8 +584,7 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     # pretends text was set. Named absent, doors onto nothing
     # or onto a different capability would be fake: getpp/
     # fullpp (no profile-pic fetch; /pp is couplepp),
-    # setprefix (no
-    # prefix config).
+    # (setprefix landed separately).
     if kind == "audsticker":
         return "audiosticker", tail
     if kind == "prvset":
@@ -770,7 +771,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "map-route", "headline", "teardown", "movie",
     "tts", "stt", "look", "image", "lens", "decode", "dns", "whois",
     "cipher", "wisdom", "think",
-    "rules", "member", "lookup", "glog", "gsettings", "strikes",
+    "rules", "member", "lookup", "getpp", "glog", "gsettings", "strikes",
     "setlog", "unsetlog", "log", "nolog", "lock", "unlock",
     "locks",
     "recheck", "joinq", "captcha", "raidtime", "raidactiontime",
@@ -2141,10 +2142,15 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "autovv": (0, 1),         # /autovv [on|off] — view-once auto-forward to self-chat
     "disappear": (1, None),   # /disappear <off|24h|7d|90d> [chat]
     "fade": (1, None),        # /fade <seconds> <text> — per-message self-delete (plain: fade 30 words)
+    "setprefix": (0, 1),      # /setprefix [!] — extra command prefix beside / (plain: setprefix !)
+    "echo": (0, None),        # /echo <text> — repeat the words into this chat (plain: echo words)
+    "setprefix": (0, 1),      # /setprefix [!] — extra command prefix beside / (plain: setprefix !)
+    "echo": (0, None),        # /echo <text> — repeat the words into this chat (plain: echo words)
     "statusreact": (0, None),  # /statusreact [on|off|emoji <e>]
     "viewonce": (0, None),     # /viewonce [n] — reveal a captured view-once
     "vv": (0, None),           # /vv — short form of /viewonce
     "poststatus": (0, None),   # /poststatus [text] — post a status as the owner
+    "statusmention": (0, None),  # /statusmention @number words — WA status mentioning people (plain: statusmention @234… words)
     "gstatus": (0, None),      # /gstatus [text] — post a GROUP status as the owner
     "statusaud": (0, None),    # /statusaud [contacts|except …|only …] — the WhatsApp status audience: read or set
     "statusviewers": (0, 1),   # /statusviewers [status id] — who viewed your WhatsApp status
@@ -2429,6 +2435,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "report": (0, None),      # /report [@member] [reason] — member: flag something for the admins (held log)
     "appeal": (0, None),      # /appeal [ban-id] [reason] — member: appeal your ban; admins review with /appeal ok|no <id> (DESIGN §32)
     "massreport": (0, None),  # /massreport [run|dry] — admin: submit Telegram reports for the evidence-gated candidate set (DESIGN §32)
+    "getpp": (0, 1),          # /getpp [me|group|@handle|id|number] — fetch a profile picture (reply/mention/self when bare; plain getpp / .getpp same door)
     "cleanup": (0, 1),        # /cleanup [page] — admin: Telegram group cleanup SCAN (dry run, removes nothing): deleted accounts + members inactive past the window
     "onlineusers": (0, 1),    # /onlineusers [page] — admin: who is online in this group (Telegram presence; WhatsApp named unavailable + ledger activity)
     "rmdeleted": (0, 0),      # /rmdeleted — admin: remove the deleted accounts the scan finds (kick, not ban; journaled per member)
@@ -3575,6 +3582,77 @@ class ControlCommand:
         return {"kind": self.kind, "arg": self.arg, "tail": self.tail}
 
 
+#: Extra command prefix beside ``/`` (peer-bot setprefix):
+#: one punctuation char the owner chooses (``!help``, ``.menu``);
+#: ``/`` and plain words NEVER stop working, so a prefix can
+#: never lock the owner out. Stored beside the other owner
+#: state; ``NM_COMMAND_PREFIX_STORE`` overrides (tests).
+COMMAND_PREFIX_CHARS = ".!#~^*-_=+"
+_PREFIX_CACHE: dict = {"path": "", "mtime": None, "value": "/"}
+
+
+def _prefix_store_path():
+    import os
+    from pathlib import Path
+    raw = os.environ.get("NM_COMMAND_PREFIX_STORE", "").strip()
+    return Path(raw) if raw else \
+        Path.home() / ".nomorals" / "command-prefix.json"
+
+
+def command_prefix() -> str:
+    """The owner's extra command prefix (``/`` = none extra)."""
+    import json
+    path = _prefix_store_path()
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        return "/"
+    if (_PREFIX_CACHE["path"] == str(path)
+            and _PREFIX_CACHE["mtime"] == mtime):
+        return _PREFIX_CACHE["value"]
+    value = "/"
+    try:
+        data = json.loads(path.read_text())
+        raw = str(data.get("prefix") or "/") if \
+            isinstance(data, dict) else "/"
+        if raw == "/" or (len(raw) == 1
+                          and raw in COMMAND_PREFIX_CHARS):
+            value = raw
+    except Exception:  # noqa: BLE001 - a bad store never breaks parse
+        value = "/"
+    _PREFIX_CACHE.update(path=str(path), mtime=mtime, value=value)
+    return value
+
+
+def set_command_prefix(raw: str) -> tuple[bool, str]:
+    """Persist the extra prefix; ``/``/reset clears it.
+
+    Returns ``(ok, prefix_or_reason)`` — an unusable char is
+    refused in words, never stored half-applied."""
+    import json
+    want = str(raw or "").strip()
+    if want.lower() in ("reset", "off", "none", "/"):
+        want = "/"
+    if want != "/" and not (len(want) == 1
+                            and want in COMMAND_PREFIX_CHARS):
+        return False, (f"{want!r} can't be a prefix — pick ONE "
+                       f"of {COMMAND_PREFIX_CHARS} (or reset)")
+    path = _prefix_store_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"prefix": want}))
+        tmp.replace(path)
+    except OSError as exc:
+        return False, f"couldn't save the prefix: {exc}"
+    _PREFIX_CACHE.update(path=str(path), mtime=None, value=want)
+    try:
+        _PREFIX_CACHE["mtime"] = path.stat().st_mtime_ns
+    except OSError:
+        pass
+    return True, want
+
+
 def parse_control(text: str) -> ControlCommand | None:
     """Parse a control message; None when it's ordinary conversation.
 
@@ -3588,7 +3666,22 @@ def parse_control(text: str) -> ControlCommand | None:
         raise TypeError(f"parse_control expects str, got {type(text).__name__}")
     stripped = text.strip()
     if not stripped.startswith("/"):
-        return None
+        # The owner's extra prefix (setprefix): ``!help`` parses
+        # exactly like ``/help`` — but only when the first word
+        # is a real command, so ordinary chat opening with that
+        # punctuation never claims. ``/`` always works too.
+        extra = command_prefix()
+        if extra == "/" or not stripped.startswith(extra):
+            return None
+        cand = stripped[1:].strip()
+        first = cand.split(None, 1)[0].lower().partition("@")[0] \
+            if cand else ""
+        first = LEGACY_COMMAND_ALIASES.get(first, first)
+        if (first not in CONTROL_COMMANDS
+                and resolve_peer_alias(first) is None
+                and first != "anticalloff"):
+            return None
+        stripped = "/" + cand
     rest = stripped[1:].strip()
     if not rest:
         return ControlCommand(kind="help")
@@ -6671,6 +6764,18 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "fade <seconds> <text> · /fade <seconds> <text> · reply to media with fade <seconds> [caption]",
               "example": "fade 30 for your eyes only",
               "related": "/disappear · /unsend · /sendonce"},
+    "setprefix": {"what": "choose ONE extra command prefix beside / — setprefix ! makes !help, !menu, !fade work exactly like their slash forms, on every surface. / and plain words never stop working, so a prefix can never lock you out. Bare setprefix shows the current one; setprefix reset clears it. Owner only.",
+              "usage": "setprefix [!] · /setprefix [.] · setprefix reset",
+              "example": "setprefix !",
+              "related": "/help · /menu"},
+    "echo": {"what": "repeat your words into this chat, exactly as typed — echo the words (plain, .echo, or /echo, same door). On personal surfaces it sends as you and journals; in a bot chat the bot says it. Owner only; your standing stop halts the personal send.",
+              "usage": "echo <text> · /echo <text>",
+              "example": "echo we move at dawn",
+              "related": "/say · /fade"},
+    "statusmention": {"what": "post a WhatsApp status that mentions people — statusmention @2348012345678 the words: the named numbers ride the status as real mentions (mentionedJid on both bridges), so they are notified, and the @number stays in the text so the mention renders. A photo/video can ride it as caption or reply, like /poststatus. WhatsApp shape only — other surfaces say so and post nothing. Owner only; your standing stop halts it; a landed post journals, and the confirmation counts mentions without repeating numbers into the room.",
+              "usage": "statusmention @number [words] · /statusmention @number @number words · reply to media with statusmention @number [caption]",
+              "example": "statusmention @2348012345678 happy birthday!",
+              "related": "/poststatus · /gstatus · /statusaud"},
     "statusreact": {"what": "while ON, Devon reacts to each contact's WhatsApp status once, as you, with your chosen emoji (default ❤️). A presence-pack toggle: default OFF, your standing stop halts it, and it never sends anyone a message — the reaction is its whole job.",
               "usage": "/statusreact [on|off] · /statusreact emoji <emoji>",
               "example": "/statusreact emoji 🔥",
@@ -7941,6 +8046,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/massreport | /massreport dry | /massreport run",
             "example": "/massreport run",
             "related": "/console"},
+    "getpp": {"what": "fetch a profile picture and send it here, full size: reply to someone's message with getpp (plain words, .getpp, or /getpp — same door), mention them, or name them — /getpp @handle or /getpp <id> on Telegram, /getpp <number> on WhatsApp. Bare getpp with no reply or mention fetches your own; /getpp group fetches this group's picture. The picture rides each route's real read — WhatsApp bridge profile-picture URL, Telegram userbot photo download (public t.me page as the last rung for a handle) — and privacy is honoured by the platform itself: a picture hidden from Devon answers as no visible picture, never a placeholder or a guess. Caption carries the name/handle only, never a phone number. Read only: nobody is pinged.",
+              "usage": "/getpp [me|group|@handle|id|number]",
+              "example": "getpp (as a reply)",
+              "related": "/lookup · /member · /myprofile"},
     "cleanup": {"what": "scan this Telegram group for cleanup (admins, claimed groups): deleted accounts (Telegram's own marker) and members with no activity past the group's inactivity window (default 90 days, /gsettings cleanup days N). The scan is a DRY RUN — it removes nothing; it reports who, on what evidence, and what it could not judge. Activity truth is Devon's own member ledger plus Telegram last-seen from her userbot session; the Bot API alone has neither a member list nor last-seen, so on that surface the scan covers the members Devon has records of and says so. Deleted accounts do not wait for this scan: her upkeep cycle removes them automatically in claimed groups where she holds admin power (default on — /gsettings cleanup auto off stops it; the defense autonomy switch governs it like every automatic admin action). Inactive members are removed by command only, never automatically.",
             "usage": "/cleanup [page]",
             "example": "/cleanup",
@@ -9004,7 +9113,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("platform control", ["start", "stop", "profile", "chatmode", "style",
                           "doctor", "registry", "core", "context", "organs",
                           "update", "pull", "deploy", "restart"]),
-    ("groups & communities", ["rules", "member", "lookup", "phone", "glog", "gsettings",
+    ("groups & communities", ["rules", "member", "lookup", "getpp", "phone", "glog", "gsettings",
                             "strikes", "setlog", "unsetlog", "log", "nolog",
                             "lock", "unlock", "locks",
                             "recheck", "joinq", "captcha", "raidtime",
@@ -9324,6 +9433,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "autoread", "autotyping", "alwaysonline",
       "autoviewstatus", "autodl", "autoreact",
       "pmblocker", "autobio", "autovv",
+      "setprefix", "echo", "statusmention",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "fakequote", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
@@ -9366,7 +9476,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",
-     ["rules", "member", "lookup", "phone", "glog", "gsettings", "strikes",
+     ["rules", "member", "lookup", "getpp", "phone", "glog", "gsettings", "strikes",
       "setlog", "unsetlog", "log", "nolog", "lock", "unlock", "locks",
       "recheck", "joinq", "captcha", "raidtime", "raidactiontime",
       "autoantiraid", "console", "groups", "ghealth", "digest", "community", "gbackup",
@@ -9957,6 +10067,7 @@ LIST_ONELINERS: dict[str, str] = {
     "onlineusers": "who is online in this group — /onlineusers [page]",
     "tagadmins": "mention this group's admins only — /tagadmins [text]",
     "listadmins": "who admins this group (nobody pinged) — /listadmins",
+    "getpp": "fetch a profile picture — getpp (reply) · /getpp @handle|number|group",
     "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
     "alwaysonline": "keep your account showing online — /alwaysonline [on|off]",
     "autoviewstatus": "view contacts' statuses as you — /autoviewstatus [on|off]",
@@ -9967,6 +10078,9 @@ LIST_ONELINERS: dict[str, str] = {
     "autovv": "view-once auto-forwarded to your self-chat — /autovv [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
     "fade": "one message that deletes itself — fade 30 the words (or reply to media)",
+    "setprefix": "extra command prefix beside / — setprefix ! (then !help works; reset clears)",
+    "echo": "repeat your words into this chat — echo the words",
+    "statusmention": "WhatsApp status mentioning people — statusmention @number the words",
     "statusreact": "react to contacts' statuses as you — /statusreact [on|off]",
     "viewonce": "see a view-once sent to you — it was kept in your vault; /viewonce [n]",
     "vv": "short form of /viewonce — /vv [n]",

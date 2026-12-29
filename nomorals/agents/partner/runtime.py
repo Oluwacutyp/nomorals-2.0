@@ -2926,7 +2926,9 @@ class PartnerRuntime(
         # when this chat was just shown a numbered list.
         try:
             from ...social.chat.chatops import (
-                plain_fade_tail as _plain_fade_tail)
+                plain_door_tail as _plain_door,
+                plain_fade_tail as _plain_fade_tail,
+                plain_getpp_tail as _plain_getpp_tail)
             _plain = (message.text or "").strip().lower().rstrip(".!")
             if message.incoming and _plain in (
                     "stop update", "stop the update", "cancel update"):
@@ -2957,6 +2959,24 @@ class PartnerRuntime(
                 # flows on untouched.  Payload case preserved.
                 message.text = "/fade " + _plain_fade_tail(
                     message.text)
+            elif message.incoming and self._is_owner_sender(
+                    message) and _plain_door(message.text):
+                # Plain peer doors (setprefix/echo/
+                # statusmention): exact grammar, owner-only,
+                # payload case preserved — same claim shape
+                # as plain fade above.
+                _kind, _tail = _plain_door(message.text)
+                message.text = f"/{_kind} {_tail}".strip()
+            elif message.incoming and _plain_getpp_tail(
+                    message.text) is not None:
+                # Plain getpp door (peer-bot muscle memory):
+                # "getpp" as a reply / ".getpp @handle" — exact
+                # grammar, public like /lookup, no slash to
+                # memorize.  Ordinary chat starting with the
+                # word never claims (chatops.plain_getpp_tail).
+                message.text = (
+                    "/getpp " + _plain_getpp_tail(
+                        message.text)).strip()
             elif message.incoming and _plain.isdigit():
                 from ...social.chat.numbered_actions import resolve_numbered
 
@@ -16122,6 +16142,8 @@ class PartnerRuntime(
             return self._control_gbackup(command.tail, message)
         if kind == "lookup":
             return self._control_lookup(command.tail, message)
+        if kind == "getpp":
+            return self._control_getpp(command.tail, message)
         if kind == "phone":
             return self._control_phone(command.tail, message)
         if kind == "undonotice":
@@ -18945,9 +18967,8 @@ class PartnerRuntime(
                 "block", "unblock", "anticall", "disappear", "fade",
                 "autoread", "autotyping", "alwaysonline",
                 "autoviewstatus", "autodl", "autoreact",
-                "pmblocker", "autobio",
-                "block", "unblock", "anticall", "disappear",
-                "autoread", "autotyping", "autovv",
+                "pmblocker", "autobio", "autovv",
+                "setprefix", "echo", "statusmention",
                 "statusreact", "poststatus", "gstatus", "sendonce",
                 "sendnote", "chanstory",
                 "statusaud", "statusviewers",

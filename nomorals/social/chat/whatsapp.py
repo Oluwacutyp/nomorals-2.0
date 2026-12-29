@@ -753,6 +753,13 @@ def _wa_stamp_quoted(msg: ChatMessage, obj: dict[str, Any]) -> None:
         # bubble to exactly this person. Internal only: never
         # rendered (it is a JID, often a phone number).
         msg.meta["quoted_participant"] = participant
+    quoted_sender = str(obj.get("quoted_sender") or "").strip()
+    if quoted_sender:
+        # The quoted message's author (bridge contextInfo
+        # participant): reply-target commands (getpp, mod
+        # doors) name WHO was replied to on WhatsApp exactly
+        # as Telegram's reply_to_sender does.
+        msg.meta["reply_to_sender"] = {"id": quoted_sender}
     quoted_text = str(obj.get("quoted_text") or "")
     if quoted_text:
         # Wave 29: a quoted sparks card carried raw numbers
@@ -5748,7 +5755,8 @@ class WhatsAppAdapter(ChatAdapter):
     def send_status(self, text: str = "", *,
                     media_path: str = "",
                     caption: str = "",
-                    audience: list[str] | None = None
+                    audience: list[str] | None = None,
+                    mentions: list[str] | None = None
                     ) -> dict[str, Any]:
         """Post a status as the account owner (§15 status
         posting — the send half of the status family, the
@@ -5778,6 +5786,11 @@ class WhatsAppAdapter(ChatAdapter):
             "caption": str(caption or "")}
         if audience:
             payload["audience"] = [str(a) for a in audience if a]
+        if mentions:
+            # Status mentions (/statusmention): JIDs the
+            # status must notify; both bridges put them in
+            # the message contextInfo mentionedJid.
+            payload["mentions"] = [str(m) for m in mentions if m]
         return self._admin_cmd("status_send", payload,
                                timeout=30)
 

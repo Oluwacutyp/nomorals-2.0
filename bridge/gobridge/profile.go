@@ -331,6 +331,22 @@ func (b *bridge) cmdContactInfo(ctx context.Context, cc *clientConn, id string, 
 		b.fail(cc, id, err)
 		return
 	}
+	if jid.Server == types.GroupServer {
+		// A group JID is not a contact: GetUserInfo refuses
+		// it, but GetProfilePictureInfo reads the group's own
+		// picture (getpp group). Photo-only reply.
+		out := map[string]any{"ok": true, "jid": jid.String(),
+			"registered": true, "group": true,
+			"has_photo": false}
+		if pic, _ := b.cli.GetProfilePictureInfo(ctx, jid,
+			&whatsmeow.GetProfilePictureParams{}); pic != nil &&
+			pic.URL != "" {
+			out["photo_url"] = pic.URL
+			out["has_photo"] = true
+		}
+		b.reply(cc, id, out)
+		return
+	}
 	infos, err := b.cli.GetUserInfo(ctx, []types.JID{jid})
 	if err != nil {
 		b.fail(cc, id, err)

@@ -21,7 +21,7 @@ optional deps numpy/Pillow; without them modules fail to import and
 the count reads low, which is an environment limit, not a census).
 
 Measured 2026-12-12 at HEAD ``95452d6`` (stale-numbers audit);
-re-measured 2026-12-12 after the 568-branch merge lane
+re-measured 2026-12-12 after the 569-branch merge lane
 (``lane/branch-merge2``): tools 910 → 1041 (+131: helpdesk, webgames,
 hardware-mesh, datasci/trainruns, plugin/skill control, planning,
 media per-module revival, legal, marketing/property, models
@@ -29,7 +29,7 @@ provisioning, federated search, agents/cognition, core/context/meta
 and the rest of the census branches), needs-brain 74 → 79, control
 721 → 755, public 319 → 330, listed 718 → 755 (unlisted: none),
 dispatch branches 499 → 528. 0 failed modules.
-Re-measured 2026-12-12 after the final 568-branch merge lane
+Re-measured 2026-12-12 after the final 569-branch merge lane
 (``lane/branch-merge3``: feat/i18n-travel, feat/anime-stream,
 feat/legacy-hygiene): tools 1041 → 1055 (+14: i18n/location/travel
 6, legacy/learn/impossible + ticks 5, anime/stream 3),
@@ -399,14 +399,14 @@ SCHEMA_HANDLER_CEILING = {
 
 #: Wave55 empire mirrors +6 (arena_empire_hub/mercenary/vest/mine/
 #: index + canary door accounting measured 2026-12-27 exact tree
-#: c4b61c8e: 1330 commands, 879 public). Schema-handler drift fix
+#: c4b61c8e: 1330 commands, 880 public). Schema-handler drift fix
 #: same lane: universal_devon question declared + receipt passed,
 #: agency/workspace explicit params — accepted 41->40, unknown
 #: 27->25, ceilings unchanged (never raised).
 #: Skilldoctor stack: +7 owner-only /skilldoctor /intake
 #: /xread /vidprompt /promptgallery /calldesk /fakecall
 #: (1336 -> 1343, public 879 unchanged; measured recarry).
-CONTROL_COMMAND_CENSUS = 1353
+CONTROL_COMMAND_CENSUS = 1357
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -426,7 +426,7 @@ CONTROL_COMMAND_CENSUS = 1353
 #: 863 after Septorch wave11 embassy (+4 public arena_floor).
 #: 863 after Septorch wave12 elections (+4 public arena_floor:
 #: pres/referendum/impeach/debate).
-PUBLIC_COMMAND_CENSUS = 879
+PUBLIC_COMMAND_CENSUS = 880
 
 #: ``nm`` CLI census: len(command_index()) top-level commands and
 #: total aliases in CLI_ALIASES (nomorals/cmdline/parser.py), measured

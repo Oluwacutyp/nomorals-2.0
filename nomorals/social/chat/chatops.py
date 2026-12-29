@@ -43,6 +43,8 @@ __all__ = [
     "parse_disappear_duration",
     "parse_fade_args",
     "plain_fade_tail",
+    "plain_door_tail", "status_mention_jids",
+    "plain_getpp_tail",
     "FadeScheduler",
     "FADE_MAX_SECONDS",
     "parse_fakequote_args",
@@ -88,9 +90,8 @@ CHATOPS_COMMANDS = frozenset({
     "block", "unblock", "anticall", "disappear", "fade",
     "autoread", "autotyping", "alwaysonline",
     "autoviewstatus", "autodl", "autoreact",
-    "pmblocker", "autobio",
-    "block", "unblock", "anticall", "disappear",
-    "autoread", "autotyping", "autovv",
+    "pmblocker", "autobio", "autovv",
+    "setprefix", "echo", "statusmention",
     "statusreact", "banchecker", "gcstatus", "statusinfo",
     "pollres", "tagall", "hidetag", "antitag",
     "viewonce", "vv",
@@ -209,6 +210,95 @@ def plain_fade_tail(text: str) -> str | None:
     if len(parts) < 2 or not parts[1].rstrip("sS").isdigit():
         return None
     return raw.split(None, 1)[1]
+
+def plain_getpp_tail(text: str) -> str | None:
+    """The /getpp tail a plain-words message claims, or None.
+
+    Exact grammar only: ``getpp`` / ``.getpp`` alone (reply,
+    mention, or self) or with ONE target token — me/group, an
+    @handle, a numeric id, a +number, or a WhatsApp JID.
+    Ordinary chat that merely starts with the word ("getpp
+    please send mine") never claims: its second word is not a
+    target shape.  Payload case is preserved; authority
+    (public, like /lookup) is the caller's gate.
+    """
+    raw = str(text or "").strip()
+    low = raw.lower()
+    if low.startswith(".getpp"):
+        raw = raw[1:]
+        low = low[1:]
+    if low == "getpp":
+        return ""
+    if not low.startswith("getpp "):
+        return None
+    parts = raw.split()
+    if len(parts) != 2:
+        return None
+    token = parts[1].strip()
+    bare = token.lstrip("@+")
+    if token.lower() in ("me", "myself", "self", "mine",
+                         "group", "chat", "room"):
+        return token
+    if "@" in token and token.rsplit("@", 1)[-1] in (
+            "s.whatsapp.net", "g.us", "lid"):
+        return token
+    if bare.replace("-", "").isdigit() and len(
+            bare.replace("-", "")) >= 5:
+        return token
+    if token.startswith("@") and bare.replace(
+            "_", "").isalnum() and len(bare) >= 3:
+        return token
+    return None
+
+
+#: Plain-word peer doors claimed at intake (owner-only):
+#: exact first word, plain or dot form, payload case kept.
+PLAIN_DOOR_KINDS = ("setprefix", "echo", "statusmention")
+
+
+def plain_door_tail(text: str) -> tuple[str, str] | None:
+    """(kind, tail) a plain peer-door message claims, or None.
+
+    Exact grammar only: ``setprefix`` [one char|reset],
+    ``echo <words>``, ``statusmention @<digits> ...`` (dot
+    forms too). setprefix/statusmention payloads have a
+    shape to check, so chat merely starting with those
+    words never claims; plain ``echo words`` is the peer
+    muscle itself and the owner gate is the caller's.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    body = raw[1:] if raw.startswith(".") else raw
+    parts = body.split(None, 1)
+    kind = parts[0].lower()
+    if kind not in PLAIN_DOOR_KINDS:
+        return None
+    tail = parts[1].strip() if len(parts) > 1 else ""
+    if kind == "setprefix":
+        if tail and not (len(tail) == 1 or tail.lower()
+                         in ("reset", "off", "none")):
+            return None
+    elif kind == "statusmention":
+        if not status_mention_jids(tail):
+            return None
+    elif kind == "echo" and not tail:
+        return None
+    return kind, tail
+
+
+def status_mention_jids(tail: str) -> list[str]:
+    """WhatsApp JIDs for the @<digits> mentions in a tail.
+
+    7-15 digits (E.164 shape), de-duplicated in order; a
+    bare @name is not a number and never guesses a JID."""
+    import re as _re
+    out: list[str] = []
+    for digits in _re.findall(r"@(\d{7,15})\b", str(tail or "")):
+        jid = f"{digits}@s.whatsapp.net"
+        if jid not in out:
+            out.append(jid)
+    return out
 
 
 class FadeScheduler:

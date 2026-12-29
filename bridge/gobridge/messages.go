@@ -783,6 +783,11 @@ func (b *bridge) stampQuoted(ctx context.Context, out map[string]any, m *waE2E.M
 		// its fabricated bubble to this participant.
 		if p := ci.GetParticipant(); p != "" {
 			out["quoted_participant"] = p
+		// The quoted message's author (contextInfo
+		// participant): reply-target commands (getpp, mod
+		// doors) read it as reply_to_sender Python-side.
+		if p := ci.GetParticipant(); p != "" {
+			out["quoted_sender"] = p
 		}
 	}
 	if row := b.downloadMediaOf(ctx, q, stanza); row != nil {
@@ -3351,6 +3356,28 @@ func (b *bridge) cmdStatusSend(ctx context.Context, cc *clientConn, id string, r
 			Text:           proto.String(text),
 			BackgroundArgb: proto.Uint32(0xFF000000),
 		}}
+	}
+	// Status mentions (/statusmention): JIDs the status
+	// notifies ride contextInfo.mentionedJid, the same
+	// shape a group mention takes.
+	if raw, ok := req["mentions"].([]any); ok && len(raw) > 0 {
+		var mentionJIDs []string
+		for _, m := range raw {
+			if s, ok := m.(string); ok && strings.TrimSpace(s) != "" {
+				mentionJIDs = append(mentionJIDs, s)
+			}
+		}
+		if len(mentionJIDs) > 0 {
+			ci := &waE2E.ContextInfo{MentionedJID: mentionJIDs}
+			switch {
+			case msg.ExtendedTextMessage != nil:
+				msg.ExtendedTextMessage.ContextInfo = ci
+			case msg.ImageMessage != nil:
+				msg.ImageMessage.ContextInfo = ci
+			case msg.VideoMessage != nil:
+				msg.VideoMessage.ContextInfo = ci
+			}
+		}
 	}
 	resp, err := b.sendMessage(ctx, types.StatusBroadcastJID,
 		msg)

@@ -5502,6 +5502,238 @@ class RuntimeGroupMixin:
             pass
         return dossier
 
+    def _control_getpp(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """Fetch a profile picture (/getpp, plain getpp, .getpp).
+
+        Converged on the lookup department's photo machinery —
+        no parallel fetch store: WhatsApp rides the bridges'
+        ``contact_info`` profile-picture URL, Telegram the
+        userbot's ``user_photo_path`` download with the public
+        t.me page as the last rung for a handle, and the send
+        is the dossier's own photo send (persistent dir,
+        delete only on confirmed send, queued sends keep the
+        file).  Target order: an explicit token (me / group /
+        @handle / id / number / JID) wins; bare, the replied-to
+        author; then a mention; then yourself.  Privacy is the
+        platform's own: a picture hidden from Devon answers
+        "no visible picture", never a placeholder.  The
+        caption carries name/handle only — a WhatsApp target
+        id IS a phone number and is never rendered.  Read
+        only: nobody is pinged."""
+        from ...social.chat.base import ChatKind
+
+        platform = str(getattr(message.chat, "platform", "")
+                       or "")
+        is_whatsapp = platform in ("whatsapp", "wa")
+        in_group = (getattr(message.chat, "kind", None)
+                    == ChatKind.GROUP)
+        group_key = (self._group_key_or_none(message)
+                     if in_group else None)
+        sender = str(getattr(message, "sender_id", "")
+                     or getattr(message, "sender", "") or "")
+        token = str(tail or "").strip().split()
+        token = token[0] if token else ""
+        target = ""
+        label = ""
+        photo_url = ""
+        surface = None
+
+        def _surface():
+            nonlocal surface
+            if surface is None:
+                surface = self._group_surface()
+            return surface
+
+        def _member_label(name, username):
+            name = str(name or "").strip()
+            username = str(username or "").strip().lstrip("@")
+            if name and username:
+                return f"{name} (@{username})"
+            return name or (f"@{username}" if username else "")
+
+        low = token.lower()
+        if low in ("group", "chat", "room"):
+            if not in_group:
+                return ("that's a group picture — run "
+                        + cmd("/getpp group")
+                        + " inside the group.")
+            target = str(getattr(message.chat, "chat_id", "")
+                         or "")
+            label = (str(getattr(message.chat, "title", "")
+                         or "").strip() or "this group")
+        elif low in ("me", "myself", "self", "mine"):
+            target = sender
+            label = _member_label(
+                getattr(message, "sender", ""),
+                getattr(message, "sender_username", ""))
+        elif token:
+            digits = "".join(c for c in token if c.isdigit())
+            if is_whatsapp and ("@" in token
+                                or len(digits) >= 7):
+                target = token
+            elif in_group and group_key:
+                try:
+                    res = self._resolver(
+                        _surface()).resolve_token(
+                            group_key, message, token)
+                except Exception:  # noqa: BLE001 - fall through
+                    res = None
+                if getattr(res, "found", False) and res.member:
+                    target = str(res.member.user_id or "")
+                    label = _member_label(res.member.name,
+                                          res.member.username)
+            if not target and not is_whatsapp:
+                resolved = self._lookup_resolve_telegram(
+                    _surface(), token.lstrip("@"), message,
+                    group_key, had_at=token.startswith("@"))
+                kind = resolved.get("kind") or "miss"
+                if kind == "id":
+                    target = str(resolved.get("target_id")
+                                 or "")
+                    live = resolved.get("live") or {}
+                    label = _member_label(live.get("name"),
+                                          live.get("username"))
+                elif kind == "tme":
+                    page = resolved.get("tme") or {}
+                    photo_url = str(page.get("photo_url")
+                                    or "")
+                    label = _member_label(
+                        page.get("title") or page.get("name"),
+                        token.lstrip("@"))
+                    if not photo_url:
+                        return ("no visible profile picture "
+                                "for that handle — none set, "
+                                "or privacy hides it.")
+                elif kind == "candidates":
+                    return ("several accounts match that "
+                            "name — " + cmd("/lookup " + token)
+                            + " shows the pick list, then "
+                            + cmd("/getpp @handle") + ".")
+            if not target and not photo_url:
+                return ("couldn't find who that is — reply to "
+                        "their message with getpp, mention "
+                        "them, or name them: "
+                        + cmd("/getpp @handle")
+                        + (" / " + cmd("/getpp <number>")
+                           if is_whatsapp else
+                           " / " + cmd("/getpp <id>")) + ".")
+        else:
+            meta = getattr(message, "meta", None) or {}
+            rts = meta.get("reply_to_sender")
+            rsc = meta.get("reply_to_sender_chat")
+            if isinstance(rts, dict) and rts.get("id"):
+                target = str(rts["id"])
+                label = _member_label(rts.get("name"),
+                                      rts.get("username"))
+            elif isinstance(rsc, dict) and rsc.get("id"):
+                target = str(rsc["id"])
+                label = str(rsc.get("title") or "").strip()
+            if not target:
+                envelope = meta.get("envelope") or {}
+                mentions = []
+                if isinstance(envelope, dict):
+                    mentions = [str(m) for m in
+                                envelope.get("mentions") or []
+                                if m]
+                    for ent in envelope.get("entities") or []:
+                        if isinstance(ent, dict) and \
+                                ent.get("user_id"):
+                            mentions.append(
+                                str(ent["user_id"]))
+                # A mention of Devon herself is not a target.
+                mentions = [m for m in mentions
+                            if m and m != sender]
+                if mentions:
+                    target = mentions[0]
+            if not target and in_group and group_key and \
+                    getattr(message, "reply_to", ""):
+                try:
+                    res = self._resolver(
+                        _surface()).resolve_command(
+                            group_key, message, "")
+                except Exception:  # noqa: BLE001 - fall through
+                    res = None
+                if getattr(res, "found", False) and res.member:
+                    target = str(res.member.user_id or "")
+                    label = _member_label(res.member.name,
+                                          res.member.username)
+            if not target:
+                target = sender
+                label = _member_label(
+                    getattr(message, "sender", ""),
+                    getattr(message, "sender_username", ""))
+        if not target and not photo_url:
+            return ("usage: getpp as a reply, or "
+                    + cmd("/getpp @handle") + " / "
+                    + cmd("/getpp group") + " / "
+                    + cmd("/getpp me") + ".")
+        caption = label or "profile picture"
+        if photo_url:
+            if self._lookup_send_photo_url(message, photo_url,
+                                           caption):
+                return ""
+            return ("found the picture but couldn't send it "
+                    "here — try again in a moment.")
+        if is_whatsapp:
+            adapter = self._group_adapter("whatsapp")
+            fn = getattr(adapter, "contact_info",
+                         None) if adapter else None
+            if fn is None:
+                return ("the WhatsApp bridge isn't up, so I "
+                        "can't fetch profile pictures right "
+                        "now.")
+            try:
+                info = fn(str(target)) or {}
+            except Exception:  # noqa: BLE001 - named, not fake
+                info = {}
+            if not isinstance(info, dict) or not info:
+                return ("the WhatsApp bridge didn't answer "
+                        "the picture read — try again in a "
+                        "moment.")
+            if info.get("registered") is False:
+                return ("that number isn't on WhatsApp, so "
+                        "there's no profile picture to fetch.")
+            url = str(info.get("photo_url") or "")
+            if not url:
+                return ("no visible profile picture — none "
+                        "set, or their privacy hides it from "
+                        "Devon.")
+            name = str(info.get("verified_name") or "").strip()
+            if name and not label:
+                caption = name
+            if self._lookup_send_photo_url(message, url,
+                                           caption):
+                return ""
+            return ("found the picture but couldn't send it "
+                    "here — try again in a moment.")
+        adapter = self._group_adapter("telegram")
+        fn = getattr(adapter, "user_photo_path",
+                     None) if adapter else None
+        if fn is None:
+            return ("the Telegram userbot route isn't up, so "
+                    "I can't fetch profile pictures right now.")
+        import os
+        import tempfile
+
+        folder = (self._lookup_photo_dir()
+                  or tempfile.mkdtemp(prefix="nm-getpp-"))
+        try:
+            path = fn(str(target), folder) or ""
+        except Exception:  # noqa: BLE001 - named, not fake
+            path = ""
+        if not path:
+            return ("no visible profile picture — none set, "
+                    "privacy hides it, or the userbot route "
+                    "couldn't read it.")
+        if self._lookup_send_photo(message, path, caption):
+            try:
+                os.unlink(path)
+            except Exception:  # noqa: BLE001 - bonus
+                pass
+            return ""
+        return ("found the picture but couldn't send it "
+                "here — try again in a moment.")
+
     def _control_phone(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """The unified phone dossier (/phone): everything the repo
         can say about one number, in one report.

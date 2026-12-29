@@ -907,6 +907,10 @@ async function quotedPayload(m) {
   // Whose message was quoted — /fakequote attributes its
   // fabricated bubble to this participant.
   if (ctx.participant) out.quoted_participant = ctx.participant;
+  // The quoted message's author: contextInfo.participant is
+  // WHO was replied to — reply-target commands (getpp, mod
+  // doors) read it as reply_to_sender on the Python side.
+  if (ctx.participant) out.quoted_sender = String(ctx.participant);
   const qtext = textOf({ message: quoted });
   if (qtext) out.quoted_text = qtext;
   const kind = mediaKindOf({ message: quoted });
@@ -2760,6 +2764,12 @@ async function handleCommand(sock, req) {
           opts.backgroundColor = '#000000';
           opts.font = 2;
         }
+        // Status mentions (/statusmention): JIDs the status
+        // notifies ride the content mentions list, which
+        // Baileys puts in contextInfo.mentionedJid.
+        const mentions = Array.isArray(req.mentions)
+          ? req.mentions.map(String).filter(Boolean) : [];
+        if (mentions.length) content.mentions = mentions;
         const sent = await wa.sendMessage('status@broadcast', content, opts);
         if (sent?.key?.id) noteStatusSent(String(sent.key.id));
         return reply(sock, id, { ok: true, message_id: sent?.key?.id || '' });
@@ -3339,6 +3349,18 @@ async function handleCommand(sock, req) {
         const digits = raw.replace(/[^\d]/g, '');
         const jid = raw.includes('@') ? raw : (digits ? `${digits}@s.whatsapp.net` : '');
         if (!jid) return reply(sock, id, { ok: false, error: 'contact_info needs a JID or phone number' });
+        if (jid.endsWith('@g.us')) {
+          // A group JID is not a contact: onWhatsApp/fetchStatus
+          // refuse it, but profilePictureUrl reads the group's
+          // own picture (getpp group). Photo-only reply.
+          const gout = { ok: true, jid, registered: true, group: true };
+          try {
+            const photo = await wa.profilePictureUrl(jid, 'image') || '';
+            gout.photo_url = photo;
+            gout.has_photo = !!photo;
+          } catch { gout.photo_url = ''; gout.has_photo = false; }
+          return reply(sock, id, gout);
+        }
         let registered = null;
         try {
           const rows = await wa.onWhatsApp(jid);

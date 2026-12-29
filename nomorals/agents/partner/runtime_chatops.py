@@ -321,6 +321,12 @@ class RuntimeChatOpsMixin:
                 return self._chatops_disappear(tail, message)
             if kind == "fade":
                 return self._chatops_fade(tail, message)
+            if kind == "setprefix":
+                return self._chatops_setprefix(tail)
+            if kind == "echo":
+                return self._chatops_echo(tail, message)
+            if kind == "statusmention":
+                return self._chatops_statusmention(tail, message)
             if kind in ("star", "unstar"):
                 return self._chatops_star(kind, message)
             if kind == "forward":
@@ -672,6 +678,140 @@ class RuntimeChatOpsMixin:
         return (f"sent — {what} fades in {seconds}s "
                 f"(timer from send; a read signal on routes "
                 f"that report one re-anchors it).")
+
+    def _chatops_setprefix(self, tail: str) -> str:
+        """setprefix [!] — ONE extra command prefix beside /.
+
+        Bare shows the current prefix; a char sets it (the
+        parse layer honours it for real commands only);
+        reset clears it. ``/`` and plain words never stop
+        working, so this can never lock the owner out.
+        Owner-only by the control gate."""
+        from ...social.chat.control import (
+            COMMAND_PREFIX_CHARS, command_prefix,
+            set_command_prefix)
+        want = str(tail or "").strip()
+        if not want:
+            cur = command_prefix()
+            shown = ("/ only" if cur == "/"
+                     else f"/ and {cur}")
+            return (f"command prefix: {shown}. "
+                    f"setprefix <one of {COMMAND_PREFIX_CHARS}> "
+                    f"adds it beside / (setprefix !, then "
+                    f"!help works); setprefix reset clears it. "
+                    f"/ and plain words always work.")
+        ok, result = set_command_prefix(want)
+        if not ok:
+            return result
+        if result == "/":
+            return ("prefix reset — / and plain words, "
+                    "as before.")
+        return (f"prefix set: {result} now works beside / "
+                f"({result}help, {result}menu, {result}fade). "
+                f"/ and plain words still work; "
+                f"setprefix reset clears it.")
+
+    def _chatops_echo(self, tail: str, message: Any) -> str:
+        """echo <words> — repeat the words into THIS chat.
+
+        Rides the chatops send home like fade: personal
+        surfaces send as the owner (standing stop halts,
+        landed send journals), bot chats as the bot. The
+        words go exactly as typed; the confirmation is
+        short and never re-quotes them into another room."""
+        text = str(tail or "").strip()
+        if not text:
+            return "usage: echo <words> — I repeat them here."
+        svc, rec, adapter, platform, error = \
+            self._chatops_send_home(message, "echo")
+        if error:
+            return error
+        personal = svc is not None
+        if personal and svc["registry"].owner_stopped(platform):
+            label = ("WhatsApp" if platform == "whatsapp"
+                     else "Telegram")
+            return (f"{label} is under your standing stop — "
+                    f"it stays halted until you start it "
+                    f"again; nothing was sent.")
+        result = self._chatops_call(
+            adapter.send, message.chat, text)
+        if isinstance(result, dict):
+            ok = bool(result.get("ok"))
+            why = str(result.get("error") or "")
+            mid = str(result.get("message_id")
+                      or result.get("server_id") or "")
+        else:
+            ok, why, mid = self._send_verdict(result)
+        if not ok:
+            return (f"couldn't echo it — "
+                    f"{why or 'the surface refused the send'}")
+        if personal:
+            svc["personal"].note_message_acted(
+                platform, kind="message_echo_sent",
+                account_id=rec.id,
+                chat_id=str(getattr(message.chat, "chat_id", "")
+                            or ""),
+                dest_id=mid, note="echo via echo")
+        return "echoed."
+
+    def _chatops_statusmention(self, tail: str,
+                               message: Any) -> str:
+        """statusmention @number words — a WhatsApp status
+        that mentions people.
+
+        The @<digits> in the tail ride the status as real
+        mentions (mentionedJid, both bridges) so the named
+        people are notified; the @number stays in the text
+        so the mention renders. Media rides like
+        /poststatus (caption or reply). WhatsApp shape
+        only; owner-only; standing stop halts; a landed
+        post journals; the confirmation counts mentions
+        without repeating numbers into the room."""
+        from ...social.chat.chatops import status_mention_jids
+        platform = str(getattr(message.chat, "platform", "")
+                       or "")
+        if platform != "whatsapp":
+            return ("/statusmention posts a WhatsApp status "
+                    "— status mentions are a WhatsApp shape; "
+                    "run it from your WhatsApp surface.")
+        mentions = status_mention_jids(tail)
+        if not mentions:
+            return ("usage: statusmention @2348012345678 "
+                    "the words — name at least one person "
+                    "by @number so the status mentions them.")
+        svc, rec = self._chatops_personal_account(platform)
+        if rec is None:
+            return ("no paired whatsapp account — /pair one "
+                    "first; /statusmention posts from the "
+                    "personal account.")
+        if svc["registry"].owner_stopped(platform):
+            return ("whatsapp is under your standing stop — "
+                    "it stays halted until you start it "
+                    "again; nothing was posted.")
+        adapter = self._adapter_for(platform)
+        if adapter is None:
+            return "no live whatsapp surface here to post from."
+        fn = getattr(adapter, "send_status", None)
+        if not callable(fn):
+            return ("this WhatsApp surface has no "
+                    "status-post verb wired.")
+        media_path, media_kind = self._chatops_media_of(message)
+        text = str(tail or "").strip()
+        verdict = self._chatops_call(
+            fn, text, media_path=media_path,
+            caption=text if media_path else "",
+            mentions=mentions)
+        if isinstance(verdict, dict) and verdict.get("ok"):
+            svc["personal"].note_status_posted(
+                platform, account_id=rec.id, text=text,
+                media_kind=media_kind,
+                source_id=str(verdict.get("message_id") or ""),
+                via="/statusmention")
+            n = len(mentions)
+            return (f"posted to your WhatsApp status, "
+                    f"mentioning {n} "
+                    f"{'person' if n == 1 else 'people'}.")
+        return self._chatops_verdict(verdict, "")
 
     @staticmethod
     def _fade_delete_verb(adapter: Any, platform: str) -> Any:
