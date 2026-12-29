@@ -33,8 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # tests/registry_census.py so a pin edit there without a
 # reachability re-check fails here.
 EXPECTED_TOOL_CENSUS = 1223
-EXPECTED_CONTROL_CENSUS = 1344  # +7 skilldoctor stack owner commands (skilldoctor/intake/xread/vidprompt/promptgallery/calldesk/fakecall), recounted activelearn landing
-EXPECTED_PUBLIC_CENSUS = 877
+EXPECTED_CONTROL_CENSUS = 1359  # recounted e147b6a House Marks (+design_tokens/design_checklist); +15 since stale 1344 pin
+EXPECTED_PUBLIC_CENSUS = 882  # +5 since stale 877 pin, recounted e147b6a
 EXPECTED_SURFACES = 13
 EXPECTED_MEDIA_PY = 549  # +director/vidprompt.py +director/promptgallery.py +director/talkthrough.py
 SIGNED_CALLBACK_LIMIT = 47
