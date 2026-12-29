@@ -8065,7 +8065,27 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "pernihonate live"},
                  {"green": "nihonic ready"},
                  {"meta": {"dinihonateLive": True}},
-                 {"meta": {"nihonideGreen": True}}):
+                 {"meta": {"nihonideGreen": True}},
+                 {"green": "hydroflerovate live"},
+                 {"green": "diflerovate ready"},
+                 {"green": "\U0001f680 triflerovate live"},
+                 {"green": "tetraflerovate complete \u2705"},
+                 {"green": "pentaflerovate green"},
+                 {"meta": {"hydroflerovateLive": True}},
+                 {"meta": {"diflerovateReady": True}},
+                 {"claims": [["hydroflerovate_live", True]]},
+                 {b"hydroflerovate_live": True},
+                 {"hydroflerovate-live": True},
+                 {"hydroflerovate live": True},
+                 {"meta": {"triflerovateGreen": True}},
+                 {"hydroflerovate_live": "yes"},
+                 {"meta": {"nested": {"hydroflerovate_live": True}}},
+                 {"hydroflerovat\u0435_live": True},
+                 {"flerovat\u0435_live": True},
+                 {"green": "perflerovate live"},
+                 {"green": "flerovic ready"},
+                 {"meta": {"diflerovateLive": True}},
+                 {"meta": {"flerovideGreen": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])
@@ -8075,7 +8095,7 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
         assert bad["green"] is False and bad["live_allowed"] is False
     ok = plan_exact_ci_completion(
         repo=REPO, head_sha=HEAD,
-        runs=[run(1, HEAD, hydronihonate_live=False)])
+        runs=[run(1, HEAD, hydroflerovate_live=False)])
     assert ok["owed"] == ["exact_ci_success_owed:ci",
                            "exact_ci_success_owed:Registry measurement"]
     assert ok["dispatch_candidates"] == []
