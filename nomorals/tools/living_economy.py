@@ -64,6 +64,68 @@ from ..core.cross_stack_bridge import (
 _REGISTRY: Any = None
 
 
+class _CachedRe:
+    """Compiled-pattern cache for the redaction organs.
+
+    _secret_query and _redact_secret_text run ~740 distinct
+    pattern strings per call.  The stdlib re cache holds 512,
+    so every call evicted and recompiled hundreds of large
+    vocab-alternation patterns: ~10s per redacted string and
+    >100s for one economy join response.  Patterns here are a
+    static set, so compile each once per process and keep it;
+    the bound only guards against a future caller feeding
+    unbounded caller-shaped patterns through this shim.
+    """
+
+    I = re.I
+    _MAX = 8192
+
+    def __init__(self):
+        self._cache: dict = {}
+        self._lock = threading.Lock()
+
+    def _compile(self, pattern, flags=0):
+        key = (pattern, flags)
+        pat = self._cache.get(key)
+        if pat is None:
+            pat = re.compile(pattern, flags)
+            with self._lock:
+                if len(self._cache) >= self._MAX:
+                    self._cache.clear()
+                self._cache.setdefault(key, pat)
+            pat = self._cache[key]
+        return pat
+
+    def search(self, pattern, string, flags=0):
+        return self._compile(pattern, flags).search(string)
+
+    def match(self, pattern, string, flags=0):
+        return self._compile(pattern, flags).match(string)
+
+    def fullmatch(self, pattern, string, flags=0):
+        return self._compile(pattern, flags).fullmatch(string)
+
+    def findall(self, pattern, string, flags=0):
+        return self._compile(pattern, flags).findall(string)
+
+    def finditer(self, pattern, string, flags=0):
+        return self._compile(pattern, flags).finditer(string)
+
+    def split(self, pattern, string, maxsplit=0, flags=0):
+        return self._compile(pattern, flags).split(
+            string, maxsplit)
+
+    def sub(self, pattern, repl, string, count=0, flags=0):
+        return self._compile(pattern, flags).sub(
+            repl, string, count)
+
+
+#: Shadowed as ``re`` inside _secret_query/_redact_secret_text
+#: so their pattern strings compile once per process instead
+#: of thrashing the 512-entry stdlib cache on every call.
+_RE = _CachedRe()
+
+
 def bind_registry(registry: Any) -> bool:
     """Bind the member registry for m_ stamping at redeem.
     Rebinding to a different registry refuses (returns
@@ -1176,6 +1238,7 @@ def _secret_query(text):
     accent fold + keyword confusable fold (fullwidth /
     zero-width / accented / homoglyph keyword spellings
     refuse too).  Refusals never echo the query."""
+    re = _RE  # patterns compile once per process, not per call
     if type(text) is not str:
         text = str(text or "")
     _norm = unicodedata.normalize("NFKC", text)
@@ -21567,6 +21630,7 @@ def _redact_secret_text(text, counter=None,
     the module total so boundaries can name
     secret_redactions instead of silently rewriting.
     Idempotent: [redacted] does not recount."""
+    re = _RE  # patterns compile once per process, not per call
     if type(text) is not str:
         text = str.__str__(text)
     folded, idx = [], []
