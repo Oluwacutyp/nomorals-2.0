@@ -7905,7 +7905,27 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "perdubniate live"},
                  {"green": "dubniic ready"},
                  {"meta": {"didubniateLive": True}},
-                 {"meta": {"dubniideGreen": True}}):
+                 {"meta": {"dubniideGreen": True}},
+                 {"green": "hydroseaborgiate live"},
+                 {"green": "diseaborgiate ready"},
+                 {"green": "\U0001f680 triseaborgiate live"},
+                 {"green": "tetraseaborgiate complete \u2705"},
+                 {"green": "pentaseaborgiate green"},
+                 {"meta": {"hydroseaborgiateLive": True}},
+                 {"meta": {"diseaborgiateReady": True}},
+                 {"claims": [["hydroseaborgiate_live", True]]},
+                 {b"hydroseaborgiate_live": True},
+                 {"hydroseaborgiate-live": True},
+                 {"hydroseaborgiate live": True},
+                 {"meta": {"triseaborgiateGreen": True}},
+                 {"hydroseaborgiate_live": "yes"},
+                 {"meta": {"nested": {"hydroseaborgiate_live": True}}},
+                 {"hydroseaborgiat\u0435_live": True},
+                 {"seaborgiat\u0435_live": True},
+                 {"green": "perseaborgiate live"},
+                 {"green": "seaborgiic ready"},
+                 {"meta": {"diseaborgiateLive": True}},
+                 {"meta": {"seaborgiideGreen": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])
@@ -7915,7 +7935,7 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
         assert bad["green"] is False and bad["live_allowed"] is False
     ok = plan_exact_ci_completion(
         repo=REPO, head_sha=HEAD,
-        runs=[run(1, HEAD, hydrodubniate_live=False)])
+        runs=[run(1, HEAD, hydroseaborgiate_live=False)])
     assert ok["owed"] == ["exact_ci_success_owed:ci",
                            "exact_ci_success_owed:Registry measurement"]
     assert ok["dispatch_candidates"] == []
