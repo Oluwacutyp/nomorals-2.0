@@ -8085,7 +8085,27 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "perflerovate live"},
                  {"green": "flerovic ready"},
                  {"meta": {"diflerovateLive": True}},
-                 {"meta": {"flerovideGreen": True}}):
+                 {"meta": {"flerovideGreen": True}},
+                 {"green": "hydromoscovate live"},
+                 {"green": "dimoscovate ready"},
+                 {"green": "\U0001f680 trimoscovate live"},
+                 {"green": "tetramoscovate complete \u2705"},
+                 {"green": "pentamoscovate green"},
+                 {"meta": {"hydromoscovateLive": True}},
+                 {"meta": {"dimoscovateReady": True}},
+                 {"claims": [["hydromoscovate_live", True]]},
+                 {b"hydromoscovate_live": True},
+                 {"hydromoscovate-live": True},
+                 {"hydromoscovate live": True},
+                 {"meta": {"trimoscovateGreen": True}},
+                 {"hydromoscovate_live": "yes"},
+                 {"meta": {"nested": {"hydromoscovate_live": True}}},
+                 {"hydromoscovat\u0435_live": True},
+                 {"moscovat\u0435_live": True},
+                 {"green": "permoscovate live"},
+                 {"green": "moscovic ready"},
+                 {"meta": {"dimoscovateLive": True}},
+                 {"meta": {"moscovideGreen": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])
@@ -8095,7 +8115,7 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
         assert bad["green"] is False and bad["live_allowed"] is False
     ok = plan_exact_ci_completion(
         repo=REPO, head_sha=HEAD,
-        runs=[run(1, HEAD, hydroflerovate_live=False)])
+        runs=[run(1, HEAD, hydromoscovate_live=False)])
     assert ok["owed"] == ["exact_ci_success_owed:ci",
                            "exact_ci_success_owed:Registry measurement"]
     assert ok["dispatch_candidates"] == []
