@@ -495,6 +495,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "tr", "qrcode", "song", "dl", "everyone", "warnings",
     "resetwarn", "runtime", "uptime", "speed", "bug",
     "imagine", "resetallwarns", "clearallwarns",
+    "attp", "take", "lyrics", "antiflood",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -629,6 +630,25 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "ping", ""
     if kind in ("resetallwarns", "clearallwarns"):
         return "resetwarns", "all"
+    # Peer-gaps batch 2: attp -> the sticker maker (words become
+    # a sticker; no animated-text claim), take -> steal (claim
+    # the replied sticker/GIF into her library, tail = tags),
+    # lyrics -> the player's lyrics verb, the badword trio ->
+    # the floor's banned-word organ, antiflood -> the group
+    # flood limit (digit/mode/duration ride through; bare/on/
+    # off show the group settings truth — the department has
+    # no flood off-switch, so the door never fakes one).
+    if kind == "attp":
+        return "sticker", tail
+    if kind == "take":
+        return "steal", tail
+    if kind == "lyrics":
+        return "play", ("lyrics " + tail).strip()
+    if kind == "antiflood":
+        word = tail.split()[0].lower() if tail else ""
+        if word.isdigit() or word in ("mode", "duration"):
+            return "gsettings", f"flood {tail}"
+        return "gsettings", ""
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
@@ -2094,6 +2114,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "anticall": (0, None),    # /anticall [on|off|set|video off] — reject WA calls / chosen clip
     "autoread": (0, 1),       # /autoread [on|off] — mark incoming DMs read
     "autotyping": (0, 1),     # /autotyping [on|off] — typing pulse on DM arrival
+    "alwaysonline": (0, 1),   # /alwaysonline [on|off] — presence pack always_online
+    "autoviewstatus": (0, 1), # /autoviewstatus [on|off] — presence pack status_viewing
     "disappear": (1, None),   # /disappear <off|24h|7d|90d> [chat]
     "fade": (1, None),        # /fade <seconds> <text> — per-message self-delete (plain: fade 30 words)
     "statusreact": (0, None),  # /statusreact [on|off|emoji <e>]
@@ -6590,6 +6612,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/autotyping [on|off]",
               "example": "/autotyping on",
               "related": "/pair · /autoread · /anticall"},
+    "alwaysonline": {"what": "while ON, your personal account carries the always-online presence flag — the presence beat keeps it showing online and /platforms reports the computed truth (online, or why not). The same always_online toggle /pair toggle flips, one store two doors. A presence-pack toggle — your standing stop halts it completely. Default off.",
+              "usage": "/alwaysonline [on|off]",
+              "example": "/alwaysonline on",
+              "related": "/pair · /autotyping · /platforms"},
+    "autoviewstatus": {"what": "while ON, contacts' WhatsApp statuses/stories are viewed as you by the status sweep — the same status_viewing toggle /pair toggle flips, one store two doors. Viewing is all it does: reacting is /statusreact, keeping copies is the status_saving sweep (/savestatus). A presence-pack toggle — your standing stop halts it completely. Default off.",
+              "usage": "/autoviewstatus [on|off]",
+              "example": "/autoviewstatus on",
+              "related": "/pair · /statusreact · /savestatus"},
     "disappear": {"what": "set a chat's disappearing-messages timer on your personal account: off, 24h, 7d, 90d (WhatsApp's presets) or raw seconds. The Go bridge sets DMs and groups; the Baileys rung carries groups only and says so.",
               "usage": "/disappear <off|24h|7d|90d> [chat name]",
               "example": "/disappear 7d",
@@ -9248,7 +9278,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "forward",
       "unsend", "edit", "editmsg", "antiedit",
       "block", "unblock", "anticall", "calldesk", "fakecall", "disappear", "fade",
-      "autoread", "autotyping",
+      "autoread", "autotyping", "alwaysonline",
+      "autoviewstatus",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "fakequote", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
@@ -9883,6 +9914,8 @@ LIST_ONELINERS: dict[str, str] = {
     "tagadmins": "mention this group's admins only — /tagadmins [text]",
     "listadmins": "who admins this group (nobody pinged) — /listadmins",
     "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
+    "alwaysonline": "keep your account showing online — /alwaysonline [on|off]",
+    "autoviewstatus": "view contacts' statuses as you — /autoviewstatus [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
     "fade": "one message that deletes itself — fade 30 the words (or reply to media)",
     "statusreact": "react to contacts' statuses as you — /statusreact [on|off]",

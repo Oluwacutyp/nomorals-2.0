@@ -339,6 +339,13 @@ class RuntimeChatOpsMixin:
             if kind in ("autoread", "autotyping"):
                 return self._chatops_toggle_command(
                     kind, tail, message)
+            if kind in ("alwaysonline", "autoviewstatus"):
+                # Peer words onto the presence-pack toggles that
+                # only /pair toggle could reach before.
+                return self._chatops_toggle_command(
+                    {"alwaysonline": "always_online",
+                     "autoviewstatus": "status_viewing"}[kind],
+                    tail, message, display=kind)
             if kind == "statusreact":
                 return self._chatops_statusreact(tail, message)
             if kind in ("viewonce", "vv"):
@@ -888,15 +895,19 @@ class RuntimeChatOpsMixin:
         return "whatsapp"
 
     def _chatops_toggle_command(self, name: str, tail: str,
-                                message: Any) -> str:
+                                message: Any,
+                                display: str = "") -> str:
         """Status + on/off for one PERSONAL_TOGGLES member —
         the same store /pair toggle flips (one home, two
-        doors)."""
+        doors). ``display`` is the door word the owner typed
+        when it differs from the toggle's store name
+        (alwaysonline -> always_online)."""
+        display = display or name
         platform = self._chatops_toggle_platform(name, message)
         svc, rec = self._chatops_personal_account(platform)
         if rec is None:
             return (f"no paired {platform} account — /pair one "
-                    f"first; /{name} lives on the personal "
+                    f"first; /{display} lives on the personal "
                     f"account.")
         personal = svc["personal"]
         word = tail.strip().lower()
@@ -907,14 +918,14 @@ class RuntimeChatOpsMixin:
                 personal.set_toggle(rec.id, name, on)
             except ValueError as exc:
                 return str(exc)
-            return (f"/{name} {'ON' if on else 'OFF'} for "
+            return (f"/{display} {'ON' if on else 'OFF'} for "
                     f"{label} ({platform})."
                     + self._chatops_toggle_note(name, platform,
                                                 on))
         if word:
-            return f"usage: /{name} [on|off]"
+            return f"usage: /{display} [on|off]"
         state = "ON" if rec.toggle(name) else "OFF"
-        line = f"/{name} is {state} for {label} ({platform})."
+        line = f"/{display} is {state} for {label} ({platform})."
         if name == "antiedit":
             line += self._chatops_antiedit_recent(rec)
         elif name == "anticall":
@@ -931,6 +942,16 @@ class RuntimeChatOpsMixin:
                      "message lands (at most one per chat per "
                      "12 seconds). Groups get no pulse."
                      if rec.toggle("autotyping") else "")
+        elif name == "always_online":
+            line += (" The presence beat keeps this account "
+                     "showing online; /platforms reports the "
+                     "computed truth."
+                     if rec.toggle("always_online") else "")
+        elif name == "status_viewing":
+            line += (" Contacts' statuses are viewed as you "
+                     "by the status sweep. Reacting stays "
+                     "/statusreact."
+                     if rec.toggle("status_viewing") else "")
         elif name == "antitag":
             line += (" Mass tags that include you get flagged "
                      "to your DM (at most one flag per chat "
