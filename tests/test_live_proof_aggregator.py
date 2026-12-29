@@ -7785,7 +7785,27 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "pereinsteiniate live"},
                  {"green": "einsteiniic ready"},
                  {"meta": {"dieinsteiniateLive": True}},
-                 {"meta": {"einsteiniideGreen": True}}):
+                 {"meta": {"einsteiniideGreen": True}},
+                 {"green": "hydrofermiate live"},
+                 {"green": "difermiate ready"},
+                 {"green": "\U0001f680 trifermiate live"},
+                 {"green": "tetrafermiate complete \u2705"},
+                 {"green": "pentafermiate green"},
+                 {"meta": {"hydrofermiateLive": True}},
+                 {"meta": {"difermiateReady": True}},
+                 {"claims": [["hydrofermiate_live", True]]},
+                 {b"hydrofermiate_live": True},
+                 {"hydrofermiate-live": True},
+                 {"hydrofermiate live": True},
+                 {"meta": {"trifermiateGreen": True}},
+                 {"hydrofermiate_live": "yes"},
+                 {"meta": {"nested": {"hydrofermiate_live": True}}},
+                 {"hydrofermiat\u0435_live": True},
+                 {"fermiat\u0435_live": True},
+                 {"green": "perfermiate live"},
+                 {"green": "fermiic ready"},
+                 {"meta": {"difermiateLive": True}},
+                 {"meta": {"fermiideGreen": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])
@@ -7795,7 +7815,7 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
         assert bad["green"] is False and bad["live_allowed"] is False
     ok = plan_exact_ci_completion(
         repo=REPO, head_sha=HEAD,
-        runs=[run(1, HEAD, hydroeinsteiniate_live=False)])
+        runs=[run(1, HEAD, hydrofermiate_live=False)])
     assert ok["owed"] == ["exact_ci_success_owed:ci",
                            "exact_ci_success_owed:Registry measurement"]
     assert ok["dispatch_candidates"] == []
