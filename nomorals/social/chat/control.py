@@ -491,6 +491,10 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "pending", "joinreq", "joinrequests",
     "approveall", "declineall", "rejectall",
     "tovn", "toimg", "remini",
+    "chatbot", "autoreply", "bc", "q", "s", "bgremove",
+    "tr", "qrcode", "song", "dl", "everyone", "warnings",
+    "resetwarn", "runtime", "uptime", "speed", "bug",
+    "imagine",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -575,10 +579,8 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     # no custom-text setter grammar yet, so the door never
     # pretends text was set. Named absent, doors onto nothing
     # or onto a different capability would be fake: getpp/
-    # fullpp (no profile-pic fetch; /pp is couplepp), chatbot
-    # (chatmode is per-chat reply mode, not an AI on/off),
-    # warnreset/resetwarn (unwarn removes the latest warning
-    # only, not all), tagadmins/listadmins (no admin-tag/list
+    # fullpp (no profile-pic fetch; /pp is couplepp),
+    # tagadmins/listadmins (no admin-tag/list
     # department; tagnotadmin is the inverse), setprefix (no
     # prefix config).
     if kind == "audsticker":
@@ -596,6 +598,8 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         name = kind[3:]  # welcome | goodbye
         if word in ("on", "off") and len(tail.split()) == 1:
             return "gsettings", f"{name} {word}"
+        if tail:
+            return "gsettings", f"{name} {tail}"
         return "gsettings", ""
     if kind == "vn2text":
         return "stt", tail
@@ -605,6 +609,25 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "convert", "sticker-to-image"
     if kind == "remini":
         return "convert", "enhance-image"
+    # Chatbot semantics: the group conversational switch.
+    # chatbot/autoreply [on|off] -> this group's chatbot
+    # setting (admins, via gsettings): ON means Devon answers
+    # plain group messages conversationally, not only when
+    # addressed by name/mention/reply. Bare shows the truth.
+    if kind in ("chatbot", "autoreply"):
+        return "gsettings", ("chatbot " + tail).strip()
+    _simple = {
+        "bc": "broadcast", "q": "quote", "s": "sticker",
+        "bgremove": "removebg", "tr": "translate",
+        "qrcode": "qr", "song": "play", "dl": "download",
+        "everyone": "tagall", "warnings": "strikes",
+        "resetwarn": "resetwarns", "bug": "report",
+        "imagine": "image",
+    }
+    if kind in _simple:
+        return _simple[kind], tail
+    if kind in ("runtime", "uptime", "speed"):
+        return "ping", ""
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \

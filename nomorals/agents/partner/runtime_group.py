@@ -7955,8 +7955,10 @@ class RuntimeGroupMixin:
                                           surface)
         _head = text.split(None, 1)[0].lower() if text else ""
         _rest = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-        if _head in ("games", "digest", "captcha-question") or (
-                _head == "goodbye" and _rest.lower() not in ("on", "off", "")):
+        if _head in ("games", "digest", "captcha-question",
+                     "chatbot") or (
+                _head in ("goodbye", "welcome")
+                and _rest.lower() not in ("on", "off")):
             _verb = surface.apply_setting_verb(
                 key, _head, _rest,
                 by=str(getattr(message, "sender_id", "") or ""))

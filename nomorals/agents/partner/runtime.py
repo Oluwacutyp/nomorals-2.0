@@ -656,6 +656,18 @@ class PartnerRuntime(
         except Exception as exc:  # noqa: BLE001 - warm-up never breaks boot
             record_failure("runtime.PartnerRuntime.warm_brain_gate", exc)
         self.brain = brain or PartnerBrain(context)
+        # Chatbot semantics: the brain asks the group surface
+        # whether this room's admins switched conversational
+        # mode on. Lazy — the surface materialises on the
+        # first unaddressed plain group message, never at
+        # boot, and a slim host without the group mixin
+        # simply never opens the door.
+        def _chatbot_on(chat_key: str) -> bool:
+            surface_fn = getattr(self, "_group_surface", None)
+            if surface_fn is None:
+                return False
+            return bool(surface_fn().chatbot_enabled(chat_key))
+        self.brain.chatbot_hook = _chatbot_on
         # Register #28: the brain consults the SAME owner-replied
         # ledger the runtime feeds from adapter own-echoes.
         try:

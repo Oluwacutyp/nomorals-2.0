@@ -443,6 +443,10 @@ class PartnerBrain:
             lexicon=self.lexicon,
         )
         self.curator_hook = curator
+        #: Group chatbot switch, injected by the runtime:
+        #: (chat_key) -> bool. None = no group store wired,
+        #: listen-first exactly as before.
+        self.chatbot_hook = None
         # Last STT failure reason ("" = last attempt worked). Diagnostic
         # only — _spoken_command surfaces it onto the message meta.
         self._last_stt_failure_reason = ""
@@ -2502,6 +2506,19 @@ class PartnerBrain:
             return True
         if self._addressed_by_name(text):
             return True
+        # Chatbot semantics: this group's admins switched
+        # conversational mode on — plain text earns a reply
+        # without being addressed. Media-only arrivals (no
+        # text) never trigger it, and a broken hook fails
+        # back to listen-first, never to chatter.
+        hook = getattr(self, "chatbot_hook", None)
+        if hook is not None and text.strip():
+            try:
+                if hook(message.chat.key):
+                    return True
+            except Exception as e:  # noqa: BLE001
+                record_failure(
+                    "brain.PartnerBrain.chatbot_hook", e)
         return False
 
     def _addressed_by_name(self, text: str) -> bool:

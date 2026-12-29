@@ -56,13 +56,14 @@ def test_readreceipt_bare_shows_privacy_truth():
     assert (cmd.kind, cmd.tail) == ("privacy", "")
 
 
-def test_setwelcome_never_fakes_custom_text():
-    # No custom-text setter grammar exists; text tails show the
-    # group-settings truth instead of pretending text was set.
-    for text in ("/setwelcome", "/setwelcome hello everyone",
-                 "/setgoodbye bye all", "/setwelcome on please"):
+def test_setwelcome_template_text_rides_through():
+    # Chatbot batch added the custom-text setter grammar.
+    for text, tail in (("/setwelcome", ""),
+                       ("/setwelcome hello everyone",
+                        "welcome hello everyone"),
+                       ("/setgoodbye bye all", "goodbye bye all")):
         cmd = control.parse_control(text)
-        assert (cmd.kind, cmd.tail) == ("gsettings", ""), text
+        assert (cmd.kind, cmd.tail) == ("gsettings", tail), text
 
 
 def test_peer_door_scope_is_resolved_kind_scope():
@@ -84,9 +85,9 @@ def test_owner_departments_stay_personal():
 
 
 def test_fake_doors_stay_absent():
-    for name in ("getpp", "fullpp", "chatbot", "warnreset",
-                 "resetwarn", "tagadmins", "listadmins",
-                 "setprefix", "tovn", "remini", "toimg"):
+    for name in ("getpp", "fullpp", "warnreset",
+                 "tagadmins", "listadmins",
+                 "setprefix"):
         assert name not in control.PEER_ALIAS_COMMANDS, name
         assert control.resolve_peer_alias(name, "x") is None, name
 

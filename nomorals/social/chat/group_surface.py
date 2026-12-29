@@ -545,6 +545,11 @@ def _default_settings() -> dict[str, Any]:
         "welcome_enabled": True,
         "welcome_text": "",
         "goodbye_enabled": False,
+        "chatbot_enabled": False,  # group conversational mode:
+                                   # ON = Devon answers plain
+                                   # group messages, not only
+                                   # addressed ones. Default
+                                   # OFF keeps listen-first.
         "goodbye_text": "",             # custom goodbye template
                                         # ({member}/{group}); "" =
                                         # the fixed template
@@ -1988,8 +1993,9 @@ class GroupSurface:
 
     #: Verbs apply_setting_verb owns.  Runtime /gsettings dispatch
     #: tries this first; None back means "not mine, fall through".
-    SETTING_VERBS = ("games", "goodbye", "digest",
-                     "captcha-question", "captcha-questions")
+    SETTING_VERBS = ("games", "goodbye", "welcome", "chatbot",
+                     "digest", "captcha-question",
+                     "captcha-questions")
 
     def games_enabled(self, group_key: str) -> bool:
         """This group's games switch.  Default on; only an
@@ -2000,6 +2006,15 @@ class GroupSurface:
 
         return games_allowed(
             self.store.peek_settings(group_key))
+
+    def chatbot_enabled(self, group_key: str) -> bool:
+        """This group's conversational switch. Default OFF;
+        only an explicit on value opens it. Peeked, never
+        recorded: asking about an unseen room creates no
+        tenant state. The brain consults this before staying
+        silent on an unaddressed plain group message."""
+        return bool(self.store.peek_settings(group_key)
+                    .get("chatbot_enabled"))
 
     def game_gate(self, group_key: str,
                   command: str = "") -> dict[str, Any]:
@@ -2107,6 +2122,60 @@ class GroupSurface:
                 "off — game commands refuse here and the group "
                 "purse pays no game awards until an admin "
                 "reopens them") + " in this group.")
+        if verb == "chatbot":
+            arg = rest.lower()
+            if not arg:
+                on = self.chatbot_enabled(group_key)
+                return done(
+                    "chatbot_enabled", on,
+                    "🤖 chatbot is " + ("on" if on else "off")
+                    + " in this group — "
+                    + ("I answer plain messages "
+                       "conversationally here."
+                       if on else
+                       "I only speak when addressed "
+                       "(name, mention, reply, command).")
+                    + " Admins: /gsettings chatbot on|off.")
+            if arg not in ("on", "off"):
+                return done("chatbot_enabled",
+                            self.chatbot_enabled(group_key),
+                            "usage: /gsettings chatbot on|off",
+                            ok=False)
+            on = arg == "on"
+            return write(
+                "chatbot_enabled", on,
+                "🤖 chatbot is now " + ("on — I'll join the "
+                "conversation on plain messages in this group."
+                if on else "off — back to speaking only when "
+                "addressed in this group."))
+        if verb == "welcome":
+            arg = rest.lower()
+            if not arg:
+                on = bool(settings.get("welcome_enabled"))
+                custom = str(settings.get("welcome_text") or "")
+                return done(
+                    "welcome_text", custom,
+                    "👋 welcome is " + ("on" if on else "off")
+                    + ((" with custom text: " + custom)
+                       if custom else " (fixed template)")
+                    + " — /gsettings welcome on|off|<text>|"
+                      "clear.")
+            if arg in ("on", "off"):
+                on = arg == "on"
+                return write("welcome_enabled", on,
+                             "👋 welcome is now "
+                             + ("on" if on else "off")
+                             + " in this group.")
+            if arg == "clear":
+                return write("welcome_text", "",
+                             "👋 custom welcome text cleared "
+                             "— the fixed template applies.")
+            text = rest[:1000]
+            return write(
+                "welcome_text", text,
+                "👋 welcome text set and welcome enabled: "
+                + text,
+                welcome_enabled=True)
         if verb == "goodbye":
             arg = rest.lower()
             if not arg:
