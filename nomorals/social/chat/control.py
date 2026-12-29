@@ -1998,6 +1998,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "wpay": (0, None),        # /wpay — WhatsApp Pay: the honest platform answer
     "tagall": (0, None),      # /tagall [text] — mention all (capped)
     "hidetag": (0, None),     # /hidetag [text] — mention all, hidden
+    "fakequote": (1, None),   # /fakequote words | reply — fabricated quote (WhatsApp)
     "antitag": (0, 1),        # /antitag [on|off] — mass-tag DM flags
     "pulse": (0, None),       # /pulse status [slot]=health | config [slot]=editable | set/add/remove/rename/voice/on/off/policy edits | run/catchup/ensure/stories | anchor|confirm|drift|adopt (anchor verbs via the pulses tool)
     "motivation": (0, 2),  # /motivation [status|now|history] [morning|evening] — daily motivation: armed rolls + last runs, a piece now, or recent pieces
@@ -6623,6 +6624,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/hidetag [text]",
               "example": "/hidetag meeting in 10",
               "related": "/tagall · /antitag"},
+    "fakequote": {"what": "send a reply under a fabricated quote — the quoted bubble shows words you write, attributed to the person whose message you reply to (or @mention, or your DM partner). WhatsApp only: both bridges build the quote context themselves; Telegram quotes must anchor a real message, so there the answer names that instead of faking it. Owner only; the confirmation never prints a number.",
+              "usage": "/fakequote <words they said> | <your reply> (as a reply to their message, or @mention them first)",
+              "example": "/fakequote I owe you lunch | noted, collecting Friday",
+              "related": "/tagall · /hidetag"},
     "antitag": {"what": "while ON, a group message that mass-tags you (5+ mentions including yours) is flagged to your DM — at most one flag per chat per hour, with the suppressed count carried into the next flag. Never a callout in the room. A presence-pack toggle; default off.",
               "usage": "/antitag [on|off]",
               "example": "/antitag on",
@@ -9094,7 +9099,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "block", "unblock", "anticall", "calldesk", "fakecall", "disappear", "fade",
       "autoread", "autotyping",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
-      "pollres", "tagall", "hidetag", "antitag", "viewonce", "vv",
+      "pollres", "tagall", "hidetag", "antitag", "fakequote", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
       "myprofile", "privacy", "makepoll", "vcf", "addcontact",
       "account",
@@ -9766,6 +9771,7 @@ LIST_ONELINERS: dict[str, str] = {
     "vcf": "export this group's people as a contacts file, each number with its name — /vcf",
     "tagall": "mention every member (chunked, capped at 100) — /tagall [text]",
     "hidetag": "mention every member, names hidden — /hidetag [text]",
+    "fakequote": "reply under a fabricated quote (WhatsApp) — /fakequote words | reply",
     "antitag": "mass-tags of you flagged to your DM — /antitag [on|off]",
     "pulse": "briefing slots — status=health, config=editable settings, set/add/remove/rename/voice/on/off/policy edits, run/catchup any slot; anchor|confirm|drift|adopt report the timezone anchor",
     "motivation": "daily motivation — armed rolls, a piece now, or recent pieces",

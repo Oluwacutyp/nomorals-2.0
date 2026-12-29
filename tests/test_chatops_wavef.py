@@ -94,9 +94,10 @@ def test_registry_presence_and_owner_only():
     # include them. The home's membership is still exact — nothing
     # else may join it unnoticed.
     assert set(members) == CHATOPS_COMMANDS | {
-        "account", "contact", "radar"}
+        "account", "contact", "radar", "calldesk", "fakecall"}
     # owner-only through the real gate
-    for kind in CHATOPS_COMMANDS | {"account", "contact", "radar"}:
+    for kind in CHATOPS_COMMANDS | {"account", "contact", "radar",
+                                    "calldesk", "fakecall"}:
         assert kind in control.CONTROL_COMMANDS, kind
         assert kind in control.COMMAND_DETAILS, kind
         assert kind in control.LIST_ONELINERS, kind

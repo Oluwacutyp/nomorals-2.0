@@ -202,6 +202,7 @@ export const bridgeBuildBlock = () => ({
   nav_token_filter: true,
   biz_node: true,
   interactive_verbs: true,
+  fake_quote: true,
   source_hash: bridgeSourceHash,
   baileys_version: baileysVersion,
   node_version: process.version,
@@ -903,6 +904,9 @@ async function quotedPayload(m) {
   const quoted = ctx?.quotedMessage;
   if (!quoted) return {};
   const out = {};
+  // Whose message was quoted — /fakequote attributes its
+  // fabricated bubble to this participant.
+  if (ctx.participant) out.quoted_participant = ctx.participant;
   const qtext = textOf({ message: quoted });
   if (qtext) out.quoted_text = qtext;
   const kind = mediaKindOf({ message: quoted });
@@ -2159,9 +2163,25 @@ async function cmdSendFlow(req) {
 }
 
 async function cmdSend(req) {
-  const { chat, text, reply_to, buttons, buttons_style, mentions } = req;
+  const { chat, text, reply_to, buttons, buttons_style, mentions, fake_quote } = req;
   const opts = {};
-  if (reply_to && msgCache.has(reply_to)) {
+  if (fake_quote) {
+    // Fabricated quote (/fakequote): no real message exists —
+    // build the quoted WAMessage Baileys derives contextInfo
+    // (stanzaId + participant + quotedMessage) from. Invalid
+    // shapes refuse; never degrade to a plain send.
+    const participant = String(fake_quote.participant || '');
+    const qtext = String(fake_quote.text || '').trim();
+    const stanza = String(fake_quote.stanza_id || '');
+    if (!participant.includes('@') || !qtext || qtext.length > 1000
+        || !/^[A-Za-z0-9]{1,64}$/.test(stanza)) {
+      throw new Error('fake_quote needs participant JID, quoted words, stanza id');
+    }
+    opts.quoted = {
+      key: { remoteJid: chat, fromMe: false, id: stanza, participant },
+      message: { conversation: qtext },
+    };
+  } else if (reply_to && msgCache.has(reply_to)) {
     opts.quoted = msgCache.get(reply_to); // raw WAMessage -> quoted reply
   }
   // Inline buttons ride the same contract as Telegram: rows of

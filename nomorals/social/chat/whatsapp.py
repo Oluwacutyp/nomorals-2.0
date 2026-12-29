@@ -601,6 +601,30 @@ def _split_text(text: str, *, limit: int | None = None) -> list[str]:
     return [c for c in chunks if c] or [text]
 
 
+def _fake_quote_payload(raw: Any) -> dict[str, str] | None:
+    """Normalize a fabricated-quote request, or None.
+
+    Shape: ``{"participant": "<jid>", "text": "<quoted words>",
+    "stanza_id": "<id>"}``. The stanza id is minted here when
+    absent so every retry of ONE send carries the same quoted
+    identity; participant must be a JID (a bare number would
+    print/route wrong) and the words non-empty, capped.
+    """
+    if not isinstance(raw, dict):
+        return None
+    participant = str(raw.get("participant") or "").strip()
+    text = str(raw.get("text") or "").strip()
+    if "@" not in participant or not text or len(text) > 1000:
+        return None
+    stanza = str(raw.get("stanza_id") or "").strip()
+    if not stanza or len(stanza) > 64 or not stanza.isalnum():
+        import secrets
+
+        stanza = secrets.token_hex(16).upper()
+    return {"participant": participant, "text": text,
+            "stanza_id": stanza}
+
+
 def _wa_message_key(obj: dict[str, Any]
                     ) -> dict[str, Any] | None:
     """The message's full original key from a bridge event
@@ -722,6 +746,13 @@ def _wa_stamp_quoted(msg: ChatMessage, obj: dict[str, Any]) -> None:
     quoted = _wa_quoted_media(obj)
     if quoted is not None:
         msg.meta["replied_media_local"] = quoted
+    participant = str(obj.get("quoted_participant") or "").strip()
+    if participant and "@" in participant:
+        # Whose message was quoted (bridge contextInfo
+        # participant) — /fakequote attributes its fabricated
+        # bubble to exactly this person. Internal only: never
+        # rendered (it is a JID, often a phone number).
+        msg.meta["quoted_participant"] = participant
     quoted_text = str(obj.get("quoted_text") or "")
     if quoted_text:
         # Wave 29: a quoted sparks card carried raw numbers
@@ -3450,7 +3481,8 @@ class WhatsAppAdapter(ChatAdapter):
             # the outcome known; an unconfirmed dispatch leaves the
             # stamp for reconcile, which resolves media rows to held
             # (never re-sent).
-            rendered = self._send_rendered_image(
+            rendered = None if entry.get("fake_quote") else \
+                self._send_rendered_image(
                 chat, text, buttons=entry_buttons,
                 reply_to=reply_to,
                 mentions=entry.get("mentions") or None,
@@ -3481,7 +3513,9 @@ class WhatsAppAdapter(ChatAdapter):
                         chat, entry_buttons,
                         origin_command=str(
                             entry.get("origin_command") or "")
-                        or None) if i == 0 else False))
+                        or None) if i == 0 else False),
+                    fake_quote=(entry.get("fake_quote")
+                                if i == 0 else None))
                 if not result.ok:
                     if outcome_known:
                         entry["_outcome_known"] = True
@@ -4701,6 +4735,7 @@ class WhatsAppAdapter(ChatAdapter):
                            fresh: bool = False,
                            buttons_form: str = "",
                            reprobe: bool = False,
+                           fake_quote: Any = None,
                            ) -> tuple[SendResult, bool]:
         """One text send; returns ``(result, outcome_known)``.
 
@@ -4732,7 +4767,28 @@ class WhatsAppAdapter(ChatAdapter):
         # whatever path composed this body.
         text = scrub_nav_tokens(text)
         jid = self._jid(chat)
-        key = (_canonical_jid(jid, chat.kind), text)
+        fq = _fake_quote_payload(fake_quote)
+        if fake_quote is not None and fq is None:
+            return SendResult(
+                ok=False, platform=self.name,
+                error="fake quote needs a participant JID and "
+                      "quoted words — nothing sent",
+                seconds=time.perf_counter() - started), True
+        if fq is not None:
+            build = getattr(self, "bridge_build", None) or {}
+            if build and not build.get("fake_quote"):
+                # An older bridge would ignore the field and
+                # send the reply PLAIN — a fabricated quote
+                # that lands unquoted is a lie about what
+                # went out. Refuse; update rebuilds bridges.
+                return SendResult(
+                    ok=False, platform=self.name,
+                    error="this bridge build has no "
+                          "fabricated-quote verb yet — "
+                          "nothing sent (update rebuilds it)",
+                    seconds=time.perf_counter() - started), True
+        key = (_canonical_jid(jid, chat.kind), text,
+               (fq["participant"], fq["text"]) if fq else None)
         prior = self._unconfirmed_at(key)
         if prior is not None and fresh:
             self._clear_unconfirmed(key)
@@ -4758,6 +4814,11 @@ class WhatsAppAdapter(ChatAdapter):
         last_error = "bridge rejected send"
         request: dict[str, Any] = {"cmd": "send", "chat": jid,
                                    "text": text, "reply_to": reply_to}
+        if fq is not None:
+            # Fabricated quote: the bridges build contextInfo
+            # (stanza + participant + quoted body) from this —
+            # no real message need exist in their cache.
+            request["fake_quote"] = fq
         if mentions:
             # /tagall's payload: the bridges attach these JIDs as
             # the message's mention set (they notify whether or
@@ -4916,12 +4977,14 @@ class WhatsAppAdapter(ChatAdapter):
                          mentions: Any = None,
                          fresh: bool = False,
                          buttons_form: str = "",
-                         reprobe: bool = False) -> SendResult:
+                         reprobe: bool = False,
+                         fake_quote: Any = None) -> SendResult:
         """One text send with a single retry on transient bridge failure."""
         result, _outcome_known = self._send_text_outcome(
             chat, text, reply_to=reply_to, buttons=buttons,
             mentions=mentions, fresh=fresh,
-            buttons_form=buttons_form, reprobe=reprobe)
+            buttons_form=buttons_form, reprobe=reprobe,
+            fake_quote=fake_quote)
         return result
 
     def _send_rendered_image(self, chat: ChatRef, text: str, *,
@@ -5016,7 +5079,8 @@ class WhatsAppAdapter(ChatAdapter):
              output_meta: dict[str, Any] | None = None,
              origin_command: str | None = None,
              buttons_form: str = "",
-             intent_id: str = "") -> SendResult:
+             intent_id: str = "",
+             fake_quote: Any = None) -> SendResult:
         """``output_kind`` / ``output_meta`` name the output being
         sent (the producer's own classification — a game move, a
         search result) for the kind keyboards the Telegram bot
@@ -5067,6 +5131,9 @@ class WhatsAppAdapter(ChatAdapter):
                 # Wave 82: the producer's intent name rides the
                 # queued row — dedupe keys on it, not payload.
                 "intent_id": str(intent_id or ""),
+                # The fabricated quote rides the queue too —
+                # flushing it plain would misreport the send.
+                "fake_quote": _fake_quote_payload(fake_quote),
             })
             # A queued send's form is unknown until the flush —
             # the journal still names what was queued, so the
@@ -5089,7 +5156,8 @@ class WhatsAppAdapter(ChatAdapter):
         # ride the media door, so those stay text; a render failure
         # or a definitive media refusal falls back to text inside
         # the helper, never drops the message.
-        rendered = self._send_rendered_image(
+        rendered = None if fake_quote is not None else \
+            self._send_rendered_image(
             chat, text, buttons=buttons, reply_to=reply_to,
             mentions=mentions, origin_command=origin_command,
             buttons_form=buttons_form)
@@ -5113,7 +5181,8 @@ class WhatsAppAdapter(ChatAdapter):
                 mentions=mentions if i == 0 else None,
                 fresh=fresh,
                 buttons_form=buttons_form if i == 0 else "",
-                reprobe=reprobe if i == 0 else False)
+                reprobe=reprobe if i == 0 else False,
+                fake_quote=fake_quote if i == 0 else None)
             if not result.ok:
                 return result
         assert result is not None

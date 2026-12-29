@@ -130,6 +130,7 @@ CAPABILITIES = (
     "nav_token_filter",
     "biz_node",
     "interactive_verbs",
+    "fake_quote",
 )
 
 MANIFEST_NAME = "bridge-manifest.json"

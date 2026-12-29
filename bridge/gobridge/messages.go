@@ -779,6 +779,11 @@ func (b *bridge) stampQuoted(ctx context.Context, out map[string]any, m *waE2E.M
 	stanza := ""
 	if ci := contextInfoOf(m); ci != nil {
 		stanza = ci.GetStanzaID()
+		// Whose message was quoted — /fakequote attributes
+		// its fabricated bubble to this participant.
+		if p := ci.GetParticipant(); p != "" {
+			out["quoted_participant"] = p
+		}
 	}
 	if row := b.downloadMediaOf(ctx, q, stanza); row != nil {
 		out["quoted_media"] = []map[string]any{row}
@@ -1209,6 +1214,35 @@ func (b *bridge) onReceipt(v *events.Receipt) {
 }
 
 // ── outbound commands ─────────────────────────────────────────────
+
+// fakeQuoteContext fabricates a quote context (/fakequote):
+// stanza + participant + quoted body, no real message in cache.
+// Invalid shapes return an error — never a plain send instead.
+func fakeQuoteContext(req request) (*waE2E.ContextInfo, error) {
+	raw, ok := req["fake_quote"].(map[string]any)
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	participant, _ := raw["participant"].(string)
+	text, _ := raw["text"].(string)
+	stanza, _ := raw["stanza_id"].(string)
+	text = strings.TrimSpace(text)
+	if !strings.Contains(participant, "@") || text == "" ||
+		len(text) > 1000 || stanza == "" || len(stanza) > 64 {
+		return nil, errors.New("fake_quote needs participant JID, quoted words, stanza id")
+	}
+	for _, r := range stanza {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' ||
+			r >= 'A' && r <= 'Z') {
+			return nil, errors.New("fake_quote stanza id must be alphanumeric")
+		}
+	}
+	return &waE2E.ContextInfo{
+		StanzaID:      proto.String(stanza),
+		Participant:   proto.String(participant),
+		QuotedMessage: &waE2E.Message{Conversation: proto.String(text)},
+	}, nil
+}
 
 func (b *bridge) quoteContext(replyTo string) *waE2E.ContextInfo {
 	if replyTo == "" {
@@ -2125,6 +2159,12 @@ func (b *bridge) cmdSend(ctx context.Context, cc *clientConn, id string, req req
 	text := req.str("text")
 	replyTo := req.str("reply_to")
 	quote := b.quoteContext(replyTo)
+	if fq, err := fakeQuoteContext(req); err != nil {
+		b.fail(cc, id, err)
+		return
+	} else if fq != nil {
+		quote = fq
+	}
 
 	flat := parseButtons(req)
 	send := func(msg *waE2E.Message) (types.MessageID, error) {

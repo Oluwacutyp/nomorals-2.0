@@ -45,6 +45,7 @@ __all__ = [
     "plain_fade_tail",
     "FadeScheduler",
     "FADE_MAX_SECONDS",
+    "parse_fakequote_args",
     "chunk_mentions",
     "is_mass_tag",
     "format_poll_results",
@@ -95,7 +96,7 @@ CHATOPS_COMMANDS = frozenset({
     "statusaud", "statusviewers",
     "sendlater", "deletechat", "clearhistory",
     "botprofile", "invoice",
-    "labels", "catalog", "broadcast", "wpay",
+    "labels", "catalog", "broadcast", "wpay", "fakequote",
 })
 
 #: Tagall pacing law: one message carries at most this many
@@ -327,6 +328,32 @@ class FadeScheduler:
                     except Exception:  # noqa: BLE001
                         pass
         return fired
+#: A fabricated quote body / reply body cap — WhatsApp renders
+#: far more, but a quote is a line someone "said", not an essay;
+#: over-cap is refused in words, never truncated into a quote
+#: the owner did not write.
+FAKEQUOTE_MAX_CHARS = 1000
+
+
+def parse_fakequote_args(raw: str) -> tuple[str, str] | None:
+    """``<quoted words> | <reply words>`` -> (quoted, reply).
+
+    The FIRST ``|`` separates: the quoted words are what the
+    fabricated quote shows, the reply is the message body sent
+    under it. Either side empty (or over the cap) is None —
+    the caller answers with usage, never a half-quote.
+    """
+    text = str(raw or "").strip()
+    if "|" not in text:
+        return None
+    quoted, _, reply = text.partition("|")
+    quoted, reply = quoted.strip(), reply.strip()
+    if not quoted or not reply:
+        return None
+    if len(quoted) > FAKEQUOTE_MAX_CHARS or \
+            len(reply) > FAKEQUOTE_MAX_CHARS:
+        return None
+    return quoted, reply
 
 
 def chunk_mentions(members: list[Any], *,

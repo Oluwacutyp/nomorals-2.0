@@ -411,6 +411,8 @@ class RuntimeChatOpsMixin:
                 return self._chatops_addcontact(tail, message)
             if kind in ("tagall", "hidetag"):
                 return self._chatops_tagall(kind, tail, message)
+            if kind == "fakequote":
+                return self._chatops_fakequote(tail, message)
         except Exception as exc:  # noqa: BLE001 - a command answers
             record_failure("runtime_chatops.control", exc)
             return f"/{kind} hit a wall: {exc}"
@@ -5651,6 +5653,81 @@ class RuntimeChatOpsMixin:
                     f"is gone.")
         return (f"cleared the history of {name} — the "
                 f"chat itself stays.")
+
+    # ── fabricated quote ─────────────────────────────────────
+
+    def _chatops_fakequote(self, tail: str,
+                           message: Any) -> str:
+        """``/fakequote words | reply`` — one message sent under
+        a quote bubble carrying words the owner wrote,
+        attributed to the person replied to / @mentioned / the
+        DM partner. WhatsApp only: both bridges fabricate the
+        quote context (stanza + participant + quoted body);
+        Telegram quotes must anchor a REAL message on every
+        route Devon has (Bot API reply_parameters, MTProto
+        reply_to), so there the honest answer names that.
+        Exactly once rides the adapter's send-once guard (the
+        quote is part of its key); the confirmation names no
+        number, ever."""
+        from ...social.chat.chatops import parse_fakequote_args
+
+        parsed = parse_fakequote_args(tail)
+        if parsed is None:
+            return ("usage: /fakequote <words they said> | "
+                    "<your reply> — reply to their message (or "
+                    "@mention them) so the quote knows whose "
+                    "name to wear; each side up to 1000 chars.")
+        quoted, reply = parsed
+        chat = message.chat
+        platform = str(getattr(chat, "platform", "") or "")
+        if platform.startswith("telegram"):
+            return ("Telegram can't fabricate a quote — its "
+                    "quotes must anchor a real message on both "
+                    "the bot and personal routes, so nothing "
+                    "was sent. /fakequote rides WhatsApp.")
+        if platform != "whatsapp":
+            return (f"the {platform or 'this'} surface has no "
+                    f"fabricated-quote verb — /fakequote rides "
+                    f"WhatsApp.")
+        adapter = self._adapter_for(platform)
+        if adapter is None:
+            return f"no live {platform} surface here."
+        meta = getattr(message, "meta", None) or {}
+        participant = str(
+            meta.get("quoted_participant") or "").strip()
+        if not participant:
+            mentions = ((meta.get("envelope") or {})
+                        .get("mentions") or [])
+            participant = str(
+                mentions[0] if mentions else "").strip()
+        if not participant and str(
+                getattr(chat, "kind", "") or "") == "dm":
+            participant = str(
+                getattr(chat, "peer", "")
+                or getattr(chat, "chat_id", "") or "").strip()
+        if not participant or "@" not in participant:
+            return ("whose name should the quote wear? Reply "
+                    "to their message or @mention them in the "
+                    "command — in a group I won't guess a "
+                    "person, and nothing was sent.")
+        result = self._chatops_call(
+            adapter.send, chat, reply,
+            fake_quote={"participant": participant,
+                        "text": quoted})
+        if isinstance(result, dict):
+            if result.get("ok"):
+                return "sent under the fabricated quote."
+            return ("the quote send refused: "
+                    f"{result.get('error') or 'unknown'} — "
+                    "nothing went out unquoted instead.")
+        if getattr(result, "ok", False):
+            return "sent under the fabricated quote."
+        if getattr(result, "queued", False):
+            return ("queued — the fabricated quote lands "
+                    "when the bridge reconnects, once.")
+        return ("the quote send refused: "
+                f"{getattr(result, 'error', '') or 'unknown'} "
+                "— nothing went out unquoted instead.")
 
     # ── tagging ──────────────────────────────────────────────
 

@@ -141,7 +141,7 @@ var (
 // does not report every one.
 var bridgeCapabilities = []string{
 	"unwrap_inbound", "buttons_native", "buttons_list",
-	"nav_token_filter", "biz_node", "interactive_verbs",
+	"nav_token_filter", "biz_node", "interactive_verbs", "fake_quote",
 }
 
 // bridgeBuildInfo is the build block the status payload carries.
@@ -161,6 +161,7 @@ func bridgeBuildInfo() map[string]any {
 		// interactive/native_flow sends.
 		"biz_node":          true,
 		"interactive_verbs": true,
+		"fake_quote":        true,
 		"source_hash":       bridgeSourceHash,
 		"whatsmeow":         whatsmeowVersion(),
 	}

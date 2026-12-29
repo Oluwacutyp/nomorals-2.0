@@ -18934,7 +18934,7 @@ class PartnerRuntime(
                 "channeltexts", "convtexts", "convtxt",
                 "banchecker", "gcstatus",
                 "statusinfo", "pollres", "tagall", "hidetag",
-                "antitag", "viewonce", "vv",
+                "antitag", "fakequote", "viewonce", "vv",
                 "joinlink", "newgroup", "newchannel", "leave",
                 "myprofile", "privacy", "makepoll", "vcf",
                 "addcontact", "sendloc", "sendcontact",
