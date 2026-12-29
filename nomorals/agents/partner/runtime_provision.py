@@ -3088,6 +3088,222 @@ class RuntimeProvisionMixin:
                 "runtime_provision.floor_bridge_route", exc)
             return None
 
+
+    # ── fakecall deadline tick caller ─────────────────────────
+    # CallDesk.tick() decides the timed end; this is who calls it
+    # when the deadline lands (housekeeping's 60s beat is too
+    # coarse for "play to the exact end, then hang up"). One
+    # DeadlineScheduler timer per answered fakecall; the bridge
+    # pump's clean-exit call_video_ended is the sibling trigger.
+    # Both funnel into _fakecall_end_call, exactly once via the
+    # scheduler cancel + desk terminal transition.
+
+    def _fakecall_scheduler(self):  # type: ignore[no-untyped-def]
+        sched = getattr(self, "_fakecall_deadline_sched", None)
+        if sched is None:
+            from ...social.chat.calldesk import DeadlineScheduler
+            sched = DeadlineScheduler()
+            self._fakecall_deadline_sched = sched
+        return sched
+
+    def _talkthrough_feed(self, call_id: str):  # type: ignore[no-untyped-def]
+        """Live talkthrough voice feed for one answered call, or
+        None. The voice session binds ``feed.mic_source()`` /
+        ``feed.speaker_sink()``; Devon's PCM then drives the
+        director and ships directives via the adapter."""
+        return (getattr(self, "_talkthrough_feeds", None) or {}).get(
+            str(call_id or ""))
+
+
+    def _talkthrough_default_seams(self, call_id: str,
+                                  from_jid: str):  # type: ignore[no-untyped-def]
+        """Real think/stt/tts seams for a talkthrough call.
+
+        Host-injected ``_talkthrough_think/_stt/_tts`` win (tests,
+        alternate engines); defaults are Devon's brain (one voice
+        chat per call, caller as peer — never owner), the same
+        transcribe tool inbound voice notes use, and UniversalTTS
+        on the settings engine. Built lazily on answer only.
+        """
+        think = getattr(self, "_talkthrough_think", None)
+        if not callable(think):
+            brain = getattr(self, "brain", None)
+            handle = getattr(brain, "handle_message", None)
+            if not callable(handle):
+                raise RuntimeError(
+                    "no brain handle_message for talkthrough think")
+            from ...social.chat.base import ChatMessage, ChatRef
+            chat = ChatRef(platform="voice",
+                           chat_id=f"fakecall:{call_id}",
+                           kind="dm", title="Fake video call",
+                           peer=str(from_jid or "caller"))
+            counter = [0]
+
+            def think(transcript: str) -> str:  # type: ignore[misc]
+                counter[0] += 1
+                msg = ChatMessage(
+                    chat=chat, incoming=True, text=transcript,
+                    sender=str(from_jid or "caller"),
+                    sender_id=str(from_jid or ""),
+                    message_id=f"fakecall-{call_id}-{counter[0]}",
+                    meta={"fakecall": True, "call_id": call_id})
+                outcome = handle(msg)
+                return "\n\n".join(
+                    part for part in
+                    (getattr(outcome, "parts", None) or [])
+                    if part).strip()
+
+        stt = getattr(self, "_talkthrough_stt", None)
+        if not callable(stt):
+            tools = getattr(getattr(self, "context", None),
+                            "tools", None)
+            call_tool = getattr(tools, "call", None)
+            if not callable(call_tool):
+                raise RuntimeError(
+                    "no transcribe tool for talkthrough stt")
+
+            def stt(wav_path: str) -> str:  # type: ignore[misc]
+                outcome = call_tool("transcribe", path=wav_path,
+                                    provider="auto")
+                if not getattr(outcome, "ok", False):
+                    return ""
+                value = getattr(outcome, "value", None) or {}
+                return str(value.get("text", "") or "").strip()
+
+        tts = getattr(self, "_talkthrough_tts", None)
+        if not callable(tts):
+            settings = getattr(getattr(self, "context", None),
+                               "settings", None)
+            audio = getattr(settings, "audio", None)
+            data_dir = str(getattr(audio, "voice_data_dir", "")
+                           or "voice_data")
+            engine_name = str(getattr(audio, "tts_engine", "")
+                              or "auto")
+            from ...voice.tts import UniversalTTS
+            engine = UniversalTTS(backend=engine_name)
+
+            def tts(text: str, profile: str) -> dict:  # type: ignore[misc]
+                import os as _os
+                tmp = _os.path.join(data_dir, "tmp")
+                _os.makedirs(tmp, exist_ok=True)
+                out_path = _os.path.join(
+                    tmp, f"fakecall-{call_id}-"
+                         f"{int(time.time() * 1000)}.wav")
+                return engine.speak(text,
+                                    voice_name=profile or None,
+                                    out_path=out_path)
+
+        return think, stt, tts
+
+    def _start_talkthrough_session(self, adapter: Any,
+                                   call_id: str,
+                                   from_jid: str):  # type: ignore[no-untyped-def]
+        """On answer: feed + VoiceSession bound to it, started.
+
+        Exactly once per call id — a redelivered answer returns
+        the live runner instead of spawning a second session.
+        Seam/session construction failure is recorded and the
+        feed alone stays (face idle-directs, nothing faked as
+        talking)."""
+        sessions = getattr(self, "_talkthrough_sessions", None)
+        if sessions is None:
+            sessions = {}
+            self._talkthrough_sessions = sessions
+        live = sessions.get(call_id)
+        if live is not None:
+            return live
+        from ...social.chat.talkthrough_feed import (
+            TalkthroughFeed, TalkthroughVoiceSession)
+        feeds = getattr(self, "_talkthrough_feeds", None)
+        if feeds is None:
+            feeds = {}
+            self._talkthrough_feeds = feeds
+        feed = feeds.get(call_id)
+        if feed is None:
+            feed = TalkthroughFeed(adapter, call_id).attach()
+            feeds[call_id] = feed
+        think, stt, tts = self._talkthrough_default_seams(
+            call_id, from_jid)
+        settings = getattr(getattr(self, "context", None),
+                           "settings", None)
+        audio = getattr(settings, "audio", None)
+        runner = TalkthroughVoiceSession(
+            feed, think=think, stt=stt, tts=tts,
+            session_factory=getattr(
+                self, "_talkthrough_session_factory", None),
+            data_dir=str(getattr(audio, "voice_data_dir", "")
+                         or ""),
+            silence_ms=int(getattr(audio, "voice_silence_ms", 800)
+                           or 800),
+            greeting=str(getattr(self, "_talkthrough_greeting",
+                                 "Hello, I can hear you.")
+                         or ""))
+        sessions[call_id] = runner
+        runner.start()
+        return runner
+
+    def _fakecall_end_call(self, call_id: str, adapter: Any,
+                           reason: str = "fakecall_end") -> bool:
+        """Hang up one fakecall at its timed/exact end, once."""
+        call_id = str(call_id or "").strip()
+        if not call_id:
+            return False
+        self._fakecall_scheduler().cancel(call_id)
+        feed = (getattr(self, "_talkthrough_feeds", None) or {}).pop(
+            call_id, None)
+        voice = (getattr(self, "_talkthrough_sessions", None)
+                 or {}).pop(call_id, None)
+        if voice is not None:
+            voice.stop()  # session + feed end with the call, once
+        elif feed is not None:
+            feed.close()  # voice feed ends with the call, once
+        desk_fn = getattr(self, "_call_desk", None)
+        if callable(desk_fn):
+            try:
+                desk = desk_fn()
+                call = desk.calls.get(call_id)
+                if call is not None and call.state.value in (
+                        "ended", "rejected", "missed", "failed"):
+                    return False  # already ended; never double-hangup
+                if call is not None:
+                    # This call's deadline landed: tick at its own
+                    # deadline (never inf — other live fakecalls
+                    # keep their own exact ends).
+                    desk.tick(now=max(time.time(), call.deadline))
+            except Exception as exc:  # noqa: BLE001
+                record_failure("runtime_provision.fakecall_tick", exc)
+        hangup = getattr(adapter, "hangup_call", None)
+        if not callable(hangup):
+            return False
+        try:
+            res = hangup(call_id)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("runtime_provision.fakecall_hangup", exc)
+            return False
+        return bool(isinstance(res, dict) and res.get("ok"))
+
+    def _fakecall_arm_deadline(self, call_id: str, adapter: Any,
+                               plan: dict) -> bool:
+        """Arm the exact-end timer + bridge-ended callback."""
+        delay = float((plan or {}).get("hangup_after_s") or 0)
+        armed = False
+        if delay > 0:
+            armed = self._fakecall_scheduler().schedule(
+                call_id, delay,
+                lambda cid: self._fakecall_end_call(cid, adapter))
+        # Sibling trigger: pump clean-exit (mode once / timed cap)
+        # broadcasts call_video_ended; bind once per adapter.
+        if adapter is not None and not getattr(
+                adapter, "_fakecall_ended_bound", False):
+            try:
+                adapter.on_call_video_ended = (
+                    lambda row: self._fakecall_end_call(
+                        str((row or {}).get("call_id") or ""), adapter))
+                adapter._fakecall_ended_bound = True
+            except Exception:  # noqa: BLE001 - timer still armed
+                pass
+        return armed
+
     def _personal_surface_turn(self, message: Any) -> bool:
         """Observe one inbound message for the §15 personal surfaces.
 
@@ -3151,6 +3367,118 @@ class RuntimeProvisionMixin:
             # anticall toggle is on (and stays completely silent
             # under a standing owner stop).  Consumed either way —
             # a call offer is never conversation.
+            #
+            # Fake video first: when the owner armed /fakecall with
+            # a clip (set by replying to a video in his self-chat),
+            # a VIDEO offer is auto-answered with that clip as the
+            # camera feed instead of anticall-rejected — exactly
+            # once per call id, persisted.  Owner stop suppresses
+            # it like every personal-surface act; a refused answer
+            # (voip leg not installed) falls through to the
+            # anticall path below, never a faked answer.
+            if meta.get("call_video") and not svc["registry"] \
+                    .owner_stopped(platform):
+                _store_fn = getattr(self, "_fakecall_store", None)
+                _store = _store_fn() if callable(_store_fn) else None
+                if _store is not None and _store.armed:
+                    _call_id = str(meta.get("call_id") or "")
+                    _from = str(getattr(message, "sender_id", "")
+                                or counterpart)
+                    if _call_id and _store.claim_answer(_call_id):
+                        _adapter = self._adapter_for("whatsapp")
+                        _answer = getattr(_adapter, "answer_call",
+                                          None)
+                        # Playback plan consumed by the bridge
+                        # ffmpeg pump: speed setpts, once = no loop
+                        # + clean-exit ended, talkthrough loops with
+                        # Devon voice on the PCM leg. Mode once
+                        # probes the clip so the deadline timer knows
+                        # the exact end (probe miss = bridge ended
+                        # event still hangs up, nothing guessed).
+                        _clip_dur = None
+                        if _store.mode == "once":
+                            from ...social.chat.calldesk import (
+                                probe_clip_duration)
+                            _clip_dur = probe_clip_duration(_store.clip)
+                        _plan = _store.playback_plan(
+                            clip_duration_s=_clip_dur)
+                        _res = None
+                        if callable(_answer):
+                            try:
+                                _res = _answer(
+                                    _call_id, _from, video=True,
+                                    video_source=_store.clip,
+                                    playback=_plan)
+                            except TypeError:
+                                # Older adapter without playback kw.
+                                try:
+                                    _res = _answer(
+                                        _call_id, _from, video=True,
+                                        video_source=_store.clip)
+                                except Exception as exc:  # noqa: BLE001
+                                    record_failure(
+                                        "runtime_provision.fakecall_answer",
+                                        exc)
+                            except Exception as exc:  # noqa: BLE001
+                                record_failure(
+                                    "runtime_provision.fakecall_answer",
+                                    exc)
+                        if isinstance(_res, dict) and _res.get("ok"):
+                            # Mirror into the desk + arm the exact-end
+                            # tick caller (timer + pump-ended event).
+                            _desk_fn = getattr(self, "_call_desk", None)
+                            if callable(_desk_fn):
+                                try:
+                                    from ...social.chat.calldesk import (
+                                        Call as _Call)
+                                    _desk = _desk_fn()
+                                    if _call_id not in _desk.calls:
+                                        _call = _Call(
+                                            _call_id, _from, video=True)
+                                        _call.apply("offer_received")
+                                        _call.video_source = _store.clip
+                                        _call.playback = _plan
+                                        _cap = float(
+                                            _plan.get("hangup_after_s")
+                                            or 0)
+                                        if _cap:
+                                            _call.deadline = (
+                                                time.time() + _cap)
+                                        _call.apply("accept", "fakecall")
+                                        _desk.calls[_call_id] = _call
+                                except Exception as exc:  # noqa: BLE001
+                                    record_failure(
+                                        "runtime_provision.fakecall_desk",
+                                        exc)
+                            self._fakecall_arm_deadline(
+                                _call_id, _adapter, _plan)
+                            if _plan.get("talkthrough"):
+                                # Voice-session feed: Devon's speech
+                                # PCM -> talkthrough director ->
+                                # adapter directives + call audio;
+                                # caller PCM -> session mic. The
+                                # session binds mic_source() /
+                                # speaker_sink() off this feed.
+                                try:
+                                    # Start Devon's VoiceSession
+                                    # bound to the talkthrough
+                                    # feed: caller PCM -> mic ->
+                                    # stt -> brain think -> tts
+                                    # -> feed speaker (call audio
+                                    # + lip-sync directives).
+                                    self._start_talkthrough_session(
+                                        _adapter, _call_id, _from)
+                                except Exception as exc:  # noqa: BLE001
+                                    record_failure(
+                                        "runtime_provision."
+                                        "talkthrough_session", exc)
+                            return True
+                        record_failure(
+                            "runtime_provision.fakecall_answer",
+                            RuntimeError(
+                                "fakecall auto-answer did not land: "
+                                + str((_res or {}).get("error")
+                                      or "no answer_call verb wired")))
             _floor_out = self._floor_bridge_route(
                 message, platform, chat_key, svc)
             if not (_floor_out and _floor_out.get("ok")

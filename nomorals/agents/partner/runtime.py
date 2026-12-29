@@ -16971,6 +16971,29 @@ class PartnerRuntime(
         if kind == "skills":
             return self._control_skillbook(command.tail or "", message)
 
+        if kind == "intake":
+            return self._control_intake(command.tail or "", message)
+
+        if kind == "skilldoctor":
+            return self._control_skillbook(
+                "doctor " + (command.tail or ""), message)
+
+        if kind == "vidprompt":
+            return self._control_vidprompt(command.tail or "", message)
+
+        if kind == "xread":
+            return self._control_xread(command.tail or "", message)
+
+        if kind == "promptgallery":
+            return self._control_promptgallery(
+                command.tail or "", message)
+
+        if kind == "calldesk":
+            return self._control_calldesk(command.tail or "", message)
+
+        if kind == "fakecall":
+            return self._control_fakecall(command.tail or "", message)
+
         if kind in {"plugin", "plugins"}:
             return self._control_plugin(command.tail or "", message)
 

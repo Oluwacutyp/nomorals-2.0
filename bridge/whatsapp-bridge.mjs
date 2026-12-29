@@ -119,6 +119,7 @@ import makeWASocket, {
 import registerGroupCommands from './whatsapp-groups.mjs';
 import registerGroupAdminCommands from './whatsapp-groups-admin.mjs';
 import registerWave26Commands from './whatsapp-wave26.mjs';
+import registerVoipCommands from './whatsapp-voip.mjs';
 import {
   installStickerAudioPatch,
   buildSoundStickerMessage,
@@ -1183,6 +1184,13 @@ const handleWave26Command = registerWave26Commands({
   getSocket: () => wa, reply, log, proto,
   generateWAMessageContent, generateWAMessageFromContent,
 });
+// Lazy baileys-voip media leg (whatsapp-voip.mjs): registered once,
+// imports/dials NOTHING until a call_* verb arrives AND the owner set
+// NM_BRIDGE_VOIP=baileys-voip. call_reject falls back to stock
+// rejectCall, so anticall never depends on the media package.
+const handleVoipCommand = registerVoipCommands({
+  getSocket: () => wa, broadcast, reply, log,
+});
 let meJid = '';
 let meLid = ''; // the account's own LID (<lid>@lid) when it has one
 
@@ -1370,6 +1378,8 @@ async function connect() {
         if (!c || c.status !== 'offer') continue;
         broadcast({ type: 'call_offer', id: c.id || '',
           from: jidNormalizedUser(c.from || c.chatId || ''),
+          video: !!(c.isVideo || c.video),
+          group: !!(c.isGroup || c.group),
           ts: c.date ? new Date(c.date).getTime() : Date.now() });
       }
     } catch (e) {
@@ -3665,7 +3675,8 @@ async function handleCommand(sock, req) {
         // richmsg, whatsapp-wave26.mjs), then workstream 3:
         // group/community commands (read-only) before "unknown cmd",
         // then the mutating admin commands (owner-confirmed on the Python side).
-        return (await handleWave26Command(sock, req))
+        return (await handleVoipCommand(sock, req))
+          || (await handleWave26Command(sock, req))
           || (await registerGroupCommands({ getSocket: () => wa, reply, log })(sock, req))
           || (await registerGroupAdminCommands({ getSocket: () => wa, reply, log, getCachedMessage: (id) => msgCache.get(id) })(sock, req))
           || reply(sock, id, { ok: false, error: `unknown cmd: ${cmd}` });

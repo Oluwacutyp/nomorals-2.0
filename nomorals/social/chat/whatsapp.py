@@ -955,6 +955,18 @@ class WhatsAppAdapter(ChatAdapter):
         #: Bounded — only the freshest few hundred are kept.
         self._receipts: dict[str, dict[str, Any]] = {}
         self._receipts_lock = threading.Lock()
+        #: VoIP call leg (bridge/whatsapp-voip.mjs): per-call rows +
+        #: bounded inbound PCM pumps. call_pcm_in broadcasts are
+        #: consumed HERE, never delivered as chat (60ms flood).
+        #: Voice session pulls via pull_call_pcm() or binds
+        #: on_call_pcm(call_id, from_jid, pcm_bytes); on_call_state /
+        #: on_call_incoming are the optional desk callbacks.
+        self._call_rows: dict[str, dict[str, Any]] = {}
+        self._call_lock = threading.Lock()
+        self.on_call_pcm: Any = None
+        self.on_call_state: Any = None
+        self.on_call_incoming: Any = None
+        self.on_call_video_ended: Any = None
         #: Message ids THIS adapter sent (bridge-assigned, from send
         #: responses): the bridge echoes Devon's own sends back as
         #: own_message events, and the self-chat carve-out below must
@@ -3803,6 +3815,12 @@ class WhatsAppAdapter(ChatAdapter):
             if status in ("delivered", "read"):
                 for mid in obj.get("ids") or []:
                     self._note_receipt(str(mid or ""), status)
+        elif kind in ("call_incoming", "call_state", "call_pcm_in",
+                      "call_video_error"):
+            # VoIP leg broadcasts: consumed into the call rows/PCM
+            # pumps, never conversation. Stock call_offer still
+            # arrives separately and drives anticall/fakecall.
+            self._consume_call_broadcast(obj)
         elif kind == "qr":
             self.last_qr = str(obj.get("data") or "")
             self.last_qr_at = time.time()
@@ -4097,6 +4115,11 @@ class WhatsAppAdapter(ChatAdapter):
             )
             msg.meta["service"] = "call_offer"
             msg.meta["call_id"] = call_id
+            # Fake-video auto-answer keys off this: only a VIDEO
+            # offer is answered with the owner's clip. Older bridges
+            # never send the flag — absent reads voice, never guessed.
+            msg.meta["call_video"] = bool(obj.get("video"))
+            msg.meta["call_group"] = bool(obj.get("group"))
             self._deliver(handler, msg)
         elif kind == "status_post":
             # Personal surface feed (§15): a status post this
@@ -7441,6 +7464,236 @@ class WhatsAppAdapter(ChatAdapter):
                 "error": "no bridge route can answer/stream a "
                          "WhatsApp call yet (both engines see "
                          "call offers and can reject only)"}
+    def answer_call(self, call_id: str, from_jid: str, *,
+                    video: bool = True,
+                    video_source: str = "",
+                    playback: dict[str, Any] | None = None
+                    ) -> dict[str, Any]:
+        """Answer one ringing call (the fake-video auto-answer verb):
+        the bridges' ``call_answer`` on the lazy voip leg
+        (baileys-voip / meowcaller). ``video_source`` is the owner's
+        stored clip feeding the camera leg. A bridge without the
+        voip leg installed refuses in words — never a faked answer;
+        the caller then falls back to the anticall reject path."""
+        call_id = str(call_id or "").strip()
+        from_jid = str(from_jid or "").strip()
+        if not call_id or not from_jid:
+            return {"ok": False,
+                    "error": "answer_call needs the call id and "
+                             "the caller's jid"}
+        payload: dict[str, Any] = {
+            "call_id": call_id, "from": from_jid,
+            "video": bool(video),
+            "video_source": str(video_source or "")}
+        if playback:
+            from .calldesk import playback_wire_plan
+            payload["playback"] = playback_wire_plan(playback)
+        return self._admin_cmd("call_answer", payload, timeout=15)
+
+    # ── VoIP call envelopes (bridge/whatsapp-voip.mjs) ────────
+    # Python -> bridge: call_status/call_place/call_answer (above)/
+    # call_reject (reject_call, stock)/call_hangup/call_pcm/
+    # call_directive (talkthrough per-frame warp directives).
+    # Bridge -> Python broadcasts call_incoming/call_state/
+    # call_pcm_in/call_video_error are consumed in _dispatch into
+    # bounded per-call PCM pumps for the voice session.
+
+    def call_status(self) -> dict[str, Any]:
+        return self._admin_cmd("call_status", {}, timeout=15)
+
+    def place_call(self, to_jid: str, *, video: bool = False,
+                   video_source: str = "",
+                   dedupe_key: str = "",
+                   playback: dict[str, Any] | None = None
+                   ) -> dict[str, Any]:
+        """Place a voice/video call; video_source loops the owner's
+        fakecall clip through the bridge ffmpeg H.264 pump."""
+        to_jid = str(to_jid or "").strip()
+        if not to_jid:
+            return {"ok": False, "error": "place_call needs a jid"}
+        payload: dict[str, Any] = {
+            "to": to_jid, "video": bool(video or video_source),
+            "video_source": str(video_source or "")}
+        if dedupe_key:
+            payload["dedupe_key"] = str(dedupe_key)
+        if playback:
+            from .calldesk import playback_wire_plan
+            payload["playback"] = playback_wire_plan(playback)
+        return self._admin_cmd("call_place", payload, timeout=30)
+
+    def hangup_call(self, call_id: str) -> dict[str, Any]:
+        call_id = str(call_id or "").strip()
+        if not call_id:
+            return {"ok": False, "error": "hangup_call needs a call id"}
+        return self._admin_cmd("call_hangup",
+                               {"call_id": call_id}, timeout=15)
+
+    def send_call_pcm(self, call_id: str, pcm: bytes) -> dict[str, Any]:
+        """Outbound voice: s16le mono 16kHz PCM, chunked to the
+        bridge's 6s envelope cap, base64 on the wire."""
+        import base64 as _b64
+        call_id = str(call_id or "").strip()
+        data = bytes(pcm or b"")
+        if not call_id:
+            return {"ok": False, "error": "send_call_pcm needs a call id"}
+        if not data or len(data) % 2:
+            return {"ok": False,
+                    "error": "pcm must be non-empty s16le (even bytes)"}
+        cap = 1920 * 100  # 60ms frame x 100 = 6s, mirrors bridge
+        sent = frames = dropped = 0
+        for off in range(0, len(data), cap):
+            res = self._admin_cmd("call_pcm", {
+                "call_id": call_id,
+                "pcm_b64": _b64.b64encode(data[off:off + cap]).decode(),
+            }, timeout=15)
+            if not res.get("ok"):
+                return {"ok": False, "sent_bytes": sent,
+                        "error": str(res.get("error")
+                                     or "bridge refused call_pcm")}
+            sent += min(cap, len(data) - off)
+            frames += int(res.get("frames") or 0)
+            dropped += int(res.get("dropped") or 0)
+        return {"ok": True, "call_id": call_id, "sent_bytes": sent,
+                "frames": frames, "dropped": dropped}
+
+    def send_call_directives(self, call_id: str,
+                             directives: Any) -> dict[str, Any]:
+        """Talkthrough warp directives (director leg) to the bridge
+        pump: one per video frame, chunked to 90 (6s at 15fps, the
+        bridge queue bound). Accepts Directive objects (as_dict) or
+        plain dicts; only known fields ride, bridge re-clamps."""
+        call_id = str(call_id or "").strip()
+        if not call_id:
+            return {"ok": False,
+                    "error": "send_call_directives needs a call id"}
+        items = list(directives or [])
+        if not items:
+            return {"ok": False, "error": "no directives to send"}
+        keys = ("t", "viseme", "mouth_open", "mouth_width",
+                "mouth_round", "jaw_drop", "brow_lift", "head_dx",
+                "head_dy", "blink", "speaking")
+        wire = []
+        for item in items:
+            data = item.as_dict() if hasattr(item, "as_dict") else item
+            if not isinstance(data, dict):
+                return {"ok": False,
+                        "error": "directive must be a dict/Directive"}
+            wire.append({k: data[k] for k in keys if k in data})
+        accepted = dropped = queued = 0
+        for off in range(0, len(wire), 90):
+            res = self._admin_cmd("call_directive", {
+                "call_id": call_id,
+                "directives": wire[off:off + 90]}, timeout=15)
+            if not res.get("ok"):
+                return {"ok": False, "accepted": accepted,
+                        "error": str(res.get("error")
+                                     or "bridge refused call_directive")}
+            accepted += int(res.get("accepted") or 0)
+            dropped += int(res.get("dropped") or 0)
+            queued = int(res.get("queued") or 0)
+        return {"ok": True, "call_id": call_id,
+                "accepted": accepted, "dropped": dropped,
+                "queued": queued}
+
+    def _call_row(self, call_id: str) -> dict[str, Any]:
+        from .calldesk import FramePump
+        row = self._call_rows.get(call_id)
+        if row is None:
+            if len(self._call_rows) >= 32:  # evict oldest terminal
+                for old_id, old in list(self._call_rows.items()):
+                    if old.get("state") in ("ended", "rejected",
+                                            "missed", "failed"):
+                        del self._call_rows[old_id]
+                        break
+            row = {"call_id": call_id, "from": "", "state": "",
+                   "video": False, "group": False, "pump": FramePump(),
+                   "pcm_frames": 0, "video_error": "",
+                   "video_ended": False}
+            self._call_rows[call_id] = row
+        return row
+
+    def _consume_call_broadcast(self, obj: dict[str, Any]) -> bool:
+        """Consume one voip broadcast. PCM lands in the bounded pump
+        (+ optional callback); state/incoming update the row. A bad
+        envelope is dropped in words in the log, never guessed."""
+        kind = str(obj.get("type") or "")
+        call_id = str(obj.get("call_id") or "").strip()
+        if not call_id:
+            return False
+        callback = None
+        args: tuple = ()
+        with self._call_lock:
+            row = self._call_row(call_id)
+            if obj.get("from"):
+                row["from"] = str(obj["from"])
+            if kind == "call_incoming":
+                row["state"] = "ringing"
+                row["video"] = bool(obj.get("video"))
+                row["group"] = bool(obj.get("group"))
+                callback, args = self.on_call_incoming, (dict(row),)
+            elif kind == "call_state":
+                row["state"] = str(obj.get("state") or "").lower()
+                if "video" in obj:
+                    row["video"] = bool(obj.get("video"))
+                if "group" in obj:
+                    row["group"] = bool(obj.get("group"))
+                callback, args = self.on_call_state, (dict(row),)
+            elif kind == "call_video_ended":
+                # Mode once played to the exact end (or timed cap):
+                # the pump ended cleanly. Desk hangs up exactly once.
+                row["video_ended"] = True
+                row["playback_mode"] = str(obj.get("mode") or "")
+                callback, args = self.on_call_video_ended, (dict(row),)
+            elif kind == "call_video_error":
+                row["video_error"] = str(obj.get("error") or "")[:500]
+                _log.warning("whatsapp fakecall video pump: %s",
+                             row["video_error"])
+                callback, args = self.on_call_state, (dict(row),)
+            elif kind == "call_pcm_in":
+                import base64 as _b64
+                try:
+                    if int(obj.get("sample_rate") or 16000) != 16000:
+                        raise ValueError("sample_rate is not 16000")
+                    pcm = _b64.b64decode(str(obj.get("pcm_b64") or ""),
+                                         validate=True)
+                    if not pcm or len(pcm) % 2:
+                        raise ValueError("pcm is not s16le")
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("whatsapp call_pcm_in dropped: %s", exc)
+                    return False
+                row["pcm_frames"] += row["pump"].push(pcm)
+                callback = self.on_call_pcm
+                args = (call_id, row["from"], pcm)
+            else:
+                return False
+        if callable(callback):  # outside the lock, failure-isolated
+            try:
+                callback(*args)
+            except Exception:  # noqa: BLE001
+                _log.exception("whatsapp call callback failed")
+        return True
+
+    def pull_call_pcm(self, call_id: str,
+                      max_frames: int = 50) -> bytes:
+        """Drain up to max_frames of inbound 60ms PCM for a call."""
+        with self._call_lock:
+            row = self._call_rows.get(str(call_id or ""))
+            if row is None:
+                return b""
+            out = []
+            for _ in range(max(0, int(max_frames))):
+                frame = row["pump"].pull()
+                if frame is None:
+                    break
+                out.append(frame)
+            return b"".join(out)
+
+    def call_rows(self) -> list[dict[str, Any]]:
+        with self._call_lock:
+            return [{k: v for k, v in row.items() if k != "pump"}
+                    | {"buffered_frames": len(row["pump"].buf),
+                       "dropped_frames": row["pump"].dropped}
+                    for row in self._call_rows.values()]
 
     def block_user(self, jid: str,
                    action: str) -> dict[str, Any]:

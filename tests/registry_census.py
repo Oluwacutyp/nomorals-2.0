@@ -403,7 +403,10 @@ SCHEMA_HANDLER_CEILING = {
 #: same lane: universal_devon question declared + receipt passed,
 #: agency/workspace explicit params — accepted 41->40, unknown
 #: 27->25, ceilings unchanged (never raised).
-CONTROL_COMMAND_CENSUS = 1336
+#: Skilldoctor stack: +7 owner-only /skilldoctor /intake
+#: /xread /vidprompt /promptgallery /calldesk /fakecall
+#: (1336 -> 1343, public 877 unchanged; measured recarry).
+CONTROL_COMMAND_CENSUS = 1343
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).

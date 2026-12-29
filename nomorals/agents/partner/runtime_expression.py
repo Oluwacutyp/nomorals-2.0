@@ -2328,6 +2328,244 @@ class RuntimeExpressionMixin:
                 "<direction> | resume <run> | resume-all | collect "
                 "<run> | recover]")
 
+    def _control_vidprompt(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """Video prompt craft: /vidprompt [15s] <idea> builds the
+        six-part prompt (30s single-take cap, stitched beyond);
+        /vidprompt check <clip> [10s] samples frames + probes the
+        real duration. Owner-only; unavailable said plainly."""
+        from ...media.director.vidprompt import (
+            build_prompt, check_frames, parse_request, render_check,
+            render_prompt)
+        text = str(tail or "").strip()
+        if not text:
+            return ("usage: /vidprompt [15s] <idea> — six-part video "
+                    "prompt, 30s cap stitched beyond; /vidprompt "
+                    "check <clip path> [10s] — frame + duration check")
+        if text.lower().startswith("check "):
+            rest = text[6:].strip()
+            parts = rest.rsplit(None, 1)
+            expected = None
+            clip = rest
+            if len(parts) == 2:
+                dur, leftover = parse_request(parts[1] + " x")
+                if leftover == "x" and parts[1][0].isdigit():
+                    expected, clip = dur, parts[0]
+            from pathlib import Path as _Path
+            return render_check(check_frames(
+                str(_Path(clip).expanduser()), expected))
+        duration, idea = parse_request(text)
+        if not idea:
+            return "usage: /vidprompt [15s] <idea>"
+        return render_prompt(build_prompt(idea, duration))
+
+    def _control_xread(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """Login-free public X read: /xread <post link> reads the
+        post via public embed mirrors; /xread @handle reads the
+        profile.  No cookies, no key, no login; unavailable is
+        said plainly, never fabricated.  Owner-only."""
+        from ...sources.xread import (
+            XReadError, parse_target, read_post, read_profile,
+            render_post, render_profile)
+        text = str(tail or "").strip()
+        if not text:
+            return ("usage: /xread <X post link> — read it "
+                    "login-free; /xread @handle — public profile. "
+                    "No cookies, no key.")
+        try:
+            kind, handle, post_id = parse_target(text.split()[0])
+            if kind == "post":
+                return render_post(read_post(handle, post_id))
+            return render_profile(read_profile(handle))
+        except XReadError as exc:
+            return f"𝕏 {exc}"
+
+    def _control_promptgallery(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """Prompt gallery consult: /promptgallery [topic|words]
+        searches the public visual prompt gallery on demand —
+        consult only, never cloned/installed, sponsor links
+        stripped, Devon-native starters when unreachable.
+        Owner-only."""
+        from ...media.director.promptgallery import consult, render
+        query = str(tail or "").strip()
+        matches, note = consult(query)
+        return render(query, matches, note)
+
+    def _fakecall_store(self):  # type: ignore[no-untyped-def]
+        store = getattr(self, "_fakecall_store_obj", None)
+        if store is None:
+            from ...social.chat.calldesk import FakeCallStore
+            store = FakeCallStore()
+            self._fakecall_store_obj = store
+        return store
+
+    def _call_desk(self):  # type: ignore[no-untyped-def]
+        desk = getattr(self, "_calldesk_desk", None)
+        if desk is None:
+            from ...social.chat.calldesk import CallDesk
+            desk = CallDesk(fakecall=self._fakecall_store())
+            self._calldesk_desk = desk
+        return desk
+
+    def _control_calldesk(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """WhatsApp call desk: /calldesk status|place|answer|reject|
+        hangup|routes over the exactly-once state machine. The bridge
+        voip media leg is a lazy stub — honestly unavailable until
+        baileys-voip/meowcaller is installed; nothing dials/faked.
+        Owner-only."""
+        from ...social.chat.calldesk import (
+            ROUTES, bridge_voip_status, parse_command, render_status)
+        verb, args = parse_command(str(tail or ""))
+        desk = self._call_desk()
+        if verb == "routes":
+            lines = ["📞 call routes, in order:"]
+            lines += [f"• {name} — {note}" for name, note in ROUTES]
+            lines.append(("✅ " if bridge_voip_status()["available"]
+                          else "⏳ ") + bridge_voip_status()["note"])
+            return "\n".join(lines)
+        if verb == "place":
+            if not args:
+                return "usage: /calldesk place <jid> [video]"
+            status = bridge_voip_status()
+            if not status["available"]:
+                return ("📞 cannot dial yet — " + status["note"]
+                        + "\nplan: /fakecall avatar · routes: "
+                          "/calldesk routes")
+            call, action = desk.place(
+                f"out-{len(desk.calls) + 1}", args[0],
+                video=len(args) > 1 and args[1].lower() == "video")
+            return f"📞 {action} · {call.call_id} · {call.state.value}"
+        if verb in ("answer", "reject", "hangup"):
+            if not args or args[0] not in desk.calls:
+                return f"usage: /calldesk {verb} <call id> (see /calldesk)"
+            call = desk.calls[args[0]]
+            event = {"answer": "accept", "reject": "reject",
+                     "hangup": "hangup"}[verb]
+            if verb == "answer" and not bridge_voip_status()["available"]:
+                return ("📞 cannot answer with media yet — "
+                        + bridge_voip_status()["note"])
+            ok = call.apply(event, verb)
+            return (f"📞 {call.call_id} · {call.state.value}"
+                    if ok else
+                    f"📞 {call.call_id} already {call.state.value} — "
+                    "no duplicate transition")
+        return render_status(desk)
+
+    def _control_fakecall(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """Fake video call, the self-chat workflow: send the video
+        to your personal self-chat, reply directly to it with
+        /fakecall — that clip is stored (persisted) and armed;
+        incoming video calls are then auto-answered with the clip
+        as the camera feed instead of anticall-rejected.
+        /fakecall on|off|status arms/disarms/reports; avatar/loop/
+        generated/screen still render source plans. Setting the
+        clip is owner self-chat only, exactly once per command.
+        Bridge voip leg honestly unavailable until installed.
+        Owner-only."""
+        from ...social.chat.calldesk import (
+            is_self_chat, parse_duration, parse_fakecall,
+            parse_fakecall_command, render_fakecall,
+            render_fakecall_status, replied_video)
+        store = self._fakecall_store()
+        verb, arg = parse_fakecall_command(str(tail or ""))
+        meta = getattr(message, "meta", None) or {}
+        clip, clip_name = replied_video(
+            meta, getattr(message, "media", None) or [])
+        if clip and verb in ("status", "set", "on"):
+            chat = getattr(message, "chat", None)
+            if not is_self_chat(
+                    str(getattr(chat, "platform", "") or ""),
+                    str(getattr(chat, "kind", "") or ""),
+                    str(getattr(chat, "chat_id", "") or ""),
+                    str(getattr(message, "sender_id", "") or ""), meta):
+                return ("📹 fakecall clip not set — send the video to "
+                        "your personal self-chat (\"Message yourself\") "
+                        "and reply to it there with /fakecall; a video "
+                        "quoted in a group or DM is never harvested "
+                        "into your call feed")
+            key = ":".join((
+                str(getattr(chat, "platform", "") or ""),
+                str(getattr(chat, "chat_id", "") or ""),
+                str(getattr(message, "message_id", "") or "")
+                or str(getattr(message, "reply_to", "") or "")))
+            if verb == "on" and store.clip == clip:
+                store.set_enabled(True)
+                return render_fakecall_status(store)
+            outcome = store.set_clip(clip, key=key, name=clip_name)
+            if outcome == "duplicate":
+                return ("📹 fakecall already set from that command — "
+                        "no duplicate change\n"
+                        + render_fakecall_status(store))
+            return ("📹 fakecall clip set and ON — incoming video "
+                    "calls will be answered with this video as your "
+                    "camera feed\n" + render_fakecall_status(store))
+        if verb == "on":
+            if not store.set_enabled(True):
+                return ("📹 no fakecall clip yet — send the video to "
+                        "your personal self-chat and reply to it with "
+                        "/fakecall first")
+            return render_fakecall_status(store)
+        if verb == "off":
+            store.set_enabled(False)
+            return render_fakecall_status(store)
+        if verb == "speed":
+            try:
+                speed = float(arg.rstrip("xX"))
+            except ValueError:
+                speed = -1.0
+            if not store.set_speed(speed):
+                return ("📹 usage: /fakecall speed 0.5 "
+                        "(0.25 slow .. 2.0 fast)")
+            return render_fakecall_status(store)
+        if verb in ("mode", "once"):
+            if not store.set_mode(arg if verb == "mode" else "once"):
+                return ("📹 usage: /fakecall mode loop|once|"
+                        "talkthrough — once plays to the exact end "
+                        "then ends the call; talkthrough Devon "
+                        "manipulates the video and talks through it")
+            return render_fakecall_status(store)
+        if verb in ("duration", "end"):
+            seconds = parse_duration(arg or "end")
+            if seconds is None or not store.set_duration(seconds):
+                return ("📹 usage: /fakecall duration 45s|1:30|off "
+                        "— hang up at that exact time into the call")
+            return render_fakecall_status(store)
+        if verb == "talkthrough":
+            on = arg.strip().lower() not in ("off", "no", "false")
+            store.set_talkthrough(on)
+            return render_fakecall_status(store)
+        if verb == "source":
+            source, src_clip = parse_fakecall(arg)
+            return render_fakecall(source, src_clip)
+        return render_fakecall_status(store)
+
+    def _control_intake(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """Link intake front door: /intake <link> [more links] turns
+        each link into a canonical target + honest route plan (which
+        Devon seam would serve it, or that none is wired yet).
+        Read-only classification — it fetches nothing, uses no
+        cookies, and fabricates no content; duplicate canonical
+        links in one call brief once (exactly-once). Owner-only."""
+        import re as _re
+
+        from ...sources.intake import (
+            IntakeLedger, classify, render_brief)
+        links = _re.findall(r"https?://\S+", str(tail or ""))
+        links = [ln.rstrip(").,>\"']") for ln in links][:5]
+        if not links:
+            return ("usage: /intake <link> [more links] — classify "
+                    "YouTube/X/Reddit/GitHub/Bilibili/Xiaohongshu/web "
+                    "links and show the honest route plan for each")
+        ledger = IntakeLedger()
+        briefs = []
+        for link in links:
+            target = classify(link)
+            if not ledger.claim(target):
+                briefs.append(f"📥 duplicate — {target.canonical} "
+                              "already briefed above, skipped once")
+                continue
+            briefs.append(render_brief(target))
+        return "\n\n".join(briefs)
+
     def _control_skillbook(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
         """The flat-file skillbook (SKILLS system): /skills lists the
         routed library, /skills show <id> reads one file, /skills
@@ -2346,6 +2584,25 @@ class RuntimeExpressionMixin:
             # every filebook verb below keeps its exact meaning.
             return self._control_skill_packages(
                 text[len(parts[0]):].strip(), message)
+        if verb in ("inventory", "doctor", "vet", "ward"):
+            # The skill ward — read-only guard over the library.
+            # Advisory only: it executes/installs/edits nothing and
+            # never blocks the owner; findings are her evidence.
+            from pathlib import Path as _Path
+
+            from ...skills.ward import (
+                render_doctor, render_inventory, render_vet, scan)
+            target = text[len(parts[0]):].strip()
+            if verb == "vet" and not target:
+                return ("usage: /skills vet <path> — vet a candidate "
+                        "skill file/dir before installing it")
+            roots = [_Path(target).expanduser()] if target else None
+            report = scan(roots)
+            if verb == "inventory":
+                return render_inventory(report)
+            if verb == "vet":
+                return render_vet(report)
+            return render_doctor(report)
         library = self._skillbook()
         if verb == "show" and len(parts) >= 2:
             doc = library.load(parts[1])
