@@ -19120,7 +19120,7 @@ class PartnerRuntime(
         # routes all three forms, including rich voice via _control_say —
         # a second branch would be unreachable dead code.)
         if kind == "stt":
-            return self._control_stt(command.tail or arg)
+            return self._control_stt(command.tail or arg, message)
         if kind == "look":
             return self._control_look(command.tail or arg, chat_key=chat_key)
         if kind == "schedule":

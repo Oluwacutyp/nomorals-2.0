@@ -487,7 +487,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "antidelete", "tomp3", "ytmp3", "savestatus",
     "antibadword", "addbadword", "delbadword",
     "audsticker", "prvset", "readreceipt", "setpp",
-    "setwelcome", "setgoodbye",
+    "setwelcome", "setgoodbye", "vn2text",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -510,7 +510,9 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     switches; antispam [<n>|mode <a>|duration <d>] -> the
     flood limit (no off: the flood guard always stands, the
     limit is what moves — an unknown tail earns the
-    department's own usage, never a fake off).
+    department's own usage, never a fake off); vn2text ->
+    the transcription department, which reads the replied
+    voice note's bytes when no path is given.
     """
     kind = str(kind or "").strip().lower()
     tail = str(tail or "").strip()
@@ -580,6 +582,8 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         if word in ("on", "off") and len(tail.split()) == 1:
             return "gsettings", f"{name} {word}"
         return "gsettings", ""
+    if kind == "vn2text":
+        return "stt", tail
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
@@ -2188,7 +2192,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "ajo": (0, None),            # /ajo … — rotating savings circles (AA-22)
     # new layer: voice, scheduler, db, api, vision, swarm
     "tts": (1, None),        # /tts <text> — speak it (sends a voice note; file=on sends the file)
-    "stt": (1, 5),           # /stt <path> — transcribe an audio file
+    "stt": (0, 5),           # /stt [path] — transcribe an audio file, or the replied voice note
     "sing": (1, None),       # /sing <melody> — sing it (C4:0.5:hello …)
     # (no second "say" entry: the single entry above covers all three forms)
     "look": (1, None),       # /look <path|url> [focus] — screen-reader analysis
@@ -7145,8 +7149,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "example": "/sing C4:0.5:la E4:0.5:la G4:1:laaa",
              "related": "/tts /say"},
     # (no second "say" entry: the single entry above covers all three forms)
-    "stt": {"what": "transcribe an audio file to text.",
-            "usage": "/stt <path>", "example": "/stt /sdcard/audio/voice.ogg",
+    "stt": {"what": "transcribe audio to text — reply to a voice note with /stt (peer-bot door: vn2text), or name an audio file path.",
+            "usage": "/stt [path]", "example": "/stt /sdcard/audio/voice.ogg",
             "related": "/tts"},
     "look": {"what": "screen-reader analysis of a screenshot or image URL (she actually sees the pixels).",
              "usage": "/look <path|url> [focus]", "example": "/look /sdcard/pic.jpg what app is this",

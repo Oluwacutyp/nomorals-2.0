@@ -303,11 +303,36 @@ class RuntimeVoiceMixin:
     def _control_sentence_help(self) -> str:
         return "/sentence <text> | tokens <text>"
 
-    def _control_stt(self, tail: str) -> str:
-        """Transcribe an audio file with the best available STT backend."""
+    def _control_stt(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """Transcribe audio with the best available STT backend.
+
+        A path tail transcribes that file; no tail transcribes
+        the replied voice note / audio (the peer-bot ``vn2text``
+        door resolves here) via the same replied-media resolver
+        /ocr and /steal use — own attachment first, then the
+        replied bytes the surface downloaded at inbound. A
+        replied photo/sticker is named as not-audio, never fed
+        to the transcriber as a guess.
+        """
         path = (tail or "").strip()
+        if not path and message is not None:
+            found = self._replied_media_local(message)
+            if found and found[0]:
+                kind = str(found[1] or "").lower()
+                suffix = str(found[0]).rsplit(".", 1)[-1].lower() \
+                    if "." in str(found[0]) else ""
+                if kind in ("audio", "voice", "ptt", "video", "") \
+                        or suffix in ("ogg", "opus", "mp3", "m4a",
+                                      "wav", "aac", "flac", "mp4",
+                                      "webm", "amr"):
+                    path = str(found[0])
+                else:
+                    return ("that's not audio — reply to a voice "
+                            "note with /stt (or vn2text) and I'll "
+                            "write out what it says.")
         if not path:
-            return "usage: /stt <audio file path>"
+            return ("usage: reply to a voice note with /stt "
+                    "(or vn2text), or /stt <audio file path>")
         outcome = self.context.tools.call("transcribe", path=path)
         if not outcome.ok:
             return f"stt failed: {getattr(outcome.error, 'message', outcome.error)}"
