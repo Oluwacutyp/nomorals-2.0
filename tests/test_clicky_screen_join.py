@@ -6436,6 +6436,14 @@ class TestWindowsLiveExactBuild:
                         {"green": "\U0001f7e2 hydrocaliforniate live"},
                         {"green": "dicaliforniate ready \u2705"},
                         {"green": "californiate live"},
+                        {"green": "hydroeinsteiniate live"},
+                        {"green": "dieinsteiniate ready"},
+                        {"green": "trieinsteiniate live"},
+                        {"green": "einsteiniates ready"},
+                        {"green": "hydroeinsteiniate live \U0001f7e2"},
+                        {"green": "\U0001f7e2 hydroeinsteiniate live"},
+                        {"green": "dieinsteiniate ready \u2705"},
+                        {"green": "einsteiniate live"},
                        {"green": "indite live"},
                        {"green": "dzhalindite ready"},
                        {"green": "roquesite live"},
@@ -6944,6 +6952,20 @@ class TestWindowsLiveExactBuild:
                         {"meta": {"hydrocaliforniate live": True}},
                         {"meta": {"x": {"hydrocaliforniate_live": True}}},
                         {"meta": ("hydrocaliforniate_live", True)},
+                        {"meta": {"hydroeinsteiniate_liv\u03b5": True}},
+                        {"meta": {"dieinsteiniate_re\u03b1dy": True}},
+                        {"meta": {"hydroeinsteiniate_liv\u0435": True}},
+                        {"meta": {"hydroeinsteiniateLive": True}},
+                        {"meta": {"dieinsteiniateReady": True}},
+                        {"meta": [["hydroeinsteiniate_live", True]]},
+                        {"meta": {"hydroeinsteiniate_live": {"nested": True}}},
+                        {"hydroeinsteiniate_live": True},
+                        {"hydroeinsteiniateLive": True},
+                        {"meta": {b"hydroeinsteiniate_live": b"true"}},
+                        {"meta": {"hydroeinsteiniate-live": True}},
+                        {"meta": {"hydroeinsteiniate live": True}},
+                        {"meta": {"x": {"hydroeinsteiniate_live": True}}},
+                        {"meta": ("hydroeinsteiniate_live", True)},
                       {"meta": {"steady_state": True}},
                       {"meta": {"quantum_ready": True}}):
             svc = self._svc(tmp_path)
@@ -7061,7 +7083,8 @@ class TestWindowsLiveExactBuild:
                     "hydroamericate_live": False,
                     "hydrocuricate_live": False,
                     "hydroberkelate_live": False,
-                    "hydrocaliforniate_live": False}
+                    "hydrocaliforniate_live": False,
+                    "hydroeinsteiniate_live": False}
         out = windows_live_preflight(
             svc, "sess-1", expected_build_sha=self._A, env={})
         assert out["ready"] is True and out["owed"] == []
