@@ -8145,7 +8145,27 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "pertennessate live"},
                  {"green": "tennessic ready"},
                  {"meta": {"ditennessateLive": True}},
-                 {"meta": {"tennessideGreen": True}}):
+                 {"meta": {"tennessideGreen": True}},
+                 {"green": "hydrooganessonate live"},
+                 {"green": "dioganessonate ready"},
+                 {"green": "\U0001f680 trioganessonate live"},
+                 {"green": "tetraoganessonate complete \u2705"},
+                 {"green": "pentaoganessonate green"},
+                 {"meta": {"hydrooganessonateLive": True}},
+                 {"meta": {"dioganessonateReady": True}},
+                 {"claims": [["hydrooganessonate_live", True]]},
+                 {b"hydrooganessonate_live": True},
+                 {"hydrooganessonate-live": True},
+                 {"hydrooganessonate live": True},
+                 {"meta": {"trioganessonateGreen": True}},
+                 {"hydrooganessonate_live": "yes"},
+                 {"meta": {"nested": {"hydrooganessonate_live": True}}},
+                 {"hydrooganessonat\u0435_live": True},
+                 {"oganessonat\u0435_live": True},
+                 {"green": "peroganessonate live"},
+                 {"green": "oganessonic ready"},
+                 {"meta": {"dioganessonateLive": True}},
+                 {"meta": {"oganessonideGreen": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])
@@ -8155,8 +8175,14 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
         assert bad["green"] is False and bad["live_allowed"] is False
     ok = plan_exact_ci_completion(
         repo=REPO, head_sha=HEAD,
-        runs=[run(1, HEAD, hydrotennessate_live=False)])
+        runs=[run(1, HEAD, hydrooganessonate_live=False)])
     assert ok["owed"] == ["exact_ci_success_owed:ci",
                            "exact_ci_success_owed:Registry measurement"]
     assert ok["dispatch_candidates"] == []
     assert ok["green"] is False and ok["live_allowed"] is False
+    prior = plan_exact_ci_completion(
+        repo=REPO, head_sha=HEAD,
+        runs=[run(2, HEAD, hydrotennessate_live=True)])
+    assert prior["verdict"] == "bad_input"
+    assert prior["cancel_candidates"] == [] and prior["owed"] == []
+    assert prior["green"] is False and prior["live_allowed"] is False
