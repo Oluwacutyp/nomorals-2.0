@@ -16069,6 +16069,26 @@ class RuntimeGroupMixin:
                     + "(see " + cmd("/glog") + ").")
         return f"{label}: nothing to do."
 
+    def _joinq_resolve(self, surface, key, selector):  # type: ignore[no-untyped-def]
+        """Queue selector -> request id: the 1-based number shown
+        on the pending list (FIFO, oldest first), an @username
+        waiting in the queue, or the raw request id (buttons and
+        notices carry it).  Unknown selectors pass through so the
+        decide step answers honestly, never inventing a match."""
+        sel = str(selector or "").strip()
+        queue = surface.acceptance_queue(key)
+        if sel.isdigit():
+            idx = int(sel) - 1
+            if 0 <= idx < len(queue):
+                return str(queue[idx].get("id") or "")
+            return sel
+        if sel.startswith("@") and len(sel) > 1:
+            want = sel[1:].lower()
+            for record in queue:
+                if str(record.get("username") or "").lower() == want:
+                    return str(record.get("id") or "")
+        return sel
+
     def _control_joinq(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """The admin join queue (§28): who's waiting, what their
         evaluation said, and the decisions — typed or tapped."""
@@ -16080,9 +16100,10 @@ class RuntimeGroupMixin:
         text = str(tail or "").strip()
         parts = text.split()
         by = str(message.sender_id or message.sender or "")
-        if parts and parts[0].lower() in ("approve", "decline") \
+        if parts and parts[0].lower() in (
+                "approve", "accept", "decline", "reject") \
                 and len(parts) >= 2:
-            approve = parts[0].lower() == "approve"
+            approve = parts[0].lower() in ("approve", "accept")
             if parts[1].lower() == "all":
                 lines = []
                 for record in surface.acceptance_queue(key):
@@ -16097,7 +16118,8 @@ class RuntimeGroupMixin:
                     return "the join queue is empty."
                 return "\n".join(lines)
             decided = surface.acceptance_decide(
-                key, parts[1], approve=approve, by=by)
+                key, self._joinq_resolve(surface, key, parts[1]),
+                approve=approve, by=by)
             if not decided.get("ok"):
                 return ("that request isn't waiting anymore — "
                         + cmd("/joinq") + " shows what's live.")
@@ -16111,7 +16133,8 @@ class RuntimeGroupMixin:
                         "window is open; the id is on the "
                         "queue list.")
             return self._joinq_ask(
-                surface, key, adapter, message, parts[1],
+                surface, key, adapter, message,
+                self._joinq_resolve(surface, key, parts[1]),
                 " ".join(parts[2:]), by=by)
         pending = surface.acceptance_queue(key)
         if not pending:
@@ -16123,7 +16146,7 @@ class RuntimeGroupMixin:
         card = Card("moderation", title="Join queue", icon="🚪")
         lines = []
         buttons = []
-        for record in pending:
+        for number, record in enumerate(pending, 1):
             label = self._joinq_label(surface, key, record)
             waited = max(0, int((now - float(
                 record.get("ts") or now)) // 60))
@@ -16135,7 +16158,7 @@ class RuntimeGroupMixin:
                 detail = ("meets every rule"
                           if record.get("kind") == "request"
                           else "held by the raid posture")
-            lines.append(f"{label} — {detail} "
+            lines.append(f"{number}. {label} — {detail} "
                          f"· waiting {waited}m")
             rid = str(record.get("id") or "")
             buttons.append(
@@ -16147,8 +16170,11 @@ class RuntimeGroupMixin:
                 "is no restricted state here, so every decision "
                 "is approve or decline.")
         card.lines(lines)
-        card.note("requests stay open until decided or the "
-                  "invite link is revoked")
+        card.note("decide by number: " + cmd("/joinq approve 1")
+                  + " · " + cmd("/joinq decline 1")
+                  + " · approveall / rejectall for the whole "
+                  "queue. Requests stay open until decided or "
+                  "the invite link is revoked")
         return self._card(message, card, buttons)
 
     def _control_raidtime(self, tail, message) -> str:  # type: ignore[no-untyped-def]

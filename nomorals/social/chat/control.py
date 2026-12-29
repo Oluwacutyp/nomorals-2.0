@@ -488,6 +488,8 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "antibadword", "addbadword", "delbadword",
     "audsticker", "prvset", "readreceipt", "setpp",
     "setwelcome", "setgoodbye", "vn2text",
+    "pending", "joinreq", "joinrequests",
+    "approveall", "declineall", "rejectall",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -513,6 +515,10 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     department's own usage, never a fake off); vn2text ->
     the transcription department, which reads the replied
     voice note's bytes when no path is given.
+    pending/joinreq [approve|decline|ask ...] -> the §28 admin
+    join queue (/joinq, group-admin scope unchanged);
+    approveall -> joinq approve all; declineall/rejectall ->
+    joinq decline all.
     """
     kind = str(kind or "").strip().lower()
     tail = str(tail or "").strip()
@@ -547,6 +553,12 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "download", tail
     if kind == "savestatus":
         return "pair", ("saved " + tail).strip()
+    if kind in ("pending", "joinreq", "joinrequests"):
+        return "joinq", tail
+    if kind == "approveall":
+        return "joinq", "approve all"
+    if kind in ("declineall", "rejectall"):
+        return "joinq", "decline all"
     # Peer-gaps batch 3 (audit on fcfa0296, after the antimedia/
     # autodl/joinreq/nextgaps/peergaps2 sibling batches): exact
     # departments only. audsticker -> the audio-sticker maker;
@@ -7413,7 +7425,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "example": "/recheck",
             "related": "/joinq /gsettings /rules"},
     "joinq": {"what": "the admin join queue (§28): join requests the rules held for a human, plus members held by the raid posture. Approve lets them in (restricted, if their check said so), decline refuses the request or removes the held member; 'all' decides the whole queue at once. The notice on each request carries the same decisions as buttons. Where Telegram handed the bot a join query, holding a request in the queue is itself the answer ('queue' — the decision passes to the chat's other admins). 'ask' messages an applicant while their DM window is open (Telegram: 5 minutes from the request, if no other admin wrote first; WhatsApp: while their request stands).",
-            "usage": "/joinq | /joinq approve <id> | /joinq decline <id> | /joinq approve all | /joinq ask <id> <message>",
+            "usage": "/joinq | pending | joinreq | /joinq approve <number|@user|id> | /joinq decline <number|@user|id> | approveall | rejectall | /joinq ask <number> <message>",
             "example": "/joinq ask jr-0003 where did you hear about us?",
             "related": "/gsettings /glog /recheck"},
     "captcha": {"what": "the join captcha (Rose CAPTCHA): a held member verifies or answers to get in. Bare /captcha reads your own standing; verify is the button tap (the tap itself is the answer); answer carries the text for math/question modes; status reads a member's standing (admins). Only the held member answers their own hold — admins decide from /joinq, never by answering for them. Three wrong answers holds them for a moderator.",
