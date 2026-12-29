@@ -97,7 +97,7 @@ def test_guild_stored_key_rewrite_at_link():
                          "officers": ["lid:777"],
                          "leader": "lid:777", "treasury": 0}
     out = hall.link_member("t", "15550102030", "lid:777",
-                           proof="integrator_confirmed")
+                           proof="operator_attested:integrator")
     assert out["ok"] is True
     assert "lid:777" not in t["sessions"]
     assert "15550102030" in t["sessions"]

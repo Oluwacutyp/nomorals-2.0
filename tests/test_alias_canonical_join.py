@@ -122,7 +122,7 @@ def test_guild_alias_resolves_and_nonempty_refuses():
     hall.grant("t", "15550102030@s.whatsapp.net", 1000,
                name="Ada", now=NOW)
     out = hall.link_member("t", "15550102030", "lid:777",
-                           proof="registry_join")
+                           proof="operator_attested:registry_join")
     assert out["ok"] is True
     # alias grant lands on the canonical wallet, no second record
     hall.grant("t", "lid:777", 50, now=NOW)
@@ -135,7 +135,8 @@ def test_guild_alias_resolves_and_nonempty_refuses():
     # nonempty alias refuses by name
     hall.grant("t", "telegram:99", 10, name="Bo", now=NOW)
     hall.grant("t", "telegram:88", 10, name="Cy", now=NOW)
-    out = hall.link_member("t", "telegram:88", "telegram:99")
+    out = hall.link_member("t", "telegram:88", "telegram:99",
+                           proof="operator_attested:test")
     assert out["ok"] is False
     assert out["reason"] == "alias_nonempty"
     # post-link activity blocks unlink (no laundering)

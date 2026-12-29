@@ -614,18 +614,25 @@ def test_gateway_outbound_double_send_and_quoted_resend_once():
              "whatsapp"]
     gateway, adapters = _gateway(names)
     text = "🔔 **Daily claim**\n+50 sparks · balance 1,250"
-    for platform in names:  # same chat id on the telegram family
+    for index, platform in enumerate(names):
+        # same chat id on the telegram family
         if platform == "whatsapp":
             continue  # WA scope is the JID digits, audited below
         result = gateway.send(
             platform, ChatRef(platform, "111"), text,
             system_notification=True, notification_class="sparks")
-        assert result.ok
+        if index == 0:
+            assert result.ok and result.verdict == "delivered"
+        else:
+            # wave86 verdict contract: a deduped stand-down is
+            # ok=False / already_delivered, never mintable
+            assert not result.ok and result.stand_down
+            assert not result.mintable
     quoted = gateway.send(
         "telegram", ChatRef("telegram", "111"),
         "> " + text.replace("\n", "\n> "),
         system_notification=True, notification_class="sparks")
-    assert quoted.ok
+    assert not quoted.ok and quoted.stand_down
     total = sum(len(a.sent) for a in adapters.values())
     assert total == 1
     # conversational replies are never deduped
@@ -899,14 +906,18 @@ def test_bug_gateway_distinct_event_ids_same_text_both_deliver():
     event re-sent still dedupes."""
     gateway, adapters = _gateway(["telegram-personal"])
     text = "🔔 **Daily claim**\n+50 sparks · balance 1,250"
-    for event_id in ("id:claim:ada:day-1", "id:claim:ada:day-2",
-                     "id:claim:ada:day-1"):
+    for index, event_id in enumerate(
+            ("id:claim:ada:day-1", "id:claim:ada:day-2",
+             "id:claim:ada:day-1")):
         result = gateway.send(
             "telegram-personal",
             ChatRef("telegram-personal", "111"), text,
             system_notification=True, notification_class="sparks",
             notification_event_id=event_id)
-        assert result.ok
+        if index < 2:
+            assert result.ok and result.verdict == "delivered"
+        else:
+            assert not result.ok and result.stand_down
     assert len(adapters["telegram-personal"].sent) == 2
 
 
@@ -921,7 +932,11 @@ def test_bug_gateway_cross_platform_same_chat_id_distinct():
         result = gateway.send(
             platform, ChatRef(platform, "111"), text,
             system_notification=True, notification_class="sparks")
-        assert result.ok
+        if platform == "telegram-bot":
+            # telegram family folds: stand-down, not a fresh ok
+            assert not result.ok and result.stand_down
+        else:
+            assert result.ok and result.verdict == "delivered"
     # telegram family = one destination; discord and web distinct
     assert len(adapters["telegram-personal"].sent) == 1
     assert len(adapters["telegram-bot"].sent) == 0
