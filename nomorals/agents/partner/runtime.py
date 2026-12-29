@@ -18945,6 +18945,7 @@ class PartnerRuntime(
                 "block", "unblock", "anticall", "disappear", "fade",
                 "autoread", "autotyping", "alwaysonline",
                 "autoviewstatus",
+                "autoread", "autotyping", "autodl",
                 "statusreact", "poststatus", "gstatus", "sendonce",
                 "sendnote", "chanstory",
                 "statusaud", "statusviewers",

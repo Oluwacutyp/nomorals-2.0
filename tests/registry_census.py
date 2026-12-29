@@ -406,7 +406,7 @@ SCHEMA_HANDLER_CEILING = {
 #: Skilldoctor stack: +7 owner-only /skilldoctor /intake
 #: /xread /vidprompt /promptgallery /calldesk /fakecall
 #: (1336 -> 1343, public 879 unchanged; measured recarry).
-CONTROL_COMMAND_CENSUS = 1348
+CONTROL_COMMAND_CENSUS = 1349
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).

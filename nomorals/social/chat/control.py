@@ -2116,6 +2116,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "autotyping": (0, 1),     # /autotyping [on|off] — typing pulse on DM arrival
     "alwaysonline": (0, 1),   # /alwaysonline [on|off] — presence pack always_online
     "autoviewstatus": (0, 1), # /autoviewstatus [on|off] — presence pack status_viewing
+    "autodl": (0, 1),         # /autodl [on|off] — auto-download supported links
     "disappear": (1, None),   # /disappear <off|24h|7d|90d> [chat]
     "fade": (1, None),        # /fade <seconds> <text> — per-message self-delete (plain: fade 30 words)
     "statusreact": (0, None),  # /statusreact [on|off|emoji <e>]
@@ -6620,6 +6621,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/autoviewstatus [on|off]",
               "example": "/autoviewstatus on",
               "related": "/pair · /statusreact · /savestatus"},
+    "autodl": {"what": "while ON, a supported media link (YouTube, TikTok, Instagram, Facebook, X, Spotify, SoundCloud) posted in a DM or group on your personal account is downloaded automatically and the file sent back into that same chat — the /download route, no command needed. Exactly once per link per message, at most 3 links per message, plain-text link messages only (media captions never retrigger it), journaled in /pair journal. Unsupported links are left alone. A presence-pack toggle — your standing stop halts it completely. Default off.",
+              "usage": "/autodl [on|off]",
+              "example": "/autodl on",
+              "related": "/pair · /download · /aio · /tiktok"},
     "disappear": {"what": "set a chat's disappearing-messages timer on your personal account: off, 24h, 7d, 90d (WhatsApp's presets) or raw seconds. The Go bridge sets DMs and groups; the Baileys rung carries groups only and says so.",
               "usage": "/disappear <off|24h|7d|90d> [chat name]",
               "example": "/disappear 7d",
@@ -7395,7 +7400,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "example": "/prompt status",
             "related": "/models /llmguard"},
     "pair": {"what": "pairing-with-code account pool (§15): pair your own WhatsApp accounts into Devon with an 8-character code — no QR — and Telegram accounts by phone + login code, all in one registry. Each account gets its own supervised session; per-account routing names a default; personal surfaces (status saving, view-once preservation, DM antidelete) toggle per account. The status_saving toggle covers channel posts on both platforms too: WhatsApp followed-channel posts saved by the sweep, and Telegram channel posts kept in the brain-isolated archive /channeltexts pulls from. The pool is the reach behind the group/channel tools. A WhatsApp account can be named at link time (/pair whatsapp <number> <label> — e.g. “personal”, or Devon's own WhatsApp as “devon”): the label is the account's name in Devon's own surfaces and is applied as a WhatsApp label definition once the link lands — pending until then, and a refusal (a consumer account has no labels) is reported with its reason, never claimed as set. A re-pair never overwrites a label; rename it explicitly with /pair rename, retry the apply with /pair label. Owner only. /pair health [id] shows pairing health in plain words — paired verdict, bridge version, every toggle's live verdict, anticall video — with tap buttons.",
-            "usage": "/pair | /pair health [id] | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing|status_react|anticall|antitag|antiedit|autoread|autotyping> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
+            "usage": "/pair | /pair health [id] | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing|status_react|anticall|antitag|antiedit|autoread|autotyping|autodl> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
             "example": "/pair whatsapp 2348012345678 main",
             "related": "/provision /connectors"},
     "sudo": {"what": "the sudo rung of the owner system (§19 + §20): a sudo holder is recognized on every surface, exempt from automatic actions, and never the owner. A top-level command because the owner reaches for it directly — /sudo on its own answers who holds sudo in plain words; add/remove delegate to the /owner grammar, so there is one edit path and one held audit. Owner only.",
@@ -9279,7 +9284,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "unsend", "edit", "editmsg", "antiedit",
       "block", "unblock", "anticall", "calldesk", "fakecall", "disappear", "fade",
       "autoread", "autotyping", "alwaysonline",
-      "autoviewstatus",
+      "autoviewstatus", "autodl",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "fakequote", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
@@ -9916,6 +9921,7 @@ LIST_ONELINERS: dict[str, str] = {
     "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
     "alwaysonline": "keep your account showing online — /alwaysonline [on|off]",
     "autoviewstatus": "view contacts' statuses as you — /autoviewstatus [on|off]",
+    "autodl": "auto-download supported media links posted in chat — /autodl [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
     "fade": "one message that deletes itself — fade 30 the words (or reply to media)",
     "statusreact": "react to contacts' statuses as you — /statusreact [on|off]",

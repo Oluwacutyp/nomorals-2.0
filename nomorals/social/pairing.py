@@ -538,13 +538,16 @@ def account_id_for(platform: str, identity: str) -> str:
 #: antidelete's).  The presence-parity wave added two more, same
 #: law: autoread (mark incoming DMs read as him, exactly once per
 #: message) and autotyping (show a typing pulse in a DM when a
-#: message lands, throttled per chat).
+#: message lands, throttled per chat).  The autodl wave added
+#: one more, same law: autodl (a supported media link posted
+#: in a DM or group on his account is downloaded and the file
+#: sent back into that chat, exactly once per link).
 PERSONAL_TOGGLES = ("status_saving", "view_once", "antidelete",
                     "always_online", "status_viewing",
                     "status_react", "anticall", "antitag",
-                    "antiedit", "autoread", "autotyping")
+                    "antiedit", "autoread", "autotyping", "autodl")
 
-#: Two-letter codes for the eleven toggles, used where the full name
+#: Two-letter codes for the twelve toggles, used where the full name
 #: cannot ride: the /pair toggle buttons carry the toggle in their
 #: callback data, and the full "pair toggle <id> <name> <on|off>"
 #: payload is 51 bytes for a real account — over Telegram's 47-byte
@@ -561,6 +564,7 @@ TOGGLE_SHORT_CODES = {
     "always_online": "ao", "status_viewing": "sv",
     "status_react": "sr", "anticall": "ac", "antitag": "at",
     "antiedit": "ae", "autoread": "ar", "autotyping": "tp",
+    "autodl": "dl",
 }
 
 #: Reverse of TOGGLE_SHORT_CODES: two-letter code -> full toggle name.
@@ -1074,6 +1078,7 @@ _ACTIVITY_LABELS: dict[str, tuple[str, str]] = {
     "status_react": ("last reaction", "NO reaction ever landed"),
     "autoread": ("last read receipt", "NO read receipt ever landed"),
     "autotyping": ("last typing pulse", "NO typing pulse ever landed"),
+    "autodl": ("last auto-download", "NO auto-download ever landed"),
 }
 
 

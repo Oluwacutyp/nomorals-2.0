@@ -336,7 +336,7 @@ class RuntimeChatOpsMixin:
                 return self._chatops_block(kind, tail, message)
             if kind == "anticall":
                 return self._chatops_anticall(tail, message)
-            if kind in ("autoread", "autotyping"):
+            if kind in ("autoread", "autotyping", "autodl"):
                 return self._chatops_toggle_command(
                     kind, tail, message)
             if kind in ("alwaysonline", "autoviewstatus"):
@@ -952,6 +952,11 @@ class RuntimeChatOpsMixin:
                      "by the status sweep. Reacting stays "
                      "/statusreact."
                      if rec.toggle("status_viewing") else "")
+        elif name == "autodl":
+            line += (" Supported media links posted in a DM "
+                     "or group are downloaded and the file "
+                     "sent back into that chat, once per link."
+                     if rec.toggle("autodl") else "")
         elif name == "antitag":
             line += (" Mass tags that include you get flagged "
                      "to your DM (at most one flag per chat "

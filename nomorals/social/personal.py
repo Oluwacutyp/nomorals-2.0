@@ -42,6 +42,10 @@ account):
   incoming DMs are marked read as the owner exactly once per
   message, and/or a throttled typing pulse shows in the DM when
   a message lands.  DM surface only; owner stop halts both.
+- **Autodl** (``autodl``) — a supported media link posted in a
+  DM or group is downloaded via the /download route and the
+  file sent back into that chat, exactly once per link;
+  owner stop halts it.
 - **Status posting** — not a toggle and not this organ's act:
   the owner's /poststatus command posts through the adapters'
   own verbs (bridge status_send / Telethon SendStory) and the
@@ -703,6 +707,9 @@ class PersonalSurfaces:
                                        bool] | None = None,
                  typing_sender: Callable[[AccountRecord, str],
                                          bool] | None = None,
+                 autodl_dispatcher: Callable[[AccountRecord, str,
+                                              str], bool] | None
+                 = None,
                  call_streamer: Callable[[AccountRecord,
                                           dict[str, Any]],
                                          Any] | None
@@ -745,6 +752,11 @@ class PersonalSurfaces:
         #: them completely, and absence is journaled, never faked.
         self.read_marker = read_marker
         self.typing_sender = typing_sender
+        #: Autodl seam, same contract: (record, chat_key, url)
+        #: -> True only when the download job was actually
+        #: dispatched into that chat.  None = no downloader
+        #: wired, journaled as absence, never faked.
+        self.autodl_dispatcher = autodl_dispatcher
         #: Anticall video seam: (record, item-with-clip) ->
         #: True/dict-ok ONLY when a bridge verb actually
         #: answered the call and streamed the chosen clip.
@@ -853,6 +865,10 @@ class PersonalSurfaces:
         self._autoread_done: dict[tuple[str, str, str], None] = {}
         self._autotyping_last: dict[tuple[str, str], float] = {}
         self._autotyping_journaled: set[tuple[str, str]] = set()
+        #: Autodl exactly-once: (account, chat, message, url)
+        #: already dispatched this process (bounded).
+        self._autodl_done: dict[tuple[str, str, str, str],
+                                None] = {}
         self._mass_tag_last: dict[tuple[str, str], float] = {}
         self._mass_tag_suppressed: dict[tuple[str, str], int] = {}
         #: account_id -> {"asserted": bool, "state": str} — the
@@ -989,6 +1005,16 @@ class PersonalSurfaces:
                                   message_id=str(message_id),
                                   counterpart_id=counterpart_id
                                   or sender_id, ts=ts)
+        if message_id and chat_key and text and not media:
+            # Autodl rides plain-text link messages only: a
+            # media caption (including Devon's own download
+            # delivery, whose caption can carry the source
+            # link) must never retrigger a download.
+            self.observe_autodl(
+                platform, chat_key=chat_key,
+                message_id=str(message_id), text=text,
+                counterpart_id=counterpart_id or sender_id,
+                account_id=rec.id, ts=ts)
         ephemeral = bool(view_once) or int(ttl_seconds or 0) > 0
         if ephemeral:
             # Message ids repeat across chats (Telegram numbers
@@ -1243,6 +1269,94 @@ class PersonalSurfaces:
                              "autotyping on, but the typing pulse "
                              "did not land — no typing verb wired "
                              "or it refused")})
+
+    #: Hosts autodl recognises — the platforms /download has a
+    #: named route for.  Anything else is left alone (a random
+    #: link in chat is conversation, not a download order).
+    AUTODL_HOSTS = (
+        "youtube.com", "youtu.be", "tiktok.com",
+        "instagram.com", "facebook.com", "fb.watch",
+        "x.com", "twitter.com", "open.spotify.com",
+        "soundcloud.com")
+    #: Most links one message may dispatch.
+    AUTODL_PER_MESSAGE_CAP = 3
+    #: Bound on the autodl dedupe ledger (oldest evicted).
+    AUTODL_DEDUPE_CAP = 4000
+    _AUTODL_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+    @classmethod
+    def autodl_links(cls, text: str) -> list[str]:
+        """Supported media links in *text*, order kept, dupes
+        dropped, capped.  Trailing sentence punctuation is not
+        part of the link."""
+        out: list[str] = []
+        for raw in cls._AUTODL_URL_RE.findall(str(text or "")):
+            url = raw.rstrip(").,!?;:")
+            host = url.split("://", 1)[-1].split("/", 1)[0]
+            host = host.split("@")[-1].split(":")[0].lower()
+            if host.startswith("www."):
+                host = host[4:]
+            if not any(host == h or host.endswith("." + h)
+                       for h in cls.AUTODL_HOSTS):
+                continue
+            if url not in out:
+                out.append(url)
+            if len(out) >= cls.AUTODL_PER_MESSAGE_CAP:
+                break
+        return out
+
+    def observe_autodl(self, platform: str, *, chat_key: str,
+                       message_id: str = "", text: str = "",
+                       counterpart_id: str = "",
+                       account_id: str = "",
+                       ts: float = 0.0) -> list[str]:
+        """Autodl on one plain-text message (DM or group).
+
+        Toggle default OFF; an owner stop suppresses it
+        completely (no seam call, no journal).  Each supported
+        link dispatches exactly once per (account, chat,
+        message, url) — a bridge redelivery is a no-op — and
+        the outcome is journaled so /pair can tell live from
+        broken.  Returns the links dispatched."""
+        rec = self.resolve_event_account(platform, account_id)
+        if not rec.toggle("autodl"):
+            return []
+        links = self.autodl_links(text)
+        if not links:
+            return []
+        if self.registry.owner_stopped(platform):
+            return []
+        ts = float(ts or self._clock())
+        dispatched: list[str] = []
+        for url in links:
+            key = (rec.id, str(chat_key), str(message_id), url)
+            if key in self._autodl_done:
+                continue
+            self._autodl_done[key] = None
+            while len(self._autodl_done) > self.AUTODL_DEDUPE_CAP:
+                self._autodl_done.pop(next(iter(self._autodl_done)))
+            landed = False
+            if self.autodl_dispatcher is not None:
+                try:
+                    landed = bool(self.autodl_dispatcher(
+                        rec, str(chat_key), url))
+                except Exception:  # noqa: BLE001 - seam records
+                    landed = False
+            if landed:
+                dispatched.append(url)
+            _append_jsonl(self.vault.journal_path, {
+                "ts": ts, "kind": "autodl",
+                "account": rec.id, "platform": platform,
+                "counterpart_id": counterpart_id,
+                "poster_name": "", "media_kind": "",
+                "source_id": str(message_id), "path": "",
+                "bytes": 0, "url": url,
+                "note": (f"auto-download dispatched (autodl on): "
+                         f"{url[:120]}" if landed else
+                         "autodl on, but the download did not "
+                         "land — no downloader wired or it "
+                         f"refused: {url[:120]}")})
+        return dispatched
 
     def observe_delete(self, platform: str, *, chat_key: str,
                        counterpart_id: str = "",
@@ -2547,7 +2661,7 @@ class PersonalSurfaces:
                 name = "view_once_arrival"
             elif kind == "status_react":
                 name = "status_react"
-            elif kind in ("autoread", "autotyping") and \
+            elif kind in ("autoread", "autotyping", "autodl") and \
                     "did not land" not in str(row.get("note")
                                               or ""):
                 name = kind

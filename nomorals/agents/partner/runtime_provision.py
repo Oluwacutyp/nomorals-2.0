@@ -1898,6 +1898,29 @@ class RuntimeProvisionMixin:
             if isinstance(res, dict):
                 return bool(res.get("ok"))
             return bool(res)
+        def _autodl_dispatcher(rec: Any, chat_key: str,
+                               url: str) -> bool:
+            """Dispatch one autodl link into its chat: the same
+            /download route a typed command takes (platform
+            routing, background job, file sent back into the
+            chat).  True only when the route accepted it —
+            a usage/refusal reply is not landed."""
+            fn = getattr(self, "_control_download", None)
+            if not callable(fn):
+                return False
+            key = str(chat_key or "")
+            if ":" not in key:
+                key = f"{getattr(rec, 'platform', '')}:{key}"
+            try:
+                reply = fn(url, chat_key=key)
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.autodl_dispatcher", exc)
+                return False
+            text = str(reply or "")
+            return bool(text) and not text.startswith(
+                ("usage:", "that doesn't look like a URL"))
+
         def _call_streamer(rec: Any, item: dict[str, Any]) -> Any:
             """Stream the chosen anticall clip into one ringing
             call (anticall-video upgrade): the WhatsApp
@@ -1937,6 +1960,7 @@ class RuntimeProvisionMixin:
             call_rejector=_call_rejector,
             read_marker=_read_marker,
             typing_sender=_typing_sender,
+            autodl_dispatcher=_autodl_dispatcher,
             call_streamer=_call_streamer,
             status_react_pool=_status_react_pool)
         svc = {
@@ -3558,6 +3582,24 @@ class RuntimeProvisionMixin:
             # conversation pipeline untouched.
             self._antitag_observe(message, personal, platform,
                                   chat_key=chat_key, ts=ts)
+            # Autodl sensor: a supported media link posted in
+            # the group (plain text only — media captions,
+            # including Devon's own download delivery, never
+            # retrigger).  The organ gates on the toggle +
+            # owner stop and dedupes; the message flows on.
+            if not media and (
+                    getattr(message, "incoming", False)
+                    or meta.get("own_message")):
+                personal.observe_autodl(
+                    platform, chat_key=chat_key,
+                    message_id=str(getattr(message, "message_id",
+                                           "") or ""),
+                    text=str(getattr(message, "text", "")
+                             or ""),
+                    counterpart_id=str(
+                        getattr(message, "sender_id", "")
+                        or counterpart),
+                    ts=ts)
             self._floor_bridge_route(
                 message, platform, chat_key, svc)
             # A view-once in a group is captured like a DM's:
@@ -3922,7 +3964,8 @@ class RuntimeProvisionMixin:
                                            status_viewing |
                                            status_react | anticall |
                                            antitag | antiedit |
-                                           autoread | autotyping
+                                           autoread | autotyping |
+                                           autodl
         /pair saved [id]                   saved statuses/view-once
         /pair recovered [id]               DM delete/edit recoveries
         /pair journal [kind] [count]     the surfaces' journal —
@@ -4524,7 +4567,7 @@ class RuntimeProvisionMixin:
             return "\n".join(lines)
         if sub == "toggle":
             if len(parts) < 4:
-                # All eleven toggles named, bracket-free: the
+                # All twelve toggles named, bracket-free: the
                 # WhatsApp presentation strips tag-shaped text,
                 # so a <a|b|c> list would reach the owner's
                 # phone with the names eaten (truth pass,
@@ -4536,7 +4579,7 @@ class RuntimeProvisionMixin:
                         "status_saving, view_once, antidelete, "
                         "always_online, status_viewing, "
                         "status_react, anticall, antitag, "
-                        "antiedit, autoread, autotyping")
+                        "antiedit, autoread, autotyping, autodl")
             name = parts[2].lower()
             from ...social.pairing import TOGGLE_SHORT_NAMES as _TSN
 
