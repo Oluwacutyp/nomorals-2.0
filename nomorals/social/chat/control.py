@@ -76,6 +76,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "DESIGN_MENU_COMMANDS",
            "FLEET_COMMANDS",
            "caller_may_run", "PEER_ALIAS_COMMANDS",
+           "ANTI_LOCK_DOORS",
            "resolve_peer_alias",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
@@ -454,32 +455,53 @@ LEGACY_COMMAND_ALIASES.update({
 #: widen who may run the underlying command. ``toimg`` is
 #: deliberately absent: no sticker-to-image conversion exists
 #: yet, and a door onto nothing would be a fake.
+#: Anti-media group-mode doors -> the media-lock kind each one
+#: switches.  Enforcement already lives in the group defense
+#: organ (``MEDIA_LOCK_KINDS`` in group_defense: a locked kind
+#: is struck on the shared spine by its action); these doors
+#: only give the peer-bot spelling a way in, exactly like
+#: antilink -> the links lock.
+ANTI_LOCK_DOORS: dict[str, str] = {
+    "antilink": "links",
+    "antiimage": "photos",
+    "antivideo": "videos",
+    "antisticker": "stickers",
+    "antigif": "gifs",
+    "antiaudio": "audio",
+    "antivoice": "voice",
+    "antidoc": "documents",
+}
+
 PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
-    "antilink", "antidelete", "tomp3", "ytmp3", "savestatus",
-})
+    "antidelete", "tomp3", "ytmp3", "savestatus",
+} | ANTI_LOCK_DOORS.keys())
 
 
 def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     """(kind, tail) a peer-bot alias door resolves to, or None.
 
-    antilink [on|off|<action>] -> the links lock; antidelete
-    [on|off|mode ...] -> the group defense toggle; tomp3 ->
-    the replied video's audio conversion; ytmp3 <url> -> the
-    downloader's audio want; savestatus [id] -> the saved
-    statuses the status_saving sweep already keeps (owner-only
-    via /pair, exactly like the department itself).
+    anti<media> [on|off|<action>] -> that media kind's lock
+    (antilink/antiimage/antivideo/antisticker/antigif/
+    antiaudio/antivoice/antidoc; bare shows the group's
+    locks); antidelete [on|off|mode ...] -> the group defense
+    toggle; tomp3 -> the replied video's audio conversion;
+    ytmp3 <url> -> the downloader's audio want; savestatus
+    [id] -> the saved statuses the status_saving sweep already
+    keeps (owner-only via /pair, exactly like the department
+    itself).
     """
     kind = str(kind or "").strip().lower()
     tail = str(tail or "").strip()
-    if kind == "antilink":
+    if kind in ANTI_LOCK_DOORS:
+        lock_kind = ANTI_LOCK_DOORS[kind]
         word = tail.split()[0].lower() if tail else ""
         if not word:
             return "locks", ""
         if word == "off":
-            return "unlock", "links"
+            return "unlock", lock_kind
         if word == "on":
-            return "lock", "links"
-        return "lock", f"links {tail}"
+            return "lock", lock_kind
+        return "lock", f"{lock_kind} {tail}"
     if kind == "antidelete":
         return "gsettings", ("antidelete " + tail).strip()
     if kind == "tomp3":
