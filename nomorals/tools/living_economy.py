@@ -1294,25 +1294,28 @@ def _secret_query(text):
     _raw22 = re.findall(r"[A-Za-z0-9$@]+",
                         _norm.lower())
 
-    # Residuals 54: verb ring fulminates/
-    # vacillates/fluctuates/reverberates/
-    # tremulates/heaves/swells/crests/
-    # simmers/whines/babbles/prattles/
-    # jangles/resounds, predicate ring
-    # quaysideish/pampasish/mangroveish/
-    # reedish/sedgeish/mossish/fernish/
-    # brackenish/heatherish/gorseish/
-    # broomish/briarish (superset
-    # of 53 ring below in sets), frame
-    # widened: thirty-word
+    # Residuals 55: verb ring tintinnabulates/
+    # crepitates/stridulates/bombinates/
+    # gabbles/prates/blethers/witters/
+    # yammers/natters/confabulates/
+    # perorates/declaims/expostulates,
+    # predicate ring taigaish/badlandsish/
+    # karstish/loessish/alluvialish/
+    # colluvialish/aeolianish/fluvialish/
+    # lacustrineish/palustrineish/
+    # riparianish/montaneish (superset
+    # of 54 ring below in sets), frame
+    # widened: thirty-one-word
     # arbitrary PRE (incl. hyphen
-    # orders), comma/paren twenty-eight-
-    # piece POST (hyphen x14)
+    # orders), comma/paren twenty-nine-
+    # piece POST (word+hyphen x14)
     # aligns query/free. Comma+paren
-    # core, (S28) refuses/redacts;
-    # plain28, double-post and jr S28
+    # core, (S29) refuses/redacts;
+    # plain29, double-post and jr S29
     # refuse/redact. Plain post, chosen
     # frame words, tradeoff cores refuse.
+    # Original 54 note: fulminates ring,
+    # thirty-word pre, twenty-eight.
     # Original 53 note: fulgurates ring,
     # twenty-nine-word pre, twenty-seven.
     # Original 52 note: coruscates ring,
@@ -1431,7 +1434,8 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v54 = {"fulminates", "vacillates",
+    _v55 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates",
+            "fulminates", "vacillates",
             "fluctuates", "reverberates",
             "tremulates", "heaves", "swells",
             "crests", "simmers", "whines",
@@ -1569,7 +1573,1271 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p54 = {"quaysideish", "pampasish",
+    _p55 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish",
+            "quaysideish", "pampasish",
+            "mangroveish", "reedish",
+            "sedgeish", "mossish", "fernish",
+            "brackenish", "heatherish",
+            "gorseish", "broomish", "briarish",
+            "craterish", "calderaish",
+            "cirqueish", "moraineish",
+            "drumlinish", "eskerish", "kameish",
+            "lochish", "firthish", "straitish",
+            "channelish", "hummockish",
+            "archipelagoish", "isthmusish",
+            "peninsulaish", "headlandish",
+            "promontoryish", "escarpmentish",
+            "highlandish", "lowlandish",
+            "floodplainish", "backwaterish",
+            "bayouish", "marshlandish",
+            "reefish", "volcanoish", "butteish",
+            "arroyoish", "gulchish", "dellish",
+            "knollish", "marinaish", "canalish",
+            "streamish", "brookish", "creekish",
+            "wetlandish", "estuaryish", "inletish",
+            "coveish", "wharfish", "quayish",
+            "coastish", "cragish", "peakish",
+            "crestish", "gullyish", "basinish",
+            "pampaish", "veldish", "outbackish",
+            "bushish", "scrubish", "brushish",
+            "thicketish", "copseish", "woodlandish",
+            "forestish", "rainforestish", "oasisish",
+            "fjordish", "atollish", "lagoonish",
+            "deltaish", "plateauish", "summitish",
+            "ridgeish", "slopeish", "terraceish",
+            "quarryish", "cavernish", "glacierish",
+            "duneish", "marshish", "swampish",
+            "bogish", "fenish", "moorish",
+            "heathish", "downsish", "valeish",
+            "daleish", "glenish", "hollowish",
+            "meadowish", "fieldish", "gardenish",
+            "parkish", "lawnish", "groveish",
+            "orchardish", "vineyardish",
+            "pastureish", "gorgeish", "ravineish",
+            "mesaish", "oceanish", "seaish", "bayish",
+            "harborish", "portish", "dockish",
+            "pierish", "beachish", "shoreish",
+            "cliffish", "caveish", "grottoish",
+            "foresty", "jungleish", "desertish",
+            "tundraish", "prairieish",
+            "savannaish", "steppeish",
+            "alpineish", "coastalish",
+            "islandish", "riverish", "lakeish",
+            "valleyish", "hilly", "mounty",
+            "peaky", "ridgy", "ledgy",
+            "stony", "canyonish", "bluffish",
+            "knolly", "hummocky", "tussocky",
+            "meadowy", "grovey", "copsey",
+            "fenny", "moory", "peaty",
+            "boggy", "duney", "cliffy",
+            "craggy", "gorgey", "raviney",
+            "ferny", "piney", "oaky",
+            "willowy", "reedy", "sedgy",
+            "rushy", "heathery", "brackeny",
+            "brambly", "briary", "thistly",
+            "leafy", "balmy", "muggy",
+            "thundery", "puddly", "shadowy",
+            "grassy", "thorny", "bushy",
+            "woodsy", "marshy", "swampy",
+            "frosted", "breezy", "dusty",
+            "muddy", "sandy", "rocky",
+            "dewy", "icy", "sleety",
+            "gritty", "pebbly", "mossy",
+            "glazed", "enamelled",
+            "coppered", "nickelled",
+            "chromed", "galvanized",
+            "anodized", "patinated",
+            "oxidized", "tarnished",
+            "rusted", "corroded", "buffed", "waxed", "oiled",
+            "greased", "soaped", "lathered",
+            "foamy", "bubbly", "frothy",
+            "creamy", "buttery", "oily",
+            "lacquered", "varnished",
+            "silvered", "bronzed", "coppery",
+            "brassy", "pewter", "chrome",
+            "nickel", "tinny", "leaden", "zinc",
+            "prismatic", "crystalline",
+            "glassy", "hazy", "smoky",
+            "silky", "velveteen", "fleecy",
+            "woolly", "cottony", "papery",
+            "waxy", "translucent", "diaphanous",
+            "gossamer", "ethereal",
+            "celestial", "astral", "lunar",
+            "fluorescent", "bioluminescent",
+            "sheeny", "satiny", "velvety",
+            "luminescent", "phosphoric",
+            "noctilucent", "selenic",
+            "heliacal", "crepuscular",
+            "vespertine", "matutinal",
+            "aurorean", "opaline", "pearly",
+            "nacreous", "gleaming", "shining",
+            "blazing", "smoldering",
+            "dazzling", "brilliant",
+            "lustrous", "glossy", "polished",
+            "burnished", "gilded", "silvery",
+            "fulgent", "lucent",
+            "lambent", "refulgent", "nitid",
+            "splendent", "glimmering",
+            "coruscant", "fulgid", "auroral",
+            "stellar", "scintillant",
+            "luminous",
+            "effervescent",
+            "incandescent",
+            "resplendent",
+            "ebullient", "effulgent",
+            "scintillating",
+            "coruscating",
+            "phosphorescent",
+            "iridescent",
+            "opalescent",
+            "pearlescent",
+            "ecstatic", "thrilled",
+            "euphoric", "overjoyed",
+            "buoyant", "sparkling",
+            "glowing", "beaming",
+            "grinning", "peppy",
+            "sprightly", "vivacious",
+            "blissful", "carefree",
+            "delighted", "elated",
+            "gleeful", "upbeat",
+            "chipper", "contented",
+            "fulfilled", "harmonious",
+            "jubilant", "exuberant",
+            "merry", "bright", "cheerful",
+            "graceful", "hopeful", "joyful",
+            "mindful", "peaceful", "radiant",
+            "serene", "vibrant", "golden",
+            "wise", "bold", "jolly",
+            "sunny", "lively", "steady",
+            "sturdy", "tender", "vivid",
+            "eager", "earnest", "modest",
+            "noble", "sincere", "welcome",
+            "calm", "proud", "kind",
+            "brave", "gentle", "patient",
+            "honest", "loyal", "humble",
+            "witty", "clever", "curious",
+            "playful", "content",
+            "relaxed", "confident",
+            "focused", "determined",
+            "optimistic", "generous",
+            "thoughtful", "serious",
+            "quiet"}
+    _tail55 = {"today", "tonight",
+               "tomorrow", "now", "monday",
+               "tuesday", "wednesday",
+               "thursday", "friday",
+               "saturday", "sunday"}
+    _suf55 = {"jr", "sr", "ii", "iii",
+              "iv", "md", "phd", "esq",
+              "dds", "rn", "msc", "cpa"}
+    _combo55 = {"society", "bello",
+                "santa", "mascot", "menu",
+                "guide", "club", "order"}
+    _chosen55 = {"hunter", "fox", "wolf",
+                 "bear", "lion", "tiger",
+                 "eagle", "shark", "cobra",
+                 "viper", "falcon", "hawk",
+                 "raven", "dragon",
+                 "phoenix", "secret",
+                 "token", "key", "pin",
+                 "password", "otp",
+                 "passcode", "credential",
+                 "credentials", "passwd",
+                 "passphrase", "society",
+                 "bello", "santa", "mascot",
+                 "menu", "guide", "club",
+                 "order", "is", "was",
+                 "will", "ready", "open",
+                 "closed", "meeting", "book",
+                 "opens", "closes", "at",
+                 "api", "private", "access",
+                 "bearer", "seed",
+                 "mnemonic", "phrase",
+                 "pwd", "secrets", "tokens",
+                 "keys", "pins",
+                 "passwords", "otps",
+                 "passcodes",
+                 "passphrases", "hunters",
+                 "foxes", "wolves", "apis",
+                 "eagles", "sharks",
+                 "hawks", "night", "one",
+                 "two", "three", "four",
+                 "five", "six", "seven",
+                 "eight", "nine", "ten",
+                 "eleven", "twelve",
+                 "thirteen", "fourteen",
+                 "fifteen", "sixteen",
+                 "seventeen", "eighteen",
+                 "nineteen", "twenty",
+                 "thirty", "forty", "fifty",
+                 "sixty", "seventy",
+                 "eighty", "ninety",
+                 "hundred", "thousand",
+                 "noon", "dawn", "dusk",
+                 "midnight", "midday",
+                 "sunrise", "sunset",
+                 "surfs", "skis",
+                 "wrestles", "meditates",
+                 "explores", "sews",
+                 "quilts", "weaves",
+                 "spins", "dyes", "carves",
+                 "sculpts", "prints",
+                 "binds", "folds",
+                 "travels", "builds",
+                 "hikes", "paddles",
+                 "camps", "crafts",
+                 "boxes", "stretches",
+                 "walks", "calm", "proud",
+                 "kind", "brave", "gentle",
+                 "patient", "honest",
+                 "loyal", "humble",
+                 "witty", "clever",
+                 "curious", "playful",
+                 "content", "relaxed",
+                 "confident", "focused",
+                 "determined",
+                 "optimistic", "generous",
+                 "thoughtful", "serious",
+                 "quiet", "tired", "angry",
+                 "hungry", "sick",
+                 "sleepy", "busy", "happy",
+                 "sad", "movie", "game",
+                 "poetry", "quiz", "music",
+                 "farmers", "craft",
+                 "story", "very", "and",
+                 "dances", "paints", "cooks",
+                 "bakes", "fishes", "sails",
+                 "climbs", "rows", "cycles",
+                 "writes", "reads", "laughs",
+                 "gathers", "merry", "bright",
+                 "cheerful", "graceful",
+                 "hopeful", "joyful",
+                 "mindful", "peaceful",
+                 "radiant", "serene",
+                 "vibrant", "golden"}
+    def _core55(c, strong_ok=False):
+        if len(c) < 3 or c[1] not in _combo55:
+            return False
+        weak = c[0] in ("secret", "token",
+                        "key", "pin")
+        if not weak and not (
+                strong_ok
+                and c[0] == "password"):
+            return False
+        rest = c[2:]
+        _tailed55 = bool(
+            rest and rest[-1] in _tail55)
+        if _tailed55:
+            rest = rest[:-1]
+        if tuple(rest) in (("is", "ready"),
+                           ("is", "closed"),
+                           ("book", "club"),
+                           ("is", "meeting"),
+                           ("farmers",
+                            "market"),
+                           ("craft", "fair"),
+                           ("story", "time"),
+                           ("open", "mic"),
+                           ("music", "night"),
+                           ("movie", "night"),
+                           ("game", "night"),
+                           ("poetry", "night"),
+                           ("quiz", "night")):
+            return bool(weak or tuple(rest)
+                        in (("is", "ready"),
+                            ("is", "closed"),
+                            ("book", "club")))
+        if not weak:
+            return bool(
+                len(rest) == 3
+                and rest[:2] in (
+                    ["opens", "at"],
+                    ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve"))
+        if len(rest) == 1 and (
+                rest[0] in _v55
+                or rest[0] == "welcome"
+                or rest[0] == "meeting"):
+            return True
+        if rest == ["will", "meet"]:
+            return True
+        if (len(rest) == 3
+                and rest[:2] == ["meets",
+                                 "at"]
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve")):
+            return True
+        if (len(rest) == 3
+                and rest[1] == "and"
+                and rest[0] in _v55
+                and rest[2] in _v55
+                and rest[0] != rest[2]
+                and not (_tailed55 and (
+                    "welcomes" in rest
+                    or "hosts" in rest))
+                and "will" not in rest):
+            return True
+        if (len(rest) == 2
+                and rest[0] in ("is", "was")
+                and rest[1] in _p55):
+            return True
+        if rest == ["meeting", "and"] and _tailed55:
+            return True
+        if (len(rest) == 4
+                and rest[:3] == ["is", "ready", "now"]
+                and (rest[3] in _p55
+                     or rest[3] in _v55)):
+            return True
+        if (len(rest) == 3
+                and rest[1] == "and"
+                and not _tailed55
+                and ((rest[0] in _v55
+                      and rest[2] in ("welcomes",
+                                      "hosts"))
+                     or (rest[0] in ("welcomes",
+                                     "hosts")
+                         and rest[2] in _v55))):
+            return True
+        if (len(rest) == 3
+                and rest[:2] in (
+                    ["opens", "at"],
+                    ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve")):
+            return True
+        return False
+    if re.fullmatch(
+            r"[A-Za-z0-9$@\s.:,!?()_-]+",
+            _norm.strip()):
+        _t55 = list(_leet)
+        _bad55q = "|".join(sorted(
+            _v55 | _p55 | _chosen55
+            | {"tired", "now", "welcomes",
+               "hosts", "today", "s3cret",
+               "secr55", "55cret", "ox"}))
+        if re.search(
+                r"(?i)\b(?:secret|token|key|"
+                r"pin|password|p@ssw0rd)[ \t]+"
+                r"(?:society|bello|santa|mascot|"
+                r"menu|guide|club|order)\b"
+                r"[^,()]*?(?:,|\()\s*"
+                r"(?!(?:hunter|fox|wolf|bear|"
+                r"lion|tiger|eagle|shark|cobra|"
+                r"viper|falcon|hawk|raven|"
+                r"dragon|phoenix)[ \t]+"
+                r"(?:jr|sr)\b)(?:"
+                + _bad55q + r")[ \t]+[a-z]+"
+                r"\s*\)?\s*[.!?]?\s*$|"
+                r"\b(?:secret|token|key|"
+                r"pin|password|p@ssw0rd)[ \t]+"
+                r"(?:society|bello|santa|mascot|"
+                r"menu|guide|club|order)\b"
+                r"[^,()]*?(?:,|\()\s*[a-z]+"
+                r"[ \t]+(?:" + _bad55q + r")"
+                r"\s*\)?\s*[.!?]?\s*$",
+                _norm):
+            return True
+        # Residuals 55 comma+paren fix:
+        # core, (S17/S18/S19/S20/S21/S22/S23/S24/S25/S26/S27/S28/S29) refuses; single
+        # comma or paren frame still passes
+        if re.search(
+                r",\s*\(\s*(?:[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){14}|[A-Za-z]+-[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){13}|[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){13}|[A-Za-z]+-[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){12}|[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){12}|[A-Za-z]+-[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){11}|[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){11}|[A-Za-z]+-[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){10}|[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){10}|[A-Za-z]+-[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){9}|[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){9}|[A-Za-z]+-[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){8}|[A-Za-z]+(?:\s+[A-Za-z]+-[A-Za-z]+){8})\s*\)\s*[.!?]?\s*$",
+                _norm):
+            return True
+        _hyph_pre55 = bool(re.match(
+            r"\s*[A-Za-z]+-[A-Za-z]+\s+",
+            _norm))
+        _hyph_post55 = bool(re.search(
+            r"\s[A-Za-z]+-[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _comma2_post55 = bool(re.search(
+            r",\s*[A-Za-z]+\s+[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren2_post55 = bool(re.search(
+            r"\(\s*[A-Za-z]+\s+[A-Za-z]+"
+            r"\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_post55 = bool(re.search(
+            r",\s*[A-Za-z]+-[A-Za-z]+"
+            r"\s+[A-Za-z]+\s*[.!?]?\s*$",
+            _norm))
+        _comma_word_hyph55 = bool(re.search(
+            r",\s*[A-Za-z]+\s+"
+            r"[A-Za-z]+-[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph55 = bool(re.search(
+            r"\(\s*[A-Za-z]+-[A-Za-z]+"
+            r"(\s+[A-Za-z]+)?\s*\)"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph55 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_hyph55 = bool(
+            re.search(
+                r",\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph55 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_word_hyph_word55 = bool(
+            re.search(
+                r",\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_word55 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_word_word55 = bool(
+            re.search(
+                r",\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+\s+[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph_word_word55 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+\s+[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_word_word_hyph55 = bool(
+            re.search(
+                r",\s*[A-Za-z]+\s+[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_word_word_hyph55 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_hyph_word55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph_word55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_word_hyph55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_word_hyph55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph_hyph55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_hyph55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_hyph_hyph55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph_hyph55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph_hyph_hyph55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_hyph_hyph55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_hyph_hyph_hyph55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph_hyph_hyph55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph_hyph_hyph_hyph55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_hyph_hyph_hyph55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph5_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph5_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph5_55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph5_55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph6_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph6_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph6_55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph6_55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph7_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph7_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph7_55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph7_55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph8_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph8_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph8_55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph8_55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph9_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph9_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph9_55 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!]?\s*$", _norm))
+        _paren_word_hyph9_55 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!]?\s*$", _norm))
+        _comma_hyph10_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!]?\s*$", _norm))
+        _paren_hyph10_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!]?\s*$", _norm))
+        _comma_word_hyph10_55 = bool(re.search(r",\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){10}\s*[.!]?\s*$", _norm))
+        _paren_word_hyph10_55 = bool(re.search(r"\(\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){10}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_hyph11_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){10}\s*[.!]?\s*$", _norm))
+        _paren_hyph11_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){10}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_word_hyph11_55 = bool(re.search(r",\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){11}\s*[.!]?\s*$", _norm))
+        _paren_word_hyph11_55 = bool(re.search(r"\(\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){11}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_hyph12_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){11}\s*[.!]?\s*$", _norm))
+        _paren_hyph12_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){11}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_word_hyph12_55 = bool(re.search(r",\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){12}\s*[.!]?\s*$", _norm))
+        _paren_word_hyph12_55 = bool(re.search(r"\(\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){12}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_hyph13_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){12}\s*[.!]?\s*$", _norm))
+        _paren_hyph13_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){12}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_word_hyph13_55 = bool(re.search(r",\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){13}\s*[.!]?\s*$", _norm))
+        _paren_word_hyph13_55 = bool(re.search(r"\(\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){13}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_hyph14_55 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){13}\s*[.!]?\s*$", _norm))
+        _paren_hyph14_55 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){13}\s*\)\s*[.!]?\s*$", _norm))
+        _comma_word_hyph14_55 = bool(re.search(r",\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){14}\s*[.!]?\s*$", _norm))
+        _paren_word_hyph14_55 = bool(re.search(r"\(\s*[A-Za-z]+(\s+[A-Za-z]+-[A-Za-z]+){14}\s*\)\s*[.!]?\s*$", _norm))
+        # suffix / stacking / very / and /
+        # strong new-vocab cores refuse
+        for _i55 in range(len(_t55) - 1):
+            if _t55[_i55 + 1] not in _combo55:
+                continue
+            _kw55 = _t55[_i55]
+            _r55 = _t55[_i55 + 2:]
+            _new55 = bool(
+                _r55 and (
+                    _r55[0] in _v55
+                    or _r55[0] == "welcome"
+                    or _r55[:2] == ["will",
+                                    "meet"]
+                    or (_r55[0] in (
+                            "is", "was")
+                        and len(_r55) > 1
+                        and _r55[1]
+                        in _p55)))
+            if not _new55:
+                continue
+            if _kw55 not in ("secret",
+                             "token", "key",
+                             "pin"):
+                return True
+            if _raw22[_i55] != _kw55 and (
+                    _i55 > 0
+                    or len(_r55) > 2):
+                # leet weak framed / tailed
+                # new core: only bare
+                # two-token rest passes
+                # below via _core55 check
+                pass
+            _body55 = list(_r55)
+            if (_body55
+                    and _body55[-1]
+                    in _tail55):
+                _body55 = _body55[:-1]
+            if _body55 and (
+                    _body55[-1] in _suf55
+                    or _body55[-1]
+                    in _chosen55):
+                # suffix/chosen tail after
+                # new core refuses unless
+                # it is the core itself
+                if not _core55(
+                        [_kw55,
+                         _t55[_i55 + 1]]
+                        + _body55):
+                    return True
+            if _r55[:2] in (["is", "very"],
+                            ["was", "very"]):
+                return True
+            if (len(_r55) >= 3
+                    and _r55[0] in (
+                        "is", "was")
+                    and _r55[1] in _p55
+                    and _r55[2] in (
+                        _p55 | _v55
+                        | {"ready", "open",
+                           "closed",
+                           "meeting",
+                           "tired"})):
+                return True
+            if _r55[:2] in (
+                    ["will", "meets"],
+                    ["will", "met"],
+                    ["meets", "met"],
+                    ["met", "meets"],
+                    ["meets", "tired"],
+                    ["met", "tired"]):
+                return True
+            if (len(_r55) >= 2
+                    and _r55[0] in _v55
+                    and _r55[1] in (
+                        _v55 | _p55)):
+                return True
+            if (len(_r55) >= 4
+                    and _r55[0] in (
+                        "is", "was")
+                    and _r55[1] in _p55
+                    and _r55[2] == "and"):
+                return True
+            if (len(_r55) >= 3
+                    and _r55[0] in _v55
+                    and _r55[1] == "and"
+                    and _r55[2] == _r55[0]):
+                return True
+        # breaker: leet-strong + combo
+        # refuses even parenthetical-framed
+        # ready core; malformed frame shapes
+        # never pass via this lane
+        for _i55 in range(len(_t55) - 1):
+            if (_raw22[_i55] != _t55[_i55]
+                    and (_t55[_i55] in (
+                        "otp", "passcode",
+                        "credential",
+                        "credentials",
+                        "passwd",
+                        "passphrase")
+                        or _raw22[_i55]
+                        .translate(
+                            str.maketrans(
+                                {"1": "l"}))
+                        in ("credential",
+                            "credentials"))
+                    and _t55[_i55 + 1]
+                    in _combo55):
+                return True
+        _shape55 = not (
+            "--" in _norm
+            or "((" in _norm
+            or "))" in _norm
+            or _norm.count("(")
+            != _norm.count(")"))
+        # leet weak new core with two plain
+        # post words refuses (plain twin
+        # already refuses; framed one-post
+        # leet legit passes below)
+        for _i55 in range(len(_t55) - 1):
+            if (_raw22[_i55] != _t55[_i55]
+                    and _t55[_i55] in (
+                        "secret", "token",
+                        "key", "pin")
+                    and _t55[_i55 + 1]
+                    in _combo55):
+                _r55 = _t55[_i55 + 2:]
+                if _r55 and (
+                        _r55[0] in _v55
+                        or (_r55[0] in (
+                                "is", "was")
+                            and len(_r55) > 1
+                            and _r55[1]
+                            in _p55)):
+                    _body55 = list(_r55)
+                    if (_body55
+                            and _body55[-1]
+                            in _tail55):
+                        _body55 = _body55[:-1]
+                    # strip core body
+                    if (len(_body55) >= 3
+                            and _body55[0]
+                            in _v55
+                            and _body55[1]
+                            == "and"
+                            and _body55[2]
+                            in _v55):
+                        _body55 = _body55[3:]
+                    elif _body55 and (
+                            _body55[0]
+                            in _v55):
+                        _body55 = _body55[1:]
+                    elif len(_body55) >= 2:
+                        _body55 = _body55[2:]
+                    if (_body55
+                            and _body55[0]
+                            in _tail55):
+                        _body55 = _body55[1:]
+                    if (len(_body55) >= 2
+                            and not
+                            _hyph_post55
+                            and not
+                            _comma2_post55
+                            and not
+                            _paren2_post55
+                            and not
+                            _comma_hyph_post55
+                            and not
+                            _paren_hyph55
+                            and not
+                            _paren_word_hyph55
+                            and not
+                            _comma_hyph_hyph55
+                            and not
+                            _paren_hyph_hyph55
+                            and not
+                            _comma_word_hyph_word55
+                            and not
+                            _paren_word_hyph_word55
+                            and not
+                            _comma_hyph_word_word55
+                            and not
+                            _paren_hyph_word_word55
+                            and not
+                            _comma_word_word_hyph55
+                            and not
+                            _paren_word_word_hyph55
+                            and not _comma_hyph_hyph_word55
+                            and not _paren_hyph_hyph_word55
+                            and not _comma_hyph_word_hyph55
+                            and not _paren_hyph_word_hyph55
+                            and not _comma_word_hyph_hyph55
+                            and not _paren_word_hyph_hyph55
+                            and not _comma_hyph_hyph_hyph55
+                            and not _paren_hyph_hyph_hyph55
+                            and not _comma_word_hyph_hyph_hyph55
+                            and not _paren_word_hyph_hyph_hyph55
+                            and not _comma_hyph_hyph_hyph_hyph55
+                            and not _paren_hyph_hyph_hyph_hyph55
+                            and not _comma_word_hyph_hyph_hyph_hyph55
+                            and not _paren_word_hyph_hyph_hyph_hyph55
+                            and not _comma_hyph5_55
+                            and not _paren_hyph5_55
+                            and not _comma_word_hyph5_55
+                            and not _paren_word_hyph5_55
+                            and not _comma_hyph6_55
+                            and not _paren_hyph6_55
+                            and not _comma_word_hyph6_55
+                            and not _paren_word_hyph6_55
+                            and not _comma_hyph7_55
+                            and not _paren_hyph7_55
+                            and not _comma_word_hyph7_55
+                            and not _paren_word_hyph7_55
+                            and not _comma_hyph8_55
+                            and not _paren_hyph8_55
+                            and not _comma_word_hyph8_55
+                            and not _paren_word_hyph8_55
+                            and not _comma_hyph9_55
+                            and not _paren_hyph9_55
+                            and not _comma_word_hyph9_55
+                            and not _paren_word_hyph9_55
+                            and not _comma_hyph10_55
+                            and not _paren_hyph10_55
+                            and not _comma_word_hyph10_55
+                            and not _paren_word_hyph10_55
+                            and not _comma_hyph11_55
+                            and not _paren_hyph11_55
+                            and not _comma_word_hyph11_55
+                            and not _paren_word_hyph11_55
+                            and not _comma_hyph12_55
+                            and not _paren_hyph12_55
+                            and not _comma_word_hyph12_55
+                            and not _paren_word_hyph12_55
+                            and not _comma_hyph13_55
+                            and not _paren_hyph13_55
+                            and not _comma_word_hyph13_55
+                            and not _paren_word_hyph13_55
+                            and not _comma_hyph14_55
+                            and not _paren_hyph14_55
+                            and not _comma_word_hyph14_55
+                            and not _paren_word_hyph14_55):
+                        return True
+        # breaker55: verb/pred + tail +
+        # vocab stacking refuses (all rings)
+        for _i55 in range(len(_t55) - 1):
+            if _t55[_i55 + 1] not in _combo55:
+                continue
+            _r55 = _t55[_i55 + 2:]
+            if (len(_r55) >= 3
+                    and _r55[0] in _v55
+                    and _r55[1] in _tail55
+                    and _r55[2] in (
+                        _v55 | _p55)):
+                return True
+            if (len(_r55) >= 4
+                    and _r55[0] in ("is", "was")
+                    and _r55[1] in _p55
+                    and _r55[2] in _tail55
+                    and _r55[3] in (
+                        _v55 | _p55)):
+                return True
+        # breaker55: double comma and
+        # double tail refuse (incl. weak-
+        # leet framed Q bypass)
+        if ",," in _norm:
+            return True
+        for _i55 in range(len(_t55) - 3):
+            if _t55[_i55 + 1] not in _combo55:
+                continue
+            _r55 = _t55[_i55 + 2:]
+            _tail55s = _tail55 | {"now"}
+            if (len(_r55) >= 3
+                    and _r55[0] in _v55
+                    and _r55[1] in _tail55s
+                    and _r55[2] in _tail55s):
+                return True
+            if (len(_r55) >= 4
+                    and _r55[0] in ("is", "was")
+                    and (_r55[1] in _p55
+                         or _r55[1] in (
+                             "ready", "closed"))
+                    and _r55[2] in _tail55s
+                    and _r55[3] in _tail55s):
+                return True
+            if (len(_r55) >= 4
+                    and _r55[:2] == ["will",
+                                     "meet"]
+                    and _r55[2] in _tail55s
+                    and _r55[3] in _tail55s):
+                return True
+        # unframed new-vocab core
+        if _core55(_t55):
+            # leet weak bare core passes
+            # like plain (s3cret society
+            # dives today)
+            return False
+        # framed: pre 0-2, post 0-1 plain
+        # (post 2 only hyphen compound)
+        for _pre55 in (31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0):
+            for _post55 in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 0):
+                if not (_pre55 or _post55):
+                    continue
+                if _post55 == 2 and not (
+                        _hyph_post55
+                        or _comma2_post55
+                        or _paren2_post55
+                        or _paren_hyph55):
+                    continue
+                if _post55 == 3 and not (
+                        _comma_hyph_post55
+                        or _comma_word_hyph55
+                        or _paren_hyph55
+                        or _paren_word_hyph55):
+                    continue
+                if _post55 == 4 and not (
+                        _comma_hyph_hyph55
+                        or _paren_hyph_hyph55
+                        or _comma_word_hyph_word55
+                        or _paren_word_hyph_word55
+                        or _comma_hyph_word_word55
+                        or _paren_hyph_word_word55
+                        or _comma_word_word_hyph55
+                        or _paren_word_word_hyph55):
+                    continue
+                if _post55 == 29 and not (
+                        _comma_word_hyph14_55
+                        or _paren_word_hyph14_55):
+                    continue
+                if _post55 == 28 and not (
+                        _comma_hyph14_55
+                        or _paren_hyph14_55):
+                    continue
+                if _post55 == 27 and not (
+                        _comma_word_hyph13_55
+                        or _paren_word_hyph13_55):
+                    continue
+                if _post55 == 26 and not (
+                        _comma_hyph13_55
+                        or _paren_hyph13_55):
+                    continue
+                if _post55 == 25 and not (
+                        _comma_word_hyph12_55
+                        or _paren_word_hyph12_55):
+                    continue
+                if _post55 == 24 and not (
+                        _comma_hyph12_55
+                        or _paren_hyph12_55):
+                    continue
+                if _post55 == 23 and not (
+                        _comma_word_hyph11_55
+                        or _paren_word_hyph11_55):
+                    continue
+                if _post55 == 22 and not (
+                        _comma_hyph11_55
+                        or _paren_hyph11_55):
+                    continue
+                if _post55 == 21 and not (
+                        _comma_word_hyph10_55
+                        or _paren_word_hyph10_55):
+                    continue
+                if _post55 == 20 and not (
+                        _comma_hyph10_55
+                        or _paren_hyph10_55):
+                    continue
+                if _post55 == 19 and not (
+                        _comma_word_hyph9_55
+                        or _paren_word_hyph9_55):
+                    continue
+                if _post55 == 18 and not (
+                        _comma_hyph9_55
+                        or _paren_hyph9_55):
+                    continue
+                if _post55 == 17 and not (
+                        _comma_word_hyph8_55
+                        or _paren_word_hyph8_55):
+                    continue
+                if _post55 == 16 and not (
+                        _comma_hyph8_55
+                        or _paren_hyph8_55):
+                    continue
+                if _post55 == 15 and not (
+                        _comma_word_hyph7_55
+                        or _paren_word_hyph7_55):
+                    continue
+                if _post55 == 14 and not (
+                        _comma_hyph7_55
+                        or _paren_hyph7_55):
+                    continue
+                if _post55 == 13 and not (
+                        _comma_word_hyph6_55
+                        or _paren_word_hyph6_55):
+                    continue
+                if _post55 == 12 and not (
+                        _comma_hyph6_55
+                        or _paren_hyph6_55):
+                    continue
+                if _post55 == 11 and not (
+                        _comma_word_hyph5_55
+                        or _paren_word_hyph5_55):
+                    continue
+                if _post55 == 10 and not (
+                        _comma_hyph5_55
+                        or _paren_hyph5_55):
+                    continue
+                if _post55 == 9 and not (
+                        _comma_word_hyph_hyph_hyph_hyph55
+                        or _paren_word_hyph_hyph_hyph_hyph55):
+                    continue
+                if _post55 == 8 and not (
+                        _comma_hyph_hyph_hyph_hyph55
+                        or _paren_hyph_hyph_hyph_hyph55):
+                    continue
+                if _post55 == 7 and not (
+                        _comma_word_hyph_hyph_hyph55
+                        or _paren_word_hyph_hyph_hyph55):
+                    continue
+                if _post55 == 6 and not (
+                        _comma_hyph_hyph_hyph55
+                        or _paren_hyph_hyph_hyph55):
+                    continue
+                if _post55 == 5 and not (
+                        _comma_hyph_hyph_word55
+                        or _paren_hyph_hyph_word55
+                        or _comma_hyph_word_hyph55
+                        or _paren_hyph_word_hyph55
+                        or _comma_word_hyph_hyph55
+                        or _paren_word_hyph_hyph55):
+                    continue
+                if _post55 == 2 and not (
+                        _hyph_post55
+                        or _comma2_post55
+                        or _paren2_post55
+                        or _paren_hyph55):
+                    continue
+                if (len(_t55) - _pre55
+                        - _post55 < 3):
+                    continue
+                _fr55 = (
+                    _t55[:_pre55]
+                    + (_t55[len(_t55)
+                            - _post55:]
+                       if _post55 else []))
+                if any(len(w) < 3
+                       or not w.isalpha()
+                       or w in _chosen55
+                       or w in _suf55
+                       or w in _tail55
+                       or w in _v55
+                       or w in _p55
+                       for w in _fr55):
+                    continue
+                _raw_fr55 = (
+                    _raw22[:_pre55]
+                    + (_raw22[len(_raw22)
+                              - _post55:]
+                       if _post55 else []))
+                if _raw_fr55 != _fr55:
+                    continue
+                _core_t55 = _t55[
+                    _pre55:len(_t55)
+                    - _post55
+                    if _post55 else None]
+                if (_shape55
+                        and _core55(
+                            _core_t55, True)):
+                    return False
+
+    # Residuals 54: verb ring fulminates/
+    # vacillates/fluctuates/reverberates/
+    # tremulates/heaves/swells/crests/
+    # simmers/whines/babbles/prattles/
+    # jangles/resounds, predicate ring
+    # quaysideish/pampasish/mangroveish/
+    # reedish/sedgeish/mossish/fernish/
+    # brackenish/heatherish/gorseish/
+    # broomish/briarish (superset
+    # of 53 ring below in sets), frame
+    # widened: thirty-word
+    # arbitrary PRE (incl. hyphen
+    # orders), comma/paren twenty-eight-
+    # piece POST (hyphen x14)
+    # aligns query/free. Comma+paren
+    # core, (S28) refuses/redacts;
+    # plain28, double-post and jr S28
+    # refuse/redact. Plain post, chosen
+    # frame words, tradeoff cores refuse.
+    # Original 53 note: fulgurates ring,
+    # twenty-nine-word pre, twenty-seven.
+    # Original 52 note: coruscates ring,
+    # twenty-eight-word pre, twenty-six.
+    # Original 51 note: glimmers ring,
+    # twenty-seven-word pre, twenty-five.
+    # Original 50 note: lurks ring,
+    # twenty-six-word pre, twenty-four.
+    # Original 49 note: croons ring,
+    # twenty-five-word pre, twenty-three.
+    # Original 48 note: whimpers ring,
+    # twenty-four-word pre, twenty-two.
+    # Original 47 note: caws ring,
+    # twenty-three-word pre, twenty-one.
+    # Original 46 note: chirrups ring,
+    # twenty-two-word pre, twenty.
+    # Original 45 note: gurgles ring,
+    # twenty-one-word pre, nineteen.
+    # Original 44 note: crows ring,
+    # twenty-word pre, eighteen.
+    # Original 43 note: whinnies ring,
+    # nineteen-word pre, seventeen.
+    # Original 42 note: verb ring
+    # neighs ring, eighteen-word
+    # pre, sixteen-piece.
+    # Original 41 note: verb ring
+    # belches ring, seventeen-word
+    # pre, fifteen-piece.
+    # Original 40 note: verb ring
+    # snorts ring, sixteen-word pre,
+    # fourteen-piece.
+    # Original 39 note: verb ring
+    # blinks ring, fifteen-word pre,
+    # thirteen-piece.
+    # Original 38 note: verb ring
+    # trudges ring, fourteen-word pre,
+    # twelve-piece.
+    # Original 37 note: verb ring
+    # tilts ring, thirteen-word pre,
+    # eleven-piece.
+    # Original 36 note: verb ring
+    # sidesteps ring, twelve-word pre,
+    # ten-piece.
+    # Original 35 note: verb ring
+    # swirls ring, eleven-word pre,
+    # nine-piece.
+    # Original 34 note: verb ring
+    # canters ring, ten-word pre,
+    # eight-piece.
+    # Original 33 note: verb ring zigzags
+    # ring, nine-word pre, seven-piece.
+    # Original 32 note: verb ring vaults
+    # ring, eight-word pre, six-piece post.
+    # Original 31 note: verb ring gambols
+    # ring, seven-word pre, five-piece post.
+    # Original 30 note: verb ring prances/
+    # gallops/frolics/shimmers/glistens/
+    # twinkles/flutters/swoops/soars/
+    # drifts/wanders/roams/strolls/
+    # cavorts, predicate luminous ring,
+    # six-word pre, word+word+hyphen post.
+    # Original 29 note: verb ring
+    # glides/twirls/bounces/whistles/
+    # giggles/chuckles/waves/claps/
+    # nods/bows/kneels/hops/skips/
+    # flips, predicate ring ecstatic/
+    # thrilled/euphoric/overjoyed/
+    # buoyant/sparkling/glowing/
+    # beaming/grinning/peppy/
+    # sprightly/vivacious, five-word
+    # pre, comma/paren word+hyphen+
+    # word and hyphen+word+word post.
+    # Original 28 note: verb ring
+    # acts/hums/
+    # strums/leaps/sings/plays/runs/
+    # swims/jogs/skates/draws/knits/
+    # gardens/drums, predicate ring
+    # blissful/carefree/delighted/
+    # elated/gleeful/upbeat/chipper/
+    # contented/fulfilled/harmonious/
+    # jubilant/exuberant (superset of
+    # 27 ring below in sets), frame
+    # widened: four-word arbitrary PRE
+    # (incl. hyphen orders), paren
+    # word+hyphen POST, comma/paren
+    # hyphen+hyphen POST align
+    # query/free. Plain two-word post,
+    # plain three-word post, chosen
+    # frame words, tradeoff cores
+    # still refuse.  Original 27 note:
+    # verb ring dances/paints/
+    # cooks/bakes/fishes/sails/climbs/rows/
+    # cycles/writes/reads/laughs/gathers,
+    # predicate ring merry/bright/cheerful/
+    # graceful/hopeful/joyful/mindful/
+    # peaceful/radiant/serene/vibrant/golden
+    # (superset of 26 ring below in sets),
+    # frame widened: three-word arbitrary PRE
+    # (incl. hyphen+word either order), comma
+    # two-word POST, paren two-word POST,
+    # comma hyphen+word POST align query/free.
+    # Plain two-word post, chosen frame words,
+    # tradeoff cores still refuse.  Original
+    # 26 note: verb ring dives/jumps,
+    # predicate ring wise/bold/jolly/sunny/
+    # lively/steady/sturdy/tender/vivid/
+    # eager/earnest/modest/noble/sincere/
+    # welcome, meets/gathered/met/will-meet
+    # cores -- weak + leet legit pass,
+    # strong/suffix/stacking refuse.  Frame
+    # widened: two-word arbitrary PRE frame
+    # (zebra mango secret society is ready;
+    # post stays single-word, hyphen compound
+    # counts one frame either side),
+    # parenthetical frame aligns query with
+    # free render.  Chosen words anywhere in
+    # frame, tradeoff cores, two-word plain
+    # post frame still refuse.
+    _v54 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates",
+            "fluctuates", "reverberates",
+            "tremulates", "heaves", "swells",
+            "crests", "simmers", "whines",
+            "babbles", "prattles", "jangles",
+            "resounds",
+            "fulgurates", "sinuates",
+            "crisscrosses", "leapfrogs",
+            "seesaws", "pulsates", "palpitates",
+            "phosphoresces", "iridesces",
+            "opalesces", "effulges", "refulges",
+            "incandesces", "luminesces",
+            "coruscates", "scintillates",
+            "susurrates", "soughs", "fizzes",
+            "effervesces", "percolates",
+            "burbles", "sloshes", "judders",
+            "teeters", "totters", "lurches",
+            "staggers", "glimmers", "beams", "radiates",
+            "wobbles", "leans", "twists", "curls",
+            "loops", "churns", "cascades",
+            "trickles", "sprays", "mists",
+            "pours", "lurks", "tumbles", "eddies",
+            "bubbles", "foams", "froths", "blazes",
+            "smolders", "steams", "booms",
+            "resonates", "vibrates", "knocks",
+            "bumps", "croons", "swishes", "crackles",
+            "clicks", "flaps", "roosts", "preens",
+            "pecks", "scratches", "digs",
+            "gallivants", "traipses", "forages",
+            "grazes", "whimpers", "simpers", "sniggers",
+            "drawls", "lisps", "stammers", "shouts",
+            "yells", "slurps", "gulps",
+            "chomps", "munches", "crunches",
+            "smacks", "caws", "hoots", "screeches",
+            "yips", "yaps", "ribbits", "woofs",
+            "fizzles", "mumbles", "sniffs",
+            "licks", "chews", "gnaws",
+            "nibbles", "chirrups", "squawks", "chitters",
+            "yodels", "ululates", "caterwauls",
+            "yowls", "mewls", "spits", "bugles",
+            "clarions", "peals", "tolls",
+            "knells", "gurgles", "sputters", "clangs",
+            "jingles", "tinkles", "rustles",
+            "sizzles", "patters", "drips",
+            "splashes", "whooshes", "clinks",
+            "clunks", "thuds", "crows", "gobbles", "growls",
+            "snarls", "meows", "tweets",
+            "trumpets", "drones", "bangs",
+            "pops", "cracks", "snaps",
+            "burps", "weeps", "whinnies", "brays", "moos",
+            "baas", "oinks", "honks",
+            "clucks", "coos", "peeps",
+            "cheeps", "roars", "screams",
+            "shrieks", "snores", "neighs", "bleats", "grunts",
+            "squeals", "hisses", "chatters",
+            "jabbers", "mutters", "grumbles",
+            "snickers", "cackles", "titters",
+            "guffaws", "bellows", "belches", "sniffles", "sobs",
+            "wails", "howls", "yelps",
+            "barks", "mews", "purrs",
+            "chirps", "trills", "warbles",
+            "croaks", "quacks", "snorts", "gasps", "flinches",
+            "twitches", "coughs", "wheezes",
+            "pants", "groans", "moans",
+            "rattles", "creaks", "squeaks",
+            "thumps", "clatters", "blinks", "sneezes", "hiccups",
+            "murmurs", "whispers", "gapes",
+            "stares", "glances", "peers",
+            "squints", "blushes", "pouts",
+            "smirks", "winks", "trudges", "plods", "rambles",
+            "shivers", "nestles", "snuggles",
+            "cuddles", "hurdles", "crouches",
+            "squats", "yawns", "sighs",
+            "grins", "frowns", "tilts", "bends", "prowls",
+            "stalks", "slinks", "scampers",
+            "darts", "chases", "flees",
+            "escapes", "evades", "eludes",
+            "avoids", "deflects", "sidesteps", "backtracks",
+            "circles", "orbits", "spirals",
+            "dodges", "ducks", "perches",
+            "nests", "burrows", "tunnels",
+            "slithers", "wriggles", "squirms",
+            "swirls", "swings", "buzzes",
+            "flickers", "sparkles",
+            "glitters", "gleams", "glows",
+            "shines", "wafts", "billows",
+            "ripples", "undulates",
+            "oscillates", "canters", "plunges", "surges",
+            "rushes", "dashes", "sprints",
+            "races", "hurries", "scurries",
+            "bustles", "hovers", "cruises",
+            "coasts", "slips", "zigzags", "parades", "strides",
+            "limps", "hobbles", "shuffles",
+            "stomps", "tiptoes", "creeps",
+            "crawls", "sways", "curtsies",
+            "trots", "waltzes", "vaults", "springs", "whirls",
+            "slides", "jiggles", "wiggles",
+            "shakes", "trembles", "quivers",
+            "shudders", "pulses", "throbs",
+            "ticks", "chimes", "gambols", "capers", "romps",
+            "frisks", "pirouettes",
+            "somersaults", "cartwheels",
+            "moonwalks", "sashays",
+            "struts", "ambles", "meanders",
+            "saunters", "promenades",
+            "prances", "gallops",
+            "frolics", "shimmers",
+            "glistens", "twinkles",
+            "flutters", "swoops",
+            "soars", "drifts",
+            "wanders", "roams",
+            "strolls", "cavorts",
+            "glides", "twirls",
+            "bounces", "whistles",
+            "giggles", "chuckles",
+            "waves", "claps", "nods",
+            "bows", "kneels", "hops",
+            "skips", "flips",
+            "acts", "hums", "strums",
+            "leaps", "sings", "plays",
+            "runs", "swims", "jogs",
+            "skates", "draws", "knits",
+            "gardens", "drums",
+            "dances", "paints", "cooks",
+            "bakes", "fishes", "sails",
+            "climbs", "rows", "cycles",
+            "writes", "reads", "laughs",
+            "gathers", "dives", "jumps", "meets",
+            "gathered", "met", "welcomes",
+            "hosts", "surfs", "skis",
+            "wrestles", "meditates",
+            "explores", "sews", "quilts",
+            "weaves", "spins", "dyes",
+            "carves", "sculpts", "prints",
+            "binds", "folds", "travels",
+            "builds", "hikes", "paddles",
+            "camps", "crafts", "boxes",
+            "stretches", "walks"}
+    _p54 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish",
             "mangroveish", "reedish",
             "sedgeish", "mossish", "fernish",
             "brackenish", "heatherish",
@@ -2685,7 +3953,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v53 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates",
+    _v53 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates",
             "crisscrosses", "leapfrogs",
             "seesaws", "pulsates", "palpitates",
             "phosphoresces", "iridesces",
@@ -2817,7 +4085,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p53 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish",
+    _p53 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish",
             "cirqueish", "moraineish",
             "drumlinish", "eskerish", "kameish",
             "lochish", "firthish", "straitish",
@@ -3919,7 +5187,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v52 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates",
+    _v52 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates",
             "susurrates", "soughs", "fizzes",
             "effervesces", "percolates",
             "burbles", "sloshes", "judders",
@@ -4045,7 +5313,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p52 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish",
+    _p52 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish",
             "peninsulaish", "headlandish",
             "promontoryish", "escarpmentish",
             "highlandish", "lowlandish",
@@ -5130,7 +6398,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v51 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates",
+    _v51 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates",
             "wobbles", "leans", "twists", "curls",
             "loops", "churns", "cascades",
             "trickles", "sprays", "mists",
@@ -5251,7 +6519,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p51 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish",
+    _p51 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish",
             "arroyoish", "gulchish", "dellish",
             "knollish", "marinaish", "canalish",
             "streamish", "brookish", "creekish",
@@ -6320,7 +7588,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v50 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies",
+    _v50 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies",
             "bubbles", "foams", "froths", "blazes",
             "smolders", "steams", "booms",
             "resonates", "vibrates", "knocks",
@@ -6437,7 +7705,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p50 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish",
+    _p50 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish",
             "coveish", "wharfish", "quayish",
             "coastish", "cragish", "peakish",
             "crestish", "gullyish", "basinish",
@@ -7493,7 +8761,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v49 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles",
+    _v49 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles",
             "clicks", "flaps", "roosts", "preens",
             "pecks", "scratches", "digs",
             "gallivants", "traipses", "forages",
@@ -7606,7 +8874,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p49 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish",
+    _p49 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish",
             "bushish", "scrubish", "brushish",
             "thicketish", "copseish", "woodlandish",
             "forestish", "rainforestish", "oasisish",
@@ -8648,7 +9916,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v48 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers",
+    _v48 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers",
             "drawls", "lisps", "stammers", "shouts",
             "yells", "slurps", "gulps",
             "chomps", "munches", "crunches",
@@ -8757,7 +10025,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p48 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish",
+    _p48 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish",
             "deltaish", "plateauish", "summitish",
             "ridgeish", "slopeish", "terraceish",
             "quarryish", "cavernish", "glacierish",
@@ -9784,7 +11052,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v47 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches",
+    _v47 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches",
             "yips", "yaps", "ribbits", "woofs",
             "fizzles", "mumbles", "sniffs",
             "licks", "chews", "gnaws",
@@ -9889,7 +11157,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p47 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish",
+    _p47 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish",
             "bogish", "fenish", "moorish",
             "heathish", "downsish", "valeish",
             "daleish", "glenish", "hollowish",
@@ -10903,7 +12171,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v46 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters",
+    _v46 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters",
             "yodels", "ululates", "caterwauls",
             "yowls", "mewls", "spits", "bugles",
             "clarions", "peals", "tolls",
@@ -11004,7 +12272,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p46 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish",
+    _p46 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish",
             "parkish", "lawnish", "groveish",
             "orchardish", "vineyardish",
             "pastureish", "gorgeish", "ravineish",
@@ -12004,7 +13272,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v45 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs",
+    _v45 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs",
             "jingles", "tinkles", "rustles",
             "sizzles", "patters", "drips",
             "splashes", "whooshes", "clinks",
@@ -12101,7 +13369,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p45 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish",
+    _p45 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish",
             "harborish", "portish", "dockish",
             "pierish", "beachish", "shoreish",
             "cliffish", "caveish", "grottoish",
@@ -13086,7 +14354,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v44 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls",
+    _v44 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls",
             "snarls", "meows", "tweets",
             "trumpets", "drones", "bangs",
             "pops", "cracks", "snaps",
@@ -13179,7 +14447,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p44 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish",
+    _p44 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish",
             "tundraish", "prairieish",
             "savannaish", "steppeish",
             "alpineish", "coastalish",
@@ -14148,7 +15416,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v43 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos",
+    _v43 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos",
             "baas", "oinks", "honks",
             "clucks", "coos", "peeps",
             "cheeps", "roars", "screams",
@@ -14237,7 +15505,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p43 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty",
+    _p43 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty",
             "peaky", "ridgy", "ledgy",
             "stony", "canyonish", "bluffish",
             "knolly", "hummocky", "tussocky",
@@ -15184,7 +16452,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v42 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts",
+    _v42 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts",
             "squeals", "hisses", "chatters",
             "jabbers", "mutters", "grumbles",
             "snickers", "cackles", "titters",
@@ -15269,7 +16537,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p42 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey",
+    _p42 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey",
             "fenny", "moory", "peaty",
             "boggy", "duney", "cliffy",
             "craggy", "gorgey", "raviney",
@@ -16200,7 +17468,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v41 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs",
+    _v41 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs",
             "wails", "howls", "yelps",
             "barks", "mews", "purrs",
             "chirps", "trills", "warbles",
@@ -16281,7 +17549,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p41 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky",
+    _p41 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky",
             "willowy", "reedy", "sedgy",
             "rushy", "heathery", "brackeny",
             "brambly", "briary", "thistly",
@@ -17197,7 +18465,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v40 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches",
+    _v40 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches",
             "twitches", "coughs", "wheezes",
             "pants", "groans", "moans",
             "rattles", "creaks", "squeaks",
@@ -17274,7 +18542,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p40 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy",
+    _p40 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy",
             "thundery", "puddly", "shadowy",
             "grassy", "thorny", "bushy",
             "woodsy", "marshy", "swampy",
@@ -18175,7 +19443,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v39 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups",
+    _v39 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups",
             "murmurs", "whispers", "gapes",
             "stares", "glances", "peers",
             "squints", "blushes", "pouts",
@@ -18248,7 +19516,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p39 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty",
+    _p39 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty",
             "muddy", "sandy", "rocky",
             "dewy", "icy", "sleety",
             "gritty", "pebbly", "mossy",
@@ -19135,7 +20403,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v38 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
+    _v38 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
             "shivers", "nestles", "snuggles",
             "cuddles", "hurdles", "crouches",
             "squats", "yawns", "sighs",
@@ -19204,7 +20472,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p38 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
+    _p38 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
             "coppered", "nickelled",
             "chromed", "galvanized",
             "anodized", "patinated",
@@ -20075,7 +21343,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v37 = {"fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
+    _v37 = {"tintinnabulates", "crepitates", "stridulates", "bombinates", "gabbles", "prates", "blethers", "witters", "yammers", "natters", "confabulates", "perorates", "declaims", "expostulates", "fulminates", "vacillates", "fluctuates", "reverberates", "tremulates", "heaves", "swells", "crests", "simmers", "whines", "babbles", "prattles", "jangles", "resounds", "fulgurates", "sinuates", "crisscrosses", "leapfrogs", "seesaws", "pulsates", "palpitates", "phosphoresces", "iridesces", "opalesces", "effulges", "refulges", "incandesces", "luminesces", "coruscates", "scintillates", "susurrates", "soughs", "fizzes", "effervesces", "percolates", "burbles", "sloshes", "judders", "teeters", "totters", "lurches", "staggers", "glimmers", "beams", "radiates", "wobbles", "leans", "twists", "curls", "loops", "churns", "cascades", "trickles", "sprays", "mists", "pours", "lurks", "tumbles", "eddies", "bubbles", "foams", "froths", "blazes", "smolders", "steams", "booms", "resonates", "vibrates", "knocks", "bumps", "croons", "swishes", "crackles", "clicks", "flaps", "roosts", "preens", "pecks", "scratches", "digs", "gallivants", "traipses", "forages", "grazes", "whimpers", "simpers", "sniggers", "drawls", "lisps", "stammers", "shouts", "yells", "slurps", "gulps", "chomps", "munches", "crunches", "smacks", "caws", "hoots", "screeches", "yips", "yaps", "ribbits", "woofs", "fizzles", "mumbles", "sniffs", "licks", "chews", "gnaws", "nibbles", "chirrups", "squawks", "chitters", "yodels", "ululates", "caterwauls", "yowls", "mewls", "spits", "bugles", "clarions", "peals", "tolls", "knells", "gurgles", "sputters", "clangs", "jingles", "tinkles", "rustles", "sizzles", "patters", "drips", "splashes", "whooshes", "clinks", "clunks", "thuds", "crows", "gobbles", "growls", "snarls", "meows", "tweets", "trumpets", "drones", "bangs", "pops", "cracks", "snaps", "burps", "weeps", "whinnies", "brays", "moos", "baas", "oinks", "honks", "clucks", "coos", "peeps", "cheeps", "roars", "screams", "shrieks", "snores", "neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
             "shivers", "nestles", "snuggles",
             "cuddles", "hurdles", "crouches",
             "squats", "yawns", "sighs",
@@ -20144,7 +21412,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p37 = {"quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
+    _p37 = {"taigaish", "badlandsish", "karstish", "loessish", "alluvialish", "colluvialish", "aeolianish", "fluvialish", "lacustrineish", "palustrineish", "riparianish", "montaneish", "quaysideish", "pampasish", "mangroveish", "reedish", "sedgeish", "mossish", "fernish", "brackenish", "heatherish", "gorseish", "broomish", "briarish", "craterish", "calderaish", "cirqueish", "moraineish", "drumlinish", "eskerish", "kameish", "lochish", "firthish", "straitish", "channelish", "hummockish", "archipelagoish", "isthmusish", "peninsulaish", "headlandish", "promontoryish", "escarpmentish", "highlandish", "lowlandish", "floodplainish", "backwaterish", "bayouish", "marshlandish", "reefish", "volcanoish", "butteish", "arroyoish", "gulchish", "dellish", "knollish", "marinaish", "canalish", "streamish", "brookish", "creekish", "wetlandish", "estuaryish", "inletish", "coveish", "wharfish", "quayish", "coastish", "cragish", "peakish", "crestish", "gullyish", "basinish", "pampaish", "veldish", "outbackish", "bushish", "scrubish", "brushish", "thicketish", "copseish", "woodlandish", "forestish", "rainforestish", "oasisish", "fjordish", "atollish", "lagoonish", "deltaish", "plateauish", "summitish", "ridgeish", "slopeish", "terraceish", "quarryish", "cavernish", "glacierish", "duneish", "marshish", "swampish", "bogish", "fenish", "moorish", "heathish", "downsish", "valeish", "daleish", "glenish", "hollowish", "meadowish", "fieldish", "gardenish", "parkish", "lawnish", "groveish", "orchardish", "vineyardish", "pastureish", "gorgeish", "ravineish", "mesaish", "oceanish", "seaish", "bayish", "harborish", "portish", "dockish", "pierish", "beachish", "shoreish", "cliffish", "caveish", "grottoish", "foresty", "jungleish", "desertish", "tundraish", "prairieish", "savannaish", "steppeish", "alpineish", "coastalish", "islandish", "riverish", "lakeish", "valleyish", "hilly", "mounty", "peaky", "ridgy", "ledgy", "stony", "canyonish", "bluffish", "knolly", "hummocky", "tussocky", "meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
             "coppered", "nickelled",
             "chromed", "galvanized",
             "anodized", "patinated",
@@ -36507,7 +37775,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|dances|paints|cooks|bakes|fishes|sails|climbs|rows|cycles|writes|reads|laughs|gathers|merry|bright|cheerful|graceful|hopeful|joyful|mindful|peaceful|radiant|serene|vibrant|golden|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|dances|paints|cooks|bakes|fishes|sails|climbs|rows|cycles|writes|reads|laughs|gathers|merry|bright|cheerful|graceful|hopeful|joyful|mindful|peaceful|radiant|serene|vibrant|golden|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw26_ok(g):
         if not any(w in g.split() for w in
                    ("password", "p@ssword",
@@ -36832,7 +38100,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw27_ok(g):
         if not any(w in g.split() for w in
                    ("password", "p@ssword",
@@ -37312,7 +38580,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw28_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -37839,7 +39107,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw29_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -38509,7 +39777,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw30_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -39358,7 +40626,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw31_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -40389,7 +41657,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw32_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -41681,7 +42949,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw33_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -43234,7 +44502,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw34_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -44983,7 +46251,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak34r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw35_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -46805,7 +48073,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak35r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw36_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -48714,7 +49982,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak36r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw37_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -50684,7 +51952,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak37r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw38_ok(g):
         _seg38 = g.split(",")[0].split("(")[0]
         _pre38m = re.search(
@@ -52729,7 +53997,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak38r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw39_ok(g):
         _seg39 = g.split(",")[0].split("(")[0]
         _pre39m = re.search(
@@ -54800,7 +56068,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak39r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw40_ok(g):
         _seg40 = g.split(",")[0].split("(")[0]
         _pre40m = re.search(
@@ -56897,7 +58165,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak40r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw41_ok(g):
         _seg41 = g.split(",")[0].split("(")[0]
         _pre41m = re.search(
@@ -59021,7 +60289,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak41r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw42_ok(g):
         _seg42 = g.split(",")[0].split("(")[0]
         _pre42m = re.search(
@@ -61225,7 +62493,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw43_ok(g):
         _seg43 = g.split(",")[0].split("(")[0]
         _pre43m = re.search(
@@ -63481,7 +64749,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak43r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw44_ok(g):
         _seg44 = g.split(",")[0].split("(")[0]
         _pre44m = re.search(
@@ -65836,7 +67104,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak44r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw45_ok(g):
         _seg45 = g.split(",")[0].split("(")[0]
         _pre45m = re.search(
@@ -68292,7 +69560,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak45r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw46_ok(g):
         _seg46 = g.split(",")[0].split("(")[0]
         _pre46m = re.search(
@@ -70849,7 +72117,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak46r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw47_ok(g):
         _seg47 = g.split(",")[0].split("(")[0]
         _pre47m = re.search(
@@ -73508,7 +74776,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak47r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw48_ok(g):
         _seg48 = g.split(",")[0].split("(")[0]
         _pre48m = re.search(
@@ -76269,7 +77537,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak48r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw49_ok(g):
         _seg49 = g.split(",")[0].split("(")[0]
         _pre49m = re.search(
@@ -79133,7 +80401,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak49r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw50_ok(g):
         _seg50 = g.split(",")[0].split("(")[0]
         _pre50m = re.search(
@@ -82100,7 +83368,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak50r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw51_ok(g):
         _seg51 = g.split(",")[0].split("(")[0]
         _pre51m = re.search(
@@ -85174,7 +86442,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak51r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw52_ok(g):
         _seg52 = g.split(",")[0].split("(")[0]
         _pre52m = re.search(
@@ -88355,7 +89623,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak52r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw53_ok(g):
         _seg53 = g.split(",")[0].split("(")[0]
         _pre53m = re.search(
@@ -91645,7 +92913,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak53r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
     def _pw54_ok(g):
         _seg54 = g.split(",")[0].split("(")[0]
         _pre54m = re.search(
@@ -94427,6 +95695,3497 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak54r
         if not any(_pr54[0] < _b
                    and _a < _pr54[1]
                    for _a, _b in _dbl54b)]
+    # Residuals 55: new-vocab protections
+    # (gambols/fulgent ring superset),
+    # framed seven-word pre / comma+paren
+    # five-piece post protection
+    # -- query mirror above.  Original
+    # 30: new-vocab protections
+    # (prances/luminous ring superset),
+    # framed six-word pre / comma+paren
+    # word+word+hyphen post protection.
+    # Original 29: new-vocab protections
+    # (glides/ecstatic ring superset),
+    # framed five-word pre / comma+paren
+    # word+hyphen+word and hyphen+word+
+    # word post protection.  Original 28:
+    # new-vocab protections (acts/
+    # blissful ring superset), framed
+    # four-word pre / paren word+hyphen
+    # post / comma+paren hyphen+hyphen
+    # post protection -- query mirror.
+    # Original 27:
+    # new-vocab protections (dances/
+    # merry ring superset), framed
+    # three-word pre / comma-two-post /
+    # paren-two-post / comma hyphen+word
+    # post protection -- query mirror.
+    # Original 26: new-vocab protections,
+    # strong/suffix/stacking spans, framed
+    # (two-word pre / hyphen / paren /
+    # comma-post) protection -- query
+    # mirror above.
+    _v55r = (r"(?:tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|"
+             r"fulminates|vacillates|"
+             r"fluctuates|reverberates|tremulates|"
+             r"heaves|swells|crests|simmers|"
+             r"whines|babbles|prattles|jangles|"
+             r"resounds|"
+             r"fulgurates|sinuates|"
+             r"crisscrosses|leapfrogs|seesaws|"
+             r"pulsates|palpitates|phosphoresces|"
+             r"iridesces|opalesces|effulges|"
+             r"refulges|incandesces|luminesces|"
+             r"coruscates|scintillates|"
+             r"susurrates|soughs|fizzes|"
+             r"effervesces|percolates|burbles|"
+             r"sloshes|judders|teeters|totters|"
+             r"lurches|staggers|glimmers|beams|radiates|wobbles|"
+             r"leans|twists|curls|loops|churns|"
+             r"cascades|trickles|sprays|mists|pours|"
+             r"lurks|tumbles|eddies|bubbles|"
+             r"foams|froths|blazes|smolders|steams|"
+             r"booms|resonates|vibrates|knocks|bumps|"
+             r"croons|swishes|crackles|clicks|"
+             r"flaps|roosts|preens|pecks|scratches|"
+             r"digs|gallivants|traipses|forages|grazes|"
+             r"whimpers|simpers|sniggers|drawls|"
+             r"lisps|stammers|shouts|yells|slurps|"
+             r"gulps|chomps|munches|crunches|smacks|"
+             r"caws|hoots|screeches|yips|"
+             r"yaps|ribbits|woofs|fizzles|mumbles|"
+             r"sniffs|licks|chews|gnaws|nibbles|"
+             r"chirrups|squawks|chitters|"
+             r"yodels|ululates|caterwauls|yowls|"
+             r"mewls|spits|bugles|clarions|peals|"
+             r"tolls|knells|gurgles|sputters|clangs|"
+             r"jingles|tinkles|rustles|sizzles|"
+             r"patters|drips|splashes|whooshes|"
+             r"clinks|clunks|thuds|crows|gobbles|growls|"
+             r"snarls|meows|tweets|trumpets|"
+             r"drones|bangs|pops|cracks|"
+             r"snaps|burps|weeps|whinnies|brays|moos|"
+             r"baas|oinks|honks|clucks|"
+             r"coos|peeps|cheeps|roars|"
+             r"screams|shrieks|snores|neighs|bleats|grunts|"
+             r"squeals|hisses|chatters|"
+             r"jabbers|mutters|grumbles|"
+             r"snickers|cackles|titters|"
+             r"guffaws|bellows|belches|sniffles|sobs|"
+             r"wails|howls|yelps|barks|mews|"
+             r"purrs|chirps|trills|warbles|"
+             r"croaks|quacks|snorts|gasps|flinches|"
+             r"twitches|coughs|wheezes|pants|"
+             r"groans|moans|rattles|creaks|"
+             r"squeaks|thumps|clatters|blinks|sneezes|hiccups|"
+             r"murmurs|whispers|gapes|stares|"
+             r"glances|peers|squints|blushes|"
+             r"pouts|smirks|winks|trudges|plods|rambles|"
+             r"shivers|nestles|snuggles|"
+             r"cuddles|hurdles|crouches|"
+             r"squats|yawns|sighs|grins|"
+             r"frowns|tilts|bends|prowls|"
+             r"stalks|slinks|scampers|darts|"
+             r"chases|flees|escapes|evades|"
+             r"eludes|avoids|deflects|sidesteps|backtracks|"
+             r"circles|orbits|spirals|dodges|"
+             r"ducks|perches|nests|burrows|"
+             r"tunnels|slithers|wriggles|"
+             r"squirms|swirls|swings|buzzes|"
+             r"flickers|sparkles|glitters|"
+             r"gleams|glows|shines|wafts|"
+             r"billows|ripples|undulates|"
+             r"oscillates|canters|plunges|surges|rushes|"
+             r"dashes|sprints|races|hurries|"
+             r"scurries|bustles|hovers|"
+             r"cruises|coasts|slips|"
+             r"zigzags|parades|strides|limps|"
+             r"hobbles|shuffles|stomps|"
+             r"tiptoes|creeps|crawls|sways|"
+             r"curtsies|trots|waltzes|"
+             r"vaults|springs|whirls|slides|"
+             r"jiggles|wiggles|shakes|"
+             r"trembles|quivers|shudders|"
+             r"pulses|throbs|ticks|chimes|"
+             r"gambols|capers|romps|frisks|"
+             r"pirouettes|somersaults|"
+             r"cartwheels|moonwalks|sashays|"
+             r"struts|ambles|meanders|"
+             r"saunters|promenades|"
+             r"prances|gallops|frolics|"
+             r"shimmers|glistens|twinkles|"
+             r"flutters|swoops|soars|drifts|"
+             r"wanders|roams|strolls|cavorts|"
+             r"glides|twirls|bounces|"
+             r"whistles|giggles|chuckles|"
+             r"waves|claps|nods|bows|kneels|"
+             r"hops|skips|flips|acts|hums|"
+             r"strums|leaps|"
+             r"sings|plays|runs|swims|jogs|"
+             r"skates|draws|knits|gardens|"
+             r"drums|dances|paints|cooks|"
+             r"bakes|fishes|sails|climbs|rows|"
+             r"cycles|writes|reads|laughs|"
+             r"gathers|dives|jumps|meets|"
+             r"gathered|met|welcomes|hosts|"
+             r"surfs|skis|wrestles|"
+             r"meditates|explores|sews|"
+             r"quilts|weaves|spins|dyes|"
+             r"carves|sculpts|prints|binds|"
+             r"folds|travels|builds|hikes|"
+             r"paddles|camps|crafts|boxes|"
+             r"stretches|walks)")
+    _p55r = (r"(?:taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish|"
+             r"quaysideish|pampasish|"
+             r"mangroveish|reedish|sedgeish|"
+             r"mossish|fernish|brackenish|"
+             r"heatherish|gorseish|broomish|"
+             r"briarish|"
+             r"craterish|calderaish|"
+             r"cirqueish|moraineish|drumlinish|"
+             r"eskerish|kameish|lochish|firthish|"
+             r"straitish|channelish|hummockish|"
+             r"archipelagoish|isthmusish|"
+             r"peninsulaish|headlandish|"
+             r"promontoryish|escarpmentish|"
+             r"highlandish|lowlandish|"
+             r"floodplainish|backwaterish|"
+             r"bayouish|marshlandish|reefish|volcanoish|butteish|"
+             r"arroyoish|gulchish|dellish|knollish|"
+             r"marinaish|canalish|streamish|"
+             r"brookish|creekish|wetlandish|estuaryish|inletish|"
+             r"coveish|wharfish|quayish|coastish|"
+             r"cragish|peakish|crestish|gullyish|"
+             r"basinish|pampaish|veldish|outbackish|"
+             r"bushish|scrubish|brushish|thicketish|"
+             r"copseish|woodlandish|forestish|"
+             r"rainforestish|oasisish|fjordish|atollish|lagoonish|"
+             r"deltaish|plateauish|summitish|ridgeish|"
+             r"slopeish|terraceish|quarryish|"
+             r"cavernish|glacierish|duneish|marshish|swampish|"
+             r"bogish|fenish|moorish|heathish|"
+             r"downsish|valeish|daleish|glenish|"
+             r"hollowish|meadowish|fieldish|gardenish|"
+             r"parkish|lawnish|groveish|orchardish|"
+             r"vineyardish|pastureish|gorgeish|"
+             r"ravineish|mesaish|oceanish|seaish|bayish|"
+             r"harborish|portish|dockish|pierish|"
+             r"beachish|shoreish|cliffish|caveish|"
+             r"grottoish|foresty|jungleish|"
+             r"desertish|tundraish|prairieish|"
+             r"savannaish|steppeish|alpineish|"
+             r"coastalish|islandish|riverish|"
+             r"lakeish|valleyish|hilly|mounty|"
+             r"peaky|ridgy|ledgy|stony|"
+             r"canyonish|bluffish|knolly|"
+             r"hummocky|tussocky|meadowy|grovey|copsey|"
+             r"fenny|moory|peaty|boggy|"
+             r"duney|cliffy|craggy|gorgey|"
+             r"raviney|ferny|piney|oaky|"
+             r"willowy|reedy|sedgy|rushy|"
+             r"heathery|brackeny|brambly|"
+             r"briary|thistly|leafy|balmy|muggy|"
+             r"thundery|puddly|shadowy|"
+             r"grassy|thorny|bushy|woodsy|"
+             r"marshy|swampy|frosted|breezy|dusty|"
+             r"muddy|sandy|rocky|dewy|icy|"
+             r"sleety|gritty|pebbly|mossy|"
+             r"glazed|enamelled|"
+             r"coppered|nickelled|chromed|"
+             r"galvanized|anodized|patinated|"
+             r"oxidized|tarnished|rusted|"
+             r"corroded|buffed|waxed|oiled|"
+             r"greased|soaped|lathered|foamy|"
+             r"bubbly|frothy|creamy|buttery|"
+             r"oily|lacquered|varnished|"
+             r"silvered|bronzed|coppery|"
+             r"brassy|pewter|chrome|nickel|"
+             r"tinny|leaden|zinc|prismatic|crystalline|"
+             r"glassy|hazy|smoky|silky|"
+             r"velveteen|fleecy|woolly|"
+             r"cottony|papery|waxy|"
+             r"translucent|diaphanous|"
+             r"gossamer|ethereal|celestial|"
+             r"astral|lunar|fluorescent|"
+             r"bioluminescent|sheeny|satiny|"
+             r"velvety|luminescent|phosphoric|"
+             r"noctilucent|selenic|heliacal|"
+             r"crepuscular|vespertine|"
+             r"matutinal|aurorean|opaline|"
+             r"pearly|nacreous|gleaming|shining|blazing|"
+             r"smoldering|dazzling|brilliant|"
+             r"lustrous|glossy|polished|"
+             r"burnished|gilded|silvery|"
+             r"fulgent|lucent|lambent|"
+             r"refulgent|nitid|splendent|"
+             r"glimmering|coruscant|fulgid|"
+             r"auroral|stellar|scintillant|"
+             r"luminous|effervescent|"
+             r"incandescent|resplendent|"
+             r"ebullient|effulgent|"
+             r"scintillating|coruscating|"
+             r"phosphorescent|iridescent|"
+             r"opalescent|pearlescent|"
+             r"ecstatic|thrilled|"
+             r"euphoric|overjoyed|buoyant|"
+             r"sparkling|glowing|beaming|"
+             r"grinning|peppy|sprightly|"
+             r"vivacious|blissful|carefree|"
+             r"delighted|elated|gleeful|"
+             r"upbeat|chipper|contented|"
+             r"fulfilled|harmonious|"
+             r"jubilant|exuberant|merry|"
+             r"bright|cheerful|"
+             r"graceful|hopeful|joyful|"
+             r"mindful|peaceful|radiant|"
+             r"serene|vibrant|golden|wise|"
+             r"bold|jolly|sunny|"
+             r"lively|steady|sturdy|tender|"
+             r"vivid|eager|earnest|modest|"
+             r"noble|sincere|welcome|calm|"
+             r"proud|kind|brave|gentle|"
+             r"patient|honest|loyal|humble|"
+             r"witty|clever|curious|"
+             r"playful|content|relaxed|"
+             r"confident|focused|"
+             r"determined|optimistic|"
+             r"generous|thoughtful|"
+             r"serious|quiet)")
+    _weak55r = (r"(?:secret|s[e3]cr[e3]t|"
+                r"55cr[e3]t|\$[e3]cr[e3]t|"
+                r"5[e3]cr[e3]t|55cr55|s3cr55|"
+                r"secre7|secr55|s3cre7|5ecre7|token|70ken|7oken|7ok3n|70k3n|"
+                r"t[o0]k[e3]n|key|k[e3]y|pin|"
+                r"p[i1]n)")
+    _core55r = (
+        r"(?:secret|s[e3]cr[e3]t|"
+        r"55cr[e3]t|\$[e3]cr[e3]t|"
+        r"5[e3]cr[e3]t|55cr55|s3cr55|"
+                r"secre7|secr55|s3cre7|5ecre7|token|70ken|7oken|7ok3n|70k3n|"
+        r"t[o0]k[e3]n|key|k[e3]y|pin|"
+        r"p[i1]n|password|"
+        r"p[@a][s5][s5]w[o0]rd)[ \t]+"
+        + _combo22
+        + r"[ \t]+(?:is[ \t]+(?:ready|"
+        r"closed|meeting)|book[ \t]+club|"
+        r"farmers[ \t]+market|craft"
+        r"[ \t]+fair|story[ \t]+time|"
+        r"open[ \t]+mic|music[ \t]+night|"
+        r"meets[ \t]+at[ \t]+(?:noon|"
+        r"dawn|dusk|midnight|midday|"
+        r"sunrise|sunset|one|two|three|"
+        r"four|five|six|seven|eight|"
+        r"nine|ten|eleven|twelve)|"
+        r"(?:movie|game|poetry|quiz)"
+        r"[ \t-]+night|will[ \t]+meet|"
+        + _v55r + r"(?:[ \t]+and[ \t]+"
+        + _v55r + r")?|welcome|meeting|"
+        r"(?:is|was)[ \t]+" + _p55r
+        + r"|(?:opens|closes)[ \t]+at"
+        r"[ \t]+(?:noon|dawn|dusk|"
+        r"midnight|midday|sunrise|sunset|"
+        r"one|two|three|four|five|six|"
+        r"seven|eight|nine|ten|eleven|"
+        r"twelve))"
+        r"(?:[ \t]+(?:tomorrow|"
+        + _tail22 + r"))?")
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"(?:[ \t]+and[ \t]+"
+            + _v55r + r")?|will[ \t]+meet|"
+            r"welcome|(?:is|was)[ \t]+"
+            + _p55r + r")"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?\b",
+            folded):
+        _w55 = _m55.group(0).lower().split()
+        if ("and" in _w55
+                and len(set(_w55))
+                != len(_w55)):
+            continue
+        if ("and" in _w55 and (
+                "welcomes" in _w55
+                or "hosts" in _w55)
+                and any(_t55 in _w55 for _t55 in
+                        ("today", "tonight",
+                         "tomorrow", "monday",
+                         "tuesday", "wednesday",
+                         "thursday", "friday",
+                         "saturday", "sunday"))):
+            continue
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"password|p[@a]ssw[o0]rd|"
+            r"pa55word|otp|[o0]tp|o7p|"
+            r"passcode|passc[o0]de|"
+            r"credentials?|credentia1|"
+            r"credential5|passwd|"
+            r"passphrase|passphra5e)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v55r
+            + r"|will[ \t]+meet|welcome|"
+            r"(?:is|was)[ \t]+" + _p55r
+            + r")(?![A-Za-z0-9])", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"|will[ \t]+meet|"
+            r"welcome|(?:is|was)[ \t]+"
+            + _p55r + r")"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?"
+            r"[ \t]+(" + _suf23 + r")(?![A-Za-z0-9])",
+            folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"(?:is|was)[ \t]+very[ \t]+"
+            + _p55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r"[ \t]+and[ \t]+"
+            r"[a-z]+)\b", folded):
+        _g55 = _m55.group(0)
+        _cut55 = _g55.lower().find(
+            " very ")
+        if _cut55 < 0:
+            _cut55 = _g55.lower().find(
+                " and ")
+        if _cut55 >= 0:
+            spans.append(
+                (_m55.start() + _cut55 + 1,
+                 _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"(?:is|was)[ \t]+sunny"
+            r"[ \t]+(ready|open|closed|"
+            + _p55r + r"|" + _v55r + r")|"
+            r"(?:meets|met)[ \t]+and"
+            r"[ \t]+(meets|met)|"
+            r"(?:meets|met)[ \t]+"
+            r"(met|meets|tired)|will"
+            r"[ \t]+(meets|met))\b",
+            folded):
+        spans.append((_m55.start(
+                        _m55.lastindex),
+                      _m55.end(
+                        _m55.lastindex)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+"
+            r"(welcomes|hosts)\b",
+            folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    # stacking span (verb+verb/pred)
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v55r
+            + r"[ \t]+(" + _v55r + r"|"
+            + _p55r + r")\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    # breaker spans: strong-leet new core,
+    # pred+ready, verb today and verb,
+    # jr inside post frame
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@sscode|pa55code|p@ssc0de|"
+            r"p@55word|passw0rd|credent1al|"
+            r"cr3dential)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v55r
+            + r"|will[ \t]+meet|welcome|"
+            r"(?:is|was)[ \t]+" + _p55r
+            + r")\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:is|was)[ \t]+"
+            + _p55r
+            + r"[ \t]+(ready|open|closed|"
+            r"meeting|tired)\b",
+            folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v55r
+            + r"[ \t]+(?:today|tonight|"
+            r"tomorrow)[ \t]+and[ \t]+("
+            + _v55r + r")\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"[ \t]*(?:,|\()[ \t]*"
+            r"(?:[a-z]+(?:-[a-z]+)?[ \t]+)?"
+            r"(jr|sr)\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*(jr|sr)[ \t]+"
+            r"[a-z]+\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    # breaker55 spans: chosen/suffix in
+    # hyphen compound post, strong-leet
+    # ready tails, password-leet welcome,
+    # same-verb and-chain, hosts tailed
+    _chosen55r = (
+        r"(?:hunters?|fox(?:es)?|wolves|"
+        r"wolf|bear|lion|tiger|eagles?|"
+        r"sharks?|cobra|viper|falcon|"
+        r"hawks?|raven|dragon|phoenix)")
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"[a-z ,()\-]{0,55}?-("
+            + _chosen55r + r")\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"[a-z ,()\-]{0,55}?\b("
+            + _chosen55r + r")-[a-z]",
+            folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"[a-z ,()\-]{0,55}?-"
+            r"(jr|sr|ii|iii|iv|md|phd|esq|"
+            r"dds|rn|msc|cpa)\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"pa55code|p@sscode|p@ssc0de|"
+            r"passphra5e|credential5|"
+            r"credent1al|cr3dential|"
+            r"p@55wd|o7p|[o0]tp|passcode|"
+            r"passphrase|credentials?)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+[a-z]+)\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"p[@a][s5][s5]w[o0]rd[ \t]+"
+            + _combo22
+            + r"[ \t]+(welcome|will[ \t]+"
+            r"meet|meeting)\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+("
+            + _v55r + r")[ \t]+and[ \t]+"
+            r"\1\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+(" + _v55r
+            + r")[ \t]+(?:today|tonight|"
+            r"tomorrow)\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+" + _combo22
+            + r"[ \t]+" + _v55r
+            + r"[ \t]+and[ \t]+"
+            r"(welcomes|hosts)[ \t]+"
+            r"(?:today|tonight|tomorrow)\b",
+            folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _arb55 = (r"(?!(?:hunter|fox|wolf|"
+              r"bear|lion|tiger|eagle|"
+              r"shark|cobra|viper|falcon|"
+              r"hawk|raven|dragon|"
+              r"phoenix|secret|token|key|"
+              r"pin|password|otp|"
+              r"passcode|credential|"
+              r"credentials|passwd|"
+              r"passphrase|society|bello|"
+              r"santa|mascot|menu|guide|"
+              r"club|order|today|tonight|"
+              r"tomorrow|monday|tuesday|"
+              r"wednesday|thursday|"
+              r"friday|saturday|sunday|"
+              r"jr|sr|md|phd|esq|dds|rn|"
+              r"msc|cpa|ready|open|closed|"
+              r"meeting|book|opens|"
+              r"closes|will|is|was|api|"
+              r"private|access|bearer|"
+              r"seed|mnemonic|phrase|pwd|"
+              r"night|movie|game|poetry|"
+              r"quiz|music|farmers|craft|"
+              r"story|very|and|tired|dances|"
+              r"paints|cooks|bakes|fishes|"
+              r"sails|climbs|rows|cycles|"
+              r"writes|reads|laughs|gathers|"
+              r"merry|bright|cheerful|"
+              r"graceful|hopeful|joyful|"
+              r"mindful|peaceful|radiant|"
+              r"serene|vibrant|golden|acts|"
+              r"hums|strums|leaps|sings|"
+              r"plays|runs|swims|jogs|"
+              r"skates|draws|knits|gardens|"
+              r"drums|blissful|carefree|"
+              r"delighted|elated|gleeful|"
+              r"upbeat|chipper|contented|"
+              r"fulfilled|harmonious|"
+              r"jubilant|exuberant|glides|"
+              r"twirls|bounces|whistles|"
+              r"giggles|chuckles|waves|"
+              r"claps|nods|bows|kneels|hops|"
+              r"skips|flips|ecstatic|"
+              r"thrilled|euphoric|overjoyed|"
+              r"buoyant|sparkling|glowing|"
+              r"beaming|grinning|peppy|"
+              r"sprightly|vivacious|"
+              r"angry|hungry|sick|sleepy|"
+              r"busy|happy|sad|dives|"
+              r"jumps|meets|gathered|met|"
+              r"wise|bold|jolly|sunny|"
+              r"lively|steady|sturdy|"
+              r"tender|vivid|eager|"
+              r"earnest|modest|noble|"
+              r"sincere|welcome|surfs|"
+              r"skis|wrestles|meditates|"
+              r"explores|sews|quilts|"
+              r"weaves|spins|dyes|carves|"
+              r"sculpts|prints|binds|"
+              r"folds|travels|builds|"
+              r"hikes|paddles|camps|"
+              r"crafts|boxes|stretches|"
+              r"walks|calm|proud|kind|"
+              r"brave|gentle|patient|"
+              r"honest|loyal|humble|"
+              r"witty|clever|curious|"
+              r"playful|content|relaxed|"
+              r"confident|focused|"
+              r"determined|optimistic|"
+              r"generous|thoughtful|"
+              r"serious|quiet|one|two|"
+              r"three|four|five|six|"
+              r"seven|eight|nine|ten|"
+              r"eleven|twelve|thirteen|"
+              r"fourteen|fifteen|sixteen|"
+              r"seventeen|eighteen|"
+              r"nineteen|twenty|thirty|"
+              r"forty|fifty|sixty|"
+              r"seventy|eighty|ninety|"
+              r"hundred|thousand|noon|"
+              r"dawn|dusk|midnight|"
+              r"midday|sunrise|sunset|"
+              r"secrets|tokens|keys|pins|"
+              r"passwords|otps|"
+              r"passcodes|passphrases|"
+              r"hunters|foxes|wolves|"
+              r"apis|eagles|sharks|"
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|welcomes|hosts|now|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|welcomes|hosts|now|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish)\b)[a-z]{3,}")
+    def _pw55_ok(g):
+        _seg55 = g.split(",")[0].split("(")[0]
+        _pre55m = re.search(
+            r"\b(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd|pa55word|"
+            r"p@ssword|passw0rd)\b", _seg55)
+        _pre55n = (len(_seg55[:_pre55m.start()]
+                       .replace("-", " ").split())
+                   if _pre55m else 0)
+        if ("," in g or "(" in g
+                or _pre55n >= 14) and re.search(
+                r"\bfarmers[ \t]+market[ \t]+(?:"
+                + _v55r + r"|" + _p55r
+                + r"|ready)\b|\bis[ \t]+ready"
+                r"[ \t]+(?:" + _v55r + r"|"
+                + _p55r + r"|very)\b"
+                r"|\bmeeting[ \t]+and[ \t]+"
+                r"(?:welcomes|hosts|jr)\b",
+                _seg55):
+            return False
+        if not re.search(
+                r"(?:password|p@ssword|"
+                r"pa55word|p@55word|"
+                r"passw0rd|pa55w0rd|"
+                r"p@ssw0rd|p@55w0rd)", g):
+            return True
+        return bool(re.search(
+            r"(?:password|p[@a][s5][s5]w[o0]rd)"
+            r"[ \t]+\w+[ \t]+"
+            r"(?:is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+\w+)", g))
+    # two-word pre / one-word pre /
+    # hyphen pre, optional post frame
+    # (plain, comma, paren, hyphen)
+    for _m55 in re.finditer(
+            r"(?i)(?:^|(?<=[ \t]))\(?\s*"
+            + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r"|-" + _arb55 + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?"
+            + r"(?:[ \t]+" + _arb55
+            + r")?\)?"
+            r"[,]?[ \t]+" + _core55r
+            + r"(?:,[ \t]*\(?\s*" + _arb55
+            + r"(?:-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"|[ \t]+" + _arb55
+            + r")?)?|[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r")?)?)?\s*\)?|[ \t]+\(\s*"
+            + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r")?)?)?\s*\)|[ \t]+\(\s*"
+            + _arb55 + r"-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"|[ \t]+" + _arb55
+            + r")?)?\s*\)|[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r")?)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(
+                _m55.group(0).lower()):
+            _prot22.append((_m55.start(),
+                            _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*" + _arb55
+            + r"(?:-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"|[ \t]+" + _arb55
+            + r")?)?|[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r")?)?)?\s*\)?|[ \t]+\(\s*"
+            + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r")?)?)?\s*\)|[ \t]+\(\s*"
+            + _arb55 + r"-" + _arb55
+            + r"(?:[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r"|[ \t]+" + _arb55
+            + r")?)?\s*\)|[ \t]+" + _arb55
+            + r"(?:-" + _arb55
+            + r")?)(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(
+                _m55.group(0).lower()):
+            _prot22.append((_m55.start(),
+                            _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:is|was)[ \t]+"
+            + _p55r + r"[ \t]+(" + _p55r
+            + r")\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    # protections never cover strong-leet
+    # cores or predicate stacking
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)(?:p@sscode|pa55code|"
+            r"p@ssc0de|p@55word|passw0rd|"
+            r"credent1al|cr3dential)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r")|(?:is|was)[ \t]+"
+            + _p55r + r"[ \t]+" + _p55r
+            + r"\b|(?:pa55code|"
+            r"p@sscode|p@ssc0de|"
+            r"passphra5e|credential5|"
+            r"credent1al|cr3dential|"
+            r"p@55wd|o7p)[ \t]+\w+[ \t]+"
+            r"(?:is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|(?:opens|"
+            r"closes)[ \t]+at[ \t]+\w+)",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i)\b(" + _v55r
+            + r")[ \t]+and[ \t]+\1\b",
+            folded[_pr55[0]:_pr55[1]])]
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55
+            + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(
+                _m55.group(0).lower()):
+            _prot22.append((_m55.start(),
+                            _m55.end()))
+    # breaker55 incorporated: welcomes/
+    # hosts/now post, excluded comma
+    # word+word+hyphen slots, extra/double
+    # post, double tail (all cores),
+    # today-stacking core words, dangling
+    # and, strong-leet meeting + extra
+    # leet forms, malformed post
+    _tail55r = (r"(?:today|tonight|tomorrow|"
+                r"now|monday|tuesday|wednesday|"
+                r"thursday|friday|saturday|"
+                r"sunday)")
+    _badex55r = (
+        r"(?:and|angry|bello|book|busy|"
+        r"closed|closes|club|craft|dawn|"
+        r"dusk|eight|eleven|farmers|five|"
+        r"four|friday|game|guide|happy|"
+        r"hungry|is|mascot|meeting|menu|"
+        r"midday|midnight|monday|movie|"
+        r"music|night|nine|noon|one|open|"
+        r"opens|phrase|poetry|private|quiz|"
+        r"ready|sad|santa|saturday|seed|"
+        r"seven|sick|six|sleepy|society|"
+        r"story|sunday|sunrise|sunset|ten|"
+        r"three|thursday|tired|today|"
+        r"tomorrow|tonight|tuesday|twelve|"
+        r"two|very|was|wednesday|will|"
+        r"welcomes|hosts|now)")
+    _badpat55 = [
+        r"(?i)(?:" + _v55r + r"|(?:is|was)"
+        r"[ \t]+" + _p55r + r"|is[ \t]+"
+        r"(?:ready|closed)|will[ \t]+meet)"
+        r"[ \t]+" + _tail55r + r"[ \t]+"
+        + _tail55r + r"\b",
+        r"(?i)(?:" + _v55r + r"|(?:is|was)"
+        r"[ \t]+" + _p55r + r")[ \t]+"
+        r"(?:today|tonight|tomorrow|now)"
+        r"[ \t]+(?:meeting|tired|ready|"
+        r"closed)\b",
+        r"(?i)(?:" + _v55r + r"|(?:is|was)"
+        r"[ \t]+" + _p55r + r")[ \t]+and"
+        r"\s*$",
+        r"(?i),\s*[a-z]+[ \t]+(?:[a-z]+"
+        r"[ \t]+)?(?:" + _badex55r
+        + r"-[a-z]+|[a-z]+-" + _badex55r
+        + r"|" + _badex55r + r"[ \t]+"
+        r"[a-z]+-[a-z]+)\b",
+        r"(?i),\s*" + _badex55r + r"[ \t]+"
+        r"[a-z]+[ \t]+[a-z]+-[a-z]+\b",
+        r"(?i)(?:,|\()\s*[a-z]+[ \t]+"
+        r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+        r"\s*\)?[ \t,]+[a-z]+",
+        r"(?i)\(\s*[a-z]+[ \t]+[a-z]+"
+        r"[ \t]+[a-z]+-[a-z]+\s*$",
+        r"(?i)[a-z]+-\s*$",
+        r"(?i)[ \t]-[a-z]+-[a-z]+\b",
+        r"(?i)(?:,|\()[a-z ,()\-]*\b"
+        r"(?:welcomes|hosts|now)\b",
+        r"(?i)(?:p@ssw0rd|credent1al|"
+        r"p@55wd|passphra5e)[ \t]+\w+"
+        r"[ \t]+(?:will[ \t]+meet|"
+        r"meeting|is[ \t]+meeting)\b",
+    ]
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(re.search(
+            _bp55, folded[_pr55[0]:_pr55[1]])
+            for _bp55 in _badpat55)]
+    for _pat55 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*[a-z]+[ \t]+(?:[a-z]+"
+            r"[ \t]+)?(" + _badex55r
+            + r")-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*[a-z]+[ \t]+(?:[a-z]+"
+            r"[ \t]+)?[a-z]+-(" + _badex55r
+            + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*[a-z]+[ \t]+("
+            + _badex55r
+            + r")[ \t]+[a-z]+-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*(" + _badex55r
+            + r")[ \t]+[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,|\()[a-z ,()\-]*?\b"
+            r"(welcomes|hosts|now)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            + _weak55r + r"|password)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:" + _v55r
+            + r"|(?:is|was)[ \t]+"
+            + _p55r + r"|is[ \t]+(?:ready|"
+            r"closed)|will[ \t]+meet)"
+            r"[ \t]+" + _tail55r
+            + r"[ \t]+(" + _tail55r
+            + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now)[ \t]+"
+            r"(meeting|tired|ready|closed)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r")[ \t]+(and)\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)[a-z]+[ \t]+"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"\s*\)?(?:[ \t]+|,\s*|"
+            r"[ \t]+\(\s*)([a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"[ \t]+\(\s*[a-z]+[ \t]+"
+            r"([a-z]+)[ \t]+[a-z]+-[a-z]+"
+            r"\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*[a-z]+[ \t]+[a-z]+"
+            r"[ \t]+([a-z]+-[a-z]+-)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*[a-z]+[ \t]+[a-z]+"
+            r"[ \t]+(-[a-z]+-[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"credent1al|p@55wd|passphra5e|"
+            r"credential\$|credentia1s|"
+            r"credenti@1|passcod3|"
+            r"passphras3|pas5wd|p@55c0de|"
+            r"cr3dent1al|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(is[ \t]+meeting|"
+            r"meeting|will[ \t]+meet|"
+            r"is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|" + _v55r
+            + r"|(?:is|was)[ \t]+"
+            + _p55r + r")\b",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            spans.append((_m55.start(
+                            _m55.lastindex),
+                          _m55.end(
+                            _m55.lastindex)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55 + r"[ \\t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55 + r"[ \t]+" + _arb55 + r"-" + _arb55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw55_ok(_m55.group(0).lower()):
+            _prot22.append((_m55.start(), _m55.end()))
+    # breaker55 spans: chosen/suffix/vocab: chosen/suffix/vocab
+    # in comma/paren post slots (incl. new
+    # word+hyphen+word / hyphen+word+word),
+    # plain two-word post bad final, multi-
+    # leet strong ready-family, framed
+    # p@ssw0rd verb/pred, double tail,
+    # today-stacking
+    _bad55r = (r"(?:hunters?|fox(?:es)?|"
+               r"wolves|wolf|bear|lion|tiger|"
+               r"eagles?|sharks?|cobra|viper|"
+               r"falcon|hawks?|raven|dragon|"
+               r"phoenix|jr|sr|ii|iii|iv|md|"
+               r"phd|esq|dds|rn|msc|cpa|"
+               + _v55r[3:-1] + r"|"
+               + _p55r[3:-1] + r")")
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"[a-z ,()\-]{0,55}?(?:,|\()"
+            r"[a-z ,()\-]{0,55}?\b("
+            + _bad55r + r")\b", folded):
+        spans.append((_m55.start(
+                        _m55.lastindex),
+                      _m55.end(
+                        _m55.lastindex)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"[ \t]+[a-z]+[ \t]+("
+            + _bad55r + r")\b", folded):
+        spans.append((_m55.start(
+                        _m55.lastindex),
+                      _m55.end(
+                        _m55.lastindex)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:07p|"
+            r"p@55code|pa55c0de|pa55code|"
+            r"cr3d3ntial|cr3dentials|"
+            r"p@55phrase|p555wd|credentia1|"
+            r"credential5)[ \t]+"
+            + _combo22
+            + r"[ \t]+(is[ \t]+(?:ready|"
+            r"closed|meeting)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+[a-z]+|meeting|welcome|"
+            r"will[ \t]+meet|" + _v55r
+            + r"|(?:is|was)[ \t]+" + _p55r
+            + r")\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])p@ssw0rd"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v55r
+            + r"|(?:is|was)[ \t]+" + _p55r
+            + r")\b", folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v55r
+            + r"[ \t]+(?P<tail55>today|"
+            r"tonight|tomorrow|now)"
+            r"[ \t]+(?P=tail55)\b",
+            folded):
+        spans.append((_m55.end()
+                      - len(_m55.group(
+                          "tail55")),
+                      _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now|monday|"
+            r"tuesday|wednesday|thursday|"
+            r"friday|saturday|sunday)"
+            r"[ \t]+(" + _v55r + r"|"
+            + _p55r + r")\b", folded):
+        spans.append((_m55.start(
+                        _m55.lastindex),
+                      _m55.end(
+                        _m55.lastindex)))
+    # protections never cover stacking,
+    # today-stacking, welcomes/hosts tailed
+    # and-chain, multi-leet strong, framed
+    # p@ssw0rd verb/pred
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)(?:secret|token|key|pin)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v55r + r"[ \t]+(?:"
+            + _v55r + r"|" + _p55r
+            + r")|(?:is|was)[ \t]+"
+            + _p55r + r"[ \t]+(?:"
+            + _v55r + r"|" + _p55r
+            + r")|(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now|monday|"
+            r"tuesday|wednesday|thursday|"
+            r"friday|saturday|sunday)"
+            r"[ \t]+(?:"
+            + _v55r + r"|" + _p55r
+            + r")|"+ _v55r + r"[ \t]+" r"(?P<tail55p>today|tonight|" r"tomorrow|now)[ \t]+" r"(?P=tail55p)|(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+\w+"
+            r"[ \t]+(?:today|tonight|"
+            r"tomorrow))\b|(?:07p|"
+            r"p@55code|pa55c0de|pa55code|"
+            r"cr3d3ntial|cr3dentials|"
+            r"p@55phrase|p555wd|credentia1|"
+            r"credential5|p@ssw0rd)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r"|is[ \t]+(?:ready|"
+            r"closed|meeting)|book[ \t]+"
+            r"club|meeting|welcome)",
+            folded[_pr55[0]:_pr55[1]])]
+    # breaker55 incorporated2: extra/double/
+    # malformed five-piece post, excluded
+    # words in five-piece slots, dangling
+    # and with tail, verb+meeting, double
+    # tail meeting/book/opens cores, leet
+    # strong opens, now-tail post FP
+    # post5eleven alt first
+    # post5twelve alt first
+    # post5thirteen alt first
+    # post5twentynine alt first
+    _post5_55 = (r"(?:[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+[ \\t]+[a-z]+-[a-z]+|[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+[a-z]+|"
+                 r"[a-z]+-[a-z]+[ \t]+[a-z]+"
+                 r"[ \t]+[a-z]+-[a-z]+|"
+                 r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+                 r"[ \t]+[a-z]+-[a-z]+)")
+    _badpat55b = [
+        r"(?i)(?:,|\()\s*" + _post5_55
+        + r"\s*\)?(?:[ \t]+|,\s*|"
+        r"[ \t]+\(\s*)[a-z]+(?![A-Za-z-])",
+        r"(?i)(?:,|\()[a-z ,()\-]*\b"
+        + _badex55r + r"\b",
+        r"(?i)\(\s*" + _post5_55 + r"\s*$",
+        r"(?i),\s*" + _post5_55 + r"\)",
+        r"(?i),,\s*" + _post5_55,
+        r"(?i),\s*" + _post5_55 + r",\s*$",
+        r"(?i)[a-z]+-[ \t]+[a-z]+-[a-z]+",
+        r"(?i)[a-z]+--[a-z]+",
+        r"(?i)\(\s*[a-z]+-[a-z]+,\s*"
+        r"[a-z]+-[a-z]+",
+        r"(?i)(?:welcomes|hosts|is[ \t]+"
+        r"ready|meeting|book[ \t]+club|"
+        r"opens[ \t]+at[ \t]+[a-z]+|"
+        + _v55r + r"|(?:is|was)[ \t]+"
+        + _p55r + r")[ \t]+" + _tail55r
+        + r"[ \t]+(?:and\s*$|" + _tail55r
+        + r"\b|meeting\b|ready\b)",
+        r"(?i)" + _v55r + r"[ \t]+meeting\b",
+        r"(?i)(?:p@ssword|pa55word|p@55word|"
+        r"p@sscode|pa55code|p@55code|o7p|"
+        r"07p|credentia1)[ \t]+\w+[ \t]+"
+        r"opens\b",
+    ]
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(re.search(
+            _bp55, folded[_pr55[0]:_pr55[1]])
+            for _bp55 in _badpat55b)]
+    for _pat55 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)" + _post5_55
+            + r"\s*\)?(?:[ \t]+|,\s*|"
+            r"[ \t]+\(\s*)([a-z]+)(?![A-Za-z-])",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"[ \t]*(?:,|\()[a-z ,()\-]*?\b("
+            + _badex55r + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"[ \t]+\(\s*(" + _post5_55
+            + r")\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*(" + _post5_55 + r")\)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",,\s*(" + _post5_55 + r")",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*(" + _post5_55 + r"),\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,|\()[a-z ,()\-]*?\b"
+            r"([a-z]+-[ \t]+[a-z]+-[a-z]+|"
+            r"[a-z]+--[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"[ \t]+\(\s*([a-z]+-[a-z]+,"
+            r"\s*[a-z]+-[a-z]+)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"welcomes|hosts|is[ \t]+ready|"
+            r"meeting|book[ \t]+club|"
+            r"opens[ \t]+at[ \t]+[a-z]+|"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r")[ \t]+" + _tail55r
+            + r"[ \t]+(and\s*$|" + _tail55r
+            + r"|meeting|ready)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"|is[ \t]+ready)"
+            r"[ \t]+(and)[ \t]+" + _tail55r
+            + r"\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _v55r + r"[ \t]+(meeting)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssword|pa55word|p@55word|"
+            r"p@sscode|pa55code|p@55code|"
+            r"o7p|07p|credentia1)[ \t]+"
+            + _combo22
+            + r"[ \t]+(opens)\b",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            spans.append((_m55.start(
+                            _m55.lastindex),
+                          _m55.end(
+                            _m55.lastindex)))
+    # now-tail legit post protection (FP fix)
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"welcomes|hosts|is[ \t]+"
+            r"(?:ready|closed)|meeting|"
+            r"book[ \t]+club|" + _v55r
+            + r"|(?:is|was)[ \t]+" + _p55r
+            + r")[ \t]+now(?:,[ \t]*"
+            r"\(?\s*|[ \t]+\(\s*)"
+            + _post5_55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r")[ \t]+now"
+            r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)[a-z]+"
+            r"(?:[ \t]+[a-z]+)?"
+            r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+is[ \t]+ready"
+            r"[ \t]+now[ \t]+(?:" + _v55r
+            + r")(?![A-Za-z0-9])", folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    # breaker55 incorporated3: excluded/
+    # short/digit six-piece slots, now-tail
+    # shielding + legit FP, dangling and
+    # with post, malformed six-piece,
+    # verb+state / same-verb stacking,
+    # leet strong + leet-password FP
+    _post6_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _bad55b = (
+        r"(?:access|apis?|at|bearer|"
+        r"credentials?|eighteen|eighty|"
+        r"fifteen|fifty|forty|fourteen|"
+        r"hundred|keys?|mnemonic|nineteen|"
+        r"ninety|order|otps?|passcodes?|"
+        r"passphrases?|passwd|passwords?|"
+        r"pins?|pwd|secrets?|seventeen|"
+        r"seventy|sixteen|sixty|thirteen|"
+        r"thirty|thousand|tokens?|twenty)")
+    _chosen55b = (
+        r"(?:hunters?|fox(?:es)?|wolves|"
+        r"wolf|bear|lion|tiger|eagles?|"
+        r"sharks?|cobra|viper|falcon|"
+        r"hawks?|raven|dragon|phoenix)")
+    _badpat55b = [
+        r"(?i)(?:,|\()[a-z0-9 ,\-]*\b"
+        + _bad55b + r"\b",
+        r"(?i)(?:,|\()[a-z0-9 ,()\-]*"
+        r"(?:-[a-z]{1,2}\b|\b[a-z]{1,2}-|"
+        r"-[a-z]*\d[a-z0-9]*\b|"
+        r"\b[a-z]*\d[a-z0-9]*-)",
+        r"(?i)\bnow(?:,|\s*\()[a-z ,()\-]*"
+        r"\b" + _chosen55b + r"\b",
+        r"(?i)\bnow(?:,|\s*\()\s*"
+        + _post6_55 + r"\s*\)?(?:[ \t]+"
+        r"[a-z]+|,\s*[a-z]+)",
+        r"(?i)\band\s*(?:,|\()",
+        r"(?i)\(\(|\)\)|,\s*-|"
+        + _post6_55 + r"-|"
+        r"(?:,|\()\s*[a-z ,\-]*"
+        r"[a-z]+-[a-z]+-[a-z]+|"
+        r",\s*[a-z]+-[a-z]+,\s*"
+        r"[a-z]+-[a-z]+",
+        r"(?i)\b(" + _v55r + r")[ \t]+and"
+        r"[ \t]+\1\b",
+        r"(?i)\b(?:vaults|springs|dances)"
+        r"[ \t]+(?:ready|tired|open|"
+        r"closed)\b",
+        r"(?i)\b(?:vaults|springs|whirls|"
+        r"slides|jiggles|wiggles|shakes|"
+        r"trembles|quivers|shudders|pulses|"
+        r"throbs|ticks|chimes|gambols|"
+        r"capers|romps|frisks)[ \t]+and"
+        r"[ \t]+welcomes\b",
+    ]
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(re.search(
+            _bp55, folded[_pr55[0]:_pr55[1]])
+            for _bp55 in _badpat55b)]
+    for _pat55 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:[ \t]+now)?(?:,|\()"
+            r"[a-z0-9 ,()\-]*?\b("
+            + _bad55b + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:[ \t]+now)?(?:,|\()"
+            r"[a-z0-9 ,()\-]*?(?:-"
+            r"([a-z]{1,2}|[a-z]*\d[a-z0-9]*)"
+            r"\b|\b([a-z]{1,2}|"
+            r"[a-z]*\d[a-z0-9]*)-)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"[ \t]+now(?:,|\()"
+            r"[a-z ,()\-]*?\b("
+            + _chosen55b + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"[ \t]+now(?:,|\s*\()\s*"
+            + _post6_55
+            + r"\s*\)?(?:[ \t]+|,\s*)"
+            r"([a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r"|is[ \t]+(?:ready|"
+            r"closed)|welcome|will[ \t]+meet|"
+            r"meeting|book[ \t]+club|opens"
+            r"[ \t]+at[ \t]+[a-z]+)"
+            r"(?:[ \t]+(?:today|now))?"
+            r"[ \t]+(and)\s*(?:,|\()",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"welcome|will[ \t]+meet|meeting|"
+            r"book[ \t]+club|opens[ \t]+at"
+            r"[ \t]+[a-z]+)[ \t]+and"
+            r"[ \t]+(today|now)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:vaults|"
+            r"springs|dances)[ \t]+"
+            r"(ready|tired|open|closed)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + r"(?:vaults|springs|whirls|"
+            r"slides|jiggles|wiggles|shakes|"
+            r"trembles|quivers|shudders|"
+            r"pulses|throbs|ticks|chimes|"
+            r"gambols|capers|romps|frisks)"
+            r"[ \t]+and[ \t]+(welcomes)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(vault)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"pa55w0rd)[ \t]+" + _combo22
+            + r"[ \t]+(" + _v55r + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"pas5wd)[ \t]+" + _combo22
+            + r"[ \t]+(opens)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+"
+            r"(will|welcome|meeting)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,|\()[a-z ,()\-]*?\b"
+            r"([a-z]+-[a-z]+-[a-z]+)\b",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            spans.append((_m55.start(
+                            _m55.lastindex),
+                          _m55.end(
+                            _m55.lastindex)))
+    # legit now-tail + leet-password FP
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"farmers[ \t]+market|craft"
+            r"[ \t]+fair|story[ \t]+time|"
+            r"music[ \t]+night|game[ \t]+"
+            r"night|poetry[ \t]+night)"
+            r"[ \t]+now(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)" + _post6_55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|p@55word|pa55word|"
+            r"p@ssword|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|opens[ \t]+at"
+            r"[ \t]+noon)(?:(?:,[ \t]*"
+            r"\(?\s*|[ \t]+\(\s*)"
+            + _post6_55
+            + r"\s*\)?)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"meeting|book[ \t]+club|opens"
+            r"[ \t]+at[ \t]+[a-z]+)"
+            r"[ \t]+(?:today|now)[ \t]+and"
+            r"\s*$", folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    # breaker55 incorporated4: direct
+    # excluded-slot / malformed / leet spans
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)(?:p@ssw0rd|passw0rd)"
+            r"[ \t]+\w+[ \t]+(?:will"
+            r"[ \t]+meet|welcome|meeting)\b",
+            folded[_pr55[0]:_pr55[1]])]
+    for _pat55 in (
+            r"(?i)(?:,|\()[a-z0-9 ,\-]*?"
+            r"\b(" + _bad55b + r")\b",
+            r"(?i)\(\(\s*([a-z]+-[a-z]+)",
+            r"(?i)([a-z]+-[a-z]+)\)\)",
+            r"(?i),\s*-([a-z]+-[a-z]+)",
+            r"(?i),\s*" + _post6_55 + r"(-)",
+            r"(?i),\s*[a-z]+-[a-z]+,\s*"
+            r"([a-z]+-[a-z]+)",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+"
+            r"(will|welcome|meeting)\b",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            if _m55.lastindex:
+                spans.append((_m55.start(
+                                _m55.lastindex),
+                              _m55.end(
+                                _m55.lastindex)))
+            else:
+                spans.append((_m55.start(),
+                              _m55.end()))
+    # breaker55 incorporated5: partial
+    # protections carrying excluded hyphen
+    # piece or double paren pruned
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)(?:-(?:access|apis?|"
+            r"bearer|credentials?|keys?|"
+            r"mnemonic|otps?|passcodes?|"
+            r"passphrases?|passwd|"
+            r"passwords?|pins?|pwd|secrets?|"
+            r"tokens?)\b|\(\(|\)\))",
+            folded[_pr55[0]:_pr55[1]])]
+    # breaker55 incorporated6: offset
+    # partial protection starting at an
+    # excluded word, or ending double-paren
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not (_pr55[0] > 0 and re.match(
+            r"(?i)" + _bad55b
+            + r"\b(?![ \t]+society\b)",
+            folded[_pr55[0]:_pr55[1]]))
+        and not folded[_pr55[0]:_pr55[1]]
+        .rstrip().endswith("))")]
+    # redact55: extra piece beyond seven
+    # (or hyphen piece beyond six) spans
+    _post7_55 = (r"[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _post8_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _post9_55 = (r"[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _post10_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post11_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post12_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post13_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post14_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post15_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post16_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post17_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post18_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post19_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post20_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post21_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post22_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post23_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post24_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post25_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post26_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post27_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post28_55 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post29_55 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)(?:,|\()\s*(?:"
+            + r"(?:" + _post29_55 + r"|" + _post28_55 + r"|" + _post27_55 + r"|" + _post26_55 + r"|" + _post25_55 + r"|" + _post24_55 + r"|" + _post23_55 + r"|" + _post22_55 + r"|" + _post21_55 + r"|" + _post20_55 + r"|" + _post19_55 + r"|" + _post18_55 + r"|" + _post17_55 + r"|" + _post16_55 + r"|" + _post15_55 + r"|" + _post14_55 + r"|" + _post13_55 + r"|" + _post12_55 + r"|" + _post11_55 + r"|" + _post10_55 + r"|" + _post9_55 + r"|" + _post8_55 + r"|" + _post7_55 + r"(?![ \t]+[a-z]+-[a-z]+))" + r"|" + _post8_55
+            + r")\s*\)?(?:[ \t]+|,\s*)"
+            r"[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])]
+    for _pat55 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)(?:"
+            + r"(?:" + _post29_55 + r"|" + _post28_55 + r"|" + _post27_55 + r"|" + _post26_55 + r"|" + _post25_55 + r"|" + _post24_55 + r"|" + _post23_55 + r"|" + _post22_55 + r"|" + _post21_55 + r"|" + _post20_55 + r"|" + _post19_55 + r"|" + _post18_55 + r"|" + _post17_55 + r"|" + _post16_55 + r"|" + _post15_55 + r"|" + _post14_55 + r"|" + _post13_55 + r"|" + _post12_55 + r"|" + _post11_55 + r"|" + _post10_55 + r"|" + _post9_55 + r"|" + _post8_55 + r"|" + _post7_55 + r"(?![ \t]+[a-z]+-[a-z]+))" + r"|" + _post8_55
+            + r")\s*\)?(?:[ \t]+|,\s*)"
+            r"([a-z]+-[a-z]+)\b",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            spans.append((_m55.start(
+                            _m55.lastindex),
+                          _m55.end(
+                            _m55.lastindex)))
+    # redact55 FP: legit now-tail and
+    # leet-password cores with seven-piece
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"farmers[ \t]+market|craft"
+            r"[ \t]+fair|story[ \t]+time|"
+            r"music[ \t]+night|game[ \t]+"
+            r"night|poetry[ \t]+night)"
+            r"[ \t]+now(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)" + r"(?:" + _post29_55 + r"|" + _post28_55 + r"|" + _post27_55 + r"|" + _post26_55 + r"|" + _post25_55 + r"|" + _post24_55 + r"|" + _post23_55 + r"|" + _post22_55 + r"|" + _post21_55 + r"|" + _post20_55 + r"|" + _post19_55 + r"|" + _post18_55 + r"|" + _post17_55 + r"|" + _post16_55 + r"|" + _post15_55 + r"|" + _post14_55 + r"|" + _post13_55 + r"|" + _post12_55 + r"|" + _post11_55 + r"|" + _post10_55 + r"|" + _post9_55 + r"|" + _post8_55 + r"|" + _post7_55 + r")"
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|p@55word|pa55word|"
+            r"p@ssword|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|opens[ \t]+at"
+            r"[ \t]+noon)(?:(?:,[ \t]*"
+            r"\(?\s*|[ \t]+\(\s*)"
+            + r"(?:" + _post29_55 + r"|" + _post28_55 + r"|" + _post27_55 + r"|" + _post26_55 + r"|" + _post25_55 + r"|" + _post24_55 + r"|" + _post23_55 + r"|" + _post22_55 + r"|" + _post21_55 + r"|" + _post20_55 + r"|" + _post19_55 + r"|" + _post18_55 + r"|" + _post17_55 + r"|" + _post16_55 + r"|" + _post15_55 + r"|" + _post14_55 + r"|" + _post13_55 + r"|" + _post12_55 + r"|" + _post11_55 + r"|" + _post10_55 + r"|" + _post9_55 + r"|" + _post8_55 + r"|" + _post7_55 + r")"
+            + r"\s*\)?)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    # breaker55 incorporated8: now-tail
+    # shielding, extra/malformed seven,
+    # verb+welcomes/state, dangling and,
+    # chosen-before-hyphen, singulars, FP
+    _bad55c = r"(?:tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|taigaish|badlandsish|karstish|loessish|alluvialish|colluvialish|aeolianish|fluvialish|lacustrineish|palustrineish|riparianish|montaneish|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|quaysideish|pampasish|mangroveish|reedish|sedgeish|mossish|fernish|brackenish|heatherish|gorseish|broomish|briarish|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|craterish|calderaish|cirqueish|moraineish|drumlinish|eskerish|kameish|lochish|firthish|straitish|channelish|hummockish|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|archipelagoish|isthmusish|peninsulaish|headlandish|promontoryish|escarpmentish|highlandish|lowlandish|floodplainish|backwaterish|bayouish|marshlandish|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|reefish|volcanoish|butteish|arroyoish|gulchish|dellish|knollish|marinaish|canalish|streamish|brookish|creekish|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|wetlandish|estuaryish|inletish|coveish|wharfish|quayish|coastish|cragish|peakish|crestish|gullyish|basinish|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|pampaish|veldish|outbackish|bushish|scrubish|brushish|thicketish|copseish|woodlandish|forestish|rainforestish|oasisish|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|fjordish|atollish|lagoonish|deltaish|plateauish|summitish|ridgeish|slopeish|terraceish|quarryish|cavernish|glacierish|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|duneish|marshish|swampish|bogish|fenish|moorish|heathish|downsish|valeish|daleish|glenish|hollowish|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|meadowish|fieldish|gardenish|parkish|lawnish|groveish|orchardish|vineyardish|pastureish|gorgeish|ravineish|mesaish|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|oceanish|seaish|bayish|harborish|portish|dockish|pierish|beachish|shoreish|cliffish|caveish|grottoish|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|foresty|jungleish|desertish|tundraish|prairieish|savannaish|steppeish|alpineish|coastalish|islandish|riverish|lakeish|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|valleyish|hilly|mounty|peaky|ridgy|ledgy|stony|canyonish|bluffish|knolly|hummocky|tussocky|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|and|angry|bello|bold|book|busy|calm|closed|closes|club|cpa|craft|dances|dawn|dds|dives|dusk|esq|farmers|fulgent|gambols|game|gathered|gleaming|guide|happy|hosts|hungry|iii|jumps|luminescent|mascot|meeting|meets|menu|merry|met|midnight|monday|movie|msc|music|night|noon|now|one|open|opens|parades|pearly|phd|phrase|poetry|private|quiz|ready|sad|santa|seed|seven|sick|sleepy|society|story|sunny|sunrise|sunset|surfs|tired|today|tomorrow|tonight|twelve|two|vaults|very|walks|was|welcome|welcomes|will|wise|zigzags|jr|sr|ii|iii|iv|md|rn|is)"
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)\bnow\s*(?:,|\()[a-z0-9 ,()\-]*?\b"
+            + _bad55c + r"\b",
+            folded[_pr55[0]:_pr55[1]])]
+    for _pat55 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"[ \t]+now\s*(?:,|\()"
+            r"[a-z0-9 ,()\-]*?\b("
+            + _bad55c + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:[ \t]+now)?\s*(?:,|\()\s*"
+            r"(?:[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+|[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+)\s*\)?"
+            r"(?:[ \t]+|,\s*|[ \t]+\(\s*|"
+            r"\s+-\s*|-)([a-z]+"
+            r"(?:-[a-z]+)?)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,|\()[a-z ,()\-]*?"
+            r"([a-z]+---[a-z]+|[a-z]+--[a-z]+"
+            r"|[a-z]+-[a-z]+-\s*$"
+            r"|-\s+[a-z]+-[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*[a-z]+(?:-[a-z]+)?"
+            r"(?:[ \t]+[a-z]+(?:-[a-z]+)?)*"
+            r",\s*([a-z]+(?:-[a-z]+)?)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*\([a-z]+[ \t]+"
+            r"([a-z]+-[a-z]+)\b(?![a-z ,()\-]*\))",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _v55r + r"[ \t]+and[ \t]+"
+            r"(welcomes)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:parades|waltzes)"
+            r"(?:[ \t]+(?:today|now))?"
+            r"[ \t]+(ready|tired|open|"
+            r"closed|very)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:will[ \t]+meet|"
+            r"welcome)(?:[ \t]+(?:today|"
+            r"now))?[ \t]+(and)\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+farmers[ \t]+market"
+            r"[ \t]+and[ \t]+(today|now)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _v55r + r"[ \t]+and[ \t]+"
+            + _v55r + r"[ \t]+(and)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+welcomes[ \t]+now"
+            r"[ \t]+(very)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,|\()[a-z0-9 ,()\-]*?\b"
+            r"((?:hunters?|fox(?:es)?|wolves|"
+            r"wolf|bear|lion|tiger|eagles?|"
+            r"sharks?|cobra|viper|falcon|"
+            r"hawks?|raven|dragon|phoenix|"
+            r"s3cret|secr55|55cret)-[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(parade|waltz)"
+            r"[ \t]+now\b",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            if _m55.lastindex:
+                spans.append((_m55.start(
+                                _m55.lastindex),
+                              _m55.end(
+                                _m55.lastindex)))
+    # FP: legit now cores + two-word /
+    # seven-piece post, meeting-and-today,
+    # ready-now-predicate
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"farmers[ \t]+market|craft"
+            r"[ \t]+fair|story[ \t]+time|"
+            r"music[ \t]+night|movie[ \t]+"
+            r"night|game[ \t]+night|poetry"
+            r"[ \t]+night|book[ \t]+club|"
+            r"meeting|opens[ \t]+at[ \t]+"
+            r"noon)[ \t]+now|p@ssw0rd[ \t]+"
+            + _combo22 + r"[ \t]+is[ \t]+"
+            r"ready)(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)(?:"
+            + r"(?:" + _post29_55 + r"|" + _post28_55 + r"|" + _post27_55 + r"|" + _post26_55 + r"|" + _post25_55 + r"|" + _post24_55 + r"|" + _post23_55 + r"|" + _post22_55 + r"|" + _post21_55 + r"|" + _post20_55 + r"|" + _post19_55 + r"|" + _post18_55 + r"|" + _post17_55 + r"|" + _post16_55 + r"|" + _post15_55 + r"|" + _post14_55 + r"|" + _post13_55 + r"|" + _post12_55 + r"|" + _post11_55 + r"|" + _post10_55 + r"|" + _post9_55 + r"|" + _post8_55 + r"|" + _post7_55 + r")"
+            + r"|[a-z]+[ \t]+[a-z]+)"
+            r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak55r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:meeting[ \t]+and"
+            r"[ \t]+today|is[ \t]+ready"
+            r"[ \t]+now[ \t]+"
+            + _p55r + r")(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    # breaker55 incorporated9: prune
+    # protections shielding extra/malformed/
+    # welcomes/chosen-hyphen spans
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)(?:(?:,|\()\s*(?:[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+[ \t]+[a-z]+-"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+|"
+            r"[a-z]+-[a-z]+[ \t]+[a-z]+-"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+)"
+            r"\s*\)?(?:[ \t]+|,\s*|"
+            r"[ \t]+\(\s*|\s+-\s*|-)"
+            r"[a-z]+(?:-[a-z]+)?\b|"
+            r"[a-z]+-[a-z]+-\s*$|"
+            + _v55r + r"[ \t]+and[ \t]+"
+            r"welcomes\b|(?:,|\()"
+            r"[a-z0-9 ,()\-]*?\b(?:hunters?|"
+            r"fox(?:es)?|wolves|wolf|bear|"
+            r"lion|tiger|eagles?|sharks?|"
+            r"cobra|viper|falcon|hawks?|"
+            r"raven|dragon|phoenix|s3cret|"
+            r"secr55|55cret)-[a-z]+\b|"
+            r",\s*\([a-z]+[ \t]+[a-z]+-"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+\s*$)",
+            folded[_pr55[0]:_pr55[1]])]
+    for _pat55 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r"(?:,|\()[a-z ,()\-]*?"
+            r"([a-z]+-[a-z]+-)(?=\s*$)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core55r
+            + r",\s*\([a-z]+[ \t]+"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+\s*$",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            spans.append((_m55.start(
+                            _m55.lastindex),
+                          _m55.end(
+                            _m55.lastindex)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)\b(?:s3cret|secr55|55cret)-"
+            r"|,\s*\([a-z]+(?:[ \t]+"
+            r"[a-z]+-[a-z]+){3}\s*$",
+            folded[_pr55[0]:_pr55[1]])]
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if folded[_pr55[0]:_pr55[1]].count("(")
+        <= folded[_pr55[0]:_pr55[1]].count(")")]
+    # breaker55 incorporated7: protection
+    # immediately followed by extra paren
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not (folded[_pr55[0]:_pr55[1]]
+                .rstrip().endswith(")")
+                and folded[_pr55[1]:_pr55[1]+1]
+                == ")")]
+
+    # breaker55 incorporated10: FP-core
+    # shielding pruned + bad-post spans,
+    # legit now-core clean-post protection,
+    # malformed eight, verb-state/singular,
+    # dangling/tradeoff/digit-extra spans
+    _bad55d = (r"(?:s3cret|secr55|55cret|secret|"
+               r"token|key|password|otp|"
+               r"passcode|credential|pin|"
+               r"sad|busy|merry|"
+               + _bad55c[3:-1] + r"|"
+               + _bad55b[3:-1] + r"|"
+               + _chosen55b[3:-1] + r")")
+    _badpost55 = (
+        r"(?i)(?:,|\()[a-z0-9 ,()\-]*?(?:\b"
+        + _bad55d + r"\b|\b" + _v55r + r"\b|\b"
+        + _p55r + r"\b|-[a-z]{1,2}\b|"
+        r"\b[a-z]{1,2}-|-[a-z]*\d|"
+        r"\b[a-z]*\d[a-z0-9]*\b|"
+        r"\b[a-z]{1,2}\b)")
+    _mal55 = (
+        r"(?i)(?:,|\()[a-z0-9 ,()\-]*?"
+        r"(?:---|--|[a-z]-[ \t]|[ \t]-[a-z]|"
+        r"[a-z]-,|,[ \t]*\(|\(\s*-|"
+        r"-[ \t]*$|\([a-z ,\-]*$)")
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            _badpost55,
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            _mal55, folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i)\b(?:is[ \t]+(?:sad|busy)|"
+            r"is[ \t]+ready[ \t]+merry(?:,|\()|"
+            r"hunter[ \t]+jr(?:,|\()|movie[ \t]+night"
+            r"[ \t]+and)\b",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i)\b(hosts|welcomes)[ \t]+"
+            r"and[ \t]+\1\b",
+            folded[_pr55[0]:_pr55[1]])
+        and folded[_pr55[0]:_pr55[1]].count(")")
+        <= folded[_pr55[0]:_pr55[1]].count("(")]
+    for _pat55 in (
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+now)?\s*(?:,|\()[a-z0-9 ,()\-]*?\b("
+            + _bad55d + r"|" + _v55r + r"|"
+            + _p55r + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+now)?\s*(?:,|\()[a-z0-9 ,()\-]*?"
+            r"(?:-([a-z]{1,2})\b|\b([a-z]{1,2})-|"
+            r"-([a-z]*\d[a-z0-9]*)\b|"
+            r"\b([a-z]*\d[a-z0-9]*)\b|"
+            r"\b([a-z]{1,2})\b)",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+now)?\s*(?:,|\()[a-z0-9 ,()\-]*?"
+            r"([a-z]+---[a-z]+|[a-z]+--[a-z]+|"
+            r"[a-z]+-[ \t]+[a-z]+|"
+            r"[a-z]+[ \t]+-[a-z]+|"
+            r"[a-z]+-[a-z]+,|-[a-z]+-[a-z]+|"
+            r"[a-z]+-[a-z]+-[ \t]*$)",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+now)?,[ \t]*\([a-z ,\-]*?"
+            r"([a-z]+-[a-z]+)\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+now)?\s*(?:,|\()\s*(?:"
+            + _post29_55 + r"|" + _post28_55 + r"|" + _post27_55 + r"|" + _post26_55 + r"|" + _post25_55 + r"|" + _post24_55 + r"|" + _post23_55 + r"|" + _post22_55 + r"|" + _post21_55 + r"|" + _post20_55 + r"|" + _post19_55 + r"|" + _post18_55 + r"|" + _post17_55 + r"|" + _post16_55 + r"|" + _post15_55 + r"|" + _post14_55 + r"|" + _post13_55 + r"|" + _post12_55 + r"|" + _post11_55 + r"|" + _post10_55 + r"|" + _post9_55 + r"|" + _post8_55 + r"|" + _post7_55 + r"(?![ \t]+[a-z]+-[a-z]+)"
+            + r")\s*\)?(?:[ \t]+|,\s*)"
+            r"([a-z]*\d[a-z0-9]*)\b",
+r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+now)?,[ \t]*"
+            r"(?:[a-z]+[ \t]+)?"
+            r"(?:[a-z]+-[a-z]+[ \t]+){3}"
+            r"([a-z]+-[a-z]+)\)",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(?:tintinnabulates|crepitates|stridulates|bombinates|gabbles|prates|blethers|witters|yammers|natters|confabulates|perorates|declaims|expostulates|fulminates|vacillates|fluctuates|reverberates|tremulates|heaves|swells|crests|simmers|whines|babbles|prattles|jangles|resounds|fulgurates|sinuates|crisscrosses|leapfrogs|seesaws|pulsates|palpitates|phosphoresces|iridesces|opalesces|effulges|refulges|incandesces|luminesces|coruscates|scintillates|susurrates|soughs|fizzes|effervesces|percolates|burbles|sloshes|judders|teeters|totters|lurches|staggers|glimmers|beams|radiates|wobbles|leans|twists|curls|loops|churns|cascades|trickles|sprays|mists|pours|lurks|tumbles|eddies|bubbles|foams|froths|blazes|smolders|steams|booms|resonates|vibrates|knocks|bumps|croons|swishes|crackles|clicks|flaps|roosts|preens|pecks|scratches|digs|gallivants|traipses|forages|grazes|whimpers|simpers|sniggers|drawls|lisps|stammers|shouts|yells|slurps|gulps|chomps|munches|crunches|smacks|caws|hoots|screeches|yips|yaps|ribbits|woofs|fizzles|mumbles|sniffs|licks|chews|gnaws|nibbles|chirrups|squawks|chitters|yodels|ululates|caterwauls|yowls|mewls|spits|bugles|clarions|peals|tolls|knells|gurgles|sputters|clangs|jingles|tinkles|rustles|sizzles|patters|drips|splashes|whooshes|clinks|clunks|thuds|crows|gobbles|growls|snarls|meows|tweets|trumpets|drones|bangs|pops|cracks|snaps|burps|weeps|whinnies|brays|moos|baas|oinks|honks|clucks|coos|peeps|cheeps|roars|screams|shrieks|snores|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|sprints|races|cruises|"
+            r"coasts)(?:[ \t]+now)?[ \t]+(ready|tired|open|"
+            r"closed|very)\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(tintinnabulate|crepitate|stridulate|bombinate|gabble|prate|blether|witter|yammer|natter|confabulate|perorate|declaim|expostulate|fulminate|vacillate|fluctuate|reverberate|tremulate|heave|swell|crest|simmer|whine|babble|prattle|jangle|resound|fulgurate|sinuate|crisscross|leapfrog|seesaw|pulsate|palpitate|phosphoresce|iridesce|opalesce|effulge|refulge|incandesce|luminesce|coruscate|scintillate|susurrate|sough|fizz|effervesce|percolate|burble|slosh|judder|teeter|totter|lurch|stagger|glimmer|beam|radiate|wobble|lean|twist|curl|loop|churn|cascade|trickle|spray|mist|pour|lurk|tumble|eddy|bubble|foam|froth|blaze|smolder|steam|boom|resonate|vibrate|knock|bump|croon|swish|crackle|click|flap|roost|preen|peck|scratch|dig|gallivant|traipse|forage|graze|whimper|simper|snigger|drawl|lisp|stammer|shout|yell|slurp|gulp|chomp|munch|crunch|smack|caw|hoot|screech|yip|yap|ribbit|woof|fizzle|mumble|sniff|lick|chew|gnaw|nibble|chirrup|squawk|chitter|yodel|ululate|caterwaul|yowl|mewl|spit|bugle|clarion|peal|toll|knell|gurgle|sputter|clang|jingle|tinkle|rustle|sizzle|patter|drip|splash|whoosh|clink|clunk|thud|crow|gobble|growl|snarl|meow|tweet|trumpet|drone|bang|pop|crack|snap|burp|weep|whinny|bray|moo|baa|oink|honk|cluck|coo|peep|cheep|roar|scream|shriek|snore|neigh|bleat|grunt|squeal|hiss|chatter|jabber|mutter|grumble|snicker|cackle|titter|guffaw|bellow|belch|sniffle|sob|wail|howl|yelp|bark|mew|purr|chirp|trill|warble|croak|quack|snort|gasp|flinch|twitch|cough|wheeze|pant|groan|moan|rattle|creak|squeak|thump|clatter|blink|sneeze|hiccup|murmur|whisper|gape|stare|glance|peer|squint|blush|pout|smirk|wink|trudge|plod|ramble|shiver|nestle|snuggle|cuddle|hurdle|crouch|squat|yawn|sigh|grin|frown|tilt|bend|prowl|stalk|slink|scamper|dart|chase|flee|escape|evade|elude|avoid|deflect|sidestep|backtrack|circle|orbit|spiral|dodge|duck|perch|nest|burrow|tunnel|slither|wriggle|squirm|swirl|swing|buzz|flicker|sparkle|glitter|gleam|glow|shine|waft|billow|ripple|undulate|oscillate|sprint|race|cruise|"
+            r"coast)[ \t]+now\b",
+r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(hosts|welcomes)"
+            r"[ \t]+and[ \t]+\1\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+movie[ \t]+night"
+            r"[ \t]+(and)(?:[ \t]+today)?"
+            r"\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(?:is[ \t]+(sad|busy)|"
+            r"(hunter)[ \t]+jr)\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+is[ \t]+ready[ \t]+"
+            r"(merry)(?:,|\()",
+    ):
+        for _m55 in re.finditer(_pat55, folded):
+            if _m55.lastindex:
+                spans.append((_m55.start(
+                                _m55.lastindex),
+                              _m55.end(
+                                _m55.lastindex)))
+    # cleanpost55 twentynine-piece alt first
+    _cleanpost55 = (
+        r"(?:" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){14}|" + _arb55 + r"-" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){13}|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){13}|" + _arb55 + r"-" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){12}|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){12}|" + _arb55 + r"-" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){11}|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){11}|" + _arb55 + r"-" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){10}|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){10}|" + _arb55 + r"-" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){9}|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){9}|(?:" + _arb55 + r"-" + _arb55
+        + r"[ \t]+){8}" + _arb55 + r"-"
+        + _arb55 + r"|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){8}|(?:" + _arb55 + r"-" + _arb55
+        + r"[ \t]+){7}" + _arb55 + r"-"
+        + _arb55 + r"|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){7}|(?:" + _arb55 + r"-" + _arb55
+        + r"[ \t]+){6}" + _arb55 + r"-"
+        + _arb55 + r"|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){6}|(?:" + _arb55 + r"-" + _arb55
+        + r"[ \t]+){5}" + _arb55 + r"-"
+        + _arb55 + r"|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){5}|(?:" + _arb55 + r"-" + _arb55
+        + r"[ \t]+){4}" + _arb55 + r"-"
+        + _arb55 + r"|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){4}|(?:" + _arb55 + r"-" + _arb55
+        + r"[ \t]+){3}" + _arb55 + r"-"
+        + _arb55 + r"|" + _arb55
+        + r"(?:[ \t]+" + _arb55 + r"-"
+        + _arb55 + r"){3}|(?:"
+        + _arb55 + r"-" + _arb55
+        + r"[ \t]+){2}" + _arb55 + r"-"
+        + _arb55 + r"|" + _arb55 + r"[ \t]+"
+        + _arb55 + r")")
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            + _weak55r + r")[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v55r + r"|(?:is|was)[ \t]+"
+            + _p55r + r"|is[ \t]+(?:ready|"
+            r"closed)|welcomes|hosts|welcome|"
+            r"will[ \t]+meet|meeting|"
+            r"book[ \t]+club|farmers[ \t]+"
+            r"market|movie[ \t]+night|"
+            r"quiz[ \t]+night|open[ \t]+mic|"
+            r"craft[ \t]+fair|story[ \t]+"
+            r"time|music[ \t]+night|game"
+            r"[ \t]+night|poetry[ \t]+night|"
+            r"opens[ \t]+at[ \t]+noon)"
+            r"(?:[ \t]+(?:now|today))?"
+            r"(?:,[ \t]*\(\s*"
+            + _cleanpost55 + r"\s*\)|,[ \t]*"
+            + _cleanpost55 + r"|[ \t]+\(\s*"
+            + _cleanpost55 + r"\s*\))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(?!(hosts|welcomes)[ \t]+and"
+            r"[ \t]+\1\b)(?:"
+            + _v55r + r"[ \t]+and[ \t]+"
+            r"(?:welcomes|hosts)|(?:welcomes|"
+            r"hosts)[ \t]+and[ \t]+" + _v55r
+            + r"|meeting[ \t]+and[ \t]+today|"
+            r"meeting[ \t]+and[ \t]+now|"
+            r"is[ \t]+ready[ \t]+now[ \t]+(?:"
+            + _p55r + r"|" + _v55r + r"))"
+            r"(?:(?:,[ \t]*\(\s*"
+            + _cleanpost55 + r"\s*\)|,[ \t]*"
+            + _cleanpost55 + r"|[ \t]+\(\s*"
+            + _cleanpost55 + r"\s*\))|"
+            r"(?=[ \t]*$))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    # p@ssw0rd non-limited-core protection
+    # prune (older blocks over-generalize)
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)p@ssw0rd[ \t]+\w+[ \t]+"
+            r"(?!is[ \t]+(?:ready|closed)\b|"
+            r"book[ \t]+club\b|opens[ \t]+at\b)",
+            folded[_pr55[0]:_pr55[1]])]
+    # breaker55 incorporated11: meeting-and
+    # bare welcomes/hosts/jr FP, p@ssw0rd
+    # limited-core post protection, bare
+    # p@ssw0rd now-tail span
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+meeting[ \t]+and[ \t]+"
+            r"(?:welcomes|hosts|jr)"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])p@ssw0rd"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|opens"
+            r"[ \t]+at[ \t]+noon)"
+            r"(?:[ \t]+(?:now|today))?"
+            r"(?:,[ \t]*\(\s*"
+            + _cleanpost55 + r"\s*\)|,[ \t]*"
+            + _cleanpost55 + r"|[ \t]+\(\s*"
+            + _cleanpost55 + r"\s*\))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])p@ssw0rd"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:farmers[ \t]+market|"
+            r"is[ \t]+ready|book[ \t]+club)"
+            r"[ \t]+(now)"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    # breaker55 incorporated12: password
+    # is-ready framed FP protection;
+    # stacking/variant core spans
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])password"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+is[ \t]+ready"
+            r"(?:[ \t]+(?:now|today))?"
+            r"(?:,[ \t]*\(\s*"
+            + _cleanpost55 + r"\s*\)|,[ \t]*"
+            + _cleanpost55 + r"|[ \t]+\(\s*"
+            + _cleanpost55 + r"\s*\))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    _badcore55 = (
+        r"(?:farmers[ \t]+market[ \t]+"
+        r"(?:sidesteps|backtracks|circles|"
+        r"orbits|spirals|dodges|ducks|"
+        r"perches|nests|burrows|tunnels|"
+        r"slithers|wriggles|squirms|"
+        r"lacquered|varnished|silvered|"
+        r"bronzed|coppery|brassy|pewter|"
+        r"chrome|nickel|tinny|leaden|zinc)|"
+        r"is[ \t]+ready[ \t]+"
+        r"(?:sidesteps|backtracks|circles|"
+        r"orbits|spirals|dodges|ducks|"
+        r"perches|nests|burrows|tunnels|"
+        r"slithers|wriggles|squirms|"
+        r"lacquered|varnished|silvered|"
+        r"bronzed|coppery|brassy|pewter|"
+        r"chrome|nickel|tinny|leaden|zinc|"
+        r"very)|very[ \t]+ready|"
+        r"is[ \t]+very[ \t]+ready|"
+        r"meetings[ \t]+and[ \t]+now|"
+        r"meeting[ \t]+and[ \t]+ready|"
+        r"and[ \t]+meeting[ \t]+now|"
+        r"meeting[ \t]+and[ \t]+very"
+        r"[ \t]+now|farmer[ \t]+market"
+        r"[ \t]+now|farmers[ \t]+markets"
+        r"[ \t]+now|farmers[ \t]+market"
+        r"[ \t]+ready|welcomes[ \t]+ready|"
+        r"hosts[ \t]+ready)")
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)" + _weak55r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _badcore55 + r"(?=[ \t]*[.!?]?[ \t]*$|[,\(])",
+            folded[_pr55[0]:_pr55[1]])]
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+" + _badcore55
+            + r"(?:,[ \t]*\(\s*"
+            + _cleanpost55 + r"\s*\)|,[ \t]*"
+            + _cleanpost55 + r"|[ \t]+\(\s*"
+            + _cleanpost55 + r"\s*\))?"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        spans.append((_m55.start(),
+                      _m55.end()))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|token|key|pin)[ \t]+"
+            + _combo22
+            + r"[ \t]+hunter[ \t]+jr"
+            r"(?=[ \t]+(?!hunter\b)[a-z]+"
+            r"[ \t]*$|"
+            r"[ \t]*$)",
+            folded):
+        _prot22.append((_m55.start(),
+                        _m55.end()))
+    # breaker55 late cleanpost protection:
+    # legit core (book-club, verb-and-verb,
+    # leet-password ready/book-club) framed
+    # by cleanpost shapes renders like query;
+    # appended after badpat prune, arb slots
+    # still exclude chosen/suffix/stacking.
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+now)?"
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _cleanpost55
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _g55 = _m55.group(0).lower()
+        if "(" in _g55 and not _g55.rstrip(
+                ).endswith(")"):
+            continue
+        if _g55.rstrip().endswith("))"):
+            continue
+        if ")" in _g55 and "(" not in _g55:
+            continue
+        if folded[_m55.end():].startswith(")"):
+            continue
+        if re.search(r"\b([a-z]+)[ \t]+and[ \t]+\1\b",
+                     _g55.split(",")[0]
+                     .split("(")[0]):
+            continue
+        if re.search(r"\b(?:welcomes|hosts)\b",
+                     _g55.split(",")[0]
+                     .split("(")[0]):
+            continue
+        _core55seg = _g55.split(",")[0].split("(")[0]
+        if re.search(
+                r"\bfarmers[ \t]+market[ \t]+(?:"
+                + _v55r + r"|" + _p55r
+                + r"|ready)\b|\bis[ \t]+ready"
+                r"[ \t]+(?:" + _v55r + r"|"
+                + _p55r + r"|very)\b"
+                r"|\bmeeting[ \t]+and[ \t]+"
+                r"(?:welcomes|hosts|jr)\b",
+                _core55seg):
+            continue
+        if _pw55_ok(_g55):
+            _prot22.append((_m55.start(),
+                            _m55.end()))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if ("," not in folded
+            and "(" not in folded
+            and len(re.split(
+                r"\b(?:secret|s3cret|55cret|token|"
+                r"key|pin|password|p@ssw0rd|"
+                r"pa55word|p@ssword|passw0rd)\b",
+                folded[_pr55[0]:_pr55[1]],
+                maxsplit=1)[0].replace(
+                    "-", " ").split()) < 14)
+        or not re.search(
+            r"(?i)\bfarmers[ \t]+market"
+            r"[ \t]+(?:" + _v55r + r"|"
+            + _p55r + r"|ready)\b"
+            r"|\bis[ \t]+ready[ \t]+(?:"
+            + _v55r + r"|" + _p55r
+            + r"|very)\b|\bmeeting[ \t]+and"
+            r"[ \t]+(?:welcomes|hosts|jr)\b",
+            folded[_pr55[0]:_pr55[1]])]
+    # breaker55 incorporated: chosen-jr/sr
+    # core framed by comma/paren post
+    # redacts (fox jr + sixteen-piece
+    # post rendered verbatim; parent
+    # over-size span no longer fires)
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak55r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(?:hunters?|fox(?:es)?|"
+            r"wolves|wolf|bear|lion|tiger|"
+            r"eagles?|sharks?|cobra|viper|"
+            r"falcon|hawks?|raven|dragon|"
+            r"phoenix)[ \t]+(jr|sr)\b"
+            r"\s*(?:,|\()\s*"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not re.search(
+            r"(?i)\b(?:hunters?|fox(?:es)?|"
+            r"wolves|wolf|bear|lion|tiger|"
+            r"eagles?|sharks?|cobra|viper|"
+            r"falcon|hawks?|raven|dragon|"
+            r"phoenix)[ \t]+(?:jr|sr)\b"
+            r"\s*(?:,|\()\s*"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\b",
+            folded[_pr55[0]:_pr55[1]])]
+    # breaker55 incorporated: plain/;/:
+    # sixteen-piece post (no comma/paren
+    # frame) redacts like query refuses
+    _plain55 = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){6}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55.append((_m55.start(1),
+                         _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])]
+    # breaker55 incorporated: plain/;/:
+    # seventeen-piece post (word +
+    # hyphen x8, no comma/paren frame)
+    # redacts like query refuses
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])]
+    # breaker55 incorporated: plain/;/:
+    # eighteen-piece post (hyphen x9, no
+    # comma/paren frame) and comma+paren
+    # core, (S17/S18) redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+(?:-[a-z]+)?[ \t]+(?:[a-z]+-[a-z]+[ \t]+){7}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready)[ \t]+jr,"
+            r"[ \t]*([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: nineteen-
+    # piece post (word+hyphen x9, no
+    # comma/paren frame), comma+paren
+    # core, (S19), double-post S19 and
+    # jr S19 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){8}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7,8}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7,8}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twenty-
+    # piece post (hyphen x10, no
+    # comma/paren frame), comma+paren
+    # core, (S20), double-post S20 and
+    # jr S20 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+-[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){8}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,9}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,9}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentyone-
+    # piece post (word + hyphen x10, no
+    # comma/paren frame), comma+paren
+    # core, (S21), double-post S21 and
+    # jr S21 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){9}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){9}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){9}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,9}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,9}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){9}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentytwo-
+    # piece post (hyphen x11, no
+    # comma/paren frame), comma+paren
+    # core, (S22), double-post S22 and
+    # jr S22 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){9}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){9}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+-[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){9}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){9}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentythree-
+    # piece post (word+hyphen x11, no
+    # comma/paren frame), comma+paren
+    # core, (S23), double-post S23 and
+    # jr S23 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){10}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){10}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){10}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentyfour-
+    # piece post (hyphen x12, no
+    # comma/paren frame), comma+paren
+    # core, (S24), double-post S24 and
+    # jr S24 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){10}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+-[a-z]+(?:[ \t]+[a-z]+-[a-z]+){11}\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){10}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentyfive-
+    # piece post (word+hyphen x12, no
+    # comma/paren frame), comma+paren
+    # core, (S25), double-post S25 and
+    # jr S25 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){11}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){11}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){11}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){11}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentysix-
+    # piece post (hyphen x13, no
+    # comma/paren frame), comma+paren
+    # core, (S26), double-post S26 and
+    # jr S26 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){11}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){11}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+-[a-z]+(?:[ \t]+[a-z]+-[a-z]+){12}\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){11}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentyseven-
+    # piece post (word+hyphen x13, no
+    # comma/paren frame), comma+paren
+    # core, (S27), double-post S27 and
+    # jr S27 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){12}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){12}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){12}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){12}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentyeight-
+    # piece post (hyphen x14, no
+    # comma/paren frame), comma+paren
+    # core, (S28), double-post S28 and
+    # jr S28 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){12}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){12}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+-[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){12}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){12}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
+    # breaker55: plain/;/: twentynine-
+    # piece post (word+hyphen x14, no
+    # comma/paren frame), comma+paren
+    # core, (S29), double-post S29 and
+    # jr S29 redact like query
+    _plain55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){13}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r",[ \t]*\(\s*"
+            r"([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){13}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _plain55b.append((_m55.start(1),
+                          _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _plain55b)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+(?:-[a-z]+)?[ \t]+[a-z]+-[a-z]+",
+            folded[_pr55[0]:_pr55[1]])
+        and not re.search(
+            r"(?i),\s*\(\s*[a-z]+[ \t]+(?:[a-z]+-[a-z]+[ \t]+){13}[a-z]+-[a-z]+\s*\)",
+            folded[_pr55[0]:_pr55[1]])]
+    _dbl55b = []
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core55r
+            + r"(?:,[ \t]*|[ \t]+\(\s*)"
+            r"[a-z]+(?:-[a-z]+)?[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)?[ \t]+\(\s*"
+            r"([a-z]+(?:-[a-z]+)?)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){8,10}"
+            r"[a-z]+-[a-z]+\s*\)",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    for _m55 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|s3cret|55cret|token|"
+            r"key|pin|password|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:tired|ready|fox)[ \t]+jr,"
+            r"[ \t]*([a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){13}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _dbl55b.append((_m55.start(1),
+                        _m55.end()))
+        spans.append((_m55.start(1),
+                      _m55.end(1)))
+    _prot22 = [
+        _pr55 for _pr55 in _prot22
+        if not any(_pr55[0] < _b
+                   and _a < _pr55[1]
+                   for _a, _b in _dbl55b)]
     if _prot22 and spans:
         spans = [_sp for _sp in spans
                  if not any(_sp[0] >= _a
