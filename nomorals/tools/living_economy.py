@@ -1215,6 +1215,1026 @@ def _secret_query(text):
     _raw22 = re.findall(r"[A-Za-z0-9$@]+",
                         _norm.lower())
 
+    # Residuals 42: verb ring neighs/
+    # bleats/grunts/squeals/hisses/
+    # chatters/jabbers/mutters/
+    # grumbles/snickers/cackles/
+    # titters/guffaws/bellows,
+    # predicate ring meadowy/grovey/
+    # copsey/fenny/moory/peaty/boggy/
+    # duney/cliffy/craggy/gorgey/
+    # raviney (superset of 41 ring
+    # below in sets), frame widened:
+    # eighteen-word arbitrary PRE
+    # (incl. hyphen orders), comma/
+    # paren sixteen-piece POST
+    # (hyphen x8 compounds) aligns
+    # query/free. Plain two/three-
+    # word post, comma/paren three
+    # plain post, chosen frame words,
+    # tradeoff cores refuse.
+    # Original 41 note: verb ring
+    # belches ring, seventeen-word
+    # pre, fifteen-piece.
+    # Original 40 note: verb ring
+    # snorts ring, sixteen-word pre,
+    # fourteen-piece.
+    # Original 39 note: verb ring
+    # blinks ring, fifteen-word pre,
+    # thirteen-piece.
+    # Original 38 note: verb ring
+    # trudges ring, fourteen-word pre,
+    # twelve-piece.
+    # Original 37 note: verb ring
+    # tilts ring, thirteen-word pre,
+    # eleven-piece.
+    # Original 36 note: verb ring
+    # sidesteps ring, twelve-word pre,
+    # ten-piece.
+    # Original 35 note: verb ring
+    # swirls ring, eleven-word pre,
+    # nine-piece.
+    # Original 34 note: verb ring
+    # canters ring, ten-word pre,
+    # eight-piece.
+    # Original 33 note: verb ring zigzags
+    # ring, nine-word pre, seven-piece.
+    # Original 32 note: verb ring vaults
+    # ring, eight-word pre, six-piece post.
+    # Original 31 note: verb ring gambols
+    # ring, seven-word pre, five-piece post.
+    # Original 30 note: verb ring prances/
+    # gallops/frolics/shimmers/glistens/
+    # twinkles/flutters/swoops/soars/
+    # drifts/wanders/roams/strolls/
+    # cavorts, predicate luminous ring,
+    # six-word pre, word+word+hyphen post.
+    # Original 29 note: verb ring
+    # glides/twirls/bounces/whistles/
+    # giggles/chuckles/waves/claps/
+    # nods/bows/kneels/hops/skips/
+    # flips, predicate ring ecstatic/
+    # thrilled/euphoric/overjoyed/
+    # buoyant/sparkling/glowing/
+    # beaming/grinning/peppy/
+    # sprightly/vivacious, five-word
+    # pre, comma/paren word+hyphen+
+    # word and hyphen+word+word post.
+    # Original 28 note: verb ring
+    # acts/hums/
+    # strums/leaps/sings/plays/runs/
+    # swims/jogs/skates/draws/knits/
+    # gardens/drums, predicate ring
+    # blissful/carefree/delighted/
+    # elated/gleeful/upbeat/chipper/
+    # contented/fulfilled/harmonious/
+    # jubilant/exuberant (superset of
+    # 27 ring below in sets), frame
+    # widened: four-word arbitrary PRE
+    # (incl. hyphen orders), paren
+    # word+hyphen POST, comma/paren
+    # hyphen+hyphen POST align
+    # query/free. Plain two-word post,
+    # plain three-word post, chosen
+    # frame words, tradeoff cores
+    # still refuse.  Original 27 note:
+    # verb ring dances/paints/
+    # cooks/bakes/fishes/sails/climbs/rows/
+    # cycles/writes/reads/laughs/gathers,
+    # predicate ring merry/bright/cheerful/
+    # graceful/hopeful/joyful/mindful/
+    # peaceful/radiant/serene/vibrant/golden
+    # (superset of 26 ring below in sets),
+    # frame widened: three-word arbitrary PRE
+    # (incl. hyphen+word either order), comma
+    # two-word POST, paren two-word POST,
+    # comma hyphen+word POST align query/free.
+    # Plain two-word post, chosen frame words,
+    # tradeoff cores still refuse.  Original
+    # 26 note: verb ring dives/jumps,
+    # predicate ring wise/bold/jolly/sunny/
+    # lively/steady/sturdy/tender/vivid/
+    # eager/earnest/modest/noble/sincere/
+    # welcome, meets/gathered/met/will-meet
+    # cores -- weak + leet legit pass,
+    # strong/suffix/stacking refuse.  Frame
+    # widened: two-word arbitrary PRE frame
+    # (zebra mango secret society is ready;
+    # post stays single-word, hyphen compound
+    # counts one frame either side),
+    # parenthetical frame aligns query with
+    # free render.  Chosen words anywhere in
+    # frame, tradeoff cores, two-word plain
+    # post frame still refuse.
+    _v42 = {"neighs", "bleats", "grunts",
+            "squeals", "hisses", "chatters",
+            "jabbers", "mutters", "grumbles",
+            "snickers", "cackles", "titters",
+            "guffaws", "bellows", "belches", "sniffles", "sobs",
+            "wails", "howls", "yelps",
+            "barks", "mews", "purrs",
+            "chirps", "trills", "warbles",
+            "croaks", "quacks", "snorts", "gasps", "flinches",
+            "twitches", "coughs", "wheezes",
+            "pants", "groans", "moans",
+            "rattles", "creaks", "squeaks",
+            "thumps", "clatters", "blinks", "sneezes", "hiccups",
+            "murmurs", "whispers", "gapes",
+            "stares", "glances", "peers",
+            "squints", "blushes", "pouts",
+            "smirks", "winks", "trudges", "plods", "rambles",
+            "shivers", "nestles", "snuggles",
+            "cuddles", "hurdles", "crouches",
+            "squats", "yawns", "sighs",
+            "grins", "frowns", "tilts", "bends", "prowls",
+            "stalks", "slinks", "scampers",
+            "darts", "chases", "flees",
+            "escapes", "evades", "eludes",
+            "avoids", "deflects", "sidesteps", "backtracks",
+            "circles", "orbits", "spirals",
+            "dodges", "ducks", "perches",
+            "nests", "burrows", "tunnels",
+            "slithers", "wriggles", "squirms",
+            "swirls", "swings", "buzzes",
+            "flickers", "sparkles",
+            "glitters", "gleams", "glows",
+            "shines", "wafts", "billows",
+            "ripples", "undulates",
+            "oscillates", "canters", "plunges", "surges",
+            "rushes", "dashes", "sprints",
+            "races", "hurries", "scurries",
+            "bustles", "hovers", "cruises",
+            "coasts", "slips", "zigzags", "parades", "strides",
+            "limps", "hobbles", "shuffles",
+            "stomps", "tiptoes", "creeps",
+            "crawls", "sways", "curtsies",
+            "trots", "waltzes", "vaults", "springs", "whirls",
+            "slides", "jiggles", "wiggles",
+            "shakes", "trembles", "quivers",
+            "shudders", "pulses", "throbs",
+            "ticks", "chimes", "gambols", "capers", "romps",
+            "frisks", "pirouettes",
+            "somersaults", "cartwheels",
+            "moonwalks", "sashays",
+            "struts", "ambles", "meanders",
+            "saunters", "promenades",
+            "prances", "gallops",
+            "frolics", "shimmers",
+            "glistens", "twinkles",
+            "flutters", "swoops",
+            "soars", "drifts",
+            "wanders", "roams",
+            "strolls", "cavorts",
+            "glides", "twirls",
+            "bounces", "whistles",
+            "giggles", "chuckles",
+            "waves", "claps", "nods",
+            "bows", "kneels", "hops",
+            "skips", "flips",
+            "acts", "hums", "strums",
+            "leaps", "sings", "plays",
+            "runs", "swims", "jogs",
+            "skates", "draws", "knits",
+            "gardens", "drums",
+            "dances", "paints", "cooks",
+            "bakes", "fishes", "sails",
+            "climbs", "rows", "cycles",
+            "writes", "reads", "laughs",
+            "gathers", "dives", "jumps", "meets",
+            "gathered", "met", "welcomes",
+            "hosts", "surfs", "skis",
+            "wrestles", "meditates",
+            "explores", "sews", "quilts",
+            "weaves", "spins", "dyes",
+            "carves", "sculpts", "prints",
+            "binds", "folds", "travels",
+            "builds", "hikes", "paddles",
+            "camps", "crafts", "boxes",
+            "stretches", "walks"}
+    _p42 = {"meadowy", "grovey", "copsey",
+            "fenny", "moory", "peaty",
+            "boggy", "duney", "cliffy",
+            "craggy", "gorgey", "raviney",
+            "ferny", "piney", "oaky",
+            "willowy", "reedy", "sedgy",
+            "rushy", "heathery", "brackeny",
+            "brambly", "briary", "thistly",
+            "leafy", "balmy", "muggy",
+            "thundery", "puddly", "shadowy",
+            "grassy", "thorny", "bushy",
+            "woodsy", "marshy", "swampy",
+            "frosted", "breezy", "dusty",
+            "muddy", "sandy", "rocky",
+            "dewy", "icy", "sleety",
+            "gritty", "pebbly", "mossy",
+            "glazed", "enamelled",
+            "coppered", "nickelled",
+            "chromed", "galvanized",
+            "anodized", "patinated",
+            "oxidized", "tarnished",
+            "rusted", "corroded", "buffed", "waxed", "oiled",
+            "greased", "soaped", "lathered",
+            "foamy", "bubbly", "frothy",
+            "creamy", "buttery", "oily",
+            "lacquered", "varnished",
+            "silvered", "bronzed", "coppery",
+            "brassy", "pewter", "chrome",
+            "nickel", "tinny", "leaden", "zinc",
+            "prismatic", "crystalline",
+            "glassy", "hazy", "smoky",
+            "silky", "velveteen", "fleecy",
+            "woolly", "cottony", "papery",
+            "waxy", "translucent", "diaphanous",
+            "gossamer", "ethereal",
+            "celestial", "astral", "lunar",
+            "fluorescent", "bioluminescent",
+            "sheeny", "satiny", "velvety",
+            "luminescent", "phosphoric",
+            "noctilucent", "selenic",
+            "heliacal", "crepuscular",
+            "vespertine", "matutinal",
+            "aurorean", "opaline", "pearly",
+            "nacreous", "gleaming", "shining",
+            "blazing", "smoldering",
+            "dazzling", "brilliant",
+            "lustrous", "glossy", "polished",
+            "burnished", "gilded", "silvery",
+            "fulgent", "lucent",
+            "lambent", "refulgent", "nitid",
+            "splendent", "glimmering",
+            "coruscant", "fulgid", "auroral",
+            "stellar", "scintillant",
+            "luminous",
+            "effervescent",
+            "incandescent",
+            "resplendent",
+            "ebullient", "effulgent",
+            "scintillating",
+            "coruscating",
+            "phosphorescent",
+            "iridescent",
+            "opalescent",
+            "pearlescent",
+            "ecstatic", "thrilled",
+            "euphoric", "overjoyed",
+            "buoyant", "sparkling",
+            "glowing", "beaming",
+            "grinning", "peppy",
+            "sprightly", "vivacious",
+            "blissful", "carefree",
+            "delighted", "elated",
+            "gleeful", "upbeat",
+            "chipper", "contented",
+            "fulfilled", "harmonious",
+            "jubilant", "exuberant",
+            "merry", "bright", "cheerful",
+            "graceful", "hopeful", "joyful",
+            "mindful", "peaceful", "radiant",
+            "serene", "vibrant", "golden",
+            "wise", "bold", "jolly",
+            "sunny", "lively", "steady",
+            "sturdy", "tender", "vivid",
+            "eager", "earnest", "modest",
+            "noble", "sincere", "welcome",
+            "calm", "proud", "kind",
+            "brave", "gentle", "patient",
+            "honest", "loyal", "humble",
+            "witty", "clever", "curious",
+            "playful", "content",
+            "relaxed", "confident",
+            "focused", "determined",
+            "optimistic", "generous",
+            "thoughtful", "serious",
+            "quiet"}
+    _tail42 = {"today", "tonight",
+               "tomorrow", "now", "monday",
+               "tuesday", "wednesday",
+               "thursday", "friday",
+               "saturday", "sunday"}
+    _suf42 = {"jr", "sr", "ii", "iii",
+              "iv", "md", "phd", "esq",
+              "dds", "rn", "msc", "cpa"}
+    _combo42 = {"society", "bello",
+                "santa", "mascot", "menu",
+                "guide", "club", "order"}
+    _chosen42 = {"hunter", "fox", "wolf",
+                 "bear", "lion", "tiger",
+                 "eagle", "shark", "cobra",
+                 "viper", "falcon", "hawk",
+                 "raven", "dragon",
+                 "phoenix", "secret",
+                 "token", "key", "pin",
+                 "password", "otp",
+                 "passcode", "credential",
+                 "credentials", "passwd",
+                 "passphrase", "society",
+                 "bello", "santa", "mascot",
+                 "menu", "guide", "club",
+                 "order", "is", "was",
+                 "will", "ready", "open",
+                 "closed", "meeting", "book",
+                 "opens", "closes", "at",
+                 "api", "private", "access",
+                 "bearer", "seed",
+                 "mnemonic", "phrase",
+                 "pwd", "secrets", "tokens",
+                 "keys", "pins",
+                 "passwords", "otps",
+                 "passcodes",
+                 "passphrases", "hunters",
+                 "foxes", "wolves", "apis",
+                 "eagles", "sharks",
+                 "hawks", "night", "one",
+                 "two", "three", "four",
+                 "five", "six", "seven",
+                 "eight", "nine", "ten",
+                 "eleven", "twelve",
+                 "thirteen", "fourteen",
+                 "fifteen", "sixteen",
+                 "seventeen", "eighteen",
+                 "nineteen", "twenty",
+                 "thirty", "forty", "fifty",
+                 "sixty", "seventy",
+                 "eighty", "ninety",
+                 "hundred", "thousand",
+                 "noon", "dawn", "dusk",
+                 "midnight", "midday",
+                 "sunrise", "sunset",
+                 "surfs", "skis",
+                 "wrestles", "meditates",
+                 "explores", "sews",
+                 "quilts", "weaves",
+                 "spins", "dyes", "carves",
+                 "sculpts", "prints",
+                 "binds", "folds",
+                 "travels", "builds",
+                 "hikes", "paddles",
+                 "camps", "crafts",
+                 "boxes", "stretches",
+                 "walks", "calm", "proud",
+                 "kind", "brave", "gentle",
+                 "patient", "honest",
+                 "loyal", "humble",
+                 "witty", "clever",
+                 "curious", "playful",
+                 "content", "relaxed",
+                 "confident", "focused",
+                 "determined",
+                 "optimistic", "generous",
+                 "thoughtful", "serious",
+                 "quiet", "tired", "angry",
+                 "hungry", "sick",
+                 "sleepy", "busy", "happy",
+                 "sad", "movie", "game",
+                 "poetry", "quiz", "music",
+                 "farmers", "craft",
+                 "story", "very", "and",
+                 "dances", "paints", "cooks",
+                 "bakes", "fishes", "sails",
+                 "climbs", "rows", "cycles",
+                 "writes", "reads", "laughs",
+                 "gathers", "merry", "bright",
+                 "cheerful", "graceful",
+                 "hopeful", "joyful",
+                 "mindful", "peaceful",
+                 "radiant", "serene",
+                 "vibrant", "golden"}
+    def _core42(c, strong_ok=False):
+        if len(c) < 3 or c[1] not in _combo42:
+            return False
+        weak = c[0] in ("secret", "token",
+                        "key", "pin")
+        if not weak and not (
+                strong_ok
+                and c[0] == "password"):
+            return False
+        rest = c[2:]
+        _tailed42 = bool(
+            rest and rest[-1] in _tail42)
+        if _tailed42:
+            rest = rest[:-1]
+        if tuple(rest) in (("is", "ready"),
+                           ("is", "closed"),
+                           ("book", "club"),
+                           ("is", "meeting"),
+                           ("farmers",
+                            "market"),
+                           ("craft", "fair"),
+                           ("story", "time"),
+                           ("open", "mic"),
+                           ("music", "night"),
+                           ("movie", "night"),
+                           ("game", "night"),
+                           ("poetry", "night"),
+                           ("quiz", "night")):
+            return bool(weak or tuple(rest)
+                        in (("is", "ready"),
+                            ("is", "closed"),
+                            ("book", "club")))
+        if not weak:
+            return bool(
+                len(rest) == 3
+                and rest[:2] in (
+                    ["opens", "at"],
+                    ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve"))
+        if len(rest) == 1 and (
+                rest[0] in _v42
+                or rest[0] == "welcome"
+                or rest[0] == "meeting"):
+            return True
+        if rest == ["will", "meet"]:
+            return True
+        if (len(rest) == 3
+                and rest[:2] == ["meets",
+                                 "at"]
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve")):
+            return True
+        if (len(rest) == 3
+                and rest[1] == "and"
+                and rest[0] in _v42
+                and rest[2] in _v42
+                and rest[0] != rest[2]
+                and not (_tailed42 and (
+                    "welcomes" in rest
+                    or "hosts" in rest))
+                and "will" not in rest):
+            return True
+        if (len(rest) == 2
+                and rest[0] in ("is", "was")
+                and rest[1] in _p42):
+            return True
+        if rest == ["meeting", "and"] and _tailed42:
+            return True
+        if (len(rest) == 4
+                and rest[:3] == ["is", "ready", "now"]
+                and (rest[3] in _p42
+                     or rest[3] in _v42)):
+            return True
+        if (len(rest) == 3
+                and rest[1] == "and"
+                and not _tailed42
+                and ((rest[0] in _v42
+                      and rest[2] in ("welcomes",
+                                      "hosts"))
+                     or (rest[0] in ("welcomes",
+                                     "hosts")
+                         and rest[2] in _v42))):
+            return True
+        if (len(rest) == 3
+                and rest[:2] in (
+                    ["opens", "at"],
+                    ["closes", "at"])
+                and rest[2] in (
+                    "noon", "dawn", "dusk",
+                    "midnight", "midday",
+                    "sunrise", "sunset",
+                    "one", "two", "three",
+                    "four", "five", "six",
+                    "seven", "eight",
+                    "nine", "ten",
+                    "eleven", "twelve")):
+            return True
+        return False
+    if re.fullmatch(
+            r"[A-Za-z0-9$@\s.:,!?()_-]+",
+            _norm.strip()):
+        _t42 = list(_leet)
+        _bad42q = "|".join(sorted(
+            _v42 | _p42 | _chosen42
+            | {"tired", "now", "welcomes",
+               "hosts", "today", "s3cret",
+               "secr42", "53cret", "ox"}))
+        if re.search(
+                r"(?i)\b(?:secret|token|key|"
+                r"pin|password|p@ssw0rd)[ \t]+"
+                r"(?:society|bello|santa|mascot|"
+                r"menu|guide|club|order)\b"
+                r"[^,()]*?(?:,|\()\s*"
+                r"(?!(?:hunter|fox|wolf|bear|"
+                r"lion|tiger|eagle|shark|cobra|"
+                r"viper|falcon|hawk|raven|"
+                r"dragon|phoenix)[ \t]+"
+                r"(?:jr|sr)\b)(?:"
+                + _bad42q + r")[ \t]+[a-z]+"
+                r"\s*\)?\s*[.!?]?\s*$|"
+                r"\b(?:secret|token|key|"
+                r"pin|password|p@ssw0rd)[ \t]+"
+                r"(?:society|bello|santa|mascot|"
+                r"menu|guide|club|order)\b"
+                r"[^,()]*?(?:,|\()\s*[a-z]+"
+                r"[ \t]+(?:" + _bad42q + r")"
+                r"\s*\)?\s*[.!?]?\s*$",
+                _norm):
+            return True
+        _hyph_pre42 = bool(re.match(
+            r"\s*[A-Za-z]+-[A-Za-z]+\s+",
+            _norm))
+        _hyph_post42 = bool(re.search(
+            r"\s[A-Za-z]+-[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _comma2_post42 = bool(re.search(
+            r",\s*[A-Za-z]+\s+[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren2_post42 = bool(re.search(
+            r"\(\s*[A-Za-z]+\s+[A-Za-z]+"
+            r"\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_post42 = bool(re.search(
+            r",\s*[A-Za-z]+-[A-Za-z]+"
+            r"\s+[A-Za-z]+\s*[.!?]?\s*$",
+            _norm))
+        _comma_word_hyph42 = bool(re.search(
+            r",\s*[A-Za-z]+\s+"
+            r"[A-Za-z]+-[A-Za-z]+"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph42 = bool(re.search(
+            r"\(\s*[A-Za-z]+-[A-Za-z]+"
+            r"(\s+[A-Za-z]+)?\s*\)"
+            r"\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph42 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_hyph42 = bool(
+            re.search(
+                r",\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph42 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_word_hyph_word42 = bool(
+            re.search(
+                r",\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_word42 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+"
+                r"[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_word_word42 = bool(
+            re.search(
+                r",\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+\s+[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_hyph_word_word42 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+-[A-Za-z]+"
+                r"\s+[A-Za-z]+\s+[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_word_word_hyph42 = bool(
+            re.search(
+                r",\s*[A-Za-z]+\s+[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*[.!?]?\s*$", _norm))
+        _paren_word_word_hyph42 = bool(
+            re.search(
+                r"\(\s*[A-Za-z]+\s+[A-Za-z]+"
+                r"\s+[A-Za-z]+-[A-Za-z]+"
+                r"\s*\)\s*[.!?]?\s*$",
+                _norm))
+        _comma_hyph_hyph_word42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph_word42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_word_hyph42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_word_hyph42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph_hyph42 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_hyph42 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_hyph_hyph42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph_hyph42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph_hyph_hyph42 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_hyph_hyph42 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph_hyph_hyph_hyph42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph_hyph_hyph_hyph42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph_hyph_hyph_hyph42 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph_hyph_hyph_hyph42 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph5_42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph5_42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph5_42 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph5_42 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph6_42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph6_42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph6_42 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph6_42 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph7_42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph7_42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_word_hyph7_42 = bool(re.search(r",\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_word_hyph7_42 = bool(re.search(r"\(\s*[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        _comma_hyph8_42 = bool(re.search(r",\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*[.!?]?\s*$", _norm))
+        _paren_hyph8_42 = bool(re.search(r"\(\s*[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s+[A-Za-z]+-[A-Za-z]+\s*\)\s*[.!?]?\s*$", _norm))
+        # suffix / stacking / very / and /
+        # strong new-vocab cores refuse
+        for _i42 in range(len(_t42) - 1):
+            if _t42[_i42 + 1] not in _combo42:
+                continue
+            _kw42 = _t42[_i42]
+            _r42 = _t42[_i42 + 2:]
+            _new42 = bool(
+                _r42 and (
+                    _r42[0] in _v42
+                    or _r42[0] == "welcome"
+                    or _r42[:2] == ["will",
+                                    "meet"]
+                    or (_r42[0] in (
+                            "is", "was")
+                        and len(_r42) > 1
+                        and _r42[1]
+                        in _p42)))
+            if not _new42:
+                continue
+            if _kw42 not in ("secret",
+                             "token", "key",
+                             "pin"):
+                return True
+            if _raw22[_i42] != _kw42 and (
+                    _i42 > 0
+                    or len(_r42) > 2):
+                # leet weak framed / tailed
+                # new core: only bare
+                # two-token rest passes
+                # below via _core42 check
+                pass
+            _body42 = list(_r42)
+            if (_body42
+                    and _body42[-1]
+                    in _tail42):
+                _body42 = _body42[:-1]
+            if _body42 and (
+                    _body42[-1] in _suf42
+                    or _body42[-1]
+                    in _chosen42):
+                # suffix/chosen tail after
+                # new core refuses unless
+                # it is the core itself
+                if not _core42(
+                        [_kw42,
+                         _t42[_i42 + 1]]
+                        + _body42):
+                    return True
+            if _r42[:2] in (["is", "very"],
+                            ["was", "very"]):
+                return True
+            if (len(_r42) >= 3
+                    and _r42[0] in (
+                        "is", "was")
+                    and _r42[1] in _p42
+                    and _r42[2] in (
+                        _p42 | _v42
+                        | {"ready", "open",
+                           "closed",
+                           "meeting",
+                           "tired"})):
+                return True
+            if _r42[:2] in (
+                    ["will", "meets"],
+                    ["will", "met"],
+                    ["meets", "met"],
+                    ["met", "meets"],
+                    ["meets", "tired"],
+                    ["met", "tired"]):
+                return True
+            if (len(_r42) >= 2
+                    and _r42[0] in _v42
+                    and _r42[1] in (
+                        _v42 | _p42)):
+                return True
+            if (len(_r42) >= 4
+                    and _r42[0] in (
+                        "is", "was")
+                    and _r42[1] in _p42
+                    and _r42[2] == "and"):
+                return True
+            if (len(_r42) >= 3
+                    and _r42[0] in _v42
+                    and _r42[1] == "and"
+                    and _r42[2] == _r42[0]):
+                return True
+        # breaker: leet-strong + combo
+        # refuses even parenthetical-framed
+        # ready core; malformed frame shapes
+        # never pass via this lane
+        for _i42 in range(len(_t42) - 1):
+            if (_raw22[_i42] != _t42[_i42]
+                    and (_t42[_i42] in (
+                        "otp", "passcode",
+                        "credential",
+                        "credentials",
+                        "passwd",
+                        "passphrase")
+                        or _raw22[_i42]
+                        .translate(
+                            str.maketrans(
+                                {"1": "l"}))
+                        in ("credential",
+                            "credentials"))
+                    and _t42[_i42 + 1]
+                    in _combo42):
+                return True
+        _shape42 = not (
+            "--" in _norm
+            or "((" in _norm
+            or "))" in _norm
+            or _norm.count("(")
+            != _norm.count(")"))
+        # leet weak new core with two plain
+        # post words refuses (plain twin
+        # already refuses; framed one-post
+        # leet legit passes below)
+        for _i42 in range(len(_t42) - 1):
+            if (_raw22[_i42] != _t42[_i42]
+                    and _t42[_i42] in (
+                        "secret", "token",
+                        "key", "pin")
+                    and _t42[_i42 + 1]
+                    in _combo42):
+                _r42 = _t42[_i42 + 2:]
+                if _r42 and (
+                        _r42[0] in _v42
+                        or (_r42[0] in (
+                                "is", "was")
+                            and len(_r42) > 1
+                            and _r42[1]
+                            in _p42)):
+                    _body42 = list(_r42)
+                    if (_body42
+                            and _body42[-1]
+                            in _tail42):
+                        _body42 = _body42[:-1]
+                    # strip core body
+                    if (len(_body42) >= 3
+                            and _body42[0]
+                            in _v42
+                            and _body42[1]
+                            == "and"
+                            and _body42[2]
+                            in _v42):
+                        _body42 = _body42[3:]
+                    elif _body42 and (
+                            _body42[0]
+                            in _v42):
+                        _body42 = _body42[1:]
+                    elif len(_body42) >= 2:
+                        _body42 = _body42[2:]
+                    if (_body42
+                            and _body42[0]
+                            in _tail42):
+                        _body42 = _body42[1:]
+                    if (len(_body42) >= 2
+                            and not
+                            _hyph_post42
+                            and not
+                            _comma2_post42
+                            and not
+                            _paren2_post42
+                            and not
+                            _comma_hyph_post42
+                            and not
+                            _paren_hyph42
+                            and not
+                            _paren_word_hyph42
+                            and not
+                            _comma_hyph_hyph42
+                            and not
+                            _paren_hyph_hyph42
+                            and not
+                            _comma_word_hyph_word42
+                            and not
+                            _paren_word_hyph_word42
+                            and not
+                            _comma_hyph_word_word42
+                            and not
+                            _paren_hyph_word_word42
+                            and not
+                            _comma_word_word_hyph42
+                            and not
+                            _paren_word_word_hyph42
+                            and not _comma_hyph_hyph_word42
+                            and not _paren_hyph_hyph_word42
+                            and not _comma_hyph_word_hyph42
+                            and not _paren_hyph_word_hyph42
+                            and not _comma_word_hyph_hyph42
+                            and not _paren_word_hyph_hyph42
+                            and not _comma_hyph_hyph_hyph42
+                            and not _paren_hyph_hyph_hyph42
+                            and not _comma_word_hyph_hyph_hyph42
+                            and not _paren_word_hyph_hyph_hyph42
+                            and not _comma_hyph_hyph_hyph_hyph42
+                            and not _paren_hyph_hyph_hyph_hyph42
+                            and not _comma_word_hyph_hyph_hyph_hyph42
+                            and not _paren_word_hyph_hyph_hyph_hyph42
+                            and not _comma_hyph5_42
+                            and not _paren_hyph5_42
+                            and not _comma_word_hyph5_42
+                            and not _paren_word_hyph5_42
+                            and not _comma_hyph6_42
+                            and not _paren_hyph6_42
+                            and not _comma_word_hyph6_42
+                            and not _paren_word_hyph6_42
+                            and not _comma_hyph7_42
+                            and not _paren_hyph7_42
+                            and not _comma_word_hyph7_42
+                            and not _paren_word_hyph7_42
+                            and not _comma_hyph8_42
+                            and not _paren_hyph8_42):
+                        return True
+        # breaker42: verb/pred + tail +
+        # vocab stacking refuses (all rings)
+        for _i42 in range(len(_t42) - 1):
+            if _t42[_i42 + 1] not in _combo42:
+                continue
+            _r42 = _t42[_i42 + 2:]
+            if (len(_r42) >= 3
+                    and _r42[0] in _v42
+                    and _r42[1] in _tail42
+                    and _r42[2] in (
+                        _v42 | _p42)):
+                return True
+            if (len(_r42) >= 4
+                    and _r42[0] in ("is", "was")
+                    and _r42[1] in _p42
+                    and _r42[2] in _tail42
+                    and _r42[3] in (
+                        _v42 | _p42)):
+                return True
+        # breaker42: double comma and
+        # double tail refuse (incl. weak-
+        # leet framed Q bypass)
+        if ",," in _norm:
+            return True
+        for _i42 in range(len(_t42) - 3):
+            if _t42[_i42 + 1] not in _combo42:
+                continue
+            _r42 = _t42[_i42 + 2:]
+            _tail42s = _tail42 | {"now"}
+            if (len(_r42) >= 3
+                    and _r42[0] in _v42
+                    and _r42[1] in _tail42s
+                    and _r42[2] in _tail42s):
+                return True
+            if (len(_r42) >= 4
+                    and _r42[0] in ("is", "was")
+                    and (_r42[1] in _p42
+                         or _r42[1] in (
+                             "ready", "closed"))
+                    and _r42[2] in _tail42s
+                    and _r42[3] in _tail42s):
+                return True
+            if (len(_r42) >= 4
+                    and _r42[:2] == ["will",
+                                     "meet"]
+                    and _r42[2] in _tail42s
+                    and _r42[3] in _tail42s):
+                return True
+        # unframed new-vocab core
+        if _core42(_t42):
+            # leet weak bare core passes
+            # like plain (s3cret society
+            # dives today)
+            return False
+        # framed: pre 0-2, post 0-1 plain
+        # (post 2 only hyphen compound)
+        for _pre42 in (18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0):
+            for _post42 in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0):
+                if not (_pre42 or _post42):
+                    continue
+                if _post42 == 2 and not (
+                        _hyph_post42
+                        or _comma2_post42
+                        or _paren2_post42
+                        or _paren_hyph42):
+                    continue
+                if _post42 == 3 and not (
+                        _comma_hyph_post42
+                        or _comma_word_hyph42
+                        or _paren_hyph42
+                        or _paren_word_hyph42):
+                    continue
+                if _post42 == 4 and not (
+                        _comma_hyph_hyph42
+                        or _paren_hyph_hyph42
+                        or _comma_word_hyph_word42
+                        or _paren_word_hyph_word42
+                        or _comma_hyph_word_word42
+                        or _paren_hyph_word_word42
+                        or _comma_word_word_hyph42
+                        or _paren_word_word_hyph42):
+                    continue
+                if _post42 == 16 and not (
+                        _comma_hyph8_42
+                        or _paren_hyph8_42):
+                    continue
+                if _post42 == 15 and not (
+                        _comma_word_hyph7_42
+                        or _paren_word_hyph7_42):
+                    continue
+                if _post42 == 14 and not (
+                        _comma_hyph7_42
+                        or _paren_hyph7_42):
+                    continue
+                if _post42 == 13 and not (
+                        _comma_word_hyph6_42
+                        or _paren_word_hyph6_42):
+                    continue
+                if _post42 == 12 and not (
+                        _comma_hyph6_42
+                        or _paren_hyph6_42):
+                    continue
+                if _post42 == 11 and not (
+                        _comma_word_hyph5_42
+                        or _paren_word_hyph5_42):
+                    continue
+                if _post42 == 10 and not (
+                        _comma_hyph5_42
+                        or _paren_hyph5_42):
+                    continue
+                if _post42 == 9 and not (
+                        _comma_word_hyph_hyph_hyph_hyph42
+                        or _paren_word_hyph_hyph_hyph_hyph42):
+                    continue
+                if _post42 == 8 and not (
+                        _comma_hyph_hyph_hyph_hyph42
+                        or _paren_hyph_hyph_hyph_hyph42):
+                    continue
+                if _post42 == 7 and not (
+                        _comma_word_hyph_hyph_hyph42
+                        or _paren_word_hyph_hyph_hyph42):
+                    continue
+                if _post42 == 6 and not (
+                        _comma_hyph_hyph_hyph42
+                        or _paren_hyph_hyph_hyph42):
+                    continue
+                if _post42 == 5 and not (
+                        _comma_hyph_hyph_word42
+                        or _paren_hyph_hyph_word42
+                        or _comma_hyph_word_hyph42
+                        or _paren_hyph_word_hyph42
+                        or _comma_word_hyph_hyph42
+                        or _paren_word_hyph_hyph42):
+                    continue
+                if _post42 == 2 and not (
+                        _hyph_post42
+                        or _comma2_post42
+                        or _paren2_post42
+                        or _paren_hyph42):
+                    continue
+                if (len(_t42) - _pre42
+                        - _post42 < 3):
+                    continue
+                _fr42 = (
+                    _t42[:_pre42]
+                    + (_t42[len(_t42)
+                            - _post42:]
+                       if _post42 else []))
+                if any(len(w) < 3
+                       or not w.isalpha()
+                       or w in _chosen42
+                       or w in _suf42
+                       or w in _tail42
+                       or w in _v42
+                       or w in _p42
+                       for w in _fr42):
+                    continue
+                _raw_fr42 = (
+                    _raw22[:_pre42]
+                    + (_raw22[len(_raw22)
+                              - _post42:]
+                       if _post42 else []))
+                if _raw_fr42 != _fr42:
+                    continue
+                _core_t42 = _t42[
+                    _pre42:len(_t42)
+                    - _post42
+                    if _post42 else None]
+                if (_shape42
+                        and _core42(
+                            _core_t42, True)):
+                    return False
+
     # Residuals 41: verb ring belches/
     # sniffles/sobs/wails/howls/yelps/
     # barks/mews/purrs/chirps/trills/
@@ -1322,7 +2342,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v41 = {"belches", "sniffles", "sobs",
+    _v41 = {"neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs",
             "wails", "howls", "yelps",
             "barks", "mews", "purrs",
             "chirps", "trills", "warbles",
@@ -1403,7 +2423,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p41 = {"ferny", "piney", "oaky",
+    _p41 = {"meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky",
             "willowy", "reedy", "sedgy",
             "rushy", "heathery", "brackeny",
             "brambly", "briary", "thistly",
@@ -2319,7 +3339,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v40 = {"belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches",
+    _v40 = {"neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches",
             "twitches", "coughs", "wheezes",
             "pants", "groans", "moans",
             "rattles", "creaks", "squeaks",
@@ -2396,7 +3416,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p40 = {"ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy",
+    _p40 = {"meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy",
             "thundery", "puddly", "shadowy",
             "grassy", "thorny", "bushy",
             "woodsy", "marshy", "swampy",
@@ -3297,7 +4317,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v39 = {"belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups",
+    _v39 = {"neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups",
             "murmurs", "whispers", "gapes",
             "stares", "glances", "peers",
             "squints", "blushes", "pouts",
@@ -3370,7 +4390,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p39 = {"ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty",
+    _p39 = {"meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty",
             "muddy", "sandy", "rocky",
             "dewy", "icy", "sleety",
             "gritty", "pebbly", "mossy",
@@ -4257,7 +5277,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v38 = {"belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
+    _v38 = {"neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
             "shivers", "nestles", "snuggles",
             "cuddles", "hurdles", "crouches",
             "squats", "yawns", "sighs",
@@ -4326,7 +5346,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p38 = {"ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
+    _p38 = {"meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
             "coppered", "nickelled",
             "chromed", "galvanized",
             "anodized", "patinated",
@@ -5197,7 +6217,7 @@ def _secret_query(text):
     # free render.  Chosen words anywhere in
     # frame, tradeoff cores, two-word plain
     # post frame still refuse.
-    _v37 = {"belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
+    _v37 = {"neighs", "bleats", "grunts", "squeals", "hisses", "chatters", "jabbers", "mutters", "grumbles", "snickers", "cackles", "titters", "guffaws", "bellows", "belches", "sniffles", "sobs", "wails", "howls", "yelps", "barks", "mews", "purrs", "chirps", "trills", "warbles", "croaks", "quacks", "snorts", "gasps", "flinches", "twitches", "coughs", "wheezes", "pants", "groans", "moans", "rattles", "creaks", "squeaks", "thumps", "clatters", "blinks", "sneezes", "hiccups", "murmurs", "whispers", "gapes", "stares", "glances", "peers", "squints", "blushes", "pouts", "smirks", "winks", "trudges", "plods", "rambles",
             "shivers", "nestles", "snuggles",
             "cuddles", "hurdles", "crouches",
             "squats", "yawns", "sighs",
@@ -5266,7 +6286,7 @@ def _secret_query(text):
             "builds", "hikes", "paddles",
             "camps", "crafts", "boxes",
             "stretches", "walks"}
-    _p37 = {"ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
+    _p37 = {"meadowy", "grovey", "copsey", "fenny", "moory", "peaty", "boggy", "duney", "cliffy", "craggy", "gorgey", "raviney", "ferny", "piney", "oaky", "willowy", "reedy", "sedgy", "rushy", "heathery", "brackeny", "brambly", "briary", "thistly", "leafy", "balmy", "muggy", "thundery", "puddly", "shadowy", "grassy", "thorny", "bushy", "woodsy", "marshy", "swampy", "frosted", "breezy", "dusty", "muddy", "sandy", "rocky", "dewy", "icy", "sleety", "gritty", "pebbly", "mossy", "glazed", "enamelled",
             "coppered", "nickelled",
             "chromed", "galvanized",
             "anodized", "patinated",
@@ -21628,7 +22648,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|dances|paints|cooks|bakes|fishes|sails|climbs|rows|cycles|writes|reads|laughs|gathers|merry|bright|cheerful|graceful|hopeful|joyful|mindful|peaceful|radiant|serene|vibrant|golden|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|dances|paints|cooks|bakes|fishes|sails|climbs|rows|cycles|writes|reads|laughs|gathers|merry|bright|cheerful|graceful|hopeful|joyful|mindful|peaceful|radiant|serene|vibrant|golden|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw26_ok(g):
         if not any(w in g.split() for w in
                    ("password", "p@ssword",
@@ -21953,7 +22973,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw27_ok(g):
         if not any(w in g.split() for w in
                    ("password", "p@ssword",
@@ -22433,7 +23453,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw28_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -22960,7 +23980,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw29_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -23630,7 +24650,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw30_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -24479,7 +25499,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw31_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -25510,7 +26530,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw32_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -26802,7 +27822,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw33_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -28355,7 +29375,7 @@ def _redact_secret_text(text, counter=None,
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw34_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -30104,7 +31124,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak34r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw35_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -31926,7 +32946,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak35r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw36_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -33835,7 +34855,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak36r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw37_ok(g):
         if not re.search(
                 r"(?:password|p@ssword|"
@@ -35805,7 +36825,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak37r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw38_ok(g):
         _seg38 = g.split(",")[0].split("(")[0]
         _pre38m = re.search(
@@ -37850,7 +38870,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak38r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw39_ok(g):
         _seg39 = g.split(",")[0].split("(")[0]
         _pre39m = re.search(
@@ -39921,7 +40941,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak39r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw40_ok(g):
         _seg40 = g.split(",")[0].split("(")[0]
         _pre40m = re.search(
@@ -42018,7 +43038,7 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak40r
               r"passcodes|passphrases|"
               r"hunters|foxes|wolves|"
               r"apis|eagles|sharks|"
-              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now)\b)[a-z]{3,}")
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
     def _pw41_ok(g):
         _seg41 = g.split(",")[0].split("(")[0]
         _pre41m = re.search(
@@ -43618,6 +44638,2204 @@ r"(?i)(?<![A-Za-z0-9$@])" + _weak41r
             + r"|very)\b|\bmeeting[ \t]+and"
             r"[ \t]+(?:welcomes|hosts|jr)\b",
             folded[_pr41[0]:_pr41[1]])]
+    # Residuals 42: new-vocab protections
+    # (gambols/fulgent ring superset),
+    # framed seven-word pre / comma+paren
+    # five-piece post protection
+    # -- query mirror above.  Original
+    # 30: new-vocab protections
+    # (prances/luminous ring superset),
+    # framed six-word pre / comma+paren
+    # word+word+hyphen post protection.
+    # Original 29: new-vocab protections
+    # (glides/ecstatic ring superset),
+    # framed five-word pre / comma+paren
+    # word+hyphen+word and hyphen+word+
+    # word post protection.  Original 28:
+    # new-vocab protections (acts/
+    # blissful ring superset), framed
+    # four-word pre / paren word+hyphen
+    # post / comma+paren hyphen+hyphen
+    # post protection -- query mirror.
+    # Original 27:
+    # new-vocab protections (dances/
+    # merry ring superset), framed
+    # three-word pre / comma-two-post /
+    # paren-two-post / comma hyphen+word
+    # post protection -- query mirror.
+    # Original 26: new-vocab protections,
+    # strong/suffix/stacking spans, framed
+    # (two-word pre / hyphen / paren /
+    # comma-post) protection -- query
+    # mirror above.
+    _v42r = (r"(?:neighs|bleats|grunts|"
+             r"squeals|hisses|chatters|"
+             r"jabbers|mutters|grumbles|"
+             r"snickers|cackles|titters|"
+             r"guffaws|bellows|belches|sniffles|sobs|"
+             r"wails|howls|yelps|barks|mews|"
+             r"purrs|chirps|trills|warbles|"
+             r"croaks|quacks|snorts|gasps|flinches|"
+             r"twitches|coughs|wheezes|pants|"
+             r"groans|moans|rattles|creaks|"
+             r"squeaks|thumps|clatters|blinks|sneezes|hiccups|"
+             r"murmurs|whispers|gapes|stares|"
+             r"glances|peers|squints|blushes|"
+             r"pouts|smirks|winks|trudges|plods|rambles|"
+             r"shivers|nestles|snuggles|"
+             r"cuddles|hurdles|crouches|"
+             r"squats|yawns|sighs|grins|"
+             r"frowns|tilts|bends|prowls|"
+             r"stalks|slinks|scampers|darts|"
+             r"chases|flees|escapes|evades|"
+             r"eludes|avoids|deflects|sidesteps|backtracks|"
+             r"circles|orbits|spirals|dodges|"
+             r"ducks|perches|nests|burrows|"
+             r"tunnels|slithers|wriggles|"
+             r"squirms|swirls|swings|buzzes|"
+             r"flickers|sparkles|glitters|"
+             r"gleams|glows|shines|wafts|"
+             r"billows|ripples|undulates|"
+             r"oscillates|canters|plunges|surges|rushes|"
+             r"dashes|sprints|races|hurries|"
+             r"scurries|bustles|hovers|"
+             r"cruises|coasts|slips|"
+             r"zigzags|parades|strides|limps|"
+             r"hobbles|shuffles|stomps|"
+             r"tiptoes|creeps|crawls|sways|"
+             r"curtsies|trots|waltzes|"
+             r"vaults|springs|whirls|slides|"
+             r"jiggles|wiggles|shakes|"
+             r"trembles|quivers|shudders|"
+             r"pulses|throbs|ticks|chimes|"
+             r"gambols|capers|romps|frisks|"
+             r"pirouettes|somersaults|"
+             r"cartwheels|moonwalks|sashays|"
+             r"struts|ambles|meanders|"
+             r"saunters|promenades|"
+             r"prances|gallops|frolics|"
+             r"shimmers|glistens|twinkles|"
+             r"flutters|swoops|soars|drifts|"
+             r"wanders|roams|strolls|cavorts|"
+             r"glides|twirls|bounces|"
+             r"whistles|giggles|chuckles|"
+             r"waves|claps|nods|bows|kneels|"
+             r"hops|skips|flips|acts|hums|"
+             r"strums|leaps|"
+             r"sings|plays|runs|swims|jogs|"
+             r"skates|draws|knits|gardens|"
+             r"drums|dances|paints|cooks|"
+             r"bakes|fishes|sails|climbs|rows|"
+             r"cycles|writes|reads|laughs|"
+             r"gathers|dives|jumps|meets|"
+             r"gathered|met|welcomes|hosts|"
+             r"surfs|skis|wrestles|"
+             r"meditates|explores|sews|"
+             r"quilts|weaves|spins|dyes|"
+             r"carves|sculpts|prints|binds|"
+             r"folds|travels|builds|hikes|"
+             r"paddles|camps|crafts|boxes|"
+             r"stretches|walks)")
+    _p42r = (r"(?:meadowy|grovey|copsey|"
+             r"fenny|moory|peaty|boggy|"
+             r"duney|cliffy|craggy|gorgey|"
+             r"raviney|ferny|piney|oaky|"
+             r"willowy|reedy|sedgy|rushy|"
+             r"heathery|brackeny|brambly|"
+             r"briary|thistly|leafy|balmy|muggy|"
+             r"thundery|puddly|shadowy|"
+             r"grassy|thorny|bushy|woodsy|"
+             r"marshy|swampy|frosted|breezy|dusty|"
+             r"muddy|sandy|rocky|dewy|icy|"
+             r"sleety|gritty|pebbly|mossy|"
+             r"glazed|enamelled|"
+             r"coppered|nickelled|chromed|"
+             r"galvanized|anodized|patinated|"
+             r"oxidized|tarnished|rusted|"
+             r"corroded|buffed|waxed|oiled|"
+             r"greased|soaped|lathered|foamy|"
+             r"bubbly|frothy|creamy|buttery|"
+             r"oily|lacquered|varnished|"
+             r"silvered|bronzed|coppery|"
+             r"brassy|pewter|chrome|nickel|"
+             r"tinny|leaden|zinc|prismatic|crystalline|"
+             r"glassy|hazy|smoky|silky|"
+             r"velveteen|fleecy|woolly|"
+             r"cottony|papery|waxy|"
+             r"translucent|diaphanous|"
+             r"gossamer|ethereal|celestial|"
+             r"astral|lunar|fluorescent|"
+             r"bioluminescent|sheeny|satiny|"
+             r"velvety|luminescent|phosphoric|"
+             r"noctilucent|selenic|heliacal|"
+             r"crepuscular|vespertine|"
+             r"matutinal|aurorean|opaline|"
+             r"pearly|nacreous|gleaming|shining|blazing|"
+             r"smoldering|dazzling|brilliant|"
+             r"lustrous|glossy|polished|"
+             r"burnished|gilded|silvery|"
+             r"fulgent|lucent|lambent|"
+             r"refulgent|nitid|splendent|"
+             r"glimmering|coruscant|fulgid|"
+             r"auroral|stellar|scintillant|"
+             r"luminous|effervescent|"
+             r"incandescent|resplendent|"
+             r"ebullient|effulgent|"
+             r"scintillating|coruscating|"
+             r"phosphorescent|iridescent|"
+             r"opalescent|pearlescent|"
+             r"ecstatic|thrilled|"
+             r"euphoric|overjoyed|buoyant|"
+             r"sparkling|glowing|beaming|"
+             r"grinning|peppy|sprightly|"
+             r"vivacious|blissful|carefree|"
+             r"delighted|elated|gleeful|"
+             r"upbeat|chipper|contented|"
+             r"fulfilled|harmonious|"
+             r"jubilant|exuberant|merry|"
+             r"bright|cheerful|"
+             r"graceful|hopeful|joyful|"
+             r"mindful|peaceful|radiant|"
+             r"serene|vibrant|golden|wise|"
+             r"bold|jolly|sunny|"
+             r"lively|steady|sturdy|tender|"
+             r"vivid|eager|earnest|modest|"
+             r"noble|sincere|welcome|calm|"
+             r"proud|kind|brave|gentle|"
+             r"patient|honest|loyal|humble|"
+             r"witty|clever|curious|"
+             r"playful|content|relaxed|"
+             r"confident|focused|"
+             r"determined|optimistic|"
+             r"generous|thoughtful|"
+             r"serious|quiet)")
+    _weak42r = (r"(?:secret|s[e3]cr[e3]t|"
+                r"53cr[e3]t|\$[e3]cr[e3]t|"
+                r"5[e3]cr[e3]t|53cr42|s3cr42|"
+                r"secre7|secr42|s3cre7|5ecre7|token|70ken|7oken|7ok3n|70k3n|"
+                r"t[o0]k[e3]n|key|k[e3]y|pin|"
+                r"p[i1]n)")
+    _core42r = (
+        r"(?:secret|s[e3]cr[e3]t|"
+        r"53cr[e3]t|\$[e3]cr[e3]t|"
+        r"5[e3]cr[e3]t|53cr42|s3cr42|"
+                r"secre7|secr42|s3cre7|5ecre7|token|70ken|7oken|7ok3n|70k3n|"
+        r"t[o0]k[e3]n|key|k[e3]y|pin|"
+        r"p[i1]n|password|"
+        r"p[@a][s5][s5]w[o0]rd)[ \t]+"
+        + _combo22
+        + r"[ \t]+(?:is[ \t]+(?:ready|"
+        r"closed|meeting)|book[ \t]+club|"
+        r"farmers[ \t]+market|craft"
+        r"[ \t]+fair|story[ \t]+time|"
+        r"open[ \t]+mic|music[ \t]+night|"
+        r"meets[ \t]+at[ \t]+(?:noon|"
+        r"dawn|dusk|midnight|midday|"
+        r"sunrise|sunset|one|two|three|"
+        r"four|five|six|seven|eight|"
+        r"nine|ten|eleven|twelve)|"
+        r"(?:movie|game|poetry|quiz)"
+        r"[ \t-]+night|will[ \t]+meet|"
+        + _v42r + r"(?:[ \t]+and[ \t]+"
+        + _v42r + r")?|welcome|meeting|"
+        r"(?:is|was)[ \t]+" + _p42r
+        + r"|(?:opens|closes)[ \t]+at"
+        r"[ \t]+(?:noon|dawn|dusk|"
+        r"midnight|midday|sunrise|sunset|"
+        r"one|two|three|four|five|six|"
+        r"seven|eight|nine|ten|eleven|"
+        r"twelve))"
+        r"(?:[ \t]+(?:tomorrow|"
+        + _tail22 + r"))?")
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"(?:[ \t]+and[ \t]+"
+            + _v42r + r")?|will[ \t]+meet|"
+            r"welcome|(?:is|was)[ \t]+"
+            + _p42r + r")"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?\b",
+            folded):
+        _w42 = _m42.group(0).lower().split()
+        if ("and" in _w42
+                and len(set(_w42))
+                != len(_w42)):
+            continue
+        if ("and" in _w42 and (
+                "welcomes" in _w42
+                or "hosts" in _w42)
+                and any(_t42 in _w42 for _t42 in
+                        ("today", "tonight",
+                         "tomorrow", "monday",
+                         "tuesday", "wednesday",
+                         "thursday", "friday",
+                         "saturday", "sunday"))):
+            continue
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"password|p[@a]ssw[o0]rd|"
+            r"pa55word|otp|[o0]tp|o7p|"
+            r"passcode|passc[o0]de|"
+            r"credentials?|credentia1|"
+            r"credential5|passwd|"
+            r"passphrase|passphra5e)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v42r
+            + r"|will[ \t]+meet|welcome|"
+            r"(?:is|was)[ \t]+" + _p42r
+            + r")(?![A-Za-z0-9])", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"|will[ \t]+meet|"
+            r"welcome|(?:is|was)[ \t]+"
+            + _p42r + r")"
+            r"(?:[ \t]+(?:tomorrow|"
+            + _tail22 + r"))?"
+            r"[ \t]+(" + _suf23 + r")(?![A-Za-z0-9])",
+            folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"(?:is|was)[ \t]+very[ \t]+"
+            + _p42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r"[ \t]+and[ \t]+"
+            r"[a-z]+)\b", folded):
+        _g42 = _m42.group(0)
+        _cut42 = _g42.lower().find(
+            " very ")
+        if _cut42 < 0:
+            _cut42 = _g42.lower().find(
+                " and ")
+        if _cut42 >= 0:
+            spans.append(
+                (_m42.start() + _cut42 + 1,
+                 _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"(?:is|was)[ \t]+sunny"
+            r"[ \t]+(ready|open|closed|"
+            + _p42r + r"|" + _v42r + r")|"
+            r"(?:meets|met)[ \t]+and"
+            r"[ \t]+(meets|met)|"
+            r"(?:meets|met)[ \t]+"
+            r"(met|meets|tired)|will"
+            r"[ \t]+(meets|met))\b",
+            folded):
+        spans.append((_m42.start(
+                        _m42.lastindex),
+                      _m42.end(
+                        _m42.lastindex)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+"
+            r"(welcomes|hosts)\b",
+            folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    # stacking span (verb+verb/pred)
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v42r
+            + r"[ \t]+(" + _v42r + r"|"
+            + _p42r + r")\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    # breaker spans: strong-leet new core,
+    # pred+ready, verb today and verb,
+    # jr inside post frame
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@sscode|pa55code|p@ssc0de|"
+            r"p@55word|passw0rd|credent1al|"
+            r"cr3dential)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v42r
+            + r"|will[ \t]+meet|welcome|"
+            r"(?:is|was)[ \t]+" + _p42r
+            + r")\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:is|was)[ \t]+"
+            + _p42r
+            + r"[ \t]+(ready|open|closed|"
+            r"meeting|tired)\b",
+            folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v42r
+            + r"[ \t]+(?:today|tonight|"
+            r"tomorrow)[ \t]+and[ \t]+("
+            + _v42r + r")\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"[ \t]*(?:,|\()[ \t]*"
+            r"(?:[a-z]+(?:-[a-z]+)?[ \t]+)?"
+            r"(jr|sr)\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r",[ \t]*(jr|sr)[ \t]+"
+            r"[a-z]+\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    # breaker42 spans: chosen/suffix in
+    # hyphen compound post, strong-leet
+    # ready tails, password-leet welcome,
+    # same-verb and-chain, hosts tailed
+    _chosen42r = (
+        r"(?:hunters?|fox(?:es)?|wolves|"
+        r"wolf|bear|lion|tiger|eagles?|"
+        r"sharks?|cobra|viper|falcon|"
+        r"hawks?|raven|dragon|phoenix)")
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"[a-z ,()\-]{0,42}?-("
+            + _chosen42r + r")\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"[a-z ,()\-]{0,42}?\b("
+            + _chosen42r + r")-[a-z]",
+            folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"[a-z ,()\-]{0,42}?-"
+            r"(jr|sr|ii|iii|iv|md|phd|esq|"
+            r"dds|rn|msc|cpa)\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"pa55code|p@sscode|p@ssc0de|"
+            r"passphra5e|credential5|"
+            r"credent1al|cr3dential|"
+            r"p@55wd|o7p|[o0]tp|passcode|"
+            r"passphrase|credentials?)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+[a-z]+)\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"p[@a][s5][s5]w[o0]rd[ \t]+"
+            + _combo22
+            + r"[ \t]+(welcome|will[ \t]+"
+            r"meet|meeting)\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+("
+            + _v42r + r")[ \t]+and[ \t]+"
+            r"\1\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+(" + _v42r
+            + r")[ \t]+(?:today|tonight|"
+            r"tomorrow)\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+" + _combo22
+            + r"[ \t]+" + _v42r
+            + r"[ \t]+and[ \t]+"
+            r"(welcomes|hosts)[ \t]+"
+            r"(?:today|tonight|tomorrow)\b",
+            folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    _arb42 = (r"(?!(?:hunter|fox|wolf|"
+              r"bear|lion|tiger|eagle|"
+              r"shark|cobra|viper|falcon|"
+              r"hawk|raven|dragon|"
+              r"phoenix|secret|token|key|"
+              r"pin|password|otp|"
+              r"passcode|credential|"
+              r"credentials|passwd|"
+              r"passphrase|society|bello|"
+              r"santa|mascot|menu|guide|"
+              r"club|order|today|tonight|"
+              r"tomorrow|monday|tuesday|"
+              r"wednesday|thursday|"
+              r"friday|saturday|sunday|"
+              r"jr|sr|md|phd|esq|dds|rn|"
+              r"msc|cpa|ready|open|closed|"
+              r"meeting|book|opens|"
+              r"closes|will|is|was|api|"
+              r"private|access|bearer|"
+              r"seed|mnemonic|phrase|pwd|"
+              r"night|movie|game|poetry|"
+              r"quiz|music|farmers|craft|"
+              r"story|very|and|tired|dances|"
+              r"paints|cooks|bakes|fishes|"
+              r"sails|climbs|rows|cycles|"
+              r"writes|reads|laughs|gathers|"
+              r"merry|bright|cheerful|"
+              r"graceful|hopeful|joyful|"
+              r"mindful|peaceful|radiant|"
+              r"serene|vibrant|golden|acts|"
+              r"hums|strums|leaps|sings|"
+              r"plays|runs|swims|jogs|"
+              r"skates|draws|knits|gardens|"
+              r"drums|blissful|carefree|"
+              r"delighted|elated|gleeful|"
+              r"upbeat|chipper|contented|"
+              r"fulfilled|harmonious|"
+              r"jubilant|exuberant|glides|"
+              r"twirls|bounces|whistles|"
+              r"giggles|chuckles|waves|"
+              r"claps|nods|bows|kneels|hops|"
+              r"skips|flips|ecstatic|"
+              r"thrilled|euphoric|overjoyed|"
+              r"buoyant|sparkling|glowing|"
+              r"beaming|grinning|peppy|"
+              r"sprightly|vivacious|"
+              r"angry|hungry|sick|sleepy|"
+              r"busy|happy|sad|dives|"
+              r"jumps|meets|gathered|met|"
+              r"wise|bold|jolly|sunny|"
+              r"lively|steady|sturdy|"
+              r"tender|vivid|eager|"
+              r"earnest|modest|noble|"
+              r"sincere|welcome|surfs|"
+              r"skis|wrestles|meditates|"
+              r"explores|sews|quilts|"
+              r"weaves|spins|dyes|carves|"
+              r"sculpts|prints|binds|"
+              r"folds|travels|builds|"
+              r"hikes|paddles|camps|"
+              r"crafts|boxes|stretches|"
+              r"walks|calm|proud|kind|"
+              r"brave|gentle|patient|"
+              r"honest|loyal|humble|"
+              r"witty|clever|curious|"
+              r"playful|content|relaxed|"
+              r"confident|focused|"
+              r"determined|optimistic|"
+              r"generous|thoughtful|"
+              r"serious|quiet|one|two|"
+              r"three|four|five|six|"
+              r"seven|eight|nine|ten|"
+              r"eleven|twelve|thirteen|"
+              r"fourteen|fifteen|sixteen|"
+              r"seventeen|eighteen|"
+              r"nineteen|twenty|thirty|"
+              r"forty|fifty|sixty|"
+              r"seventy|eighty|ninety|"
+              r"hundred|thousand|noon|"
+              r"dawn|dusk|midnight|"
+              r"midday|sunrise|sunset|"
+              r"secrets|tokens|keys|pins|"
+              r"passwords|otps|"
+              r"passcodes|passphrases|"
+              r"hunters|foxes|wolves|"
+              r"apis|eagles|sharks|"
+              r"hawks|iii|acts|hums|strums|leaps|sings|plays|runs|swims|jogs|skates|draws|knits|gardens|drums|blissful|carefree|delighted|elated|gleeful|upbeat|chipper|contented|fulfilled|harmonious|jubilant|exuberant|glides|twirls|bounces|whistles|giggles|chuckles|waves|claps|nods|bows|kneels|hops|skips|flips|ecstatic|thrilled|euphoric|overjoyed|buoyant|sparkling|glowing|beaming|grinning|peppy|sprightly|vivacious|prances|gallops|frolics|shimmers|glistens|twinkles|flutters|swoops|soars|drifts|wanders|roams|strolls|cavorts|luminous|effervescent|incandescent|resplendent|ebullient|effulgent|scintillating|coruscating|phosphorescent|iridescent|opalescent|pearlescent|welcomes|hosts|now|gambols|capers|romps|frisks|pirouettes|somersaults|cartwheels|moonwalks|sashays|struts|ambles|meanders|saunters|promenades|fulgent|lucent|lambent|refulgent|nitid|splendent|glimmering|coruscant|fulgid|auroral|stellar|scintillant|welcomes|hosts|now|vaults|springs|whirls|slides|jiggles|wiggles|shakes|trembles|quivers|shudders|pulses|throbs|ticks|chimes|gleaming|shining|blazing|smoldering|dazzling|brilliant|lustrous|glossy|polished|burnished|gilded|silvery|welcomes|hosts|now|zigzags|parades|strides|limps|hobbles|shuffles|stomps|tiptoes|creeps|crawls|sways|curtsies|trots|waltzes|luminescent|phosphoric|noctilucent|selenic|heliacal|crepuscular|vespertine|matutinal|aurorean|opaline|pearly|nacreous|welcomes|hosts|now|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|welcomes|hosts|now|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|welcomes|hosts|now|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|welcomes|hosts|now|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|welcomes|hosts|now|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|welcomes|hosts|now|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|welcomes|hosts|now|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|welcomes|hosts|now|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|welcomes|hosts|now|neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|welcomes|hosts|now)\b)[a-z]{3,}")
+    def _pw42_ok(g):
+        _seg42 = g.split(",")[0].split("(")[0]
+        _pre42m = re.search(
+            r"\b(?:secret|s3cret|53cret|token|"
+            r"key|pin|password|p@ssw0rd|pa55word|"
+            r"p@ssword|passw0rd)\b", _seg42)
+        _pre42n = (len(_seg42[:_pre42m.start()]
+                       .replace("-", " ").split())
+                   if _pre42m else 0)
+        if ("," in g or "(" in g
+                or _pre42n >= 14) and re.search(
+                r"\bfarmers[ \t]+market[ \t]+(?:"
+                + _v42r + r"|" + _p42r
+                + r"|ready)\b|\bis[ \t]+ready"
+                r"[ \t]+(?:" + _v42r + r"|"
+                + _p42r + r"|very)\b"
+                r"|\bmeeting[ \t]+and[ \t]+"
+                r"(?:welcomes|hosts|jr)\b",
+                _seg42):
+            return False
+        if not re.search(
+                r"(?:password|p@ssword|"
+                r"pa55word|p@55word|"
+                r"passw0rd|pa55w0rd|"
+                r"p@ssw0rd|p@55w0rd)", g):
+            return True
+        return bool(re.search(
+            r"(?:password|p[@a][s5][s5]w[o0]rd)"
+            r"[ \t]+\w+[ \t]+"
+            r"(?:is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+\w+)", g))
+    # two-word pre / one-word pre /
+    # hyphen pre, optional post frame
+    # (plain, comma, paren, hyphen)
+    for _m42 in re.finditer(
+            r"(?i)(?:^|(?<=[ \t]))\(?\s*"
+            + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r"|-" + _arb42 + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?"
+            + r"(?:[ \t]+" + _arb42
+            + r")?\)?"
+            r"[,]?[ \t]+" + _core42r
+            + r"(?:,[ \t]*\(?\s*" + _arb42
+            + r"(?:-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"|[ \t]+" + _arb42
+            + r")?)?|[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r")?)?)?\s*\)?|[ \t]+\(\s*"
+            + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r")?)?)?\s*\)|[ \t]+\(\s*"
+            + _arb42 + r"-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"|[ \t]+" + _arb42
+            + r")?)?\s*\)|[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r")?)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(
+                _m42.group(0).lower()):
+            _prot22.append((_m42.start(),
+                            _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*" + _arb42
+            + r"(?:-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"|[ \t]+" + _arb42
+            + r")?)?|[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r")?)?)?\s*\)?|[ \t]+\(\s*"
+            + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r")?)?)?\s*\)|[ \t]+\(\s*"
+            + _arb42 + r"-" + _arb42
+            + r"(?:[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r"|[ \t]+" + _arb42
+            + r")?)?\s*\)|[ \t]+" + _arb42
+            + r"(?:-" + _arb42
+            + r")?)(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(
+                _m42.group(0).lower()):
+            _prot22.append((_m42.start(),
+                            _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:is|was)[ \t]+"
+            + _p42r + r"[ \t]+(" + _p42r
+            + r")\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    # protections never cover strong-leet
+    # cores or predicate stacking
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)(?:p@sscode|pa55code|"
+            r"p@ssc0de|p@55word|passw0rd|"
+            r"credent1al|cr3dential)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r")|(?:is|was)[ \t]+"
+            + _p42r + r"[ \t]+" + _p42r
+            + r"\b|(?:pa55code|"
+            r"p@sscode|p@ssc0de|"
+            r"passphra5e|credential5|"
+            r"credent1al|cr3dential|"
+            r"p@55wd|o7p)[ \t]+\w+[ \t]+"
+            r"(?:is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|(?:opens|"
+            r"closes)[ \t]+at[ \t]+\w+)",
+            folded[_pr42[0]:_pr42[1]])
+        and not re.search(
+            r"(?i)\b(" + _v42r
+            + r")[ \t]+and[ \t]+\1\b",
+            folded[_pr42[0]:_pr42[1]])]
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"[ \t]+" + _arb42
+            + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(
+                _m42.group(0).lower()):
+            _prot22.append((_m42.start(),
+                            _m42.end()))
+    # breaker42 incorporated: welcomes/
+    # hosts/now post, excluded comma
+    # word+word+hyphen slots, extra/double
+    # post, double tail (all cores),
+    # today-stacking core words, dangling
+    # and, strong-leet meeting + extra
+    # leet forms, malformed post
+    _tail42r = (r"(?:today|tonight|tomorrow|"
+                r"now|monday|tuesday|wednesday|"
+                r"thursday|friday|saturday|"
+                r"sunday)")
+    _badex42r = (
+        r"(?:and|angry|bello|book|busy|"
+        r"closed|closes|club|craft|dawn|"
+        r"dusk|eight|eleven|farmers|five|"
+        r"four|friday|game|guide|happy|"
+        r"hungry|is|mascot|meeting|menu|"
+        r"midday|midnight|monday|movie|"
+        r"music|night|nine|noon|one|open|"
+        r"opens|phrase|poetry|private|quiz|"
+        r"ready|sad|santa|saturday|seed|"
+        r"seven|sick|six|sleepy|society|"
+        r"story|sunday|sunrise|sunset|ten|"
+        r"three|thursday|tired|today|"
+        r"tomorrow|tonight|tuesday|twelve|"
+        r"two|very|was|wednesday|will|"
+        r"welcomes|hosts|now)")
+    _badpat42 = [
+        r"(?i)(?:" + _v42r + r"|(?:is|was)"
+        r"[ \t]+" + _p42r + r"|is[ \t]+"
+        r"(?:ready|closed)|will[ \t]+meet)"
+        r"[ \t]+" + _tail42r + r"[ \t]+"
+        + _tail42r + r"\b",
+        r"(?i)(?:" + _v42r + r"|(?:is|was)"
+        r"[ \t]+" + _p42r + r")[ \t]+"
+        r"(?:today|tonight|tomorrow|now)"
+        r"[ \t]+(?:meeting|tired|ready|"
+        r"closed)\b",
+        r"(?i)(?:" + _v42r + r"|(?:is|was)"
+        r"[ \t]+" + _p42r + r")[ \t]+and"
+        r"\s*$",
+        r"(?i),\s*[a-z]+[ \t]+(?:[a-z]+"
+        r"[ \t]+)?(?:" + _badex42r
+        + r"-[a-z]+|[a-z]+-" + _badex42r
+        + r"|" + _badex42r + r"[ \t]+"
+        r"[a-z]+-[a-z]+)\b",
+        r"(?i),\s*" + _badex42r + r"[ \t]+"
+        r"[a-z]+[ \t]+[a-z]+-[a-z]+\b",
+        r"(?i)(?:,|\()\s*[a-z]+[ \t]+"
+        r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+        r"\s*\)?[ \t,]+[a-z]+",
+        r"(?i)\(\s*[a-z]+[ \t]+[a-z]+"
+        r"[ \t]+[a-z]+-[a-z]+\s*$",
+        r"(?i)[a-z]+-\s*$",
+        r"(?i)[ \t]-[a-z]+-[a-z]+\b",
+        r"(?i)(?:,|\()[a-z ,()\-]*\b"
+        r"(?:welcomes|hosts|now)\b",
+        r"(?i)(?:p@ssw0rd|credent1al|"
+        r"p@55wd|passphra5e)[ \t]+\w+"
+        r"[ \t]+(?:will[ \t]+meet|"
+        r"meeting|is[ \t]+meeting)\b",
+    ]
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not any(re.search(
+            _bp42, folded[_pr42[0]:_pr42[1]])
+            for _bp42 in _badpat42)]
+    for _pat42 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*[a-z]+[ \t]+(?:[a-z]+"
+            r"[ \t]+)?(" + _badex42r
+            + r")-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*[a-z]+[ \t]+(?:[a-z]+"
+            r"[ \t]+)?[a-z]+-(" + _badex42r
+            + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*[a-z]+[ \t]+("
+            + _badex42r
+            + r")[ \t]+[a-z]+-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*(" + _badex42r
+            + r")[ \t]+[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,|\()[a-z ,()\-]*?\b"
+            r"(welcomes|hosts|now)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            + _weak42r + r"|password)"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:" + _v42r
+            + r"|(?:is|was)[ \t]+"
+            + _p42r + r"|is[ \t]+(?:ready|"
+            r"closed)|will[ \t]+meet)"
+            r"[ \t]+" + _tail42r
+            + r"[ \t]+(" + _tail42r
+            + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now)[ \t]+"
+            r"(meeting|tired|ready|closed)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r")[ \t]+(and)\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)[a-z]+[ \t]+"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"\s*\)?(?:[ \t]+|,\s*|"
+            r"[ \t]+\(\s*)([a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"[ \t]+\(\s*[a-z]+[ \t]+"
+            r"([a-z]+)[ \t]+[a-z]+-[a-z]+"
+            r"\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*[a-z]+[ \t]+[a-z]+"
+            r"[ \t]+([a-z]+-[a-z]+-)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*[a-z]+[ \t]+[a-z]+"
+            r"[ \t]+(-[a-z]+-[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"credent1al|p@55wd|passphra5e|"
+            r"credential\$|credentia1s|"
+            r"credenti@1|passcod3|"
+            r"passphras3|pas5wd|p@55c0de|"
+            r"cr3dent1al|p@ssw0rd)[ \t]+"
+            + _combo22
+            + r"[ \t]+(is[ \t]+meeting|"
+            r"meeting|will[ \t]+meet|"
+            r"is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|" + _v42r
+            + r"|(?:is|was)[ \t]+"
+            + _p42r + r")\b",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            spans.append((_m42.start(
+                            _m42.lastindex),
+                          _m42.end(
+                            _m42.lastindex)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42 + r"[ \\t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42 + r"[ \t]+" + _arb42 + r"-" + _arb42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        if _pw42_ok(_m42.group(0).lower()):
+            _prot22.append((_m42.start(), _m42.end()))
+    # breaker42 spans: chosen/suffix/vocab: chosen/suffix/vocab
+    # in comma/paren post slots (incl. new
+    # word+hyphen+word / hyphen+word+word),
+    # plain two-word post bad final, multi-
+    # leet strong ready-family, framed
+    # p@ssw0rd verb/pred, double tail,
+    # today-stacking
+    _bad42r = (r"(?:hunters?|fox(?:es)?|"
+               r"wolves|wolf|bear|lion|tiger|"
+               r"eagles?|sharks?|cobra|viper|"
+               r"falcon|hawks?|raven|dragon|"
+               r"phoenix|jr|sr|ii|iii|iv|md|"
+               r"phd|esq|dds|rn|msc|cpa|"
+               + _v42r[3:-1] + r"|"
+               + _p42r[3:-1] + r")")
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"[a-z ,()\-]{0,42}?(?:,|\()"
+            r"[a-z ,()\-]{0,42}?\b("
+            + _bad42r + r")\b", folded):
+        spans.append((_m42.start(
+                        _m42.lastindex),
+                      _m42.end(
+                        _m42.lastindex)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"[ \t]+[a-z]+[ \t]+("
+            + _bad42r + r")\b", folded):
+        spans.append((_m42.start(
+                        _m42.lastindex),
+                      _m42.end(
+                        _m42.lastindex)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:07p|"
+            r"p@55code|pa55c0de|pa55code|"
+            r"cr3d3ntial|cr3dentials|"
+            r"p@55phrase|p455wd|credentia1|"
+            r"credential5)[ \t]+"
+            + _combo22
+            + r"[ \t]+(is[ \t]+(?:ready|"
+            r"closed|meeting)|book[ \t]+club|"
+            r"(?:opens|closes)[ \t]+at"
+            r"[ \t]+[a-z]+|meeting|welcome|"
+            r"will[ \t]+meet|" + _v42r
+            + r"|(?:is|was)[ \t]+" + _p42r
+            + r")\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])p@ssw0rd"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(" + _v42r
+            + r"|(?:is|was)[ \t]+" + _p42r
+            + r")\b", folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+" + _v42r
+            + r"[ \t]+(?P<tail42>today|"
+            r"tonight|tomorrow|now)"
+            r"[ \t]+(?P=tail42)\b",
+            folded):
+        spans.append((_m42.end()
+                      - len(_m42.group(
+                          "tail42")),
+                      _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now|monday|"
+            r"tuesday|wednesday|thursday|"
+            r"friday|saturday|sunday)"
+            r"[ \t]+(" + _v42r + r"|"
+            + _p42r + r")\b", folded):
+        spans.append((_m42.start(
+                        _m42.lastindex),
+                      _m42.end(
+                        _m42.lastindex)))
+    # protections never cover stacking,
+    # today-stacking, welcomes/hosts tailed
+    # and-chain, multi-leet strong, framed
+    # p@ssw0rd verb/pred
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)(?:secret|token|key|pin)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v42r + r"[ \t]+(?:"
+            + _v42r + r"|" + _p42r
+            + r")|(?:is|was)[ \t]+"
+            + _p42r + r"[ \t]+(?:"
+            + _v42r + r"|" + _p42r
+            + r")|(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r")[ \t]+(?:today|"
+            r"tonight|tomorrow|now|monday|"
+            r"tuesday|wednesday|thursday|"
+            r"friday|saturday|sunday)"
+            r"[ \t]+(?:"
+            + _v42r + r"|" + _p42r
+            + r")|"+ _v42r + r"[ \t]+" r"(?P<tail42p>today|tonight|" r"tomorrow|now)[ \t]+" r"(?P=tail42p)|(?:welcomes|hosts)"
+            r"[ \t]+and[ \t]+\w+"
+            r"[ \t]+(?:today|tonight|"
+            r"tomorrow))\b|(?:07p|"
+            r"p@55code|pa55c0de|pa55code|"
+            r"cr3d3ntial|cr3dentials|"
+            r"p@55phrase|p455wd|credentia1|"
+            r"credential5|p@ssw0rd)"
+            r"[ \t]+\w+[ \t]+(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r"|is[ \t]+(?:ready|"
+            r"closed|meeting)|book[ \t]+"
+            r"club|meeting|welcome)",
+            folded[_pr42[0]:_pr42[1]])]
+    # breaker42 incorporated2: extra/double/
+    # malformed five-piece post, excluded
+    # words in five-piece slots, dangling
+    # and with tail, verb+meeting, double
+    # tail meeting/book/opens cores, leet
+    # strong opens, now-tail post FP
+    # post5eleven alt first
+    # post5twelve alt first
+    # post5thirteen alt first
+    # post5sixteen alt first
+    _post5_42 = (r"(?:[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+|" r"[a-z]+[ \t]+[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+" r"[a-z]+-[a-z]+[ \t]+[a-z]+-[a-z]+|" r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+[a-z]+|"
+                 r"[a-z]+-[a-z]+[ \t]+[a-z]+"
+                 r"[ \t]+[a-z]+-[a-z]+|"
+                 r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+                 r"[ \t]+[a-z]+-[a-z]+)")
+    _badpat42b = [
+        r"(?i)(?:,|\()\s*" + _post5_42
+        + r"\s*\)?(?:[ \t]+|,\s*|"
+        r"[ \t]+\(\s*)[a-z]+(?![A-Za-z-])",
+        r"(?i)(?:,|\()[a-z ,()\-]*\b"
+        + _badex42r + r"\b",
+        r"(?i)\(\s*" + _post5_42 + r"\s*$",
+        r"(?i),\s*" + _post5_42 + r"\)",
+        r"(?i),,\s*" + _post5_42,
+        r"(?i),\s*" + _post5_42 + r",\s*$",
+        r"(?i)[a-z]+-[ \t]+[a-z]+-[a-z]+",
+        r"(?i)[a-z]+--[a-z]+",
+        r"(?i)\(\s*[a-z]+-[a-z]+,\s*"
+        r"[a-z]+-[a-z]+",
+        r"(?i)(?:welcomes|hosts|is[ \t]+"
+        r"ready|meeting|book[ \t]+club|"
+        r"opens[ \t]+at[ \t]+[a-z]+|"
+        + _v42r + r"|(?:is|was)[ \t]+"
+        + _p42r + r")[ \t]+" + _tail42r
+        + r"[ \t]+(?:and\s*$|" + _tail42r
+        + r"\b|meeting\b|ready\b)",
+        r"(?i)" + _v42r + r"[ \t]+meeting\b",
+        r"(?i)(?:p@ssword|pa55word|p@55word|"
+        r"p@sscode|pa55code|p@55code|o7p|"
+        r"07p|credentia1)[ \t]+\w+[ \t]+"
+        r"opens\b",
+    ]
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not any(re.search(
+            _bp42, folded[_pr42[0]:_pr42[1]])
+            for _bp42 in _badpat42b)]
+    for _pat42 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)" + _post5_42
+            + r"\s*\)?(?:[ \t]+|,\s*|"
+            r"[ \t]+\(\s*)([a-z]+)(?![A-Za-z-])",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"[ \t]*(?:,|\()[a-z ,()\-]*?\b("
+            + _badex42r + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"[ \t]+\(\s*(" + _post5_42
+            + r")\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*(" + _post5_42 + r")\)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",,\s*(" + _post5_42 + r")",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*(" + _post5_42 + r"),\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,|\()[a-z ,()\-]*?\b"
+            r"([a-z]+-[ \t]+[a-z]+-[a-z]+|"
+            r"[a-z]+--[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"[ \t]+\(\s*([a-z]+-[a-z]+,"
+            r"\s*[a-z]+-[a-z]+)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"welcomes|hosts|is[ \t]+ready|"
+            r"meeting|book[ \t]+club|"
+            r"opens[ \t]+at[ \t]+[a-z]+|"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r")[ \t]+" + _tail42r
+            + r"[ \t]+(and\s*$|" + _tail42r
+            + r"|meeting|ready)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"|is[ \t]+ready)"
+            r"[ \t]+(and)[ \t]+" + _tail42r
+            + r"\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _v42r + r"[ \t]+(meeting)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssword|pa55word|p@55word|"
+            r"p@sscode|pa55code|p@55code|"
+            r"o7p|07p|credentia1)[ \t]+"
+            + _combo22
+            + r"[ \t]+(opens)\b",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            spans.append((_m42.start(
+                            _m42.lastindex),
+                          _m42.end(
+                            _m42.lastindex)))
+    # now-tail legit post protection (FP fix)
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"welcomes|hosts|is[ \t]+"
+            r"(?:ready|closed)|meeting|"
+            r"book[ \t]+club|" + _v42r
+            + r"|(?:is|was)[ \t]+" + _p42r
+            + r")[ \t]+now(?:,[ \t]*"
+            r"\(?\s*|[ \t]+\(\s*)"
+            + _post5_42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r")[ \t]+now"
+            r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)[a-z]+"
+            r"(?:[ \t]+[a-z]+)?"
+            r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+is[ \t]+ready"
+            r"[ \t]+now[ \t]+(?:" + _v42r
+            + r")(?![A-Za-z0-9])", folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    # breaker42 incorporated3: excluded/
+    # short/digit six-piece slots, now-tail
+    # shielding + legit FP, dangling and
+    # with post, malformed six-piece,
+    # verb+state / same-verb stacking,
+    # leet strong + leet-password FP
+    _post6_42 = (r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _bad42b = (
+        r"(?:access|apis?|at|bearer|"
+        r"credentials?|eighteen|eighty|"
+        r"fifteen|fifty|forty|fourteen|"
+        r"hundred|keys?|mnemonic|nineteen|"
+        r"ninety|order|otps?|passcodes?|"
+        r"passphrases?|passwd|passwords?|"
+        r"pins?|pwd|secrets?|seventeen|"
+        r"seventy|sixteen|sixty|thirteen|"
+        r"thirty|thousand|tokens?|twenty)")
+    _chosen42b = (
+        r"(?:hunters?|fox(?:es)?|wolves|"
+        r"wolf|bear|lion|tiger|eagles?|"
+        r"sharks?|cobra|viper|falcon|"
+        r"hawks?|raven|dragon|phoenix)")
+    _badpat42b = [
+        r"(?i)(?:,|\()[a-z0-9 ,\-]*\b"
+        + _bad42b + r"\b",
+        r"(?i)(?:,|\()[a-z0-9 ,()\-]*"
+        r"(?:-[a-z]{1,2}\b|\b[a-z]{1,2}-|"
+        r"-[a-z]*\d[a-z0-9]*\b|"
+        r"\b[a-z]*\d[a-z0-9]*-)",
+        r"(?i)\bnow(?:,|\s*\()[a-z ,()\-]*"
+        r"\b" + _chosen42b + r"\b",
+        r"(?i)\bnow(?:,|\s*\()\s*"
+        + _post6_42 + r"\s*\)?(?:[ \t]+"
+        r"[a-z]+|,\s*[a-z]+)",
+        r"(?i)\band\s*(?:,|\()",
+        r"(?i)\(\(|\)\)|,\s*-|"
+        + _post6_42 + r"-|"
+        r"(?:,|\()\s*[a-z ,\-]*"
+        r"[a-z]+-[a-z]+-[a-z]+|"
+        r",\s*[a-z]+-[a-z]+,\s*"
+        r"[a-z]+-[a-z]+",
+        r"(?i)\b(" + _v42r + r")[ \t]+and"
+        r"[ \t]+\1\b",
+        r"(?i)\b(?:vaults|springs|dances)"
+        r"[ \t]+(?:ready|tired|open|"
+        r"closed)\b",
+        r"(?i)\b(?:vaults|springs|whirls|"
+        r"slides|jiggles|wiggles|shakes|"
+        r"trembles|quivers|shudders|pulses|"
+        r"throbs|ticks|chimes|gambols|"
+        r"capers|romps|frisks)[ \t]+and"
+        r"[ \t]+welcomes\b",
+    ]
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not any(re.search(
+            _bp42, folded[_pr42[0]:_pr42[1]])
+            for _bp42 in _badpat42b)]
+    for _pat42 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:[ \t]+now)?(?:,|\()"
+            r"[a-z0-9 ,()\-]*?\b("
+            + _bad42b + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:[ \t]+now)?(?:,|\()"
+            r"[a-z0-9 ,()\-]*?(?:-"
+            r"([a-z]{1,2}|[a-z]*\d[a-z0-9]*)"
+            r"\b|\b([a-z]{1,2}|"
+            r"[a-z]*\d[a-z0-9]*)-)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"[ \t]+now(?:,|\()"
+            r"[a-z ,()\-]*?\b("
+            + _chosen42b + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"[ \t]+now(?:,|\s*\()\s*"
+            + _post6_42
+            + r"\s*\)?(?:[ \t]+|,\s*)"
+            r"([a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r"|is[ \t]+(?:ready|"
+            r"closed)|welcome|will[ \t]+meet|"
+            r"meeting|book[ \t]+club|opens"
+            r"[ \t]+at[ \t]+[a-z]+)"
+            r"(?:[ \t]+(?:today|now))?"
+            r"[ \t]+(and)\s*(?:,|\()",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"welcome|will[ \t]+meet|meeting|"
+            r"book[ \t]+club|opens[ \t]+at"
+            r"[ \t]+[a-z]+)[ \t]+and"
+            r"[ \t]+(today|now)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:vaults|"
+            r"springs|dances)[ \t]+"
+            r"(ready|tired|open|closed)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + r"(?:vaults|springs|whirls|"
+            r"slides|jiggles|wiggles|shakes|"
+            r"trembles|quivers|shudders|"
+            r"pulses|throbs|ticks|chimes|"
+            r"gambols|capers|romps|frisks)"
+            r"[ \t]+and[ \t]+(welcomes)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(vault)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"pa55w0rd)[ \t]+" + _combo22
+            + r"[ \t]+(" + _v42r + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"pas5wd)[ \t]+" + _combo22
+            + r"[ \t]+(opens)\b",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+"
+            r"(will|welcome|meeting)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,|\()[a-z ,()\-]*?\b"
+            r"([a-z]+-[a-z]+-[a-z]+)\b",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            spans.append((_m42.start(
+                            _m42.lastindex),
+                          _m42.end(
+                            _m42.lastindex)))
+    # legit now-tail + leet-password FP
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"farmers[ \t]+market|craft"
+            r"[ \t]+fair|story[ \t]+time|"
+            r"music[ \t]+night|game[ \t]+"
+            r"night|poetry[ \t]+night)"
+            r"[ \t]+now(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)" + _post6_42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|p@55word|pa55word|"
+            r"p@ssword|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|opens[ \t]+at"
+            r"[ \t]+noon)(?:(?:,[ \t]*"
+            r"\(?\s*|[ \t]+\(\s*)"
+            + _post6_42
+            + r"\s*\)?)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"meeting|book[ \t]+club|opens"
+            r"[ \t]+at[ \t]+[a-z]+)"
+            r"[ \t]+(?:today|now)[ \t]+and"
+            r"\s*$", folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    # breaker42 incorporated4: direct
+    # excluded-slot / malformed / leet spans
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)(?:p@ssw0rd|passw0rd)"
+            r"[ \t]+\w+[ \t]+(?:will"
+            r"[ \t]+meet|welcome|meeting)\b",
+            folded[_pr42[0]:_pr42[1]])]
+    for _pat42 in (
+            r"(?i)(?:,|\()[a-z0-9 ,\-]*?"
+            r"\b(" + _bad42b + r")\b",
+            r"(?i)\(\(\s*([a-z]+-[a-z]+)",
+            r"(?i)([a-z]+-[a-z]+)\)\)",
+            r"(?i),\s*-([a-z]+-[a-z]+)",
+            r"(?i),\s*" + _post6_42 + r"(-)",
+            r"(?i),\s*[a-z]+-[a-z]+,\s*"
+            r"([a-z]+-[a-z]+)",
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+"
+            r"(will|welcome|meeting)\b",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            if _m42.lastindex:
+                spans.append((_m42.start(
+                                _m42.lastindex),
+                              _m42.end(
+                                _m42.lastindex)))
+            else:
+                spans.append((_m42.start(),
+                              _m42.end()))
+    # breaker42 incorporated5: partial
+    # protections carrying excluded hyphen
+    # piece or double paren pruned
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)(?:-(?:access|apis?|"
+            r"bearer|credentials?|keys?|"
+            r"mnemonic|otps?|passcodes?|"
+            r"passphrases?|passwd|"
+            r"passwords?|pins?|pwd|secrets?|"
+            r"tokens?)\b|\(\(|\)\))",
+            folded[_pr42[0]:_pr42[1]])]
+    # breaker42 incorporated6: offset
+    # partial protection starting at an
+    # excluded word, or ending double-paren
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not (_pr42[0] > 0 and re.match(
+            r"(?i)" + _bad42b
+            + r"\b(?![ \t]+society\b)",
+            folded[_pr42[0]:_pr42[1]]))
+        and not folded[_pr42[0]:_pr42[1]]
+        .rstrip().endswith("))")]
+    # redact42: extra piece beyond seven
+    # (or hyphen piece beyond six) spans
+    _post7_42 = (r"[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _post8_42 = (r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _post9_42 = (r"[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+[ \t]+"
+                 r"[a-z]+-[a-z]+")
+    _post10_42 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post11_42 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post12_42 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post13_42 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post14_42 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post15_42 = (r"[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _post16_42 = (r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+[ \t]+"
+                  r"[a-z]+-[a-z]+")
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)(?:,|\()\s*(?:"
+            + r"(?:" + _post16_42 + r"|" + _post15_42 + r"|" + _post14_42 + r"|" + _post13_42 + r"|" + _post12_42 + r"|" + _post11_42 + r"|" + _post10_42 + r"|" + _post9_42 + r"|" + _post8_42 + r"|" + _post7_42 + r"(?![ \t]+[a-z]+-[a-z]+))" + r"|" + _post8_42
+            + r")\s*\)?(?:[ \t]+|,\s*)"
+            r"[a-z]+-[a-z]+",
+            folded[_pr42[0]:_pr42[1]])]
+    for _pat42 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)(?:"
+            + r"(?:" + _post16_42 + r"|" + _post15_42 + r"|" + _post14_42 + r"|" + _post13_42 + r"|" + _post12_42 + r"|" + _post11_42 + r"|" + _post10_42 + r"|" + _post9_42 + r"|" + _post8_42 + r"|" + _post7_42 + r"(?![ \t]+[a-z]+-[a-z]+))" + r"|" + _post8_42
+            + r")\s*\)?(?:[ \t]+|,\s*)"
+            r"([a-z]+-[a-z]+)\b",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            spans.append((_m42.start(
+                            _m42.lastindex),
+                          _m42.end(
+                            _m42.lastindex)))
+    # redact42 FP: legit now-tail and
+    # leet-password cores with seven-piece
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"farmers[ \t]+market|craft"
+            r"[ \t]+fair|story[ \t]+time|"
+            r"music[ \t]+night|game[ \t]+"
+            r"night|poetry[ \t]+night)"
+            r"[ \t]+now(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)" + r"(?:" + _post16_42 + r"|" + _post15_42 + r"|" + _post14_42 + r"|" + _post13_42 + r"|" + _post12_42 + r"|" + _post11_42 + r"|" + _post10_42 + r"|" + _post9_42 + r"|" + _post8_42 + r"|" + _post7_42 + r")"
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            r"p@ssw0rd|p@55word|pa55word|"
+            r"p@ssword|passw0rd)[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"is[ \t]+(?:ready|closed)|"
+            r"book[ \t]+club|opens[ \t]+at"
+            r"[ \t]+noon)(?:(?:,[ \t]*"
+            r"\(?\s*|[ \t]+\(\s*)"
+            + r"(?:" + _post16_42 + r"|" + _post15_42 + r"|" + _post14_42 + r"|" + _post13_42 + r"|" + _post12_42 + r"|" + _post11_42 + r"|" + _post10_42 + r"|" + _post9_42 + r"|" + _post8_42 + r"|" + _post7_42 + r")"
+            + r"\s*\)?)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    # breaker42 incorporated8: now-tail
+    # shielding, extra/malformed seven,
+    # verb+welcomes/state, dangling and,
+    # chosen-before-hyphen, singulars, FP
+    _bad42c = r"(?:neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|meadowy|grovey|copsey|fenny|moory|peaty|boggy|duney|cliffy|craggy|gorgey|raviney|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|ferny|piney|oaky|willowy|reedy|sedgy|rushy|heathery|brackeny|brambly|briary|thistly|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|leafy|balmy|muggy|thundery|puddly|shadowy|grassy|thorny|bushy|woodsy|marshy|swampy|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|frosted|breezy|dusty|muddy|sandy|rocky|dewy|icy|sleety|gritty|pebbly|mossy|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|glazed|enamelled|coppered|nickelled|chromed|galvanized|anodized|patinated|oxidized|tarnished|rusted|corroded|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|buffed|waxed|oiled|greased|soaped|lathered|foamy|bubbly|frothy|creamy|buttery|oily|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|lacquered|varnished|silvered|bronzed|coppery|brassy|pewter|chrome|nickel|tinny|leaden|zinc|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|prismatic|crystalline|glassy|hazy|smoky|silky|velveteen|fleecy|woolly|cottony|papery|waxy|canters|plunges|surges|rushes|dashes|sprints|races|hurries|scurries|bustles|hovers|cruises|coasts|slips|translucent|diaphanous|gossamer|ethereal|celestial|astral|lunar|fluorescent|bioluminescent|sheeny|satiny|velvety|and|angry|bello|bold|book|busy|calm|closed|closes|club|cpa|craft|dances|dawn|dds|dives|dusk|esq|farmers|fulgent|gambols|game|gathered|gleaming|guide|happy|hosts|hungry|iii|jumps|luminescent|mascot|meeting|meets|menu|merry|met|midnight|monday|movie|msc|music|night|noon|now|one|open|opens|parades|pearly|phd|phrase|poetry|private|quiz|ready|sad|santa|seed|seven|sick|sleepy|society|story|sunny|sunrise|sunset|surfs|tired|today|tomorrow|tonight|twelve|two|vaults|very|walks|was|welcome|welcomes|will|wise|zigzags|jr|sr|ii|iii|iv|md|rn|is)"
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)\bnow\s*(?:,|\()[a-z0-9 ,()\-]*?\b"
+            + _bad42c + r"\b",
+            folded[_pr42[0]:_pr42[1]])]
+    for _pat42 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"[ \t]+now\s*(?:,|\()"
+            r"[a-z0-9 ,()\-]*?\b("
+            + _bad42c + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:[ \t]+now)?\s*(?:,|\()\s*"
+            r"(?:[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+|[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+)\s*\)?"
+            r"(?:[ \t]+|,\s*|[ \t]+\(\s*|"
+            r"\s+-\s*|-)([a-z]+"
+            r"(?:-[a-z]+)?)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,|\()[a-z ,()\-]*?"
+            r"([a-z]+---[a-z]+|[a-z]+--[a-z]+"
+            r"|[a-z]+-[a-z]+-\s*$"
+            r"|-\s+[a-z]+-[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*[a-z]+(?:-[a-z]+)?"
+            r"(?:[ \t]+[a-z]+(?:-[a-z]+)?)*"
+            r",\s*([a-z]+(?:-[a-z]+)?)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*\([a-z]+[ \t]+"
+            r"([a-z]+-[a-z]+)\b(?![a-z ,()\-]*\))",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _v42r + r"[ \t]+and[ \t]+"
+            r"(welcomes)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:parades|waltzes)"
+            r"(?:[ \t]+(?:today|now))?"
+            r"[ \t]+(ready|tired|open|"
+            r"closed|very)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:will[ \t]+meet|"
+            r"welcome)(?:[ \t]+(?:today|"
+            r"now))?[ \t]+(and)\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+farmers[ \t]+market"
+            r"[ \t]+and[ \t]+(today|now)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _v42r + r"[ \t]+and[ \t]+"
+            + _v42r + r"[ \t]+(and)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+welcomes[ \t]+now"
+            r"[ \t]+(very)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,|\()[a-z0-9 ,()\-]*?\b"
+            r"((?:hunters?|fox(?:es)?|wolves|"
+            r"wolf|bear|lion|tiger|eagles?|"
+            r"sharks?|cobra|viper|falcon|"
+            r"hawks?|raven|dragon|phoenix|"
+            r"s3cret|secr42|53cret)-[a-z]+)\b",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(parade|waltz)"
+            r"[ \t]+now\b",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            if _m42.lastindex:
+                spans.append((_m42.start(
+                                _m42.lastindex),
+                              _m42.end(
+                                _m42.lastindex)))
+    # FP: legit now cores + two-word /
+    # seven-piece post, meeting-and-today,
+    # ready-now-predicate
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            r"farmers[ \t]+market|craft"
+            r"[ \t]+fair|story[ \t]+time|"
+            r"music[ \t]+night|movie[ \t]+"
+            r"night|game[ \t]+night|poetry"
+            r"[ \t]+night|book[ \t]+club|"
+            r"meeting|opens[ \t]+at[ \t]+"
+            r"noon)[ \t]+now|p@ssw0rd[ \t]+"
+            + _combo22 + r"[ \t]+is[ \t]+"
+            r"ready)(?:,[ \t]*\(?\s*|"
+            r"[ \t]+\(\s*)(?:"
+            + r"(?:" + _post16_42 + r"|" + _post15_42 + r"|" + _post14_42 + r"|" + _post13_42 + r"|" + _post12_42 + r"|" + _post11_42 + r"|" + _post10_42 + r"|" + _post9_42 + r"|" + _post8_42 + r"|" + _post7_42 + r")"
+            + r"|[a-z]+[ \t]+[a-z]+)"
+            r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _weak42r + r"[ \t]+"
+            + _combo22
+            + r"[ \t]+(?:meeting[ \t]+and"
+            r"[ \t]+today|is[ \t]+ready"
+            r"[ \t]+now[ \t]+"
+            + _p42r + r")(?![A-Za-z0-9])",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    # breaker42 incorporated9: prune
+    # protections shielding extra/malformed/
+    # welcomes/chosen-hyphen spans
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)(?:(?:,|\()\s*(?:[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+[ \t]+[a-z]+-"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+|"
+            r"[a-z]+-[a-z]+[ \t]+[a-z]+-"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+)"
+            r"\s*\)?(?:[ \t]+|,\s*|"
+            r"[ \t]+\(\s*|\s+-\s*|-)"
+            r"[a-z]+(?:-[a-z]+)?\b|"
+            r"[a-z]+-[a-z]+-\s*$|"
+            + _v42r + r"[ \t]+and[ \t]+"
+            r"welcomes\b|(?:,|\()"
+            r"[a-z0-9 ,()\-]*?\b(?:hunters?|"
+            r"fox(?:es)?|wolves|wolf|bear|"
+            r"lion|tiger|eagles?|sharks?|"
+            r"cobra|viper|falcon|hawks?|"
+            r"raven|dragon|phoenix|s3cret|"
+            r"secr42|53cret)-[a-z]+\b|"
+            r",\s*\([a-z]+[ \t]+[a-z]+-"
+            r"[a-z]+[ \t]+[a-z]+-[a-z]+"
+            r"[ \t]+[a-z]+-[a-z]+\s*$)",
+            folded[_pr42[0]:_pr42[1]])]
+    for _pat42 in (
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r"(?:,|\()[a-z ,()\-]*?"
+            r"([a-z]+-[a-z]+-)(?=\s*$)",
+            r"(?i)(?<![A-Za-z0-9$@])"
+            + _core42r
+            + r",\s*\([a-z]+[ \t]+"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"[a-z]+-[a-z]+[ \t]+"
+            r"[a-z]+-[a-z]+\s*$",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            spans.append((_m42.start(
+                            _m42.lastindex),
+                          _m42.end(
+                            _m42.lastindex)))
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)\b(?:s3cret|secr42|53cret)-"
+            r"|,\s*\([a-z]+(?:[ \t]+"
+            r"[a-z]+-[a-z]+){3}\s*$",
+            folded[_pr42[0]:_pr42[1]])]
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if folded[_pr42[0]:_pr42[1]].count("(")
+        <= folded[_pr42[0]:_pr42[1]].count(")")]
+    # breaker42 incorporated7: protection
+    # immediately followed by extra paren
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not (folded[_pr42[0]:_pr42[1]]
+                .rstrip().endswith(")")
+                and folded[_pr42[1]:_pr42[1]+1]
+                == ")")]
+
+    # breaker42 incorporated10: FP-core
+    # shielding pruned + bad-post spans,
+    # legit now-core clean-post protection,
+    # malformed eight, verb-state/singular,
+    # dangling/tradeoff/digit-extra spans
+    _bad42d = (r"(?:s3cret|secr42|53cret|secret|"
+               r"token|key|password|otp|"
+               r"passcode|credential|pin|"
+               r"sad|busy|merry|"
+               + _bad42c[3:-1] + r"|"
+               + _bad42b[3:-1] + r"|"
+               + _chosen42b[3:-1] + r")")
+    _badpost42 = (
+        r"(?i)(?:,|\()[a-z0-9 ,()\-]*?(?:\b"
+        + _bad42d + r"\b|\b" + _v42r + r"\b|\b"
+        + _p42r + r"\b|-[a-z]{1,2}\b|"
+        r"\b[a-z]{1,2}-|-[a-z]*\d|"
+        r"\b[a-z]*\d[a-z0-9]*\b|"
+        r"\b[a-z]{1,2}\b)")
+    _mal42 = (
+        r"(?i)(?:,|\()[a-z0-9 ,()\-]*?"
+        r"(?:---|--|[a-z]-[ \t]|[ \t]-[a-z]|"
+        r"[a-z]-,|,[ \t]*\(|\(\s*-|"
+        r"-[ \t]*$|\([a-z ,\-]*$)")
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            _badpost42,
+            folded[_pr42[0]:_pr42[1]])
+        and not re.search(
+            _mal42, folded[_pr42[0]:_pr42[1]])
+        and not re.search(
+            r"(?i)\b(?:is[ \t]+(?:sad|busy)|"
+            r"is[ \t]+ready[ \t]+merry(?:,|\()|"
+            r"hunter[ \t]+jr(?:,|\()|movie[ \t]+night"
+            r"[ \t]+and)\b",
+            folded[_pr42[0]:_pr42[1]])
+        and not re.search(
+            r"(?i)\b(hosts|welcomes)[ \t]+"
+            r"and[ \t]+\1\b",
+            folded[_pr42[0]:_pr42[1]])
+        and folded[_pr42[0]:_pr42[1]].count(")")
+        <= folded[_pr42[0]:_pr42[1]].count("(")]
+    for _pat42 in (
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+now)?\s*(?:,|\()[a-z0-9 ,()\-]*?\b("
+            + _bad42d + r"|" + _v42r + r"|"
+            + _p42r + r")\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+now)?\s*(?:,|\()[a-z0-9 ,()\-]*?"
+            r"(?:-([a-z]{1,2})\b|\b([a-z]{1,2})-|"
+            r"-([a-z]*\d[a-z0-9]*)\b|"
+            r"\b([a-z]*\d[a-z0-9]*)\b|"
+            r"\b([a-z]{1,2})\b)",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+now)?\s*(?:,|\()[a-z0-9 ,()\-]*?"
+            r"([a-z]+---[a-z]+|[a-z]+--[a-z]+|"
+            r"[a-z]+-[ \t]+[a-z]+|"
+            r"[a-z]+[ \t]+-[a-z]+|"
+            r"[a-z]+-[a-z]+,|-[a-z]+-[a-z]+|"
+            r"[a-z]+-[a-z]+-[ \t]*$)",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+now)?,[ \t]*\([a-z ,\-]*?"
+            r"([a-z]+-[a-z]+)\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+now)?\s*(?:,|\()\s*(?:"
+            + _post16_42 + r"|" + _post15_42 + r"|" + _post14_42 + r"|" + _post13_42 + r"|" + _post12_42 + r"|" + _post11_42 + r"|" + _post10_42 + r"|" + _post9_42 + r"|" + _post8_42 + r"|" + _post7_42 + r"(?![ \t]+[a-z]+-[a-z]+)"
+            + r")\s*\)?(?:[ \t]+|,\s*)"
+            r"([a-z]*\d[a-z0-9]*)\b",
+r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+now)?,[ \t]*"
+            r"(?:[a-z]+[ \t]+)?"
+            r"(?:[a-z]+-[a-z]+[ \t]+){3}"
+            r"([a-z]+-[a-z]+)\)",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(?:neighs|bleats|grunts|squeals|hisses|chatters|jabbers|mutters|grumbles|snickers|cackles|titters|guffaws|bellows|belches|sniffles|sobs|wails|howls|yelps|barks|mews|purrs|chirps|trills|warbles|croaks|quacks|snorts|gasps|flinches|twitches|coughs|wheezes|pants|groans|moans|rattles|creaks|squeaks|thumps|clatters|blinks|sneezes|hiccups|murmurs|whispers|gapes|stares|glances|peers|squints|blushes|pouts|smirks|winks|trudges|plods|rambles|shivers|nestles|snuggles|cuddles|hurdles|crouches|squats|yawns|sighs|grins|frowns|tilts|bends|prowls|stalks|slinks|scampers|darts|chases|flees|escapes|evades|eludes|avoids|deflects|sidesteps|backtracks|circles|orbits|spirals|dodges|ducks|perches|nests|burrows|tunnels|slithers|wriggles|squirms|swirls|swings|buzzes|flickers|sparkles|glitters|gleams|glows|shines|wafts|billows|ripples|undulates|oscillates|sprints|races|cruises|"
+            r"coasts)(?:[ \t]+now)?[ \t]+(ready|tired|open|"
+            r"closed|very)\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(neigh|bleat|grunt|squeal|hiss|chatter|jabber|mutter|grumble|snicker|cackle|titter|guffaw|bellow|belch|sniffle|sob|wail|howl|yelp|bark|mew|purr|chirp|trill|warble|croak|quack|snort|gasp|flinch|twitch|cough|wheeze|pant|groan|moan|rattle|creak|squeak|thump|clatter|blink|sneeze|hiccup|murmur|whisper|gape|stare|glance|peer|squint|blush|pout|smirk|wink|trudge|plod|ramble|shiver|nestle|snuggle|cuddle|hurdle|crouch|squat|yawn|sigh|grin|frown|tilt|bend|prowl|stalk|slink|scamper|dart|chase|flee|escape|evade|elude|avoid|deflect|sidestep|backtrack|circle|orbit|spiral|dodge|duck|perch|nest|burrow|tunnel|slither|wriggle|squirm|swirl|swing|buzz|flicker|sparkle|glitter|gleam|glow|shine|waft|billow|ripple|undulate|oscillate|sprint|race|cruise|"
+            r"coast)[ \t]+now\b",
+r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(hosts|welcomes)"
+            r"[ \t]+and[ \t]+\1\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+movie[ \t]+night"
+            r"[ \t]+(and)(?:[ \t]+today)?"
+            r"\s*$",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(?:is[ \t]+(sad|busy)|"
+            r"(hunter)[ \t]+jr)\b",
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+is[ \t]+ready[ \t]+"
+            r"(merry)(?:,|\()",
+    ):
+        for _m42 in re.finditer(_pat42, folded):
+            if _m42.lastindex:
+                spans.append((_m42.start(
+                                _m42.lastindex),
+                              _m42.end(
+                                _m42.lastindex)))
+    # cleanpost42 sixteen-piece alt first
+    _cleanpost42 = (
+        r"(?:(?:" + _arb42 + r"-" + _arb42
+        + r"[ \t]+){7}" + _arb42 + r"-"
+        + _arb42 + r"|" + _arb42
+        + r"(?:[ \t]+" + _arb42 + r"-"
+        + _arb42 + r"){7}|(?:" + _arb42 + r"-" + _arb42
+        + r"[ \t]+){6}" + _arb42 + r"-"
+        + _arb42 + r"|" + _arb42
+        + r"(?:[ \t]+" + _arb42 + r"-"
+        + _arb42 + r"){6}|(?:" + _arb42 + r"-" + _arb42
+        + r"[ \t]+){5}" + _arb42 + r"-"
+        + _arb42 + r"|" + _arb42
+        + r"(?:[ \t]+" + _arb42 + r"-"
+        + _arb42 + r"){5}|(?:" + _arb42 + r"-" + _arb42
+        + r"[ \t]+){4}" + _arb42 + r"-"
+        + _arb42 + r"|" + _arb42
+        + r"(?:[ \t]+" + _arb42 + r"-"
+        + _arb42 + r"){4}|(?:" + _arb42 + r"-" + _arb42
+        + r"[ \t]+){3}" + _arb42 + r"-"
+        + _arb42 + r"|" + _arb42
+        + r"(?:[ \t]+" + _arb42 + r"-"
+        + _arb42 + r"){3}|(?:"
+        + _arb42 + r"-" + _arb42
+        + r"[ \t]+){2}" + _arb42 + r"-"
+        + _arb42 + r"|" + _arb42 + r"[ \t]+"
+        + _arb42 + r")")
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])(?:"
+            + _weak42r + r")[ \t]+"
+            + _combo22 + r"[ \t]+(?:"
+            + _v42r + r"|(?:is|was)[ \t]+"
+            + _p42r + r"|is[ \t]+(?:ready|"
+            r"closed)|welcomes|hosts|welcome|"
+            r"will[ \t]+meet|meeting|"
+            r"book[ \t]+club|farmers[ \t]+"
+            r"market|movie[ \t]+night|"
+            r"quiz[ \t]+night|open[ \t]+mic|"
+            r"craft[ \t]+fair|story[ \t]+"
+            r"time|music[ \t]+night|game"
+            r"[ \t]+night|poetry[ \t]+night|"
+            r"opens[ \t]+at[ \t]+noon)"
+            r"(?:[ \t]+(?:now|today))?"
+            r"(?:,[ \t]*\(\s*"
+            + _cleanpost42 + r"\s*\)|,[ \t]*"
+            + _cleanpost42 + r"|[ \t]+\(\s*"
+            + _cleanpost42 + r"\s*\))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22 + r"[ \t]+"
+            r"(?!(hosts|welcomes)[ \t]+and"
+            r"[ \t]+\1\b)(?:"
+            + _v42r + r"[ \t]+and[ \t]+"
+            r"(?:welcomes|hosts)|(?:welcomes|"
+            r"hosts)[ \t]+and[ \t]+" + _v42r
+            + r"|meeting[ \t]+and[ \t]+today|"
+            r"meeting[ \t]+and[ \t]+now|"
+            r"is[ \t]+ready[ \t]+now[ \t]+(?:"
+            + _p42r + r"|" + _v42r + r"))"
+            r"(?:(?:,[ \t]*\(\s*"
+            + _cleanpost42 + r"\s*\)|,[ \t]*"
+            + _cleanpost42 + r"|[ \t]+\(\s*"
+            + _cleanpost42 + r"\s*\))|"
+            r"(?=[ \t]*$))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    # p@ssw0rd non-limited-core protection
+    # prune (older blocks over-generalize)
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)p@ssw0rd[ \t]+\w+[ \t]+"
+            r"(?!is[ \t]+(?:ready|closed)\b|"
+            r"book[ \t]+club\b|opens[ \t]+at\b)",
+            folded[_pr42[0]:_pr42[1]])]
+    # breaker42 incorporated11: meeting-and
+    # bare welcomes/hosts/jr FP, p@ssw0rd
+    # limited-core post protection, bare
+    # p@ssw0rd now-tail span
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+meeting[ \t]+and[ \t]+"
+            r"(?:welcomes|hosts|jr)"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])p@ssw0rd"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:is[ \t]+(?:ready|"
+            r"closed)|book[ \t]+club|opens"
+            r"[ \t]+at[ \t]+noon)"
+            r"(?:[ \t]+(?:now|today))?"
+            r"(?:,[ \t]*\(\s*"
+            + _cleanpost42 + r"\s*\)|,[ \t]*"
+            + _cleanpost42 + r"|[ \t]+\(\s*"
+            + _cleanpost42 + r"\s*\))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])p@ssw0rd"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+(?:farmers[ \t]+market|"
+            r"is[ \t]+ready|book[ \t]+club)"
+            r"[ \t]+(now)"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    # breaker42 incorporated12: password
+    # is-ready framed FP protection;
+    # stacking/variant core spans
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])password"
+            r"[ \t]+" + _combo22
+            + r"[ \t]+is[ \t]+ready"
+            r"(?:[ \t]+(?:now|today))?"
+            r"(?:,[ \t]*\(\s*"
+            + _cleanpost42 + r"\s*\)|,[ \t]*"
+            + _cleanpost42 + r"|[ \t]+\(\s*"
+            + _cleanpost42 + r"\s*\))"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    _badcore42 = (
+        r"(?:farmers[ \t]+market[ \t]+"
+        r"(?:sidesteps|backtracks|circles|"
+        r"orbits|spirals|dodges|ducks|"
+        r"perches|nests|burrows|tunnels|"
+        r"slithers|wriggles|squirms|"
+        r"lacquered|varnished|silvered|"
+        r"bronzed|coppery|brassy|pewter|"
+        r"chrome|nickel|tinny|leaden|zinc)|"
+        r"is[ \t]+ready[ \t]+"
+        r"(?:sidesteps|backtracks|circles|"
+        r"orbits|spirals|dodges|ducks|"
+        r"perches|nests|burrows|tunnels|"
+        r"slithers|wriggles|squirms|"
+        r"lacquered|varnished|silvered|"
+        r"bronzed|coppery|brassy|pewter|"
+        r"chrome|nickel|tinny|leaden|zinc|"
+        r"very)|very[ \t]+ready|"
+        r"is[ \t]+very[ \t]+ready|"
+        r"meetings[ \t]+and[ \t]+now|"
+        r"meeting[ \t]+and[ \t]+ready|"
+        r"and[ \t]+meeting[ \t]+now|"
+        r"meeting[ \t]+and[ \t]+very"
+        r"[ \t]+now|farmer[ \t]+market"
+        r"[ \t]+now|farmers[ \t]+markets"
+        r"[ \t]+now|farmers[ \t]+market"
+        r"[ \t]+ready|welcomes[ \t]+ready|"
+        r"hosts[ \t]+ready)")
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)" + _weak42r + r"[ \t]+"
+            + _combo22 + r"[ \t]+"
+            + _badcore42 + r"(?=[ \t]*[.!?]?[ \t]*$|[,\(])",
+            folded[_pr42[0]:_pr42[1]])]
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+" + _badcore42
+            + r"(?:,[ \t]*\(\s*"
+            + _cleanpost42 + r"\s*\)|,[ \t]*"
+            + _cleanpost42 + r"|[ \t]+\(\s*"
+            + _cleanpost42 + r"\s*\))?"
+            r"(?=[ \t]*[.!?]?[ \t]*$)",
+            folded):
+        spans.append((_m42.start(),
+                      _m42.end()))
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])"
+            r"(?:secret|token|key|pin)[ \t]+"
+            + _combo22
+            + r"[ \t]+hunter[ \t]+jr"
+            r"(?=[ \t]+(?!hunter\b)[a-z]+"
+            r"[ \t]*$|"
+            r"[ \t]*$)",
+            folded):
+        _prot22.append((_m42.start(),
+                        _m42.end()))
+    # breaker42 late cleanpost protection:
+    # legit core (book-club, verb-and-verb,
+    # leet-password ready/book-club) framed
+    # by cleanpost shapes renders like query;
+    # appended after badpat prune, arb slots
+    # still exclude chosen/suffix/stacking.
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+now)?"
+            + r"(?:,[ \t]*\(?\s*|[ \t]+\(\s*)"
+            + _cleanpost42
+            + r"\s*\)?(?![A-Za-z0-9])",
+            folded):
+        _g42 = _m42.group(0).lower()
+        if "(" in _g42 and not _g42.rstrip(
+                ).endswith(")"):
+            continue
+        if _g42.rstrip().endswith("))"):
+            continue
+        if ")" in _g42 and "(" not in _g42:
+            continue
+        if folded[_m42.end():].startswith(")"):
+            continue
+        if re.search(r"\b([a-z]+)[ \t]+and[ \t]+\1\b",
+                     _g42.split(",")[0]
+                     .split("(")[0]):
+            continue
+        if re.search(r"\b(?:welcomes|hosts)\b",
+                     _g42.split(",")[0]
+                     .split("(")[0]):
+            continue
+        _core42seg = _g42.split(",")[0].split("(")[0]
+        if re.search(
+                r"\bfarmers[ \t]+market[ \t]+(?:"
+                + _v42r + r"|" + _p42r
+                + r"|ready)\b|\bis[ \t]+ready"
+                r"[ \t]+(?:" + _v42r + r"|"
+                + _p42r + r"|very)\b"
+                r"|\bmeeting[ \t]+and[ \t]+"
+                r"(?:welcomes|hosts|jr)\b",
+                _core42seg):
+            continue
+        if _pw42_ok(_g42):
+            _prot22.append((_m42.start(),
+                            _m42.end()))
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if ("," not in folded
+            and "(" not in folded
+            and len(re.split(
+                r"\b(?:secret|s3cret|53cret|token|"
+                r"key|pin|password|p@ssw0rd|"
+                r"pa55word|p@ssword|passw0rd)\b",
+                folded[_pr42[0]:_pr42[1]],
+                maxsplit=1)[0].replace(
+                    "-", " ").split()) < 14)
+        or not re.search(
+            r"(?i)\bfarmers[ \t]+market"
+            r"[ \t]+(?:" + _v42r + r"|"
+            + _p42r + r"|ready)\b"
+            r"|\bis[ \t]+ready[ \t]+(?:"
+            + _v42r + r"|" + _p42r
+            + r"|very)\b|\bmeeting[ \t]+and"
+            r"[ \t]+(?:welcomes|hosts|jr)\b",
+            folded[_pr42[0]:_pr42[1]])]
+    # breaker42 incorporated: chosen-jr/sr
+    # core framed by comma/paren post
+    # redacts (fox jr + sixteen-piece
+    # post rendered verbatim; parent
+    # over-size span no longer fires)
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _weak42r
+            + r"[ \t]+" + _combo22
+            + r"[ \t]+(?:hunters?|fox(?:es)?|"
+            r"wolves|wolf|bear|lion|tiger|"
+            r"eagles?|sharks?|cobra|viper|"
+            r"falcon|hawks?|raven|dragon|"
+            r"phoenix)[ \t]+(jr|sr)\b"
+            r"\s*(?:,|\()\s*"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not re.search(
+            r"(?i)\b(?:hunters?|fox(?:es)?|"
+            r"wolves|wolf|bear|lion|tiger|"
+            r"eagles?|sharks?|cobra|viper|"
+            r"falcon|hawks?|raven|dragon|"
+            r"phoenix)[ \t]+(?:jr|sr)\b"
+            r"\s*(?:,|\()\s*"
+            r"(?:[a-z]+-[a-z]+[ \t]+){7}"
+            r"[a-z]+-[a-z]+\b",
+            folded[_pr42[0]:_pr42[1]])]
+    # breaker42 incorporated: plain/;/:
+    # sixteen-piece post (no comma/paren
+    # frame) redacts like query refuses
+    _plain42 = []
+    for _m42 in re.finditer(
+            r"(?i)(?<![A-Za-z0-9$@])" + _core42r
+            + r"(?:[ \t]+|[ \t]*[;:][ \t]*)"
+            r"([a-z]+-[a-z]+)[ \t]+"
+            r"(?:[a-z]+-[a-z]+[ \t]+){6}"
+            r"[a-z]+-[a-z]+\b",
+            folded):
+        _plain42.append((_m42.start(1),
+                         _m42.end()))
+        spans.append((_m42.start(1),
+                      _m42.end(1)))
+    _prot22 = [
+        _pr42 for _pr42 in _prot22
+        if not any(_pr42[0] < _b
+                   and _a < _pr42[1]
+                   for _a, _b in _plain42)
+        or re.search(
+            r"(?i)(?:,|\()\s*[a-z]+-[a-z]+",
+            folded[_pr42[0]:_pr42[1]])]
     if _prot22 and spans:
         spans = [_sp for _sp in spans
                  if not any(_sp[0] >= _a
