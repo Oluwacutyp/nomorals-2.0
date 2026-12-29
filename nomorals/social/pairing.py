@@ -547,6 +547,14 @@ PERSONAL_TOGGLES = ("status_saving", "view_once", "antidelete",
                     "status_react", "anticall", "antitag",
                     "antiedit", "autoread", "autotyping", "autodl",
                     "autoreact", "pmblocker", "autobio")
+#: message lands, throttled per chat).  The autovv wave added
+#: one more, same law: autovv (an incoming view-once is captured
+#: and forwarded to the owner's self-chat exactly once, sender
+#: name only — never a phone number or group title).
+PERSONAL_TOGGLES = ("status_saving", "view_once", "antidelete",
+                    "always_online", "status_viewing",
+                    "status_react", "anticall", "antitag",
+                    "antiedit", "autoread", "autotyping", "autovv")
 
 #: Two-letter codes for the twelve toggles, used where the full name
 #: cannot ride: the /pair toggle buttons carry the toggle in their
@@ -567,6 +575,7 @@ TOGGLE_SHORT_CODES = {
     "antiedit": "ae", "autoread": "ar", "autotyping": "tp",
     "autodl": "dl",
     "autoreact": "rx", "pmblocker": "pb", "autobio": "ab",
+    "autovv": "av",
 }
 
 #: Reverse of TOGGLE_SHORT_CODES: two-letter code -> full toggle name.
@@ -1081,6 +1090,8 @@ _ACTIVITY_LABELS: dict[str, tuple[str, str]] = {
     "autoread": ("last read receipt", "NO read receipt ever landed"),
     "autotyping": ("last typing pulse", "NO typing pulse ever landed"),
     "autodl": ("last auto-download", "NO auto-download ever landed"),
+    "autovv": ("last self-chat forward",
+               "NO self-chat forward ever landed"),
 }
 
 

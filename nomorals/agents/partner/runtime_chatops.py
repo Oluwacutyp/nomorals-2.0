@@ -339,6 +339,9 @@ class RuntimeChatOpsMixin:
             if kind in ("autoread", "autotyping", "autodl",
                         "autoreact", "pmblocker", "autobio"):
                 return self._chatops_toggle_command(
+                    "anticall", tail, message)
+            if kind in ("autoread", "autotyping", "autovv"):
+                return self._chatops_toggle_command(
                     kind, tail, message)
             if kind in ("alwaysonline", "autoviewstatus"):
                 # Peer words onto the presence-pack toggles that
@@ -970,6 +973,11 @@ class RuntimeChatOpsMixin:
             line += (" Your About/bio clock refreshes on the "
                      "housekeeping beat when the minute changes."
                      if rec.toggle("autobio") else "")
+        elif name == "autovv":
+            line += (" Incoming view-once media is captured and "
+                     "forwarded to your self-chat exactly once, "
+                     "sender name only."
+                     if rec.toggle("autovv") else "")
         elif name == "antitag":
             line += (" Mass tags that include you get flagged "
                      "to your DM (at most one flag per chat "

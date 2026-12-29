@@ -89,6 +89,8 @@ CHATOPS_COMMANDS = frozenset({
     "autoread", "autotyping", "alwaysonline",
     "autoviewstatus", "autodl", "autoreact",
     "pmblocker", "autobio",
+    "block", "unblock", "anticall", "disappear",
+    "autoread", "autotyping", "autovv",
     "statusreact", "banchecker", "gcstatus", "statusinfo",
     "pollres", "tagall", "hidetag", "antitag",
     "viewonce", "vv",

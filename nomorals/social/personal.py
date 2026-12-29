@@ -46,6 +46,11 @@ account):
   DM or group is downloaded via the /download route and the
   file sent back into that chat, exactly once per link;
   owner stop halts it.
+- **Autovv** (``autovv``) — an incoming view-once is captured
+  into the vault (the view_once machinery, converged) and the
+  saved copy forwarded to the owner's self-chat exactly once,
+  captioned with the sender's name only; owner stop halts the
+  forward.
 - **Status posting** — not a toggle and not this organ's act:
   the owner's /poststatus command posts through the adapters'
   own verbs (bridge status_send / Telethon SendStory) and the
@@ -721,6 +726,9 @@ class PersonalSurfaces:
                                           dict[str, Any]],
                                          Any] | None
                  = None,
+                 view_once_forwarder: Callable[
+                     [AccountRecord, str, str, str],
+                     bool] | None = None,
                  status_react_pool: Callable[[AccountRecord],
                                              list[str]] | None = None,
                  media_cache_max_bytes: int
@@ -787,6 +795,11 @@ class PersonalSurfaces:
         #: same offer never double-rejects or double-notifies.
         self._routed_calls: set[tuple[str, str]] = set()
         self._routed_calls_seeded = False
+        #: Autovv seam, same contract: (record, saved_path,
+        #: media_kind, caption) -> True only when the copy
+        #: actually landed in the owner's self-chat.  None =
+        #: no self-chat verb wired, journaled as absence.
+        self.view_once_forwarder = view_once_forwarder
         #: The channel-stories seams (2026-11-07), same contract
         #: as the story seams: the fetcher returns the followed
         #: channels' recent posts (WhatsApp newsletters), the
@@ -872,6 +885,10 @@ class PersonalSurfaces:
         #: (one row per arrival; a bridge redelivery of the same
         #: message does not write a second one).
         self._view_once_traced: set[tuple[str, str, str]] = set()
+        #: Autovv exactly-once: (account, chat, message) already
+        #: forwarded to the self-chat; seeded from the journal
+        #: below so a restart never re-forwards a capture.
+        self._autovv_forwarded: set[tuple[str, str, str]] = set()
         #: Mass-tag DM flags: (account, chat_key) → last delivered
         #: flag ts, and the count suppressed since (carried into
         #: the next delivered flag so he sees the volume, once).
@@ -896,6 +913,12 @@ class PersonalSurfaces:
             if sid and row.get("kind") == "status":
                 self._seen_status.add((str(row.get("account") or ""),
                                        sid))
+            if sid and row.get("kind") == "autovv" and \
+                    "did not land" not in str(
+                        row.get("note") or ""):
+                self._autovv_forwarded.add(
+                    (str(row.get("account") or ""),
+                     str(row.get("chat_key") or ""), sid))
             if sid and row.get("kind") == "status_missed":
                 self._missed_status.add(
                     (str(row.get("account") or ""), sid))
@@ -1067,9 +1090,12 @@ class PersonalSurfaces:
             # was present, and the outcome, so "did she see it,
             # did she try" is always answerable from the record.
             vo_toggle = bool(rec.toggle("view_once"))
+            autovv_on = bool(rec.toggle("autovv")) and incoming
+            capture_on = vo_toggle or autovv_on
             saved_any = False
+            saved_rows: list[dict[str, Any]] = []
             missed_any = False
-            if media and vo_toggle:
+            if media and capture_on:
                 for m in media:
                     path = str(m.get("path") or "")
                     if not path:
@@ -1093,7 +1119,7 @@ class PersonalSurfaces:
                                     "preserve"})
                         continue
                     try:
-                        out.append(self.vault.save_media(
+                        _row = self.vault.save_media(
                             rec.id, "view_once", path,
                             platform=platform,
                             counterpart_id=counterpart_id
@@ -1101,7 +1127,9 @@ class PersonalSurfaces:
                             poster_name=sender_name,
                             media_kind=str(m.get("kind") or ""),
                             source_id=message_id, ts=ts,
-                            chat_key=chat_key))
+                            chat_key=chat_key)
+                        out.append(_row)
+                        saved_rows.append(_row)
                         saved_any = True
                     except FileNotFoundError:
                         missed_any = True
@@ -1136,7 +1164,7 @@ class PersonalSurfaces:
                             "bytes": 0,
                             "note": "capture write failed: "
                                     f"{type(exc).__name__}: {exc}"})
-            if media_missing and not media and vo_toggle \
+            if media_missing and not media and capture_on \
                     and not withheld:
                 # The adapter saw the ephemeral message but its
                 # media never made it to disk (expired file
@@ -1161,7 +1189,7 @@ class PersonalSurfaces:
                                   "before it expired")})
             if withheld:
                 vo_outcome = "withheld"
-            elif not vo_toggle:
+            elif not capture_on:
                 vo_outcome = "skipped_toggle_off"
             elif saved_any:
                 vo_outcome = "saved"
@@ -1169,6 +1197,12 @@ class PersonalSurfaces:
                 vo_outcome = "missed"
             else:
                 vo_outcome = "no_media"
+            if autovv_on and saved_rows:
+                self._autovv_forward(
+                    platform, rec, chat_key=str(chat_key or ""),
+                    message_id=str(message_id or ""),
+                    sender_name=sender_name, rows=saved_rows,
+                    ts=ts)
             if not message_id or vo_tkey not in \
                     self._view_once_traced:
                 if message_id:
@@ -1196,6 +1230,61 @@ class PersonalSurfaces:
                              f"{'on' if vo_toggle else 'OFF'}; "
                              f"outcome {vo_outcome}")})
         return out
+
+    @staticmethod
+    def autovv_caption(sender_name: str) -> str:
+        """Self-chat caption: sender NAME only.  Long digit runs
+        (a phone number riding in a display name) and JID-shaped
+        tokens never render; no group title ever rides."""
+        name = re.sub(r"\S*@\S*", "", str(sender_name or ""))
+        name = re.sub(r"\+?\d[\d\s\-()]{6,}\d", "", name)
+        name = " ".join(name.split()).strip(" -·")
+        return f"👁️ view-once from {name or 'someone'}"
+
+    def _autovv_forward(self, platform: str,
+                        rec: AccountRecord, *, chat_key: str,
+                        message_id: str, sender_name: str,
+                        rows: list[dict[str, Any]],
+                        ts: float) -> bool:
+        """Forward saved view-once copies to the owner's
+        self-chat, exactly once per (account, chat, message) —
+        redelivery and restart both no-op (journal-seeded).
+        Owner stop suppresses completely; absence/refusal is
+        journaled, never faked.  The vault copy stays either
+        way (/viewonce still opens it)."""
+        key = (rec.id, chat_key, message_id)
+        if message_id and key in self._autovv_forwarded:
+            return False
+        if self.registry.owner_stopped(platform):
+            return False
+        caption = self.autovv_caption(sender_name)
+        landed = False
+        if self.view_once_forwarder is not None:
+            landed = True
+            for row in rows:
+                try:
+                    ok = bool(self.view_once_forwarder(
+                        rec, str(row.get("path") or ""),
+                        str(row.get("media_kind") or ""),
+                        caption))
+                except Exception:  # noqa: BLE001 - journaled
+                    ok = False
+                landed = landed and ok
+        if landed and message_id:
+            self._autovv_forwarded.add(key)
+        _append_jsonl(self.vault.journal_path, {
+            "ts": ts, "kind": "autovv", "account": rec.id,
+            "platform": platform, "chat_key": chat_key,
+            "counterpart_id": "", "poster_name": sender_name,
+            "media_kind": str(rows[0].get("media_kind") or "")
+            if rows else "",
+            "source_id": message_id, "path": "", "bytes": 0,
+            "note": ("view-once forwarded to your self-chat "
+                     "(autovv on)" if landed else
+                     "autovv on, but the self-chat forward did "
+                     "not land — no self-chat verb wired or it "
+                     "refused; capture kept in vault")})
+        return landed
 
     #: Autotyping throttle: one typing pulse per chat per window.
     AUTOTYPING_WINDOW_S = 12.0
@@ -2797,7 +2886,8 @@ class PersonalSurfaces:
             elif kind == "status_react":
                 name = "status_react"
             elif kind in ("autoread", "autotyping", "autodl",
-                          "autoreact", "pmblocker", "autobio") and \
+                          "autoreact", "pmblocker", "autobio",
+                          "autovv") and \
                     "did not land" not in str(row.get("note")
                                               or ""):
                 name = kind

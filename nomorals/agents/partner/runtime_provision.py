@@ -1992,6 +1992,51 @@ class RuntimeProvisionMixin:
                     "runtime_provision.bio_setter", exc)
                 return False
 
+        def _view_once_forwarder(rec: Any, path: str,
+                                 media_kind: str,
+                                 caption: str) -> bool:
+            """Autovv verb: send the saved view-once copy to the
+            owner's self-chat (WhatsApp own JID / Telegram Saved
+            Messages, the antitag addressing) as normal media.
+            No adapter / no self-chat address / refused = not
+            landed, journaled by the organ."""
+            platform = str(getattr(rec, "platform", "") or "")
+            adapter = self._adapter_for(platform)
+            fn = getattr(adapter, "send_media", None)
+            if not callable(fn) or not path:
+                return False
+            ref = None
+            if platform == "whatsapp":
+                jid = str(getattr(adapter, "user_jid", "") or "")
+                if jid:
+                    from ...social.chat.base import ChatKind, ChatRef
+                    ref = ChatRef(platform="whatsapp", chat_id=jid,
+                                  kind=ChatKind.DM, title="you",
+                                  peer=jid)
+            elif platform == "telegram":
+                saved = getattr(adapter, "saved_messages_ref", None)
+                if callable(saved):
+                    ref = saved()
+            if ref is None:
+                return False
+            from ...social.chat.base import MediaRef
+            kind = media_kind if media_kind in (
+                "image", "photo", "video", "audio", "document") \
+                else "image"
+            if kind == "photo":
+                kind = "image"
+            try:
+                res = fn(ref, MediaRef(path=path, kind=kind,
+                                       audience="personal"),
+                         caption=caption)
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.view_once_forwarder", exc)
+                return False
+            if isinstance(res, dict):
+                return bool(res.get("ok"))
+            return bool(getattr(res, "ok", res))
+
         personal = PersonalSurfaces(
             sup.registry,
             PersonalVault(ws / "data" / "social" / "personal"),
@@ -2011,6 +2056,7 @@ class RuntimeProvisionMixin:
             pm_blocker=_pm_blocker,
             bio_setter=_bio_setter,
             call_streamer=_call_streamer,
+            view_once_forwarder=_view_once_forwarder,
             status_react_pool=_status_react_pool)
         svc = {
             "supervisor": sup, "registry": sup.registry,
@@ -4017,6 +4063,7 @@ class RuntimeProvisionMixin:
                                            antitag | antiedit |
                                            autoread | autotyping |
                                            autodl
+                                           autovv
         /pair saved [id]                   saved statuses/view-once
         /pair recovered [id]               DM delete/edit recoveries
         /pair journal [kind] [count]     the surfaces' journal —
@@ -4631,7 +4678,7 @@ class RuntimeProvisionMixin:
                         "always_online, status_viewing, "
                         "status_react, anticall, antitag, "
                         "antiedit, autoread, autotyping, autodl, "
-                        "autoreact, pmblocker, autobio")
+                        "autoreact, pmblocker, autobio, autovv")
             name = parts[2].lower()
             from ...social.pairing import TOGGLE_SHORT_NAMES as _TSN
 
