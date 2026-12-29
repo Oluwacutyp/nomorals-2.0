@@ -2603,6 +2603,34 @@ class RuntimeExpressionMixin:
             if verb == "vet":
                 return render_vet(report)
             return render_doctor(report)
+        if verb in ("learn", "improve", "methods", "scout"):
+            # Active learning + scout: retain methods from
+            # successful tasks (5 uses + 2 improvements graduates
+            # a draft skill) and vet candidate repos advisory-only
+            # before any install.  Scout fetches/installs nothing.
+            from ...skills.learn import (
+                record_method, render_learned, render_methods,
+                render_scout, scout_candidate)
+            library = self._skillbook()
+            tail_text = text[len(parts[0]):].strip()
+            if verb == "methods":
+                return render_methods(library)
+            if verb == "scout":
+                if not tail_text:
+                    return ("usage: /skills scout <path|github-url> "
+                            "— advisory pre-install vetting; "
+                            "nothing is fetched or installed")
+                return render_scout(scout_candidate(
+                    tail_text, library=library))
+            if not tail_text:
+                return (f"usage: /skills {verb} <method> — retain "
+                        "a method from a task that worked"
+                        + (" and improved it" if verb == "improve"
+                           else ""))
+            method, _, task = tail_text.partition("|")
+            return render_learned(record_method(
+                library, method.strip(), task=task.strip(),
+                success=True, improved=(verb == "improve")))
         library = self._skillbook()
         if verb == "show" and len(parts) >= 2:
             doc = library.load(parts[1])
