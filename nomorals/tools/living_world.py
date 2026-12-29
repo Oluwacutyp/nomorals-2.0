@@ -26,10 +26,49 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 GRID = 100
-MAX_WORLDS = 64
-MAX_ENTITIES = 256
-MAX_EVENTS = 500
-MAX_STEPS = 100
+# Free-caps (owner order: the system should be free). Cage caps are
+# env knobs via core.limits register_cap; 0 = unlimited. Worlds and
+# entities default unlimited; event retention and tick steps keep
+# large defaults only as storage/compute budgets, raisable by knob.
+# Named invariants that stay: morale/health/energy/mood 0..100 and
+# physical climate bounds — those are the simulation's physics,
+# not cages. Resources have a floor of 0 and no ceiling.
+def _cap(env_key, default, what):
+    from ..core.limits import register_cap
+    return int(register_cap(env_key, default, area="living_world",
+                            what=what))
+
+
+def max_worlds():
+    return _cap("NM_LIVING_WORLD_MAX_WORLDS", 0,
+                "most living worlds kept (0 = unlimited)")
+
+
+def max_entities():
+    return _cap("NM_LIVING_WORLD_MAX_ENTITIES", 0,
+                "most entities per world (0 = unlimited)")
+
+
+def max_events():
+    return _cap("NM_LIVING_WORLD_MAX_EVENTS", 100_000,
+                "event journal retention per world (0 = unlimited)")
+
+
+def max_steps():
+    return _cap("NM_LIVING_WORLD_MAX_STEPS", 10_000,
+                "most ticks per tick call (0 = unlimited)")
+
+
+def max_page_limit():
+    return _cap("NM_LIVING_WORLD_MAX_PAGE_LIMIT", 1_000,
+                "largest page size (0 = unlimited)")
+
+
+# Back-compat names: 0 now means unlimited.
+MAX_WORLDS = 0
+MAX_ENTITIES = 0
+MAX_EVENTS = 100_000
+MAX_STEPS = 10_000
 SEASONS = ("spring", "summer", "autumn", "winter")
 ENTITY_KINDS = ("person", "animal", "plant", "machine", "spirit", "place")
 EVENT_KINDS = ("festival", "drought", "storm", "discovery", "harvest",
@@ -100,8 +139,9 @@ def _journal(world: dict[str, Any], kind: str, text: str) -> dict[str, Any]:
     event = {"seq": len(world["events"]) + 1, "tick": world["tick"],
              "kind": kind, "text": text}
     world["events"].append(event)
-    if len(world["events"]) > MAX_EVENTS:
-        world["events"] = world["events"][-MAX_EVENTS:]
+    cap = max_events()
+    if cap and len(world["events"]) > cap:
+        world["events"] = world["events"][-cap:]
         for i, kept in enumerate(world["events"], 1):
             kept["seq"] = i
     return event
@@ -152,8 +192,8 @@ def _apply_effects(world: dict[str, Any], kind: str) -> None:
         elif key == "population":
             world["population"] = max(0, world["population"] + int(delta))
         else:
-            world["resources"][key] = _clamp(
-                world["resources"][key] + delta, 0, 100000)
+            world["resources"][key] = round(
+                max(0.0, world["resources"][key] + delta), 3)
 
 
 def _tick_once(world: dict[str, Any]) -> list[dict[str, Any]]:
@@ -171,14 +211,14 @@ def _tick_once(world: dict[str, Any]) -> list[dict[str, Any]]:
     res = world["resources"]
     growth = 1.0 + max(0.0, clim["rain_mm"]) / 20.0 \
         - (0.5 if season == "winter" else 0.0)
-    res["food"] = _clamp(res["food"] + 14 * growth
-                         - world["population"] * 0.08, 0, 100000)
-    res["water"] = _clamp(res["water"] + clim["rain_mm"] * 2
-                          - world["population"] * 0.05, 0, 100000)
-    res["energy"] = _clamp(res["energy"] + rng.uniform(2, 10)
-                           - len(world["entities"]) * 0.02, 0, 100000)
-    res["materials"] = _clamp(res["materials"] + rng.uniform(0, 6),
-                              0, 100000)
+    res["food"] = round(max(0.0, res["food"] + 14 * growth
+                         - world["population"] * 0.08), 3)
+    res["water"] = round(max(0.0, res["water"] + clim["rain_mm"] * 2
+                          - world["population"] * 0.05), 3)
+    res["energy"] = round(max(0.0, res["energy"] + rng.uniform(2, 10)
+                              - len(world["entities"]) * 0.02), 3)
+    res["materials"] = round(max(0.0, res["materials"]
+                                 + rng.uniform(0, 6)), 3)
     hunger = res["food"] <= 0 or res["water"] <= 0
     world["morale"] = _clamp(
         world["morale"] + (-5 if hunger else rng.uniform(-1, 1.5)), 0, 100)
@@ -219,9 +259,13 @@ def living_world(action: str = "status", world: str = "", name: str = "",
     tick, spawn, move, event, feed, snapshot, delete."""
     action = str(action or "status").strip().lower()
     world_id = str(world or "").strip().lower()
-    if not _is_int(limit) or not _is_int(offset) \
-            or not 1 <= limit <= 100 or offset < 0:
-        return _err("bad_input", "limit must be 1..100, offset >= 0")
+    page_cap = max_page_limit()
+    if not _is_int(limit) or not _is_int(offset) or limit < 1 \
+            or (page_cap and limit > page_cap) or offset < 0:
+        return _err("bad_input",
+                    "limit must be >= 1"
+                    + (f" and <= {page_cap}" if page_cap else "")
+                    + ", offset >= 0")
     path = _resolve_store(_store_path)
     with _LOCK:
         try:
@@ -241,8 +285,10 @@ def living_world(action: str = "status", world: str = "", name: str = "",
                             "world id must be a slug [a-z0-9_-], 1..64")
             if world_id in worlds:
                 return _err("refused", f"world {world_id!r} already exists")
-            if len(worlds) >= MAX_WORLDS:
-                return _err("refused", f"world cap {MAX_WORLDS} reached")
+            cap = max_worlds()
+            if cap and len(worlds) >= cap:
+                return _err("refused", f"world cap {cap} reached "
+                            "(NM_LIVING_WORLD_MAX_WORLDS)")
             if seed is None:
                 seed_val = int(hashlib.sha256(
                     world_id.encode()).hexdigest()[:8], 16)
@@ -284,9 +330,13 @@ def living_world(action: str = "status", world: str = "", name: str = "",
                     "events": events[offset:offset + limit],
                     "total": len(events), "proof": "local-simulation"}
         if action == "tick":
-            if not _is_int(steps) or not 1 <= steps <= MAX_STEPS:
+            step_cap = max_steps()
+            if not _is_int(steps) or steps < 1 \
+                    or (step_cap and steps > step_cap):
                 return _err("bad_input",
-                            f"steps must be an integer 1..{MAX_STEPS}")
+                            "steps must be an integer >= 1"
+                            + (f" and <= {step_cap}" if step_cap
+                               else ""))
             rid = str(request_id or "").strip()[:128]
             if rid and rid in current["tick_requests"]:
                 return {"ok": True, "action": action, "replayed": True,
@@ -296,7 +346,7 @@ def living_world(action: str = "status", world: str = "", name: str = "",
                 fired.extend(_tick_once(current))
             if rid:
                 current["tick_requests"] = (
-                    current["tick_requests"] + [rid])[-100:]
+                    current["tick_requests"] + [rid])[-1000:]
             _save(path, data)
             return {"ok": True, "action": action, "replayed": False,
                     "world": _snapshot(current), "events": fired}
@@ -310,8 +360,10 @@ def living_world(action: str = "status", world: str = "", name: str = "",
                             f"kind must be one of {ENTITY_KINDS}")
             if any(e["id"] == ent_id for e in current["entities"]):
                 return _err("refused", f"entity {ent_id!r} already exists")
-            if len(current["entities"]) >= MAX_ENTITIES:
-                return _err("refused", f"entity cap {MAX_ENTITIES} reached")
+            cap = max_entities()
+            if cap and len(current["entities"]) >= cap:
+                return _err("refused", f"entity cap {cap} reached "
+                            "(NM_LIVING_WORLD_MAX_ENTITIES)")
             for label, value in (("x", x), ("y", y)):
                 if value is not None and (not _is_int(value)
                                           or not 0 <= value < GRID):
@@ -419,7 +471,7 @@ def register(registry: Any) -> None:
                     "delete)",
             "seed": "int — world seed (create; derived from id if "
                     "omitted)",
-            "steps": "int — ticks to advance, 1..100 (tick)",
+            "steps": "int — ticks to advance, >= 1 (tick)",
             "entity": "str — entity slug id (spawn/move)",
             "kind": "str — entity kind or event kind",
             "x": "int — grid x 0..99",
@@ -427,7 +479,7 @@ def register(registry: Any) -> None:
             "text": "str — event text (event)",
             "request_id": "str — tick dedupe id; replay never "
                           "double-advances",
-            "limit": "int — page size 1..100",
+            "limit": "int — page size >= 1",
             "offset": "int — page offset",
         },
     )

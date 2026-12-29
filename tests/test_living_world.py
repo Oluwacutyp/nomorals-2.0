@@ -99,7 +99,7 @@ def test_validation_refusals(store):
     make(store)
     for kwargs in ({"action": "tick", "steps": 0},
                    {"action": "tick", "steps": True},
-                   {"action": "tick", "steps": 101},
+                   {"action": "tick", "steps": -1},  # free-caps: 101 ticks is valid now
                    {"action": "spawn", "entity": "x", "kind": "dragon"},
                    {"action": "spawn", "entity": "x", "x": 100},
                    {"action": "event", "kind": "meteor"},

@@ -203,22 +203,38 @@ _LOCK_TIMEOUT_S = 45.0
 _UA = "nomorals-devon-living-economy/1.0"
 _TIMEOUT = 12
 
+
+def _econ_cap(env_key, default, what):
+    """Cage-cap knob (owner order: the system should be free).
+
+    Resolved via core.limits register_cap at import; the env knob
+    overrides, 0 = unlimited where the enforcement site treats 0 as
+    no bound. Defaults below are raised/free. Anti-farm mint
+    invariants (faucet/daily/hunt/business/petroleum caps, assassin
+    loot < contract cost, kidnap ransom < cost) are NOT knobs here:
+    they are the economy's physics — removing them farms infinite
+    money — and stay named constants further down.
+    """
+    from ..core.limits import register_cap
+    return int(register_cap(env_key, default, area="living_economy",
+                            what=what))
+
 #: Play economy, kobo-exact (100 kobo = 1 NGN).
 STARTING_NGN = 1_000_000
-MAX_LEVERAGE = 5
+MAX_LEVERAGE = _econ_cap("NM_ECONOMY_MAX_LEVERAGE", 20, "most leverage on a position")
 NUKE_COST_NGN = 250_000
 NUKE_COOLDOWN_S = 3600
 INSURANCE_PREMIUM_PCT = 2          # of bank balance, per policy
-INSURANCE_CAP_NGN = 2_000_000
+INSURANCE_CAP_NGN = _econ_cap("NM_ECONOMY_INSURANCE_CAP_NGN", 200_000_000, "most insurance cover")
 ICU_COST_NGN = 50_000
 TICKET_PRICE_NGN = 5_000
-MAX_ORDER_NGN = 50_000_000
-MAX_QTY = 1_000_000
+MAX_ORDER_NGN = _econ_cap("NM_ECONOMY_MAX_ORDER_NGN", 5_000_000_000, "largest single order")
+MAX_QTY = _econ_cap("NM_ECONOMY_MAX_QTY", 100_000_000, "largest order quantity")
 SEASON_DAYS = 30
 SEASON_EPOCH = 1767225600  # 2026-01-01T00:00:00Z
-MAX_BULK_QUOTES = 50
-MAX_BULK_QTY = 50          # per bulk-buy order, refused not clamped
-MAX_INVENTORY_PER_ITEM = 500  # holding cap, refused not clamped
+MAX_BULK_QUOTES = _econ_cap("NM_ECONOMY_MAX_BULK_QUOTES", 5_000, "most bulk quotes at once")
+MAX_BULK_QTY = _econ_cap("NM_ECONOMY_MAX_BULK_QTY", 100_000, "per bulk-buy order, refused not clamped")
+MAX_INVENTORY_PER_ITEM = _econ_cap("NM_ECONOMY_MAX_INVENTORY_PER_ITEM", 1_000_000, "holding cap per item, refused not clamped")
 BULK_QTY_BUTTONS = (1, 5, 10, 25)
 #: Muster Yard bulk units: train = permanent army, hire =
 #: specialists landing in existing inventory (bodyguard
@@ -231,28 +247,28 @@ BULK_QTY_BUTTONS = (1, 5, 10, 25)
 #: slots refuses whole with a fill-cap quote (empty slots
 #: is not max reached); already-at-max is a named no-op,
 #: never legacy qty 0 -> 1.
-MAX_UNIT_QTY = 500        # per unit order, refused not clamped
+MAX_UNIT_QTY = _econ_cap("NM_ECONOMY_MAX_UNIT_QTY", 1_000_000, "per unit order, refused not clamped")
 TRAIN_UNITS = {
     "recruit": {"name": "Recruit", "base_ngn": 10_000,
-                "power": 2, "cap": 500},
+                "power": 2, "cap": 10000},
     "soldier": {"name": "Soldier", "base_ngn": 40_000,
-                "power": 8, "cap": 300},
+                "power": 8, "cap": 6000},
     "commando": {"name": "Commando", "base_ngn": 150_000,
-                 "power": 30, "cap": 100},
+                 "power": 30, "cap": 2000},
     "pilot": {"name": "Pilot", "base_ngn": 400_000,
-              "power": 80, "cap": 50},
+              "power": 80, "cap": 1000},
     # Mech troopers: same measured 5k NGN/power as the rest of
     # the yard, low caps; mech power also feeds presence
     # defense (assassin/kidnap) and war army bonus.
     "mech-trooper": {"name": "Mech Trooper",
                      "base_ngn": 300_000, "power": 60,
-                     "cap": 40, "mech": True},
+                     "cap": 800, "mech": True},
     "mech-lancer": {"name": "Mech Lancer",
                     "base_ngn": 750_000, "power": 150,
-                    "cap": 20, "mech": True},
+                    "cap": 400, "mech": True},
     "mech-titan": {"name": "Mech Titan",
                    "base_ngn": 2_000_000, "power": 400,
-                   "cap": 8, "mech": True},
+                   "cap": 160, "mech": True},
 }
 #: 10 functional vehicles (armoury roster, not shop slugs, so
 #: the 659 catalog denominator does not move): speed cuts
@@ -260,39 +276,39 @@ TRAIN_UNITS = {
 #: caps refused not clamped, quote-confirm atomic buy.
 VEHICLES = {
     "scout-bike": {"name": "Scout Bike", "base_ngn": 80_000,
-                   "power": 0, "speed": 3, "cap": 20,
+                   "power": 0, "speed": 3, "cap": 400,
                    "terrain": "land"},
     "armoured-tricycle": {"name": "Armoured Tricycle",
                           "base_ngn": 150_000, "power": 3,
-                          "speed": 2, "cap": 15,
+                          "speed": 2, "cap": 300,
                           "terrain": "land"},
     "patrol-pickup": {"name": "Patrol Pickup",
                       "base_ngn": 400_000, "power": 5,
-                      "speed": 4, "cap": 12,
+                      "speed": 4, "cap": 240,
                       "terrain": "land"},
     "apc": {"name": "APC", "base_ngn": 900_000, "power": 12,
-            "speed": 3, "cap": 8, "terrain": "land"},
+            "speed": 3, "cap": 160, "terrain": "land"},
     "artillery-truck": {"name": "Artillery Truck",
                         "base_ngn": 1_200_000, "power": 8,
-                        "speed": 2, "cap": 6,
+                        "speed": 2, "cap": 120,
                         "terrain": "land"},
     "gun-boat": {"name": "Gun Boat", "base_ngn": 1_500_000,
-                 "power": 10, "speed": 5, "cap": 5,
+                 "power": 10, "speed": 5, "cap": 100,
                  "terrain": "water"},
     "battle-tank": {"name": "Battle Tank",
                     "base_ngn": 2_000_000, "power": 25,
-                    "speed": 2, "cap": 5, "terrain": "land"},
+                    "speed": 2, "cap": 100, "terrain": "land"},
     "attack-helicopter": {"name": "Attack Helicopter",
                           "base_ngn": 3_000_000, "power": 5,
-                          "speed": 7, "cap": 4,
+                          "speed": 7, "cap": 80,
                           "terrain": "air"},
     "mech-carrier": {"name": "Mech Carrier",
                      "base_ngn": 5_000_000, "power": 20,
-                     "speed": 4, "cap": 2, "terrain": "land",
+                     "speed": 4, "cap": 40, "terrain": "land",
                      "note": "+10% movement fare discount"},
     "stealth-jet": {"name": "Stealth Jet",
                     "base_ngn": 6_000_000, "power": 0,
-                    "speed": 9, "cap": 3, "terrain": "air"},
+                    "speed": 9, "cap": 60, "terrain": "air"},
 }
 #: Special awakening: sequential, army-power gated, one-time
 #: each (already-awakened refused not charged — no buff farm).
@@ -324,12 +340,12 @@ MOVE_HUBS = ("nigeria", "ghana", "kenya", "south-africa",
              "egypt", "morocco", "uae", "uk", "usa", "germany",
              "japan", "india", "brazil", "australia")
 HIRE_UNITS = {
-    "bodyguard": {"name": "Bodyguard", "power": 0, "cap": 100,
+    "bodyguard": {"name": "Bodyguard", "power": 0, "cap": 2000,
                   "note": "blocks assassin, consumed"},
     "guard-dog": {"name": "Guard Dog", "power": 15,
-                  "cap": 100, "note": "presence defense"},
+                  "cap": 2000, "note": "presence defense"},
     "mercenary": {"name": "Mercenary", "power": 30,
-                  "cap": 100, "note": "war strike power"},
+                  "cap": 2000, "note": "war strike power"},
 }
 _UNIT_ALIASES = {"mech": "mech-trooper",
                  "mechs": "mech-trooper",
@@ -346,26 +362,26 @@ _UNIT_ALIASES = {"mech": "mech-trooper",
 #: lands in inventory/tickets/shield-days, bulk-buys atomically.
 _NON_REPEATABLE = frozenset({"bunker", "bunker2",
                              "icu", "insurance"})
-CLAN_MAX_MEMBERS = 50
+CLAN_MAX_MEMBERS = _econ_cap("NM_ECONOMY_CLAN_MAX_MEMBERS", 100_000, "most members per clan")
 CLAN_CREATE_NGN = 100_000
 WAR_MIN_STAKE_NGN = 50_000
-WAR_MAX_STAKE_NGN = 5_000_000
+WAR_MAX_STAKE_NGN = _econ_cap("NM_ECONOMY_WAR_MAX_STAKE_NGN", 5_000_000_000, "largest war stake")
 WAR_ACCEPT_WINDOW_S = 24 * 3600
 WAR_BURN_PCT = 5            # pot sink: wash-farming costs
 WAR_STRIKE_COOLDOWN_S = 3600
 WAR_TARGET_IMMUNITY_S = 3600
-WAR_MAX_STRIKES_PER_PLAYER = 10
+WAR_MAX_STRIKES_PER_PLAYER = _econ_cap("NM_ECONOMY_WAR_MAX_STRIKES", 1_000, "most strikes per player per war")
 WAR_BASIC_STRIKE_NGN = 10_000
 ALLIANCE_CREATE_NGN = 250_000
-ALLIANCE_MAX_CLANS = 10
+ALLIANCE_MAX_CLANS = _econ_cap("NM_ECONOMY_ALLIANCE_MAX_CLANS", 10_000, "most clans per alliance")
 ALLIANCE_INVITE_WINDOW_S = 24 * 3600
 EX_ALLY_WAR_COOLDOWN_S = 24 * 3600
 TOURNEY_SIZES = (4, 8, 16)
 TOURNEY_MIN_ENTRY_NGN = 50_000
-TOURNEY_MAX_ENTRY_NGN = 5_000_000
+TOURNEY_MAX_ENTRY_NGN = _econ_cap("NM_ECONOMY_TOURNEY_MAX_ENTRY_NGN", 5_000_000_000, "largest tourney entry")
 TOURNEY_MATCH_HOURS = 24
 RANKED_MIN_STAKE_NGN = 10_000
-RANKED_MAX_STAKE_NGN = 2_000_000
+RANKED_MAX_STAKE_NGN = _econ_cap("NM_ECONOMY_RANKED_MAX_STAKE_NGN", 2_000_000_000, "largest ranked stake")
 RANKED_START = 1200
 RANKED_K = 32
 RANKED_PAIR_COOLDOWN_S = 24 * 3600
@@ -404,9 +420,9 @@ _ASSASSIN_DEFENSE = {"bunker1": 35, "guard-dog": 15,
 #: fee is a named sink. Safe stays safest; depot beats wallet
 #: for items/cash at a price. Stored items are unusable in war
 #: until taken out — protection trades against readiness.
-DEPOT_CASH_CAP_NGN = 2_000_000
+DEPOT_CASH_CAP_NGN = _econ_cap("NM_ECONOMY_DEPOT_CASH_CAP_NGN", 2_000_000_000, "most cash in depot")
 DEPOT_WITHDRAW_FEE_PCT = 2
-DEPOT_ITEM_CAP = 200
+DEPOT_ITEM_CAP = _econ_cap("NM_ECONOMY_DEPOT_ITEM_CAP", 1_000_000, "most items in depot")
 #: Tickets batch (reward suggestions / retroactive decoration /
 #: hunt / business / daily / upgrade / rebalance / tools
 #: stacking / random petroleum ecosystem), breaker-measured:
@@ -438,8 +454,8 @@ BUSINESS_INCOME_PCT_DAY = 2      # of effective invested capital
 BUSINESS_CAP_NGN_DAY = 25_000    # aggregate, never per business
 BUSINESS_TAX_PCT = 10            # named sink on gross
 BUSINESS_ACCRUAL_CAP_DAYS = 3
-BUSINESS_MAX_PER_SLUG = 20
-UPGRADE_MAX_LEVEL = 5
+BUSINESS_MAX_PER_SLUG = _econ_cap("NM_ECONOMY_BUSINESS_MAX_PER_SLUG", 10_000, "most businesses per slug")
+UPGRADE_MAX_LEVEL = _econ_cap("NM_ECONOMY_UPGRADE_MAX_LEVEL", 1_000, "highest business upgrade level")
 UPGRADE_COST_GROWTH = 1.8        # geometric sink
 TOOLS_BONUS_CAP_PCT = 40         # category cap, additive
 TOOLS_PER_SLUG_CAP_PCT = 15
@@ -447,7 +463,7 @@ PETROLEUM_DRILL_NGN = 100_000
 PETROLEUM_WET_PCT = 65           # published dry-hole odds
 PETROLEUM_RESERVE_MULT = 1.15    # lifetime gross <=115% cost
 PETROLEUM_CAP_NGN_DAY = 30_000
-PETROLEUM_RIG_CAP_PER_COUNTRY = 5
+PETROLEUM_RIG_CAP_PER_COUNTRY = _econ_cap("NM_ECONOMY_RIG_CAP_PER_COUNTRY", 10_000, "most rigs per country")
 PETROLEUM_ENV_FEE_PCT = 5        # named sink on gross
 SUGGEST_BOUNTY_NGN = 5_000
 SUGGEST_VOTES_TO_ADOPT = 5
