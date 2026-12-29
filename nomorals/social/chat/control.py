@@ -76,7 +76,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "DESIGN_MENU_COMMANDS",
            "FLEET_COMMANDS",
            "caller_may_run", "PEER_ALIAS_COMMANDS",
-           "ANTI_LOCK_DOORS",
+           "ANTI_LOCK_DOORS", "GSETTINGS_DOORS",
            "resolve_peer_alias",
            "CATALOG_COMMANDS", "GROUP_ADMIN_COMMANDS",
            "GROUP_DECISION_COMMANDS", "command_scope",
@@ -472,9 +472,21 @@ ANTI_LOCK_DOORS: dict[str, str] = {
     "antidoc": "documents",
 }
 
+#: Group-protection peer doors -> the /gsettings head each one
+#: switches.  Enforcement already lives in the group settings
+#: department (word_filters/filter_action, welcome/goodbye
+#: switches, flood limit/action); these doors only give the
+#: peer-bot spelling a way in, exactly like antidelete.
+GSETTINGS_DOORS: dict[str, str] = {
+    "welcome": "welcome",
+    "goodbye": "goodbye",
+    "antispam": "flood",
+}
+
 PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "antidelete", "tomp3", "ytmp3", "savestatus",
-} | ANTI_LOCK_DOORS.keys())
+    "antibadword", "addbadword", "delbadword",
+} | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
 def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
@@ -489,6 +501,14 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     [id] -> the saved statuses the status_saving sweep already
     keeps (owner-only via /pair, exactly like the department
     itself).
+    antibadword [add|remove <word>|clear|action <a>] -> the
+    group word filter (bare shows group settings, filters
+    counted there); addbadword/delbadword <word> -> filter
+    add/remove; welcome/goodbye [on|off] -> the greeting
+    switches; antispam [<n>|mode <a>|duration <d>] -> the
+    flood limit (no off: the flood guard always stands, the
+    limit is what moves — an unknown tail earns the
+    department's own usage, never a fake off).
     """
     kind = str(kind or "").strip().lower()
     tail = str(tail or "").strip()
@@ -504,6 +524,17 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "lock", f"{lock_kind} {tail}"
     if kind == "antidelete":
         return "gsettings", ("antidelete " + tail).strip()
+    if kind == "antibadword":
+        if not tail:
+            return "gsettings", ""
+        return "gsettings", ("filter " + tail).strip()
+    if kind == "addbadword":
+        return "gsettings", ("filter add " + tail).strip()
+    if kind == "delbadword":
+        return "gsettings", ("filter remove " + tail).strip()
+    if kind in GSETTINGS_DOORS:
+        return "gsettings", (GSETTINGS_DOORS[kind] + " "
+                             + tail).strip()
     if kind == "tomp3":
         return "convert", "mp4-to-mp3"
     if kind == "ytmp3":
