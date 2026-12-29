@@ -6910,6 +6910,32 @@ class GroupSurface:
             member["strikes"] = []
             self.store.save()
 
+    def clear_all_warns(self, group_key: str) -> dict[str, int]:
+        """Clear EVERY member's warns + strike-spine history in
+        one group (the /resetwarns all door): same zeroing as
+        clear_warns per member, one save for the room.  Returns
+        honest counts — members actually cleared (a member with
+        no warns/strikes is untouched and uncounted) and the
+        strike rows removed."""
+        members = self.store.group(group_key)["members"]
+        cleared = 0
+        strikes = 0
+        for member in members.values():
+            if not isinstance(member, dict):
+                continue
+            rows = member.get("strikes") or []
+            if not (rows or member.get("warns")
+                    or member.get("warn_count")):
+                continue
+            strikes += len(rows)
+            member["warn_count"] = 0
+            member["warns"] = []
+            member["strikes"] = []
+            cleared += 1
+        if cleared:
+            self.store.save()
+        return {"members": cleared, "strikes": strikes}
+
     def reset_warn_bookkeeping(self, group_key: str,
                                user_id: str) -> None:
         """Zero the LEGACY warn counters only — the strike spine

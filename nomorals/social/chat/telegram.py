@@ -5615,6 +5615,55 @@ class TelegramAdapter(ChatAdapter):
         return {"ok": True, "members": members,
                 "count": len(members), "truncated": truncated}
 
+    async def _administrators_coro(self, chat: ChatRef
+                                   ) -> list[dict[str, Any]]:
+        from telethon.tl.types import ChannelParticipantsAdmins
+
+        entity = await self._resolve(chat)
+        out = []
+        try:
+            async for u in self._client.iter_participants(
+                    entity, filter=ChannelParticipantsAdmins):
+                row = _member_row(u)
+                participant = getattr(u, "participant", None)
+                row["status"] = (
+                    "creator" if type(participant).__name__
+                    in ("ChannelParticipantCreator",
+                        "ChatParticipantCreator")
+                    else "administrator")
+                out.append(row)
+        except Exception:
+            # Basic groups reject the channel filter: scan the
+            # roster and keep participant types that carry
+            # admin/creator standing — never guess from names.
+            out = []
+            async for u in self._client.iter_participants(entity):
+                kind = type(getattr(u, "participant", None)).__name__
+                if "Admin" not in kind and "Creator" not in kind:
+                    continue
+                row = _member_row(u)
+                row["status"] = ("creator" if "Creator" in kind
+                                 else "administrator")
+                out.append(row)
+        return out
+
+    def admin_administrators(self, chat: ChatRef) -> dict[str, Any]:
+        """Admin list with roles — the userbot twin of the bot
+        adapter's getChatAdministrators, same result shape
+        ({"ok", "administrators": [{id, name, username,
+        status}]}), so /tagadmins + /listadmins ride either
+        Telegram route."""
+        try:
+            admins = self._run_on_loop(
+                self._administrators_coro(chat), timeout=60.0)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False,
+                    "error": f"admin list failed: {exc}"}
+        return {"ok": True, "administrators": [
+            {"id": a["id"], "name": a["name"],
+             "username": a["username"], "status": a["status"],
+             "title": ""} for a in admins]}
+
     # ── channel analytics reads (groups/channels census #3) ─────
     #
     # The MTProto route to the numbers the Bot API cannot give:

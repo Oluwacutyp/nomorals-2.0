@@ -494,7 +494,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "chatbot", "autoreply", "bc", "q", "s", "bgremove",
     "tr", "qrcode", "song", "dl", "everyone", "warnings",
     "resetwarn", "runtime", "uptime", "speed", "bug",
-    "imagine",
+    "imagine", "resetallwarns", "clearallwarns",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -580,8 +580,7 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     # pretends text was set. Named absent, doors onto nothing
     # or onto a different capability would be fake: getpp/
     # fullpp (no profile-pic fetch; /pp is couplepp),
-    # tagadmins/listadmins (no admin-tag/list
-    # department; tagnotadmin is the inverse), setprefix (no
+    # setprefix (no
     # prefix config).
     if kind == "audsticker":
         return "audiosticker", tail
@@ -628,6 +627,8 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return _simple[kind], tail
     if kind in ("runtime", "uptime", "speed"):
         return "ping", ""
+    if kind in ("resetallwarns", "clearallwarns"):
+        return "resetwarns", "all"
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
@@ -817,6 +818,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
     "fedjoin", "fedleave", "fedadmin", "fedsync",
     "cleanup", "rmdeleted", "rminactive", "onlineusers",
+    "tagadmins", "listadmins",
     "tag", "bansender", "unbansender", "reactwipe", "boosters",
     "party", "ajo", "cgroup", "room", "challenge", "match",
     "scam", "scamcheck",
@@ -2360,7 +2362,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "unwarn": (0, 1),         # /unwarn [@member] — admin: undo a member's latest warning (the warn reply's Undo)
     "perms": (0, 1),          # /perms [@member] — admin: show a member's live status + Devon's record (the warn reply's Permissions)
     "tban": (0, None),        # /tban <10m|2h|1d> [@member] [reason] — admin: a ban that lifts itself when the time is up (Rose build 3)
-    "resetwarns": (0, 1),     # /resetwarns [@member] — admin: clear a member's warns + strike history (Rose build 3)
+    "resetwarns": (0, 1),     # /resetwarns [@member|all] — admin: clear a member's (or everyone's) warns + strike history (Rose build 3)
+    "tagadmins": (0, None),   # /tagadmins [text] — admin: mention this group's admins only
+    "listadmins": (0, 0),     # /listadmins — admin: who admins this group (read-only, nobody pinged)
     "newfed": (0, None),      # /newfed <name> — admin: create a federation (Rose build 3)
     "delfed": (0, 1),         # /delfed <fed-id> — admin: delete a federation you own; its bans lift with it (Rose build 3)
     "fban": (0, None),        # /fban <fed-id> [@member] [reason] — fed admin: ban across every subscribed group; appealable (Rose build 3)
@@ -7776,10 +7780,18 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/tban 1d as a reply, or /tban 1d @member [reason]",
             "example": "/tban 1d @spammer flooding",
             "related": "/ban /unban /mute"},
-    "resetwarns": {"what": "clear a member's warns (admins) — their warn count and their strike-spine history both reset to a clean slate.",
-            "usage": "/resetwarns @member",
-            "example": "/resetwarns @ada",
+    "resetwarns": {"what": "clear a member's warns (admins) — their warn count and their strike-spine history both reset to a clean slate. 'all' clears every member in the room at once (also spelled resetallwarns / clearallwarns) and reports how many members and strikes were cleared.",
+            "usage": "/resetwarns @member · /resetwarns all",
+            "example": "/resetwarns all",
             "related": "/warn /strikes"},
+    "tagadmins": {"what": "mention this group's admins only (admins) — the platform's own admin roster (WhatsApp roster roles; Telegram administrators on either route), owner first, Devon never tags herself. /tagall is the everyone door; this one pings just the admin team, with your note riding along.",
+            "usage": "/tagadmins [text]",
+            "example": "/tagadmins raid in progress",
+            "related": "/listadmins /tagall"},
+    "listadmins": {"what": "who admins this group (admins) — the platform's own admin roster, owner marked, names and handles only (a WhatsApp number is never rendered). Read-only: nobody is pinged.",
+            "usage": "/listadmins",
+            "example": "/listadmins",
+            "related": "/tagadmins /onlineusers"},
     "newfed": {"what": "create a federation (admins): a named set of groups sharing one ban list. You become its owner; groups subscribe with /fedjoin, and a fed admin's /fban bans across every subscribed group.",
             "usage": "/newfed <name>",
             "example": "/newfed Spam Hunters",
@@ -8949,6 +8961,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "pin", "unpin", "purge", "slowmode",
                             "report", "appeal", "massreport",
                             "cleanup", "rmdeleted", "rminactive", "onlineusers",
+                            "tagadmins", "listadmins",
                             "tag", "bansender", "unbansender",
                             "reactwipe", "boosters", "party", "ajo"]),
     ("discovery", ["list", "commands", "menu", "help", "tour", "heal",
@@ -9301,6 +9314,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
       "fedban",
       "cleanup", "rmdeleted", "rminactive", "onlineusers",
+      "tagadmins", "listadmins",
       "tag", "bansender", "unbansender", "reactwipe", "boosters",
       "party", "ajo", "addbot", "directory", "modsync", "motw", "referral", "welcomequests"]),
     ("living-world arena — seasons · nightlife · governance",
@@ -9866,6 +9880,8 @@ LIST_ONELINERS: dict[str, str] = {
     "anticall": "reject incoming WhatsApp calls as you; reply to a video with /anticall set to choose your clip — /anticall [on|off|set|video off], /anticalloff",
     "autoread": "mark incoming DMs read as you — /autoread [on|off]",
     "onlineusers": "who is online in this group — /onlineusers [page]",
+    "tagadmins": "mention this group's admins only — /tagadmins [text]",
+    "listadmins": "who admins this group (nobody pinged) — /listadmins",
     "autotyping": "typing pulse when a DM lands — /autotyping [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
     "fade": "one message that deletes itself — fade 30 the words (or reply to media)",

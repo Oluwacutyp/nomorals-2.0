@@ -16387,6 +16387,10 @@ class PartnerRuntime(
         if kind == "resetwarns":
             return self._control_resetwarns(command.tail, message)
 
+        if kind in ("tagadmins", "listadmins"):
+            return self._control_admins(
+                kind, command.tail, message)
+
         if kind == "newfed":
             return self._control_newfed(command.tail, message)
 

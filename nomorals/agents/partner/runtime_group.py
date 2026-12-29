@@ -20103,7 +20103,8 @@ class RuntimeGroupMixin:
             message, "ban", text, tag_user_id=user_id)
 
     def _control_resetwarns(self, tail, message) -> str:  # type: ignore[no-untyped-def]
-        """ /resetwarns @member — clear a member's warns AND
+        """ /resetwarns @member|all — clear a member's (or
+        every member's) warns AND
         their strike-spine history (the /warns read is
         /strikes; the clear is clear_warns, which zeroes
         both)."""
@@ -20111,6 +20112,25 @@ class RuntimeGroupMixin:
         if err:
             return err
         surface = self._group_surface()
+        if str(tail or "").strip().lower() in (
+                "all", "everyone", "everybody"):
+            counts = surface.clear_all_warns(key)
+            surface._audit(
+                key, "warns_reset_all",
+                members=counts["members"],
+                strikes=counts["strikes"],
+                by=str(message.sender_id
+                       or message.sender or ""))
+            surface.store.save()
+            if not counts["members"]:
+                return ("✅ nobody here carries warns — "
+                        "the slate is already clean.")
+            return (f"✅ warns cleared for "
+                    f"{counts['members']} member"
+                    f"{'s' if counts['members'] != 1 else ''} "
+                    f"({counts['strikes']} strike"
+                    f"{'s' if counts['strikes'] != 1 else ''} "
+                    "gone) — clean slate for the room.")
         res = self._mod_target(surface, key, tail, message)
         if not res.found:
             note = self._mod_no_target(res, "resetwarns")
@@ -20125,6 +20145,132 @@ class RuntimeGroupMixin:
         surface.store.save()
         return (f"✅ {label}'s warns are cleared — clean slate, "
                 "strikes gone.")
+
+    # ---- tagadmins / listadmins (peer parity) -----------------
+
+    def _admin_roster(self, message):  # type: ignore[no-untyped-def]
+        """(rows, error): this group's admins from the platform's
+        own roster — WhatsApp group_participants roles, Telegram
+        admin_administrators (bot getChatAdministrators / userbot
+        ChannelParticipantsAdmins).  Rows are {id, name, username,
+        owner}; a route that cannot answer is an honest error,
+        never an empty list dressed as truth.  Names/handles
+        only — a WhatsApp jid's number is never rendered."""
+        platform = str(getattr(message.chat, "platform", "")
+                       or "").lower()
+        adapter = self._group_adapter(platform)
+        if adapter is None:
+            return None, (f"no live {platform or 'chat'} surface "
+                          "here to read the admin roster.")
+        rows = []
+        if platform == "whatsapp":
+            fn = getattr(adapter, "group_participants", None)
+            if fn is None:
+                return None, ("this WhatsApp route cannot list "
+                              "the group roster.")
+            try:
+                roster = fn(message.chat)
+            except Exception as exc:  # noqa: BLE001
+                return None, f"the roster read refused: {exc}"
+            own = str(getattr(adapter, "user_jid", "") or "")
+            for row in roster if isinstance(roster, list) else []:
+                role = str(row.get("role") or "")
+                jid = str(row.get("jid") or "")
+                if jid and role in ("admin", "superadmin"):
+                    rows.append({
+                        "id": jid,
+                        "name": str(row.get("name") or ""),
+                        "username": "",
+                        "owner": role == "superadmin",
+                        "self": jid == own})
+        elif platform.startswith("telegram"):
+            fn = getattr(adapter, "admin_administrators", None)
+            if fn is None:
+                return None, ("this Telegram route cannot list "
+                              "administrators.")
+            try:
+                out = fn(message.chat)
+            except Exception as exc:  # noqa: BLE001
+                return None, f"the admin list refused: {exc}"
+            if not (isinstance(out, dict) and out.get("ok")):
+                detail = (out.get("error") if isinstance(out, dict)
+                          else "") or "no answer"
+                return None, f"the admin list refused: {detail}"
+            own = str(getattr(adapter, "_bot_id", "")
+                      or getattr(adapter, "_me_id", "") or "")
+            for row in out.get("administrators") or []:
+                uid = str(row.get("id") or "")
+                if uid:
+                    rows.append({
+                        "id": uid,
+                        "name": str(row.get("name") or ""),
+                        "username": str(row.get("username")
+                                        or ""),
+                        "owner": str(row.get("status") or "")
+                        == "creator",
+                        "self": uid == own})
+        else:
+            return None, (f"the {platform} surface has no admin "
+                          "roster door here.")
+        rows.sort(key=lambda r: (not r["owner"],
+                                 (r["name"] or r["username"])
+                                 .lower()))
+        return rows, None
+
+    def _control_admins(self, kind, tail, message):  # type: ignore[no-untyped-def]
+        """ /listadmins — who admins this group (read-only,
+        nobody pinged).  /tagadmins [text] — mention the admins
+        only (the peer-bot door /tagall deliberately is not:
+        that tags everyone).  Admin-gated like /onlineusers so
+        the mention cannot be farmed by any member; Devon never
+        tags herself."""
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        rows, error = self._admin_roster(message)
+        if error:
+            return error
+        if not rows:
+            return ("no admins came back from this surface — "
+                    "the roster read empty, so I'm not "
+                    "inventing a list.")
+        platform = str(getattr(message.chat, "platform", "")
+                       or "").lower()
+        if kind == "listadmins":
+            lines = [f"🛡️ admins here ({len(rows)}):"]
+            for row in rows:
+                label = row["name"] or (
+                    f"@{row['username']}" if row["username"]
+                    else "an admin (no name on record)")
+                if row["username"] and row["name"]:
+                    label += f" (@{row['username']})"
+                lines.append(
+                    f"• {label}"
+                    + (" 👑 owner" if row["owner"] else ""))
+            lines.append("nobody was pinged — /tagadmins "
+                         "mentions them.")
+            return "\n".join(lines)
+        targets = [r for r in rows if not r["self"]]
+        if not targets:
+            return ("the only admin this surface shows is me — "
+                    "nobody else to tag.")
+        from ...social.chat.mentions import render_mention
+        from ...social.chat.tgbot_buttons import actionable
+
+        parts = []
+        mentions = []
+        for row in targets:
+            mention = render_mention(
+                platform, row["id"], username=row["username"],
+                display_name=row["name"] or row["username"]
+                or "admin")
+            parts.append(mention.text)
+            mentions.extend(mention.pings)
+        body = " ".join(parts)
+        note = str(tail or "").strip()
+        body += f"\n{note}" if note else " — admins, you're needed."
+        return actionable(body, None,
+                          mentions=mentions or None)
 
     # ---- federations (Rose build 3, Phase 3) ------------------
     # One ban across many groups: a fed admin's /fban writes a
