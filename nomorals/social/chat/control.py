@@ -496,6 +496,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "resetwarn", "runtime", "uptime", "speed", "bug",
     "imagine", "resetallwarns", "clearallwarns",
     "attp", "take", "lyrics", "antiflood",
+    "alive", "ssweb", "tldr", "emojimix", "open", "close",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -649,6 +650,23 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         if word.isdigit() or word in ("mode", "duration"):
             return "gsettings", f"flood {tail}"
         return "gsettings", ""
+    # Next-gaps wave: alive -> ping (her condition), ssweb ->
+    # webshot (page screenshot), tldr -> the floor summarizer,
+    # emojimix -> the floor mixer, close/open -> lock/unlock
+    # ALL content kinds (no bridge verb sets admins-only send,
+    # so plain text still flows — never dressed as a mute).
+    if kind == "alive":
+        return "ping", ""
+    if kind == "ssweb":
+        return "webshot", tail
+    if kind == "tldr":
+        return "arena_floor_docai", tail
+    if kind == "emojimix":
+        return "arena_floor_emojimix", tail
+    if kind == "close":
+        return "lock", "all"
+    if kind == "open":
+        return "unlock", "all"
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
@@ -2117,6 +2135,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "alwaysonline": (0, 1),   # /alwaysonline [on|off] — presence pack always_online
     "autoviewstatus": (0, 1), # /autoviewstatus [on|off] — presence pack status_viewing
     "autodl": (0, 1),         # /autodl [on|off] — auto-download supported links
+    "autoreact": (0, 1),      # /autoreact [on|off] — react ❤️ to incoming DMs
+    "pmblocker": (0, 1),      # /pmblocker [on|off] — block DM senders
+    "autobio": (0, 1),        # /autobio [on|off] — clock in your About/bio
     "disappear": (1, None),   # /disappear <off|24h|7d|90d> [chat]
     "fade": (1, None),        # /fade <seconds> <text> — per-message self-delete (plain: fade 30 words)
     "statusreact": (0, None),  # /statusreact [on|off|emoji <e>]
@@ -6625,6 +6646,18 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/autodl [on|off]",
               "example": "/autodl on",
               "related": "/pair · /download · /aio · /tiktok"},
+    "autoreact": {"what": "while ON, every incoming DM on your personal account gets a ❤️ reaction as you, exactly once per message, journaled in /pair journal. DMs only: group messages do not reach this organ. A presence-pack toggle — your standing stop halts it completely. Default off.",
+              "usage": "/autoreact [on|off]",
+              "example": "/autoreact on",
+              "related": "/pair · /react · /statusreact"},
+    "pmblocker": {"what": "while ON, anyone who DMs your personal account is blocked as you, once per sender, journaled in /pair journal — the peer-bot anti-PM. Your own account is never blocked. DMs only. A presence-pack toggle — your standing stop halts it completely. Default off. Unblock anyone with /unblock.",
+              "usage": "/pmblocker [on|off]",
+              "example": "/pmblocker on",
+              "related": "/pair · /block · /unblock"},
+    "autobio": {"what": "while ON, your personal account's About/bio carries a live clock line, refreshed on the housekeeping beat whenever the minute changes, journaled in /pair journal. Turning it off stops the refresh; your last line stays until you change it (/myprofile about). A presence-pack toggle — your standing stop halts it completely. Default off.",
+              "usage": "/autobio [on|off]",
+              "example": "/autobio on",
+              "related": "/pair · /myprofile · /privacy"},
     "disappear": {"what": "set a chat's disappearing-messages timer on your personal account: off, 24h, 7d, 90d (WhatsApp's presets) or raw seconds. The Go bridge sets DMs and groups; the Baileys rung carries groups only and says so.",
               "usage": "/disappear <off|24h|7d|90d> [chat name]",
               "example": "/disappear 7d",
@@ -7401,6 +7434,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "related": "/models /llmguard"},
     "pair": {"what": "pairing-with-code account pool (§15): pair your own WhatsApp accounts into Devon with an 8-character code — no QR — and Telegram accounts by phone + login code, all in one registry. Each account gets its own supervised session; per-account routing names a default; personal surfaces (status saving, view-once preservation, DM antidelete) toggle per account. The status_saving toggle covers channel posts on both platforms too: WhatsApp followed-channel posts saved by the sweep, and Telegram channel posts kept in the brain-isolated archive /channeltexts pulls from. The pool is the reach behind the group/channel tools. A WhatsApp account can be named at link time (/pair whatsapp <number> <label> — e.g. “personal”, or Devon's own WhatsApp as “devon”): the label is the account's name in Devon's own surfaces and is applied as a WhatsApp label definition once the link lands — pending until then, and a refusal (a consumer account has no labels) is reported with its reason, never claimed as set. A re-pair never overwrites a label; rename it explicitly with /pair rename, retry the apply with /pair label. Owner only. /pair health [id] shows pairing health in plain words — paired verdict, bridge version, every toggle's live verdict, anticall video — with tap buttons.",
             "usage": "/pair | /pair health [id] | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing|status_react|anticall|antitag|antiedit|autoread|autotyping|autodl> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
+            "usage": "/pair | /pair health [id] | /pair whatsapp <number> [label] | /pair telegram <number> [label] | /pair tgcode <id> <code> | /pair tgpass <id> <password> | /pair code <id> | /pair rename <id> <label> | /pair label <id> | /pair start|stop|restart|remove <id> | /pair use <id> | /pair route [platform] | /pair toggle <id> <status_saving|view_once|antidelete|always_online|status_viewing|status_react|anticall|antitag|antiedit|autoread|autotyping|autoreact|pmblocker|autobio> <on|off> | /pair saved [id] | /pair recovered [id] | /pair journal [kind] [count] | /pair page",
             "example": "/pair whatsapp 2348012345678 main",
             "related": "/provision /connectors"},
     "sudo": {"what": "the sudo rung of the owner system (§19 + §20): a sudo holder is recognized on every surface, exempt from automatic actions, and never the owner. A top-level command because the owner reaches for it directly — /sudo on its own answers who holds sudo in plain words; add/remove delegate to the /owner grammar, so there is one edit path and one held audit. Owner only.",
@@ -9284,7 +9318,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "unsend", "edit", "editmsg", "antiedit",
       "block", "unblock", "anticall", "calldesk", "fakecall", "disappear", "fade",
       "autoread", "autotyping", "alwaysonline",
-      "autoviewstatus", "autodl",
+      "autoviewstatus", "autodl", "autoreact",
+      "pmblocker", "autobio",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "fakequote", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
@@ -9922,6 +9957,9 @@ LIST_ONELINERS: dict[str, str] = {
     "alwaysonline": "keep your account showing online — /alwaysonline [on|off]",
     "autoviewstatus": "view contacts' statuses as you — /autoviewstatus [on|off]",
     "autodl": "auto-download supported media links posted in chat — /autodl [on|off]",
+    "autoreact": "react ❤️ to incoming DMs as you — /autoreact [on|off]",
+    "pmblocker": "block anyone who DMs you — /pmblocker [on|off]",
+    "autobio": "live clock in your About/bio — /autobio [on|off]",
     "disappear": "a chat's disappearing-messages timer — /disappear 7d",
     "fade": "one message that deletes itself — fade 30 the words (or reply to media)",
     "statusreact": "react to contacts' statuses as you — /statusreact [on|off]",

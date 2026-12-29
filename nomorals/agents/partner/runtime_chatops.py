@@ -336,7 +336,8 @@ class RuntimeChatOpsMixin:
                 return self._chatops_block(kind, tail, message)
             if kind == "anticall":
                 return self._chatops_anticall(tail, message)
-            if kind in ("autoread", "autotyping", "autodl"):
+            if kind in ("autoread", "autotyping", "autodl",
+                        "autoreact", "pmblocker", "autobio"):
                 return self._chatops_toggle_command(
                     kind, tail, message)
             if kind in ("alwaysonline", "autoviewstatus"):
@@ -957,6 +958,18 @@ class RuntimeChatOpsMixin:
                      "or group are downloaded and the file "
                      "sent back into that chat, once per link."
                      if rec.toggle("autodl") else "")
+        elif name == "autoreact":
+            line += (" Incoming DMs get a ❤️ reaction as you, "
+                     "once per message. Groups are not reacted to."
+                     if rec.toggle("autoreact") else "")
+        elif name == "pmblocker":
+            line += (" Anyone who DMs this account is blocked "
+                     "as you, once per sender. /unblock undoes it."
+                     if rec.toggle("pmblocker") else "")
+        elif name == "autobio":
+            line += (" Your About/bio clock refreshes on the "
+                     "housekeeping beat when the minute changes."
+                     if rec.toggle("autobio") else "")
         elif name == "antitag":
             line += (" Mass tags that include you get flagged "
                      "to your DM (at most one flag per chat "

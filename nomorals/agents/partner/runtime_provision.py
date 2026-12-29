@@ -1946,6 +1946,52 @@ class RuntimeProvisionMixin:
                     "runtime_provision.call_streamer", exc)
                 return {"ok": False, "error": str(exc)}
 
+        def _verb_ok(res: Any) -> bool:
+            if isinstance(res, dict):
+                return bool(res.get("ok"))
+            return bool(getattr(res, "ok", res))
+
+        def _message_reactor(rec: Any, chat_key: str,
+                             message_id: str, emoji: str) -> bool:
+            adapter = self._adapter_for(
+                str(getattr(rec, "platform", "") or ""))
+            fn = getattr(adapter, "react", None)
+            if not callable(fn):
+                return False
+            try:
+                return _verb_ok(fn(_chat_ref_for(rec, chat_key),
+                                   message_id, emoji))
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.message_reactor", exc)
+                return False
+
+        def _pm_blocker(rec: Any, sender: str) -> bool:
+            adapter = self._adapter_for(
+                str(getattr(rec, "platform", "") or ""))
+            fn = getattr(adapter, "block_user", None)
+            if not callable(fn):
+                return False
+            try:
+                return _verb_ok(fn(sender))
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.pm_blocker", exc)
+                return False
+
+        def _bio_setter(rec: Any, text: str) -> bool:
+            adapter = self._adapter_for(
+                str(getattr(rec, "platform", "") or ""))
+            fn = getattr(adapter, "set_about", None)
+            if not callable(fn):
+                return False
+            try:
+                return _verb_ok(fn(text))
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_provision.bio_setter", exc)
+                return False
+
         personal = PersonalSurfaces(
             sup.registry,
             PersonalVault(ws / "data" / "social" / "personal"),
@@ -1961,6 +2007,9 @@ class RuntimeProvisionMixin:
             read_marker=_read_marker,
             typing_sender=_typing_sender,
             autodl_dispatcher=_autodl_dispatcher,
+            message_reactor=_message_reactor,
+            pm_blocker=_pm_blocker,
+            bio_setter=_bio_setter,
             call_streamer=_call_streamer,
             status_react_pool=_status_react_pool)
         svc = {
@@ -2810,6 +2859,8 @@ class RuntimeProvisionMixin:
         # every beat tolerates the one-beat lag on a fresh attach.
         leg("presence_cycle",
             lambda: svc["personal"].cycle_presence())
+        leg("autobio_cycle",
+            lambda: svc["personal"].cycle_autobio())
         # Same beat: a bridge the sweep just relaunched, or a
         # probe-earned "linked", raises the conversational
         # surface in this process — no restart (live-attach).
@@ -4579,7 +4630,8 @@ class RuntimeProvisionMixin:
                         "status_saving, view_once, antidelete, "
                         "always_online, status_viewing, "
                         "status_react, anticall, antitag, "
-                        "antiedit, autoread, autotyping, autodl")
+                        "antiedit, autoread, autotyping, autodl, "
+                        "autoreact, pmblocker, autobio")
             name = parts[2].lower()
             from ...social.pairing import TOGGLE_SHORT_NAMES as _TSN
 

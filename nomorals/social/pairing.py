@@ -545,7 +545,8 @@ def account_id_for(platform: str, identity: str) -> str:
 PERSONAL_TOGGLES = ("status_saving", "view_once", "antidelete",
                     "always_online", "status_viewing",
                     "status_react", "anticall", "antitag",
-                    "antiedit", "autoread", "autotyping", "autodl")
+                    "antiedit", "autoread", "autotyping", "autodl",
+                    "autoreact", "pmblocker", "autobio")
 
 #: Two-letter codes for the twelve toggles, used where the full name
 #: cannot ride: the /pair toggle buttons carry the toggle in their
@@ -565,6 +566,7 @@ TOGGLE_SHORT_CODES = {
     "status_react": "sr", "anticall": "ac", "antitag": "at",
     "antiedit": "ae", "autoread": "ar", "autotyping": "tp",
     "autodl": "dl",
+    "autoreact": "rx", "pmblocker": "pb", "autobio": "ab",
 }
 
 #: Reverse of TOGGLE_SHORT_CODES: two-letter code -> full toggle name.

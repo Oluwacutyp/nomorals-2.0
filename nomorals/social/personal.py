@@ -710,6 +710,13 @@ class PersonalSurfaces:
                  autodl_dispatcher: Callable[[AccountRecord, str,
                                               str], bool] | None
                  = None,
+                 message_reactor: Callable[[AccountRecord, str,
+                                            str, str],
+                                           bool] | None = None,
+                 pm_blocker: Callable[[AccountRecord, str],
+                                      bool] | None = None,
+                 bio_setter: Callable[[AccountRecord, str],
+                                      bool] | None = None,
                  call_streamer: Callable[[AccountRecord,
                                           dict[str, Any]],
                                          Any] | None
@@ -757,6 +764,16 @@ class PersonalSurfaces:
         #: dispatched into that chat.  None = no downloader
         #: wired, journaled as absence, never faked.
         self.autodl_dispatcher = autodl_dispatcher
+        #: Next-gaps seams, same contract: message_reactor
+        #: (autoreact), pm_blocker (pmblocker), bio_setter
+        #: (autobio).  None = no verb wired, journaled as
+        #: not landed, never faked.
+        self.message_reactor = message_reactor
+        self.pm_blocker = pm_blocker
+        self.bio_setter = bio_setter
+        self._autoreact_done: dict[tuple[str, str, str], None] = {}
+        self._pmblocked_done: set[tuple[str, str]] = set()
+        self._autobio_last: dict[str, str] = {}
         #: Anticall video seam: (record, item-with-clip) ->
         #: True/dict-ok ONLY when a bridge verb actually
         #: answered the call and streamed the chosen clip.
@@ -1015,6 +1032,10 @@ class PersonalSurfaces:
                 message_id=str(message_id), text=text,
                 counterpart_id=counterpart_id or sender_id,
                 account_id=rec.id, ts=ts)
+            self._next_gaps_parity(
+                platform, rec, chat_key=chat_key,
+                message_id=str(message_id),
+                counterpart_id=counterpart_id or sender_id, ts=ts)
         ephemeral = bool(view_once) or int(ttl_seconds or 0) > 0
         if ephemeral:
             # Message ids repeat across chats (Telegram numbers
@@ -1357,6 +1378,120 @@ class PersonalSurfaces:
                          "land — no downloader wired or it "
                          f"refused: {url[:120]}")})
         return dispatched
+    def _next_gaps_parity(self, platform: str, rec: AccountRecord,
+                          *, chat_key: str, message_id: str,
+                          counterpart_id: str = "",
+                          ts: float = 0.0) -> None:
+        """Autoreact + pmblocker on one incoming DM.
+
+        Both default OFF, both ACTIONS on the owner's account
+        (standing stop suppresses completely), DM only (group
+        keys refused here, not just in prose).  Autoreact fires
+        exactly once per (account, chat, message); pmblocker
+        once per (account, sender) and never at the account
+        itself.  Landed/refused/no-verb journaled either way."""
+        autoreact = bool(rec.toggle("autoreact"))
+        pmblocker = bool(rec.toggle("pmblocker"))
+        if not (autoreact or pmblocker):
+            return
+        _cid = str(chat_key).partition(":")[2] or str(chat_key)
+        if _cid.endswith("@g.us") or _cid.startswith("-"):
+            return
+        if self.registry.owner_stopped(platform):
+            return
+        ts = float(ts or self._clock())
+        if autoreact:
+            key = (rec.id, str(chat_key), str(message_id))
+            if key not in self._autoreact_done:
+                self._autoreact_done[key] = None
+                while len(self._autoreact_done) > \
+                        self.AUTOREAD_DEDUPE_CAP:
+                    self._autoreact_done.pop(
+                        next(iter(self._autoreact_done)))
+                landed = False
+                if self.message_reactor is not None:
+                    try:
+                        landed = bool(self.message_reactor(
+                            rec, str(chat_key), str(message_id),
+                            "❤️"))
+                    except Exception:  # noqa: BLE001
+                        landed = False
+                _append_jsonl(self.vault.journal_path, {
+                    "ts": ts, "kind": "autoreact",
+                    "account": rec.id, "platform": platform,
+                    "counterpart_id": counterpart_id,
+                    "poster_name": "", "media_kind": "",
+                    "source_id": str(message_id), "path": "",
+                    "bytes": 0,
+                    "note": ("reacted ❤️ (autoreact on)"
+                             if landed else
+                             "autoreact on, but the reaction "
+                             "did not land — no react verb "
+                             "wired or it refused")})
+        if pmblocker:
+            sender = str(counterpart_id or "").strip()
+            own = {str(rec.identity or ""), str(rec.id or "")}
+            if sender and sender not in own:
+                key = (rec.id, sender)
+                if key not in self._pmblocked_done:
+                    self._pmblocked_done.add(key)
+                    landed = False
+                    if self.pm_blocker is not None:
+                        try:
+                            landed = bool(self.pm_blocker(
+                                rec, sender))
+                        except Exception:  # noqa: BLE001
+                            landed = False
+                    _append_jsonl(self.vault.journal_path, {
+                        "ts": ts, "kind": "pmblocker",
+                        "account": rec.id, "platform": platform,
+                        "counterpart_id": sender,
+                        "poster_name": "", "media_kind": "",
+                        "source_id": str(message_id), "path": "",
+                        "bytes": 0,
+                        "note": ("blocked DM sender "
+                                 "(pmblocker on)" if landed else
+                                 "pmblocker on, but the block "
+                                 "did not land — no block verb "
+                                 "wired or it refused")})
+
+    def cycle_autobio(self, ts: float = 0.0) -> dict[str, str]:
+        """Autobio beat: refresh each autobio-ON account's
+        About/bio clock line, only when the minute text
+        changed.  Owner stop suppresses; landed/refused
+        journaled; returns {account_id: line-or-reason}."""
+        ts = float(ts or self._clock())
+        line = "🕐 " + time.strftime(
+            "%H:%M · %a %d %b", time.localtime(ts)) + " · Devon"
+        out: dict[str, str] = {}
+        for rec in self.registry.all():
+            if not rec.toggle("autobio"):
+                continue
+            if self.registry.owner_stopped(rec.platform):
+                out[rec.id] = "held — owner stop"
+                continue
+            if self._autobio_last.get(rec.id) == line:
+                out[rec.id] = line
+                continue
+            landed = False
+            if self.bio_setter is not None:
+                try:
+                    landed = bool(self.bio_setter(rec, line))
+                except Exception:  # noqa: BLE001
+                    landed = False
+            if landed:
+                self._autobio_last[rec.id] = line
+            _append_jsonl(self.vault.journal_path, {
+                "ts": ts, "kind": "autobio", "account": rec.id,
+                "platform": rec.platform, "counterpart_id": "",
+                "poster_name": "", "media_kind": "",
+                "source_id": "", "path": "", "bytes": 0,
+                "note": (f"bio clock set: {line}" if landed else
+                         "autobio on, but the bio did not "
+                         "land — no about verb wired or it "
+                         "refused")})
+            out[rec.id] = line if landed else "not landed"
+        return out
 
     def observe_delete(self, platform: str, *, chat_key: str,
                        counterpart_id: str = "",
@@ -2661,7 +2796,8 @@ class PersonalSurfaces:
                 name = "view_once_arrival"
             elif kind == "status_react":
                 name = "status_react"
-            elif kind in ("autoread", "autotyping", "autodl") and \
+            elif kind in ("autoread", "autotyping", "autodl",
+                          "autoreact", "pmblocker", "autobio") and \
                     "did not land" not in str(row.get("note")
                                               or ""):
                 name = kind
