@@ -898,9 +898,20 @@ class GuildHall:
             if frame is None:
                 return "unknown:"
             op = frame.f_code.co_name
+            # Parameters only, never derived locals: _once
+            # fingerprints before the operation runs and
+            # _record after, so a derived scalar assigned in
+            # between (tick's base/day, a resolved guild id)
+            # changed the stored scope and every duplicate
+            # replay refused as op_id_scope_conflict.
+            code = frame.f_code
+            params = code.co_varnames[
+                :code.co_argcount + code.co_kwonlyargcount]
             member = ""
             for name in ("member", "canonical", "key",
                          "by_member", "actor"):
+                if name not in params:
+                    continue
                 val = frame.f_locals.get(name)
                 if isinstance(val, str) and val:
                     member = val
@@ -908,7 +919,8 @@ class GuildHall:
             if member:
                 member = self._resolve_key(t, member)
             scalars = []
-            for k, v in sorted(frame.f_locals.items()):
+            for k in sorted(params):
+                v = frame.f_locals.get(k)
                 if k in ("self", "t", "tenant", "member",
                          "canonical", "key", "op_id", "now",
                          "name", "cfg", "pol") or \
@@ -924,6 +936,16 @@ class GuildHall:
         if op_id and op_id in t["receipts"]:
             scope = self._receipt_scope(t)
             stored = (t.get("receipt_scopes") or {}).get(op_id)
+            if stored is not None and stored != scope and \
+                    scope.startswith("tick::") and \
+                    str(stored).startswith("tick::"):
+                # Receipts recorded before the parameter-only
+                # scope fingerprinted tick's derived base/day
+                # locals; tick takes no scalar arguments, so a
+                # tick scope can only be this operation.  Heal
+                # the stored scope and replay the duplicate.
+                t.setdefault("receipt_scopes", {})[op_id] = scope
+                stored = scope
             if stored is not None and stored != scope:
                 return {"ok": False,
                         "reason": "op_id_scope_conflict",

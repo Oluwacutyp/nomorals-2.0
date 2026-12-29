@@ -206,10 +206,23 @@ class DispatchTests(_ArenaCase):
                 for btn in row:
                     self.assertLessEqual(
                         len(btn["callback_data"].encode()), 64)
+                    callback = btn["callback_data"]
+                    # menu pagination nav (arena:menuPage<n>)
+                    # is a live page turn, not a seasonal leaf:
+                    # unlocked Wear titles push the Living
+                    # Year menu past one page.  It is allowed
+                    # only when tapping it opens that page.
+                    if callback.startswith("arena:menuPage") \
+                            and callback[14:].isdigit():
+                        page = self.menu_text(callback)
+                        self.assertIsNotNone(page, btn)
+                        self.assertTrue(page.ok, page.reply)
+                        self.assertIn(
+                            f"({callback[14:]}/", page.reply)
+                        continue
                     self.assertTrue(
-                        btn["callback_data"].startswith(
-                            "arena:seasonal_")
-                        or btn["callback_data"] in (
+                        callback.startswith("arena:seasonal_")
+                        or callback in (
                             "arena:christmas_eve",
                             "arena:dept_home"), btn)
             wa = result.result["whatsapp"]
