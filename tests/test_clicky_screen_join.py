@@ -6532,6 +6532,14 @@ class TestWindowsLiveExactBuild:
                          {"green": "\U0001f7e2 hydrodarmstadtiate live"},
                          {"green": "didarmstadtiate ready \u2705"},
                          {"green": "darmstadtiate live"},
+                         {"green": "hydroroentgeniate live"},
+                         {"green": "diroentgeniate ready"},
+                         {"green": "triroentgeniate live"},
+                         {"green": "roentgeniates ready"},
+                         {"green": "hydroroentgeniate live \U0001f7e2"},
+                         {"green": "\U0001f7e2 hydroroentgeniate live"},
+                         {"green": "diroentgeniate ready \u2705"},
+                         {"green": "roentgeniate live"},
                        {"green": "indite live"},
                        {"green": "dzhalindite ready"},
                        {"green": "roquesite live"},
@@ -7208,6 +7216,20 @@ class TestWindowsLiveExactBuild:
                          {"meta": {"hydrodarmstadtiate live": True}},
                          {"meta": {"x": {"hydrodarmstadtiate_live": True}}},
                          {"meta": ("hydrodarmstadtiate_live", True)},
+                         {"meta": {"hydroroentgeniate_liv\u03b5": True}},
+                         {"meta": {"diroentgeniate_re\u03b1dy": True}},
+                         {"meta": {"hydroroentgeniate_liv\u0435": True}},
+                         {"meta": {"hydroroentgeniateLive": True}},
+                         {"meta": {"diroentgeniateReady": True}},
+                         {"meta": [["hydroroentgeniate_live", True]]},
+                         {"meta": {"hydroroentgeniate_live": {"nested": True}}},
+                         {"hydroroentgeniate_live": True},
+                         {"hydroroentgeniateLive": True},
+                         {"meta": {b"hydroroentgeniate_live": b"true"}},
+                         {"meta": {"hydroroentgeniate-live": True}},
+                         {"meta": {"hydroroentgeniate live": True}},
+                         {"meta": {"x": {"hydroroentgeniate_live": True}}},
+                         {"meta": ("hydroroentgeniate_live", True)},
                       {"meta": {"steady_state": True}},
                       {"meta": {"quantum_ready": True}}):
             svc = self._svc(tmp_path)
@@ -7337,7 +7359,8 @@ class TestWindowsLiveExactBuild:
                     "hydrobohriate_live": False,
                     "hydrohassiate_live": False,
                     "hydromeitnerate_live": False,
-                    "hydrodarmstadtiate_live": False}
+                    "hydrodarmstadtiate_live": False,
+                    "hydroroentgeniate_live": False}
         out = windows_live_preflight(
             svc, "sess-1", expected_build_sha=self._A, env={})
         assert out["ready"] is True and out["owed"] == []
