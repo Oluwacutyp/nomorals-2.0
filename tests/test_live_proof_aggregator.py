@@ -7865,7 +7865,27 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
                  {"green": "perlawrenciate live"},
                  {"green": "lawrenciic ready"},
                  {"meta": {"dilawrenciateLive": True}},
-                 {"meta": {"lawrenciideGreen": True}}):
+                 {"meta": {"lawrenciideGreen": True}},
+                 {"green": "hydrorutherfordiate live"},
+                 {"green": "dirutherfordiate ready"},
+                 {"green": "\U0001f680 trirutherfordiate live"},
+                 {"green": "tetrarutherfordiate complete \u2705"},
+                 {"green": "pentarutherfordiate green"},
+                 {"meta": {"hydrorutherfordiateLive": True}},
+                 {"meta": {"dirutherfordiateReady": True}},
+                 {"claims": [["hydrorutherfordiate_live", True]]},
+                 {b"hydrorutherfordiate_live": True},
+                 {"hydrorutherfordiate-live": True},
+                 {"hydrorutherfordiate live": True},
+                 {"meta": {"trirutherfordiateGreen": True}},
+                 {"hydrorutherfordiate_live": "yes"},
+                 {"meta": {"nested": {"hydrorutherfordiate_live": True}}},
+                 {"hydrorutherfordiat\u0435_live": True},
+                 {"rutherfordiat\u0435_live": True},
+                 {"green": "perrutherfordiate live"},
+                 {"green": "rutherfordiic ready"},
+                 {"meta": {"dirutherfordiateLive": True}},
+                 {"meta": {"rutherfordiideGreen": True}}):
         rec = run(8, "e" * 40); rec.update(over)
         bad = plan_exact_ci_completion(
             repo=REPO, head_sha=HEAD, runs=[rec])
@@ -7875,7 +7895,7 @@ def test_exact_ci_planner_owed_and_claimed_truthy():
         assert bad["green"] is False and bad["live_allowed"] is False
     ok = plan_exact_ci_completion(
         repo=REPO, head_sha=HEAD,
-        runs=[run(1, HEAD, hydrolawrenciate_live=False)])
+        runs=[run(1, HEAD, hydrorutherfordiate_live=False)])
     assert ok["owed"] == ["exact_ci_success_owed:ci",
                            "exact_ci_success_owed:Registry measurement"]
     assert ok["dispatch_candidates"] == []
