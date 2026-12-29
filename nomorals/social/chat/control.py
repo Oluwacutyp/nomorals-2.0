@@ -486,6 +486,8 @@ GSETTINGS_DOORS: dict[str, str] = {
 PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "antidelete", "tomp3", "ytmp3", "savestatus",
     "antibadword", "addbadword", "delbadword",
+    "audsticker", "prvset", "readreceipt", "setpp",
+    "setwelcome", "setgoodbye",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -543,6 +545,41 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "download", tail
     if kind == "savestatus":
         return "pair", ("saved " + tail).strip()
+    # Peer-gaps batch 3 (audit on fcfa0296, after the antimedia/
+    # autodl/joinreq/nextgaps/peergaps2 sibling batches): exact
+    # departments only. audsticker -> the audio-sticker maker;
+    # prvset -> the privacy organ; readreceipt [value] -> its
+    # readreceipts category (platform vocabulary rides through,
+    # out-of-vocabulary refuses in the department's own words;
+    # bare shows the privacy truth); setpp -> myprofile photo
+    # (reply-to-picture / remove ride through). setwelcome/
+    # setgoodbye on|off -> the group welcome/goodbye switches;
+    # any other tail shows the group-settings truth — there is
+    # no custom-text setter grammar yet, so the door never
+    # pretends text was set. Named absent, doors onto nothing
+    # or onto a different capability would be fake: getpp/
+    # fullpp (no profile-pic fetch; /pp is couplepp), chatbot
+    # (chatmode is per-chat reply mode, not an AI on/off),
+    # warnreset/resetwarn (unwarn removes the latest warning
+    # only, not all), tagadmins/listadmins (no admin-tag/list
+    # department; tagnotadmin is the inverse), setprefix (no
+    # prefix config), tovn/remini/toimg (no such conversion).
+    if kind == "audsticker":
+        return "audiosticker", tail
+    if kind == "prvset":
+        return "privacy", tail
+    if kind == "readreceipt":
+        if tail:
+            return "privacy", f"readreceipts {tail}"
+        return "privacy", ""
+    if kind == "setpp":
+        return "myprofile", ("photo " + tail).strip()
+    if kind in ("setwelcome", "setgoodbye"):
+        word = tail.split()[0].lower() if tail else ""
+        name = kind[3:]  # welcome | goodbye
+        if word in ("on", "off") and len(tail.split()) == 1:
+            return "gsettings", f"{name} {word}"
+        return "gsettings", ""
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
