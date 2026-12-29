@@ -105,7 +105,7 @@ class CatalogPinningTests(unittest.TestCase):
             [e["action"] for e in DESIGN_INTENTS[1:]],
             list(DECLARED_ACTIONS))
         kinds = list(DESIGN_KINDS)
-        self.assertEqual(len(kinds), 6)
+        self.assertEqual(len(kinds), 8)  # +tokens/checklist (House Marks)
         self.assertEqual(list(binding.DESIGN_KINDS), kinds)
         self.assertEqual(list(control.DESIGN_COMMANDS), kinds)
         self.assertEqual(
@@ -187,7 +187,7 @@ class CatalogPinningTests(unittest.TestCase):
             len(cells), 13 * len(wa_routes.WA_ROUTES))
         dcells = wa_routes.design_wa_cells()
         self.assertEqual(
-            len(dcells), 6 * len(wa_routes.WA_ROUTES))
+            len(dcells), 8 * len(wa_routes.WA_ROUTES))  # +tokens/checklist
         for cell in cells + dcells:
             self.assertTrue(cell["reason"].strip())
             if cell["verdict"] != "works":

@@ -8,6 +8,23 @@ from the rest of nomorals.  Fake transport only; no push from here.
 Docs: ``git history``.
 """
 from .accessibility import Audit, Finding, accessible_text, audit_card, audit_identity, audit_text
+from .atelier_tokens import (
+                            CHECKLIST,
+                            CHECKLIST_CATEGORIES,
+                            Check,
+                            Mark,
+                            MarkError,
+                            MarkSet,
+                            apply_overrides,
+                            audit_mark_set,
+                            audit_surface,
+                            checklist_markdown,
+                            diff_marks,
+                            house_marks,
+                            marks_card,
+                            marks_for_theme,
+                            validate_marks,
+)
 from .benchmark import ARCHETYPES, benchmark_report, score_identity_card, surpasses
 from .card_atelier import (
                             CARD_KINDS,
@@ -190,4 +207,9 @@ __all__ = [
     "motion_variants", "required_sample_size",
     "plan_fun_experiment", "FunExperiment",
     "motion_integrator_bundle",
+    # House Marks (design tokens) + surface audit checklist
+    "Mark", "MarkSet", "MarkError", "marks_for_theme", "house_marks",
+    "apply_overrides", "diff_marks", "validate_marks",
+    "Check", "CHECKLIST", "CHECKLIST_CATEGORIES", "audit_surface",
+    "audit_mark_set", "checklist_markdown", "marks_card",
 ]

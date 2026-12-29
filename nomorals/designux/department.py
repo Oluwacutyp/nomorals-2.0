@@ -17,8 +17,14 @@ from .motion import preset, ticker_frames
 
 __all__ = ["DesignUXDepartment", "DECLARED_ACTIONS", "parse_command"]
 
+
+def _house_mark_count() -> int:
+    from .atelier_tokens import house_marks
+    return len(house_marks())
+
 DECLARED_ACTIONS = ("design.identity", "design.card", "design.audit",
-                    "design.benchmark", "design.preview")
+                    "design.benchmark", "design.preview",
+                    "design.tokens", "design.checklist")
 
 
 def parse_command(text: str) -> dict | None:
@@ -27,9 +33,10 @@ def parse_command(text: str) -> dict | None:
     if not parts or parts[0].lower() not in (".design", "/design"):
         return None
     verb = parts[1].lower() if len(parts) > 1 else "identity"
-    if verb not in ("identity", "card", "audit", "benchmark", "preview"):
+    if verb not in ("identity", "card", "audit", "benchmark", "preview",
+                    "tokens", "checklist"):
         return {"action": "design.help",
-                "reply": ".design identity|card|audit|benchmark|preview [season]"}
+                "reply": ".design identity|card|audit|benchmark|preview|tokens|checklist [season]"}
     return {"action": f"design.{verb}", "args": parts[2:]}
 
 
@@ -122,11 +129,27 @@ class DesignUXDepartment:
                 "platforms": sorted(PLATFORMS),
                 "identities_cached": len(self._identities),
                 "experiments": sorted(self.experiments),
+                "house_marks": _house_mark_count(),
                 "transport": "fake-only",
                 "declared_actions": list(DECLARED_ACTIONS)}
 
     def audit(self, text: str) -> dict:
         return audit_text(text).to_dict()
+
+    # -- house marks + checklist ------------------------------------
+    def tokens(self, theme: str = "neon", *, season: str = "neutral",
+               dark: bool | None = None, tenant: str = "house") -> dict:
+        from .atelier_tokens import audit_mark_set, marks_card, marks_for_theme
+        mark_set = marks_for_theme(theme, season, dark, tenant)
+        return {"card": marks_card(mark_set),
+                "css": mark_set.to_css(),
+                "marks": mark_set.to_dict(),
+                "audit": audit_mark_set(mark_set)}
+
+    def checklist(self, spec: dict | None = None) -> dict:
+        from .atelier_tokens import audit_surface, checklist_markdown
+        return {"markdown": checklist_markdown(),
+                "audit": audit_surface(spec or {})}
 
 
 def _card_blocks(card: RichCard):

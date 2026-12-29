@@ -406,7 +406,7 @@ SCHEMA_HANDLER_CEILING = {
 #: Skilldoctor stack: +7 owner-only /skilldoctor /intake
 #: /xread /vidprompt /promptgallery /calldesk /fakecall
 #: (1336 -> 1343, public 879 unchanged; measured recarry).
-CONTROL_COMMAND_CENSUS = 1357
+CONTROL_COMMAND_CENSUS = 1359  # +design_tokens/design_checklist (House Marks)
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -426,7 +426,7 @@ CONTROL_COMMAND_CENSUS = 1357
 #: 863 after Septorch wave11 embassy (+4 public arena_floor).
 #: 863 after Septorch wave12 elections (+4 public arena_floor:
 #: pres/referendum/impeach/debate).
-PUBLIC_COMMAND_CENSUS = 880
+PUBLIC_COMMAND_CENSUS = 882  # +design_tokens/design_checklist (public)
 
 #: ``nm`` CLI census: len(command_index()) top-level commands and
 #: total aliases in CLI_ALIASES (nomorals/cmdline/parser.py), measured

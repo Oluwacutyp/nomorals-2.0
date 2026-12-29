@@ -18621,10 +18621,12 @@ class PartnerRuntime(
                     "arena_floor_referendum",
                     "arena_floor_impeach",
                     "arena_floor_debate",
-                    # wave 33: 6 Design/UX primaries (fake sender)
+                    # wave 33: Design/UX primaries (fake sender)
+                    # + House Marks tokens/checklist
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
-                    "design_preview"} or kind == "arena":
+                    "design_preview", "design_tokens",
+                    "design_checklist"} or kind == "arena":
             from ...arena.binding import handle_arena_command
             _arena_ctx = self._arena_ctx(
                 message, chat_key, is_owner=is_owner)

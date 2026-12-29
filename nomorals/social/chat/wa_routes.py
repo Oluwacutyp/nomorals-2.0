@@ -1624,7 +1624,8 @@ ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
 #: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
 DESIGN_WA_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
-    'design_benchmark', 'design_preview',
+    'design_benchmark', 'design_preview', 'design_tokens',
+    'design_checklist',
 )
 DESIGN_WA_MENU_COMMANDS: frozenset[str] = frozenset(
     DESIGN_WA_COMMANDS)

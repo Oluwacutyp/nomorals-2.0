@@ -412,7 +412,8 @@ ARENA_FLOOR_COMMANDS: tuple[str, ...] = (
 )
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
-    'design_benchmark', 'design_preview',
+    'design_benchmark', 'design_preview', 'design_tokens',
+    'design_checklist',
 )
 DESIGN_MENU_COMMANDS: frozenset[str] = frozenset(DESIGN_COMMANDS)
 #: Wave-57 Browser Fleet primary (1): hand Devon a link and it fans
@@ -2036,12 +2037,14 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_floor_referendum': (0, None),
     'arena_floor_impeach': (0, None),
     'arena_floor_debate': (0, None),
-    'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
+    'design': (0, None),  # /design [identity|card|audit|benchmark|preview|tokens|checklist] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
     'design_audit': (0, None),  # /design_audit [text...]
     'design_benchmark': (0, None),  # /design_benchmark [season]
     'design_preview': (0, None),  # /design_preview [platform] [season]
+    'design_tokens': (0, None),  # /design_tokens [neon|royal|lagos_pop] [season]
+    'design_checklist': (0, None),  # /design_checklist
     "create": (0, None),      # /create [scene|motion] <brief> — procedural creation: an executable description (studio composition / Scene3D document / motion explainer) rendered, inspected and repaired by her own engines — never a generation model
     # per-emotion reaction GIFs (wave C): /<emotion> [@someone] | as a reply —
     # sources + captions live in expression.REACTION_GIFS
@@ -6448,8 +6451,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": '/arena_dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit]· /arena dice [high|low|seven|doubles <stake>|total <2-12> <stake>|rules|audit]',
                 "example": '/arena dice high 50',
                 "related": "/arena_dice · /arena_casino · /arena_rich_list_card"},
-    'design': {"what": "Design/UX home: identity, cards, audit, benchmark, preview. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
-                "usage": "/design [identity|card|audit|benchmark|preview] [season]",
+    'design': {"what": "Design/UX home: identity, cards, audit, benchmark, preview, tokens, checklist. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
+                "usage": "/design [identity|card|audit|benchmark|preview|tokens|checklist] [season]",
                 "example": '/design',
                 "related": "/design · /richmsg"},
     'design_identity': {"what": "This room's visual identity: palette, fonts, motif, season. Design/UX department, per-tenant identity; compose rides a fake sender (recorded, not sent) until live proof.",
@@ -6472,6 +6475,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/design_preview [platform] [season]\u00b7 /design preview [platform] [season]",
                 "example": '/design_preview',
                 "related": "/design · /richmsg"},
+    'design_tokens': {"what": "House Marks: Devon's named design tokens (pigment/script/measure/edge/lift/tempo/strata/reach) for a theme family and season, CSS variables plus contrast audit. Surfaces spend mark names, never raw hex/px.",
+                "usage": "/design_tokens [neon|royal|lagos_pop] [season]\u00b7 /design tokens [theme] [season]",
+                "example": '/design_tokens neon',
+                "related": "/design · /design_checklist"},
+    'design_checklist': {"what": "Surface audit checklist: pigment contrast, script floors, measure discipline, touch targets, interaction states, reduced motion, plain/alt twins, responsive and surface parity. Unknown evidence is labelled unknown, never a pass.",
+                "usage": "/design_checklist\u00b7 /design checklist",
+                "example": '/design_checklist',
+                "related": "/design · /design_tokens"},
     "joke": {"what": "a joke, fetched fresh from her joke sources (JokeAPI in safe mode, then the official-joke-api — health-checked like every source; a two-parter lands in one message, punchline on its own line). All sources down earns one honest line, never an invented joke passed off as fetched.",
               "usage": "/joke",
               "example": "/joke",
@@ -9394,7 +9405,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "birthday", "bday", "birthdays", "bdays",
       "richmsg", "card", "create",
       'design', 'design_identity', 'design_card', 'design_audit',
-      'design_benchmark', 'design_preview',
+      'design_benchmark', 'design_preview', 'design_tokens',
+      'design_checklist',
       "awoo", "baka", "bite", "blush", "bonk", "bored",
       "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
       "feed", "glomp", "handhold", "handshake", "happy", "highfive",
@@ -9953,12 +9965,14 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_seasonal_countdown': "Countdown and anticipation notices in your living year \u2014 /arena_seasonal_countdown",
     'arena_seasonal_chain': "Your random-event chain across days; claim today's link \u2014 /arena_seasonal_chain",
     'arena_seasonal_traditions': "Which calendars this group lives by (room admins toggle) \u2014 /arena_seasonal_traditions",
-    'design': "Design/UX home: identity, cards, audit, benchmark, preview \u2014 /design",
+    'design': "Design/UX home: identity, cards, audit, benchmark, preview, tokens, checklist \u2014 /design",
     'design_identity': "This room's visual identity: palette, fonts, motif, season \u2014 /design_identity",
     'design_card': "Compose a rich card for this room (fake sender) \u2014 /design_card",
     'design_audit': "Accessibility audit of text (or a sample card) \u2014 /design_audit",
     'design_benchmark': "Design benchmark vs Empire/LifeSim/RichCards archetypes \u2014 /design_benchmark",
     'design_preview': "Preview the composed card on a platform (fake sender) \u2014 /design_preview",
+    'design_tokens': "House Marks design tokens for a theme/season, with audit \u2014 /design_tokens",
+    'design_checklist': "Surface audit checklist, proven or unknown \u2014 /design_checklist",
     "card": "labelled creative payment-style card preview — /card <amount> <currency> [note…]",
     "create": "procedural creation, no generation model: a brief becomes a description her renderers execute, inspect and repair — /create [scene|motion] <brief>",
     "awoo": "reaction GIF: awoos at them — /awoo [@someone] or as a reply",

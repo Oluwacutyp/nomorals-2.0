@@ -62,6 +62,12 @@ _VERB_BLURBS = {
     "preview": ("[platform] [season]",
                 "Preview the composed card on a platform "
                 "(fake sender)"),
+    "tokens": ("[neon|royal|lagos_pop] [season]",
+               "House Marks: Devon's named design tokens for "
+               "this room's theme, with audit"),
+    "checklist": ("",
+                  "Surface audit checklist: pigment/script/"
+                  "measure/reach/states/parity, proven or unknown"),
 }
 
 
@@ -69,10 +75,10 @@ def _build_intents() -> tuple[dict[str, Any], ...]:
     rows = [{
         "name": "design", "verb": "design", "action": "design",
         "aliases": [], "args": "[identity|card|audit|benchmark|"
-                              "preview] [season]",
+                              "preview|tokens|checklist] [season]",
         "phase": "any", "menu": "design_menu",
         "blurb": "Design/UX home: identity, cards, audit, "
-                 "benchmark, preview",
+                 "benchmark, preview, tokens, checklist",
         "department": "designux", "admin_only": False,
         "mutating": False, "menu_opening": True,
     }]
@@ -105,6 +111,8 @@ _MENU_ACTIONS = (
     ("design_preview", "👀 Preview", "design_preview", ""),
     ("design_audit", "♿ Audit", "design_audit", ""),
     ("design_benchmark", "🏆 Benchmark", "design_benchmark", ""),
+    ("design_tokens", "🎨 House Marks", "design_tokens", ""),
+    ("design_checklist", "✅ Checklist", "design_checklist", ""),
     ("design", "⬅ Design home", "design", ""),
 )
 DESIGN_ACTIONS: dict[str, tuple[str, str]] = {
@@ -490,6 +498,39 @@ class DesignWiring:
                               "\n".join(lines),
                               {"ok": True, "benchmark": report},
                               now)
+        if name == "design_tokens":
+            theme, rest = "neon", list(argv)
+            if rest and rest[0].lower() in ("neon", "royal",
+                                            "lagos_pop", "lagos"):
+                theme = rest.pop(0).lower()
+                theme = "lagos_pop" if theme == "lagos" else theme
+            season, rest, _err = self._season_arg(rest)
+            if rest:
+                return self._usage(
+                    name, f"unknown theme/season {rest[0]!r}; "
+                          "themes neon|royal|lagos_pop, "
+                          f"seasons {', '.join(SEASONS)}")
+            out = self.department.tokens(
+                theme, season=season or "neutral", tenant=tenant)
+            body = out["card"] + "\n— CSS marks —\n" + out["css"]
+            return self._wrap(name, tenant, member, body,
+                              {"ok": out["audit"]["ok"],
+                               "tokens": out}, now)
+        if name == "design_checklist":
+            if argv:
+                return self._usage(name, "checklist takes no args")
+            out = self.department.checklist()
+            audit = out["audit"]
+            lines = ["✅ Surface audit checklist — "
+                     f"{audit['checks']} checks, evidence "
+                     "unknown is never a pass",
+                     out["markdown"].rstrip(),
+                     f"Sample surface: {audit['passed']} passed · "
+                     f"{audit['failed']} failed · "
+                     f"{audit['unknown']} unknown"]
+            return self._wrap(name, tenant, member,
+                              "\n".join(lines),
+                              {"ok": True, "checklist": out}, now)
         return self._usage(name)
 
     def _identity(self, tenant, member, season, day, now,

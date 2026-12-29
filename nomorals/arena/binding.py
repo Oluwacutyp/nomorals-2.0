@@ -333,7 +333,8 @@ FLOOR_KINDS: tuple[str, ...] = (
 FLOOR_MENU_KINDS: frozenset[str] = frozenset(FLOOR_KINDS)
 DESIGN_KINDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
-    'design_benchmark', 'design_preview',
+    'design_benchmark', 'design_preview', 'design_tokens',
+    'design_checklist',
 )
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(DESIGN_KINDS)
 
