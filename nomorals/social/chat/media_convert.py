@@ -1,5 +1,6 @@
 """Media conversion for the expression layer (DESIGN §21):
-sticker→MP4, GIF→MP4, MP4→GIF, MP4→MP3, MP3→video, and the
+sticker→MP4, GIF→MP4, MP4→GIF, MP4→MP3, MP3→video,
+sticker→image, audio→voice-note, image enhance, and the
 maker's platform-real outputs (image→sticker, video→animated
 sticker, text→sticker).
 
@@ -63,6 +64,7 @@ __all__ = [
     "ConversionError", "sticker_to_mp4", "gif_to_mp4",
     "mp4_to_gif", "mp4_to_mp3", "mp3_to_video",
     "image_to_sticker", "video_to_sticker", "make_text_sticker",
+    "sticker_to_image", "audio_to_voice_note", "enhance_image",
     "SoundSticker", "build_sound_sha256_exif",
     "add_sound_sha256_to_webp",
     "SOUND_STICKER_VIDEO_SECONDS", "SOUND_STICKER_PHOTO_SECONDS",
@@ -811,6 +813,137 @@ def _load_font(size: int) -> Any:
         return ImageFont.load_default()
 
 
+def sticker_to_image(src: Path | str, *,
+                     out_dir: Path | str = "",
+                     runner: Runner | None = None) -> Path:
+    """A sticker → a plain PNG image (the peer ``toimg`` door).
+
+    Static and animated WebP/GIF/PNG/JPEG stickers decode with
+    PIL and keep their transparency; an animated sticker yields
+    its first frame (named in the verb blurb, never silently
+    presented as the whole animation).  A WebM sticker's first
+    frame comes from ffmpeg.  A Telegram .tgs is gzipped Lottie
+    JSON — no Lottie renderer rides this organ, so it refuses
+    in plain words instead of fabricating a frame.  Where PIL
+    is absent the ffmpeg rung is tried for raster inputs, and
+    its verdict stands honestly."""
+    src = _require_input(src)
+    dest_dir = Path(out_dir) if out_dir else src.parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{src.stem}-image.png"
+    head = src.open("rb").read(4)
+    if head[:2] == b"\x1f\x8b":
+        raise ConversionError(
+            "that is a .tgs animated sticker (Lottie) — no "
+            "Lottie renderer is provisioned here, so I can't "
+            "pull a frame from it honestly")
+    fmt = _sniff_format(src) or src.suffix.lower().lstrip(".")
+    if fmt == "webm":
+        args = ["-y", "-i", str(src), "-frames:v", "1", str(dest)]
+        return _run(runner, args, src, dest)
+    try:
+        from PIL import Image
+    except ImportError:
+        args = ["-y", "-i", str(src), "-frames:v", "1", str(dest)]
+        return _run(runner, args, src, dest)
+    try:
+        with Image.open(src) as img:
+            img.seek(0)
+            frame = img.convert("RGBA")
+    except Exception as exc:  # noqa: BLE001
+        raise ConversionError(
+            f"cannot read that sticker as an image "
+            f"({src.name}): {exc}") from exc
+    frame.save(dest, "PNG")
+    if not dest.exists() or dest.stat().st_size == 0:
+        _discard(dest)
+        raise ConversionError("sticker→image produced no file")
+    return dest
+
+
+def audio_to_voice_note(src: Path | str, *,
+                        out_dir: Path | str = "",
+                        runner: Runner | None = None) -> Path:
+    """Audio (or a video's track) → an OGG Opus voice note
+    (the peer ``tovn`` door): mono Opus, the shape WhatsApp's
+    ptt bubble and Telegram's voice bubble both carry.  The
+    full length rides — no silent trim; a source with no
+    audio track refuses before ffmpeg runs."""
+    src = _require_input(src)
+    try:
+        from ...media_edit.videos import video_probe
+
+        probe = video_probe(src)
+        streams = probe.get("streams") or []
+    except Exception:  # noqa: BLE001 - probe unavailable
+        streams = []
+    if streams and not any(
+            (s.get("type") or s.get("codec_type")) == "audio"
+            for s in streams):
+        raise ConversionError(
+            "no audio track in that file — there is nothing "
+            "to make a voice note from")
+    dest_dir = Path(out_dir) if out_dir else src.parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{src.stem}-voice.ogg"
+    args = ["-y", "-i", str(src), "-vn", "-c:a", "libopus",
+            "-b:a", "32k", "-ar", "48000", "-ac", "1", str(dest)]
+    return _run(runner, args, src, dest)
+
+
+def enhance_image(src: Path | str, *,
+                  out_dir: Path | str = "",
+                  runner: Runner | None = None) -> Path:
+    """A photo → an enhanced photo (the peer ``remini`` door),
+    riding the imggen classical rung: Lanczos upscale +
+    unsharp detail recovery, then a mild colour/contrast
+    develop.  This is NOT a neural model and never claims to
+    be — where no diffusion pipeline is provisioned the
+    classical rung is the honest ceiling, and the verb blurb
+    and send caption say so.  Small photos grow 2×, mid-size
+    1.5×, already-large ones keep their size and take the
+    sharpen/develop only.  Transparency is preserved.
+    Pillow absent = a named unavailable leg, never a copy of
+    the input passed off as enhanced."""
+    src = _require_input(src)
+    dest_dir = Path(out_dir) if out_dir else src.parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{src.stem}-enhanced.png"
+    try:
+        from PIL import Image, ImageEnhance
+    except ImportError as exc:
+        raise ConversionError(
+            "Pillow is not installed — image enhance needs it "
+            "(pip install Pillow); no enhanced copy was made"
+        ) from exc
+    try:
+        with Image.open(src) as img:
+            img.seek(0)
+            frame = img.convert("RGBA")
+    except Exception as exc:  # noqa: BLE001
+        raise ConversionError(
+            f"cannot read that as an image ({src.name}): {exc}"
+        ) from exc
+    from ...media.imggen.upscale import upscale_classical
+
+    longest = max(frame.size)
+    scale = 2.0 if longest < 1024 else 1.5 if longest < 2048 \
+        else 1.0
+    alpha = frame.getchannel("A")
+    rgb = upscale_classical(frame.convert("RGB"), scale=scale)
+    if scale != 1.0:
+        alpha = alpha.resize(rgb.size, Image.LANCZOS)
+    rgb = ImageEnhance.Color(rgb).enhance(1.05)
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.05)
+    out = rgb.convert("RGBA")
+    out.putalpha(alpha)
+    out.save(dest, "PNG")
+    if not dest.exists() or dest.stat().st_size == 0:
+        _discard(dest)
+        raise ConversionError("image enhance produced no file")
+    return dest
+
+
 #: The conversion verb table: name → (function, blurb).  The
 #: runtime's /convert help renders from this, so the help can
 #: never drift from the code.
@@ -823,6 +956,14 @@ CONVERSIONS: dict[str, tuple[Callable[..., Path], str]] = {
     "image-to-sticker": (image_to_sticker, "an image becomes a sticker"),
     "video-to-sticker": (video_to_sticker,
                           "a short video becomes an animated sticker"),
+    "sticker-to-image": (sticker_to_image,
+                         "a sticker becomes a PNG image "
+                         "(animated: first frame)"),
+    "audio-to-voice-note": (audio_to_voice_note,
+                            "audio becomes an OGG Opus voice note"),
+    "enhance-image": (enhance_image,
+                      "a photo is enhanced — classical Lanczos "
+                      "upscale + unsharp, not a neural model"),
 }
 
 

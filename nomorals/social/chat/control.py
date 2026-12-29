@@ -452,9 +452,9 @@ LEGACY_COMMAND_ALIASES.update({
 #: capability — never a parallel surface. Hidden like legacy
 #: aliases (no catalog/menu/census entry); the resolved kind's
 #: scope and authority apply unchanged, so an alias can never
-#: widen who may run the underlying command. ``toimg`` is
-#: deliberately absent: no sticker-to-image conversion exists
-#: yet, and a door onto nothing would be a fake.
+#: widen who may run the underlying command. Conversion
+#: doors (tovn/toimg/remini) resolve onto the convert
+#: department's own verbs.
 #: Anti-media group-mode doors -> the media-lock kind each one
 #: switches.  Enforcement already lives in the group defense
 #: organ (``MEDIA_LOCK_KINDS`` in group_defense: a locked kind
@@ -490,6 +490,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "setwelcome", "setgoodbye", "vn2text",
     "pending", "joinreq", "joinrequests",
     "approveall", "declineall", "rejectall",
+    "tovn", "toimg", "remini",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -518,7 +519,9 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     pending/joinreq [approve|decline|ask ...] -> the §28 admin
     join queue (/joinq, group-admin scope unchanged);
     approveall -> joinq approve all; declineall/rejectall ->
-    joinq decline all.
+    joinq decline all; tovn -> replied audio as voice note;
+    toimg -> replied sticker as PNG; remini -> replied photo
+    classical enhance rung.
     """
     kind = str(kind or "").strip().lower()
     tail = str(tail or "").strip()
@@ -577,7 +580,7 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
     # warnreset/resetwarn (unwarn removes the latest warning
     # only, not all), tagadmins/listadmins (no admin-tag/list
     # department; tagnotadmin is the inverse), setprefix (no
-    # prefix config), tovn/remini/toimg (no such conversion).
+    # prefix config).
     if kind == "audsticker":
         return "audiosticker", tail
     if kind == "prvset":
@@ -596,6 +599,12 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "gsettings", ""
     if kind == "vn2text":
         return "stt", tail
+    if kind == "tovn":
+        return "convert", "audio-to-voice-note"
+    if kind == "toimg":
+        return "convert", "sticker-to-image"
+    if kind == "remini":
+        return "convert", "enhance-image"
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
@@ -5458,7 +5467,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/create <brief> · /create scene <brief> · /create motion <brief>",
                 "example": "/create a gold heart with sparkles   ·   /create scene a red cube   ·   /create motion how rain forms",
                 "related": "/sticker · /emoji · /stylepin"},
-    "convert": {"what": "media conversions on the replied file, riding the house ffmpeg organ: sticker→MP4, GIF→MP4, MP4→GIF, MP4→MP3, MP3→video (waveform), image→sticker, video→sticker. In a group, /convert with an amount is the currency exchange instead: games coins ⇄ that group's sparks at the week's floating rate.",
+    "convert": {"what": "media conversions on the replied file, riding the house ffmpeg organ: sticker→MP4, GIF→MP4, MP4→GIF, MP4→MP3, MP3→video (waveform), image→sticker, video→sticker, sticker→image (/toimg), audio→voice-note (/tovn), photo enhance (/remini, classical Lanczos+unsharp — not a neural model). In a group, /convert with an amount is the currency exchange instead: games coins ⇄ that group's sparks at the week's floating rate.",
                 "usage": "/convert <name> (as a reply to media) · /convert lists the names",
                 "example": "/convert mp4-to-mp3",
                 "related": "/sticker · /steal"},
@@ -9486,7 +9495,7 @@ LIST_ONELINERS: dict[str, str] = {
     "tl": "alias of /translate",
     "steal": "claim replied media into her GIF/sticker library — /steal [tags] as a reply",
     "sticker": "make a sticker from text/emoji, or a replied image/video",
-    "convert": "convert replied media — /convert sticker-to-mp4 | gif-to-mp4 | mp4-to-gif | mp4-to-mp3 | mp3-to-video | image-to-sticker | video-to-sticker",
+    "convert": "convert replied media — /convert sticker-to-mp4 | gif-to-mp4 | mp4-to-gif | mp4-to-mp3 | mp3-to-video | image-to-sticker | video-to-sticker | sticker-to-image | audio-to-voice-note | enhance-image",
     "gif": "a GIF for the moment, from her library + providers — /gif <what> · /gif mute|ban|kick|warn|unmute|unban serves the admin visuals from the same set",
     "emoji": "search the FULL Unicode emoji table by meaning — /emoji <words> · /emoji make <words> creates a real custom emoji",
     "customemoji": "her own custom emoji set — /customemoji list|add|ref|show|remove",

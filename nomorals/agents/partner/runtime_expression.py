@@ -964,10 +964,18 @@ class RuntimeExpressionMixin:
                 "mp4-to-mp3": "audio",
                 "image-to-sticker": "sticker",
                 "video-to-sticker": "sticker",
+                "sticker-to-image": "image",
+                "enhance-image": "image",
+                "audio-to-voice-note": "voice",
                 "mp4-to-gif": "animation"}.get(name, "video")
         ref = MediaRef(path=str(produced), kind=kind,
-                       name=Path(str(produced)).name)
-        result = self._expression_send(message, ref)
+                       name=Path(str(produced)).name,
+                       voice_note=name == "audio-to-voice-note")
+        caption = ("enhanced — classical Lanczos upscale + "
+                   "unsharp (no neural model provisioned here)"
+                   if name == "enhance-image" else "")
+        result = self._expression_send(message, ref,
+                                       caption=caption)
         if getattr(result, "ok", False):
             return ""
         return (f"converted, but the send failed here: "

@@ -191,5 +191,5 @@ def test_savestatus_door_stays_owner_only():
 
 
 def test_unknown_alias_resolves_none():
-    assert resolve_peer_alias("toimg", "") is None
-    assert parse_control("/toimg") is None
+    assert resolve_peer_alias("frobnicate", "") is None
+    assert parse_control("/frobnicate") is None
