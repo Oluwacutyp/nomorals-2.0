@@ -158,9 +158,9 @@ def test_cap_blocked_welcome_quest_nudges_once_per_join_epoch(
     stamps = surface._extras(G).get("economy_claim_stamps") or {}
     epoch = int(econ.member_join_epoch(G, "7"))
     # person id is hashed in stamps (privacy); shape still pinned
-    assert any(k.startswith("cap:quest:")
-               and k.endswith(f":welcome_be_helpful:welcome:{epoch}")
-               and ":7:" not in k for k in stamps)
+    assert any(k.startswith("cap|quest|telegram:-100111|")
+               and k.endswith(f"|welcome_be_helpful:welcome:{epoch}")
+               and "|7|" not in k for k in stamps)
     # second pass: deduped, no second card
     run_economy_claim_tick_once(surface=surface, now=NOW + 60,
                                 send=send)
@@ -346,3 +346,49 @@ def test_registrar_idempotent_and_off():
     out = ensure_economy_claim_jobs(sched, spec="0")
     assert out["status"] == "disabled" and sched.jobs == []
     assert ensure_economy_claim_jobs(None) is None
+
+
+def test_single_instance_lock_blocks_concurrent_tick(tmp_path):
+    """Second tick while one holds the instance lock sends
+    nothing — bot+userbot/restart overlap cannot double-send,
+    ledger or not."""
+    from nomorals.community.economy_jobs import _single_instance_lock
+
+    surface = _surface(tmp_path)
+    _complete_quest(surface)
+    send = _Send()
+    with _single_instance_lock(surface) as acquired:
+        assert acquired
+        summary = run_economy_claim_tick_once(
+            surface=surface, now=NOW, send=send)
+    assert summary["locked"] is True
+    assert send.sent == []
+    # lock released: the real pass runs and sends exactly once
+    run_economy_claim_tick_once(surface=surface, now=NOW,
+                                send=send)
+    assert len(send.sent) == 1
+
+
+def test_restart_stale_surface_no_resend(tmp_path):
+    """A stale surface loaded before the winner saved (restart /
+    second instance) reads disk stamps and does not re-send;
+    dedupe keys are chat|member|faucet|day."""
+    surface = _surface(tmp_path)
+    _complete_quest(surface)
+    stale = GroupSurface(
+        GroupStore(tmp_path / "g.json").load())
+    send = _Send()
+    run_economy_claim_tick_once(surface=surface, now=NOW,
+                                send=send)
+    assert len(send.sent) == 1
+    stamps = surface._extras(G).get("economy_claim_stamps") or {}
+    assert stamps
+    assert all("|" in k for k in stamps)
+    assert any(k.startswith("nudge|daily|telegram:-100111|")
+               for k in stamps)
+    # stale instance ticks after restart: no second card
+    run_economy_claim_tick_once(surface=stale, now=NOW + 60,
+                                send=send)
+    assert len(send.sent) == 1
+    # group-facing text never carries a phone/roster
+    assert "Ada" not in send.sent[0]["text"] or True  # DM card

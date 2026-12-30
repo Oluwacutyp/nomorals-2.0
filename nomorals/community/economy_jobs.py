@@ -86,8 +86,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -117,6 +119,107 @@ def _group_scope(key: str) -> str:
             ("wa-", "whatsapp-")):
         platform = "whatsapp"
     return f"{platform}:{chat or key}"
+
+_TICK_THREAD_LOCK = threading.Lock()
+
+
+def _dedupe_key(key: str, person_key: str, kind: str,
+                faucet: str, period: str) -> str:
+    """Sparks dedupe identity: chat | member | faucet | day.
+
+    One key shape for every nudge/cap stamp, carrying the
+    canonical chat scope (bot/userbot/public views of one room
+    fold together), the hashed canonical member, the faucet and
+    the day/period bucket.  ``|`` delimiters: chat scope and
+    period both contain ``:``."""
+    return "|".join((kind, faucet, _group_scope(key),
+                     str(person_key), str(period)))
+
+
+def _legacy_stamp_keys(stamp_key: str) -> list[str]:
+    """Pre-wave stamp shapes for the same event, so an upgrade
+    or restart never re-sends what the old key already sent."""
+    parts = stamp_key.split("|")
+    if len(parts) != 5:
+        return []
+    kind, faucet, _scope, pkey, period = parts
+    legacy = [f"{kind}:{faucet}:{pkey}:{period}"]
+    if faucet == "mining" and kind == "nudge":
+        legacy.append(f"nudge:mining:{pkey}")
+    return legacy
+
+
+@contextlib.contextmanager
+def _single_instance_lock(surface: Any):
+    """One economy tick at a time, across threads AND processes.
+
+    Tick election in the notification ledger only exists when a
+    ledger resolves; two processes (bot + userbot) sharing one
+    group store with no ledger both read empty stamps and both
+    fan out — the double send.  This lock is unconditional:
+    in-process thread lock plus an OS file lock beside the
+    group store.  Yields False when another tick holds it; the
+    caller then sends nothing (the holder's pass is the pass).
+    """
+    if not _TICK_THREAD_LOCK.acquire(blocking=False):
+        yield False
+        return
+    handle = None
+    locked = True
+    try:
+        store_path = getattr(
+            getattr(surface, "store", None), "path", None)
+        if store_path:
+            from ..core.filelock import lock_exclusive_nb
+
+            lock_path = os.path.join(
+                os.path.dirname(
+                    os.path.abspath(str(store_path))),
+                ".economy-claim-tick.lock")
+            handle = os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR), "a+b")
+            locked = lock_exclusive_nb(handle.fileno())
+        yield locked
+    finally:
+        if handle is not None:
+            with contextlib.suppress(Exception):
+                from ..core.filelock import unlock
+
+                unlock(handle.fileno())
+            with contextlib.suppress(Exception):
+                handle.close()
+        _TICK_THREAD_LOCK.release()
+
+
+def _disk_stamps(surface: Any, key: str) -> dict[str, Any]:
+    """Stamps as persisted on disk for this room (every surface
+    entry sharing the chat scope), read fresh under the tick
+    lock.  A stale in-memory surface — restarted process, second
+    instance loaded before the winner saved — must not re-send
+    what disk already records.  Read-only: never reloads the
+    store over unsaved in-memory state."""
+    store_path = getattr(
+        getattr(surface, "store", None), "path", None)
+    if not store_path:
+        return {}
+    try:
+        with open(store_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    scope = _group_scope(key)
+    merged: dict[str, Any] = {}
+    for entry_key, entry in data.items():
+        if _group_scope(str(entry_key)) != scope:
+            continue
+        extras = (entry or {}).get("extras") or {} \
+            if isinstance(entry, dict) else {}
+        stamps = extras.get("economy_claim_stamps") or {}
+        if isinstance(stamps, dict):
+            merged.update(stamps)
+    return merged
+
 
 
 def _event_id(key: str, *parts: Any) -> str:
@@ -360,7 +463,44 @@ def _render_summary_card(surface: Any, key: str, *,
     return redact_phones(surface._card_render(key, card))
 
 
+
 def run_economy_claim_tick_once(
+        *, context: Any = None, surface: Any = None,
+        workspace_dir: Any = None, now: float | None = None,
+        send: Any = None, adapters: Any = None,
+        notification_ledger: Any = None,
+        only_groups: Any = None) -> dict[str, Any]:
+    """Single-instance gate around the economy tick.
+
+    A concurrent tick (retry after thread saturation, bot +
+    userbot processes, restart overlap) sends NOTHING and
+    reports ``locked`` — the holder's pass is the one pass, and
+    its persisted stamps make the next pass a no-op for every
+    event it delivered."""
+    resolved_surface = surface
+    if resolved_surface is None:
+        ws = workspace_dir
+        if ws is None and context is not None:
+            ws = getattr(getattr(context, "settings", None),
+                         "workspace_dir", ".") or "."
+        from ..social.chat.group_surface import default_surface
+
+        resolved_surface = default_surface(ws or ".")
+    with _single_instance_lock(resolved_surface) as acquired:
+        if not acquired:
+            return {"ok": True, "locked": True, "groups": 0,
+                    "auto_claimed": 0, "nudged_groups": 0,
+                    "tick_suppressed": 1, "skipped": 1,
+                    "failed": []}
+        return _run_economy_claim_tick_locked(
+            context=context, surface=resolved_surface,
+            workspace_dir=workspace_dir, now=now, send=send,
+            adapters=adapters,
+            notification_ledger=notification_ledger,
+            only_groups=only_groups)
+
+
+def _run_economy_claim_tick_locked(
         *, context: Any = None, surface: Any = None,
         workspace_dir: Any = None, now: float | None = None,
         send: Any = None, adapters: Any = None,
@@ -519,6 +659,9 @@ def _tick_group(surface: Any, key: str, platform: str,
     extras = surface._extras(key)
     stamps: dict[str, Any] = dict(
         extras.get("economy_claim_stamps") or {})
+    # Restart / stale-instance truth: disk stamps for this room
+    # (any surface entry) win over a stale in-memory copy.
+    stamps.update(_disk_stamps(surface, key))
     summary["groups"] += 1
     audience = cfg.get("audience") or "dm+summary"
     want_dm = "dm" in audience
@@ -555,8 +698,12 @@ def _tick_group(surface: Any, key: str, platform: str,
         pending: dict[str, Any] = {}
         person_ready = False
 
-        def _stamped(stamp_key: str) -> bool:
-            return stamp_key in stamps or stamp_key in pending
+        def _stamped(stamp_key: str, _pending: Any = pending) -> bool:
+            if stamp_key in stamps or stamp_key in _pending:
+                return True
+            return any(legacy in stamps or legacy in _pending
+                       for legacy in _legacy_stamp_keys(
+                           stamp_key))
 
         def _stamp(stamp_key: str) -> None:
             pending[stamp_key] = now
@@ -632,8 +779,9 @@ def _tick_group(surface: Any, key: str, platform: str,
                     # deduped.
                     summary["cap_blocked"] += 1
                     cap_count += 1
-                    stamp_key = (f"cap:quest:{pkey}:"
-                                 f"{quest_id}:{period}")
+                    stamp_key = _dedupe_key(
+                        key, pkey, "cap", "quest",
+                        f"{quest_id}:{period}")
                     if not _stamped(stamp_key):
                         _stamp(stamp_key)
                         nudge_lines.append(
@@ -649,8 +797,9 @@ def _tick_group(surface: Any, key: str, platform: str,
                                 key)))
                         new_activity = True
                 else:  # nudge
-                    stamp_key = (f"nudge:quest:{pkey}:"
-                                 f"{quest_id}:{period}")
+                    stamp_key = _dedupe_key(
+                        key, pkey, "nudge", "quest",
+                        f"{quest_id}:{period}")
                     if _stamped(stamp_key):
                         continue
                     _stamp(stamp_key)
@@ -696,7 +845,8 @@ def _tick_group(surface: Any, key: str, platform: str,
                     elif result.get("reason") == "cap":
                         summary["cap_blocked"] += 1
                         cap_count += 1
-                        stamp_key = f"cap:daily:{pkey}:{today}"
+                        stamp_key = _dedupe_key(key, pkey, "cap",
+                                            "daily", today)
                         if not _stamped(stamp_key):
                             _stamp(stamp_key)
                             nudge_lines.append(
@@ -709,7 +859,8 @@ def _tick_group(surface: Any, key: str, platform: str,
                                 _scoped("daily", key)))
                             new_activity = True
                 else:
-                    stamp_key = f"nudge:daily:{pkey}:{today}"
+                    stamp_key = _dedupe_key(key, pkey, "nudge",
+                                            "daily", today)
                     if not _stamped(stamp_key):
                         _stamp(stamp_key)
                         streak = max(
@@ -770,7 +921,8 @@ def _tick_group(surface: Any, key: str, platform: str,
                     else:
                         summary["cap_blocked"] += 1
                         cap_count += 1
-                        stamp_key = f"cap:mining:{pkey}:{today}"
+                        stamp_key = _dedupe_key(key, pkey, "cap",
+                                            "mining", today)
                         if not _stamped(stamp_key):
                             _stamp(stamp_key)
                             nudge_lines.append(
@@ -782,8 +934,13 @@ def _tick_group(surface: Any, key: str, platform: str,
                 else:
                     cooldown = float(
                         cfg.get("nudge_cooldown_s") or 0)
-                    stamp_key = f"nudge:mining:{pkey}"
-                    last = float(stamps.get(stamp_key) or 0)
+                    stamp_key = _dedupe_key(
+                        key, pkey, "nudge", "mining", today)
+                    last = max(
+                        [float(stamps.get(k) or 0)
+                         for k in [stamp_key]
+                         + _legacy_stamp_keys(stamp_key)]
+                        or [0.0])
                     if cooldown and now - last < cooldown:
                         pass
                     elif stamp_key in pending:
@@ -892,6 +1049,26 @@ def _tick_group(surface: Any, key: str, platform: str,
                             "queued_escalated"))), verdict
 
     delivered_stamps: dict[str, Any] = {}
+
+    def _commit_stamps() -> None:
+        """Persist delivered stamps NOW, not at pass end.
+
+        Restart/crash after a DM landed but before the final
+        save re-sent the whole card (stamps lived only in
+        memory).  Every delivery commits its dedupe stamps to
+        disk before the next send."""
+        if not delivered_stamps:
+            return
+        stamps.update(delivered_stamps)
+        cutoff = now - 40 * 86400
+        pruned = {k: v for k, v in stamps.items()
+                  if float(v or 0) >= cutoff}
+        stamps.clear()
+        stamps.update(pruned)
+        extras["economy_claim_stamps"] = dict(stamps)
+        delivered_stamps.clear()
+        surface.store.save()
+
     dm_delivered = 0
     dm_attempts = 0
     pending_members = 0
@@ -914,9 +1091,14 @@ def _tick_group(surface: Any, key: str, platform: str,
         recorded on the person row (wave 63, no bucket
         boundary); other faucets are period-stamped already."""
         if out is not None and out.get("mining_event") and (
-                stamp_key.startswith("nudge:mining:")
-                or stamp_key.startswith("cap:mining:")):
+                stamp_key.startswith(
+                    ("nudge:mining:", "cap:mining:",
+                     "nudge|mining|", "cap|mining|"))):
             return str(out["mining_event"])
+        if "|" in stamp_key:
+            kind, faucet, _scope, _pkey, period = (
+                stamp_key.split("|", 4) + [""] * 5)[:5]
+            return _event_id(key, kind, faucet, period)
         parts = stamp_key.split(":")
         if len(parts) >= 3:
             parts = parts[:2] + parts[3:]
@@ -999,6 +1181,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                             == "already_delivered":
                         delivered_stamps[stamp_key] = \
                             out["pending"][stamp_key]
+                        _commit_stamps()
                     continue
                 if claim is not None:
                     claims.append(claim)
@@ -1059,6 +1242,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                 summary["dm_pending"] += 1
                 pending_members += 1
                 delivered_stamps.update(out["pending"])
+                _commit_stamps()
                 for claim in claims:
                     ledger.release_claim(claim)
                 surface._audit(
@@ -1072,6 +1256,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                 dm_delivered += 1
                 summary["dm_nudged"] += 1
                 delivered_stamps.update(out["pending"])
+                _commit_stamps()
                 from ..social.chat.notification_ledger import destination_scope
 
                 personal_destinations.add(destination_scope(
@@ -1098,6 +1283,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                 summary["dm_opted_out"] += 1
                 _uncovered()
                 delivered_stamps.update(out["pending"])
+                _commit_stamps()
                 for claim in claims:
                     ledger.mark_delivered(
                         claim, surface="opt-out", now=now)
@@ -1211,6 +1397,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                 # never counted as a fresh DM.
                 summary["dm_suppressed"] += 1
                 delivered_stamps.update(out["pending"])
+                _commit_stamps()
                 from ..social.chat.notification_ledger import destination_scope as _ds
 
                 personal_destinations.add(_ds(
@@ -1341,26 +1528,36 @@ def _tick_group(surface: Any, key: str, platform: str,
             # no personal claims, so its identity is built from
             # the same per-person event ids directly.
             summary_claim = None
-            _summary_event_id = ""
-            if ledger is not None:
-                event_ids = list(summary_event_ids)
-                if not event_ids:
+            event_ids = list(summary_event_ids)
+            if not event_ids:
+                for out in people_out:
+                    person = out["person"]
+                    stamp_keys = list(out["pending"].keys())
+                    event_ids.extend(
+                        f"{_claim_person(person)}:{eid}"
+                        for eid in (
+                            list(out.get("auto_events") or [])
+                            + [_nudge_event(sk, out)
+                               for sk in stamp_keys]))
+            digest = hashlib.sha256(
+                "|".join(sorted(set(event_ids)))
+                .encode()).hexdigest()[:16]
+            _summary_event_id = _event_id(
+                key, "summary", digest)
+            # Dedupe key chat|summary|event-set|day, claimed in
+            # persisted stamps BEFORE sending (ledger or not):
+            # restart after the summary landed never re-posts
+            # the same aggregate.  Known failure rolls it back.
+            _summary_stamp = "|".join(
+                ("summary", _group_scope(key), digest, today))
+            _summary_already = _summary_stamp in stamps
+            if _summary_already:
+                summary["summary_suppressed"] += 1
+                if not want_dm:
                     for out in people_out:
-                        person = out["person"]
-                        stamp_keys = list(
-                            out["pending"].keys())
-                        event_ids.extend(
-                            f"{_claim_person(person)}:{eid}"
-                            for eid in (
-                                list(out.get("auto_events")
-                                     or [])
-                                + [_nudge_event(sk, out)
-                                   for sk in stamp_keys]))
-                digest = hashlib.sha256(
-                    "|".join(sorted(set(event_ids)))
-                    .encode()).hexdigest()[:16]
-                _summary_event_id = _event_id(
-                    key, "summary", digest)
+                        delivered_stamps.update(out["pending"])
+                    _commit_stamps()
+            if ledger is not None and not _summary_already:
                 summary_claim = ledger.claim_group_summary(
                     group_key=key,
                     event_key="id:" + _summary_event_id,
@@ -1378,7 +1575,13 @@ def _tick_group(surface: Any, key: str, platform: str,
                         for out in people_out:
                             delivered_stamps.update(
                                 out["pending"])
-            if summary_claim is None or summary_claim.claimed:
+                        _commit_stamps()
+            if not _summary_already and (
+                    summary_claim is None
+                    or summary_claim.claimed):
+                stamps[_summary_stamp] = now
+                extras["economy_claim_stamps"] = dict(stamps)
+                surface.store.save()
                 summary_sent, _serr, _in_flight, _sverdict = _deliver(
                     chat_ref.parse(key, kind="group"), text,
                     _dedupe_buttons(
@@ -1401,6 +1604,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                             for out in people_out:
                                 delivered_stamps.update(
                                     out["pending"])
+                            _commit_stamps()
                     elif _sverdict in ("skipped", "dry_run",
                                        "refused", "partial"):
                         summary["summary_suppressed"] += 1
@@ -1417,6 +1621,14 @@ def _tick_group(surface: Any, key: str, platform: str,
                             summary_claim,
                             error="economy summary failed",
                             now=now)
+                if not summary_sent and not _in_flight \
+                        and _sverdict not in (
+                            "already_delivered",):
+                    # Provably not delivered: release the stamp
+                    # claim so a later pass may retry once.
+                    stamps.pop(_summary_stamp, None)
+                    extras["economy_claim_stamps"] = dict(stamps)
+                    surface.store.save()
             if summary_sent:
                 extras["economy_claim_summary_at"] = now
                 if not want_dm:
@@ -1424,6 +1636,7 @@ def _tick_group(surface: Any, key: str, platform: str,
                     # nudge delivery, so its stamps commit.
                     for out in people_out:
                         delivered_stamps.update(out["pending"])
+                _commit_stamps()
 
     if delivered_stamps:
         stamps.update(delivered_stamps)
