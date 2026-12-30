@@ -209,12 +209,12 @@ class Residuals103(unittest.TestCase):
             self.assertTrue(Q(t), t)
 
     def test_leak103_guard(self):
-        pre79 = " ".join(["birch"] * 79)
-        self.assertFalse(Q(f"{pre79} s3cret society is ready"))
-        self.assertTrue(Q(f"birch {pre79} s3cret society is ready"))
-        self.assertTrue(Q(f"{' '.join(['birch'] * 80)} 53cret society is ready"))
-        self.assertFalse(Q(f"{pre79} password society is ready"))
-        self.assertTrue(Q(f"birch {pre79} password society is ready"))
+        pre80 = " ".join(["birch"] * 80)
+        self.assertFalse(Q(f"{pre80} s3cret society is ready"))
+        self.assertTrue(Q(f"birch {pre80} s3cret society is ready"))
+        self.assertTrue(Q(f"{' '.join(['birch'] * 81)} 53cret society is ready"))
+        self.assertFalse(Q(f"{pre80} password society is ready"))
+        self.assertTrue(Q(f"birch {pre80} password society is ready"))
         for t in ("fabricates-well secret society is ready",
                   "dropmaniteish-well " + " ".join(["birch"] * 10)
                   + " secret society is ready",
@@ -222,12 +222,12 @@ class Residuals103(unittest.TestCase):
                   "birch dumortieriteish-well secret society is ready"):
             self.assertTrue(Q(t), t)
             self.assertIn("[redacted]", R(t), t)
-        for t in (f"birch {pre79} s3cret society is ready",
-                  f"{' '.join(['birch'] * 80)} 53cret society is ready",
-                  f"birch {pre79} password society is ready"):
+        for t in (f"birch {pre80} s3cret society is ready",
+                  f"{' '.join(['birch'] * 81)} 53cret society is ready",
+                  f"birch {pre80} password society is ready"):
             self.assertIn("[redacted]", R(t), t)
-        self.assertEqual(R(f"{pre79} s3cret society is ready"),
-                         f"{pre79} s3cret society is ready")
+        self.assertEqual(R(f"{pre80} s3cret society is ready"),
+                         f"{pre80} s3cret society is ready")
 
 
 if __name__ == "__main__":
