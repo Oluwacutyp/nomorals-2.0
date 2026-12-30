@@ -23,8 +23,8 @@
 - `context-budgeting` — Context budgeting — the prompt is assembled, not accumulated: How working context is built: prioritized sections, honest truncation, skills loaded on demand. (topics: context, prompts, budget, tokens)
 ## craft
 
+- `awesome-go-arsenal` — Awesome-Go arsenal — curated Go libraries by organ: Mined shortlist from avelino/awesome-go (203k stars, MIT, 3,261 entries, 70+ categories) mapped to Devon organs, maturity-checked 2026-12-30 via Go module proxy. Registry only: no library enters bridge/gobridge without a measured need, go test green, and binary-size check. (topics: go, golang, libraries, bridge, whatsmeow, browser, scheduler, workflow, financial, wasm, arsenal)
 - `cbt-wellbeing-pack` — CBT/wellbeing craft pack — structured exercises on the health shell: The CBT exercise set in pack form: thought records, activation, restructuring, routines and relapse-prevention plans as structured intervention records, run as a cell on the shipped health shell. (topics: cbt, wellbeing, exercises, health, records)
-- `awesome-go-arsenal` — Awesome-Go arsenal — curated Go libraries by organ: Mined shortlist from avelino/awesome-go mapped to Devon organs, maturity-checked, registry only until measured need + go test + binary size. (topics: go, golang, libraries, bridge, browser, scheduler, financial, wasm)
 - `software-craft-pack` — Software craft pack — the cooperative delivery cell as a pack: The software cooperative in pack form: the contract-first workflow, rubric, anti-patterns, evaluators and failure modes a delivery cell runs when it builds software. (topics: cooperative, craft, delivery cell, software engineering)
 - `visual-media-craft-pack` — Visual/media craft pack — edit graphs, rights and provenance: The visual/media cooperative in pack form: a media job as a contract, the edit graph as the work, the rights manifest and validation recorded in the deliverable's provenance. (topics: media, craft, editing, provenance, images)
 ## media
@@ -48,6 +48,7 @@
 ## research
 
 - `research-grounding` — Research grounding — claims need sources: How research answers are built: sources first, claims tied to evidence, gaps named. (topics: research, search, evidence, sources)
+- `secret-knowledge-toolkit` — Secret Knowledge toolkit — lookup, OSINT and terminal diagnostics: Curated verified subset of the Book of Secret Knowledge: lookup/OSINT web organs, CLI diagnostics and shell one-liners, composed into sequenced chains with dead entries named. (topics: lookup, osint, terminal, diagnostics, dns, security headers, shell, one-liners, network)
 ## skills
 
 - `skill-writing` — Skill writing — how a lesson becomes a skill: The distillation discipline: what makes a skill file worth routing to, and how drafts earn promotion. (topics: skills, distillation, learning, playbooks)
