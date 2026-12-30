@@ -32,7 +32,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["BRAND_NAME", "BRAND_TEXT", "BrandMark", "resolve_brand_mark"]
+__all__ = ["BRAND_NAME", "BRAND_TEXT", "BrandMark", "resolve_brand_mark",
+           "HOUSE_SIGNATURE", "HOUSE_TAGLINE", "HOUSE_LINKS",
+           "HOUSE_PRODUCTS", "HOUSE_ASSETS", "house_card"]
 
 #: The brand, mirrored from social.chat.typography (whose
 #: DEFAULT_STAMP_TEXT is the canonical chat form) — core cannot
@@ -86,14 +88,32 @@ import os as _os
 HOUSE_SIGNATURE = "✦ Think Creativity · Think Peace ✦"
 HOUSE_TAGLINE = "building while others flex"
 
+def _house_link(env: str, default: str) -> str:
+    """Env override for a house link, sanitized (fix44).
+
+    Empty hides the link (forks may not run every channel);
+    whitespace-bearing values are rejected to the default — a
+    newline in an env value must never inject fake card lines.
+    """
+    raw = _os.getenv(env)
+    if raw is None:
+        return default
+    value = raw.strip()
+    if not value:
+        return ""
+    if any(ch.isspace() for ch in value):
+        return default
+    return value
+
+
 HOUSE_LINKS = {
-    "telegram": _os.getenv("HOUSE_TELEGRAM_CHANNEL", "https://t.me/mjhmtgrg"),
-    "whatsapp": _os.getenv(
+    "telegram": _house_link("HOUSE_TELEGRAM_CHANNEL", "https://t.me/mjhmtgrg"),
+    "whatsapp": _house_link(
         "HOUSE_WHATSAPP_CHANNEL",
         "https://whatsapp.com/channel/0029Vb98gZO1noz9cuVDbo47"),
-    "github": _os.getenv("HOUSE_GITHUB", "https://github.com/Oluwacutyp"),
-    "x": _os.getenv("HOUSE_X", "https://x.com/Oluwacutyp"),
-    "linkedin": _os.getenv(
+    "github": _house_link("HOUSE_GITHUB", "https://github.com/Oluwacutyp"),
+    "x": _house_link("HOUSE_X", "https://x.com/Oluwacutyp"),
+    "linkedin": _house_link(
         "HOUSE_LINKEDIN", "https://www.linkedin.com/in/pelumi-oluwadare"),
 }
 
@@ -123,15 +143,16 @@ HOUSE_ASSETS = {
 
 def house_card(kind: str = "house") -> str:
     """Unicode house/channel card for chat surfaces."""
+    kind = (kind or "house").strip().lower()
     title = "HOUSE CHANNELS" if kind == "channel" else "THE HOUSE · peacethefirst"
     bar = "═" * max(10, len(title) + 2)
     lines = [f"╔{bar}╗", f"║ ◆ {title} ◆", f"╚{bar}╝"]
     if kind != "channel":
         lines += [f"◆ {n} — {d}\n  {r}" for n, d, r in HOUSE_PRODUCTS] + [""]
-    lines += [f"◆ Telegram  {HOUSE_LINKS['telegram']}",
-              f"◆ WhatsApp  {HOUSE_LINKS['whatsapp']}",
-              f"◆ GitHub    {HOUSE_LINKS['github']}",
-              f"◆ X         {HOUSE_LINKS['x']}",
-              f"◆ LinkedIn  {HOUSE_LINKS['linkedin']}",
-              "", HOUSE_SIGNATURE, BRAND_TEXT]
+    for label, key in (("Telegram", "telegram"), ("WhatsApp", "whatsapp"),
+                       ("GitHub", "github"), ("X", "x"),
+                       ("LinkedIn", "linkedin")):
+        if HOUSE_LINKS[key]:
+            lines.append(f"◆ {label:<9} {HOUSE_LINKS[key]}")
+    lines += ["", HOUSE_SIGNATURE, BRAND_TEXT]
     return "\n".join(lines)
