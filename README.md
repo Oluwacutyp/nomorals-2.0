@@ -1,3 +1,17 @@
+<p align="center"><img src="assets/house/devon-banner-1500x500.png" alt="Devon — peacethefirst" width="100%"></p>
+
+```
+╔══════════════════════════════════════╗
+║ ◆ DEVON · peacethefirst ◆            ║
+╚══════════════════════════════════════╝
+✦ Think Creativity · Think Peace ✦ · building while others flex
+```
+
+[![Telegram](https://img.shields.io/badge/Telegram-peacethefirst-2CA5E0?style=flat-square&logo=telegram)](https://t.me/mjhmtgrg)
+[![WhatsApp](https://img.shields.io/badge/WhatsApp-channel-25D366?style=flat-square&logo=whatsapp)](https://whatsapp.com/channel/0029Vb98gZO1noz9cuVDbo47)
+[![X](https://img.shields.io/badge/X-%40Oluwacutyp-black?style=flat-square&logo=x)](https://x.com/Oluwacutyp)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Pelumi_Oluwadare-0A66C2?style=flat-square&logo=linkedin)](https://www.linkedin.com/in/pelumi-oluwadare)
+
 # NoMorals Core
 
 A self-hosted, self-evolving personal AI substrate. Multi-agent orchestration,
@@ -263,3 +277,26 @@ python3 -m nomorals doctor                   # environment report
 ## License
 
 Your machine, your models, your data.
+
+## Architecture
+
+<p align="center"><img src="assets/house/devon-architecture-1600x1000.png" alt="Devon architecture" width="100%"></p>
+
+Full layer map: [`ARCHITECTURE.md`](ARCHITECTURE.md). House identity
+(links/products/cards/assets) lives in `nomorals/core/branding.py` —
+one registry every surface reads.
+
+## The house — peacethefirst
+
+| Product | What | Repo |
+|---|---|---|
+| Devon | universal personal AI OS | [nomorals-2.0](https://github.com/Oluwacutyp/nomorals-2.0) |
+| Devon Canary | personal agent · browser · proof | [devon-canary](https://github.com/Oluwacutyp/devon-canary) |
+| Peace-xmd | WhatsApp economy · Jianghu | [Peace-xmd](https://github.com/Oluwacutyp/Peace-xmd) |
+| GoldenSwing | XAUUSD engine · measured | [goldenswing](https://github.com/Oluwacutyp/goldenswing) |
+| Devon Arena | playable arena | [Devon_arena](https://github.com/Oluwacutyp/Devon_arena) |
+| Jobilate | recruiter bot | [jobilate-recruiter-bot](https://github.com/Oluwacutyp/jobilate-recruiter-bot) |
+
+◆ Telegram https://t.me/mjhmtgrg · ◆ WhatsApp https://whatsapp.com/channel/0029Vb98gZO1noz9cuVDbo47 · ◆ X https://x.com/Oluwacutyp
+
+✦ Think Creativity · Think Peace ✦ · Powered by peacethefirst

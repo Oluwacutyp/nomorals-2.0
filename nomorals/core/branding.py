@@ -75,3 +75,63 @@ def resolve_brand_mark(brand_policy: str = "",
         if custom:
             return BrandMark(text=custom)
     return BrandMark(text=BRAND_TEXT)
+
+
+# ── peacethefirst house registry ─────────────────────────────────────
+# One links/products source for every surface (chat cards, menus,
+# READMEs, channel posts). Telegram + WhatsApp channels are real;
+# env overrides let forks point at their own house.
+import os as _os
+
+HOUSE_SIGNATURE = "✦ Think Creativity · Think Peace ✦"
+HOUSE_TAGLINE = "building while others flex"
+
+HOUSE_LINKS = {
+    "telegram": _os.getenv("HOUSE_TELEGRAM_CHANNEL", "https://t.me/mjhmtgrg"),
+    "whatsapp": _os.getenv(
+        "HOUSE_WHATSAPP_CHANNEL",
+        "https://whatsapp.com/channel/0029Vb98gZO1noz9cuVDbo47"),
+    "github": _os.getenv("HOUSE_GITHUB", "https://github.com/Oluwacutyp"),
+    "x": _os.getenv("HOUSE_X", "https://x.com/Oluwacutyp"),
+    "linkedin": _os.getenv(
+        "HOUSE_LINKEDIN", "https://www.linkedin.com/in/pelumi-oluwadare"),
+}
+
+HOUSE_PRODUCTS = (
+    ("Devon", "universal personal AI OS",
+     "https://github.com/Oluwacutyp/nomorals-2.0"),
+    ("Devon Canary", "personal agent · browser · proof",
+     "https://github.com/Oluwacutyp/devon-canary"),
+    ("Peace-xmd", "WhatsApp economy · games · Jianghu",
+     "https://github.com/Oluwacutyp/Peace-xmd"),
+    ("GoldenSwing", "XAUUSD engine · measured",
+     "https://github.com/Oluwacutyp/goldenswing"),
+    ("Devon Arena", "playable arena",
+     "https://github.com/Oluwacutyp/Devon_arena"),
+    ("Jobilate", "recruiter bot",
+     "https://github.com/Oluwacutyp/jobilate-recruiter-bot"),
+)
+
+HOUSE_ASSETS = {
+    "banner": "assets/house/devon-banner-1500x500.png",
+    "architecture": "assets/house/devon-architecture-1600x1000.png",
+    "menu": "assets/house/devon-menu-1080x1350.png",
+    "square": "assets/house/devon-square-1080.png",
+    "avatar": "assets/house/peacethefirst-avatar-1024.png",
+}
+
+
+def house_card(kind: str = "house") -> str:
+    """Unicode house/channel card for chat surfaces."""
+    title = "HOUSE CHANNELS" if kind == "channel" else "THE HOUSE · peacethefirst"
+    bar = "═" * max(10, len(title) + 2)
+    lines = [f"╔{bar}╗", f"║ ◆ {title} ◆", f"╚{bar}╝"]
+    if kind != "channel":
+        lines += [f"◆ {n} — {d}\n  {r}" for n, d, r in HOUSE_PRODUCTS] + [""]
+    lines += [f"◆ Telegram  {HOUSE_LINKS['telegram']}",
+              f"◆ WhatsApp  {HOUSE_LINKS['whatsapp']}",
+              f"◆ GitHub    {HOUSE_LINKS['github']}",
+              f"◆ X         {HOUSE_LINKS['x']}",
+              f"◆ LinkedIn  {HOUSE_LINKS['linkedin']}",
+              "", HOUSE_SIGNATURE, BRAND_TEXT]
+    return "\n".join(lines)
