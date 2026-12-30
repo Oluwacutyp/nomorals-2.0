@@ -24,6 +24,7 @@
 ## craft
 
 - `cbt-wellbeing-pack` — CBT/wellbeing craft pack — structured exercises on the health shell: The CBT exercise set in pack form: thought records, activation, restructuring, routines and relapse-prevention plans as structured intervention records, run as a cell on the shipped health shell. (topics: cbt, wellbeing, exercises, health, records)
+- `awesome-go-arsenal` — Awesome-Go arsenal — curated Go libraries by organ: Mined shortlist from avelino/awesome-go mapped to Devon organs, maturity-checked, registry only until measured need + go test + binary size. (topics: go, golang, libraries, bridge, browser, scheduler, financial, wasm)
 - `software-craft-pack` — Software craft pack — the cooperative delivery cell as a pack: The software cooperative in pack form: the contract-first workflow, rubric, anti-patterns, evaluators and failure modes a delivery cell runs when it builds software. (topics: cooperative, craft, delivery cell, software engineering)
 - `visual-media-craft-pack` — Visual/media craft pack — edit graphs, rights and provenance: The visual/media cooperative in pack form: a media job as a contract, the edit graph as the work, the rights manifest and validation recorded in the deliverable's provenance. (topics: media, craft, editing, provenance, images)
 ## media
