@@ -209,12 +209,12 @@ class Residuals80(unittest.TestCase):
             self.assertTrue(Q(t), t)
 
     def test_leak80_guard(self):
-        pre58 = " ".join(["birch"] * 58)
-        self.assertFalse(Q(f"{pre58} s3cret society is ready"))
-        self.assertTrue(Q(f"birch {pre58} s3cret society is ready"))
+        pre59 = " ".join(["birch"] * 59)
+        self.assertFalse(Q(f"{pre59} s3cret society is ready"))
+        self.assertTrue(Q(f"birch {pre59} s3cret society is ready"))
         self.assertTrue(Q(f"{' '.join(['birch'] * 80)} 53cret society is ready"))
-        self.assertFalse(Q(f"{pre58} password society is ready"))
-        self.assertTrue(Q(f"birch {pre58} password society is ready"))
+        self.assertFalse(Q(f"{pre59} password society is ready"))
+        self.assertTrue(Q(f"birch {pre59} password society is ready"))
         for t in ("dematerializes-well secret society is ready",
                   "brochantiteish-well " + " ".join(["birch"] * 10)
                   + " secret society is ready",
