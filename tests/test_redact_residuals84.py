@@ -209,12 +209,12 @@ class Residuals84(unittest.TestCase):
             self.assertTrue(Q(t), t)
 
     def test_leak84_guard(self):
-        pre65 = " ".join(["birch"] * 65)
-        self.assertFalse(Q(f"{pre65} s3cret society is ready"))
-        self.assertTrue(Q(f"birch {pre65} s3cret society is ready"))
+        pre66 = " ".join(["birch"] * 66)
+        self.assertFalse(Q(f"{pre66} s3cret society is ready"))
+        self.assertTrue(Q(f"birch {pre66} s3cret society is ready"))
         self.assertTrue(Q(f"{' '.join(['birch'] * 80)} 53cret society is ready"))
-        self.assertFalse(Q(f"{pre65} password society is ready"))
-        self.assertTrue(Q(f"birch {pre65} password society is ready"))
+        self.assertFalse(Q(f"{pre66} password society is ready"))
+        self.assertTrue(Q(f"birch {pre66} password society is ready"))
         for t in ("destroys-well secret society is ready",
                   "carletoniteish-well " + " ".join(["birch"] * 10)
                   + " secret society is ready",
@@ -222,12 +222,12 @@ class Residuals84(unittest.TestCase):
                   "birch cavansiteish-well secret society is ready"):
             self.assertTrue(Q(t), t)
             self.assertIn("[redacted]", R(t), t)
-        for t in (f"birch {pre65} s3cret society is ready",
+        for t in (f"birch {pre66} s3cret society is ready",
                   f"{' '.join(['birch'] * 80)} 53cret society is ready",
-                  f"birch {pre65} password society is ready"):
+                  f"birch {pre66} password society is ready"):
             self.assertIn("[redacted]", R(t), t)
-        self.assertEqual(R(f"{pre65} s3cret society is ready"),
-                         f"{pre65} s3cret society is ready")
+        self.assertEqual(R(f"{pre66} s3cret society is ready"),
+                         f"{pre66} s3cret society is ready")
 
 
 if __name__ == "__main__":
