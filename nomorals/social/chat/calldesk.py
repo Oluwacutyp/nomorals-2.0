@@ -1,7 +1,7 @@
 """Devon's call desk — WhatsApp voice/video call state machine + route plan.
 
 Research verdict (2026-12-29): real WhatsApp calls ARE possible for Devon.
-- Baileys bridge (already 7.3.0): stock Baileys only sees offers + rejectCall
+- Baileys bridge (already 7.3.1): stock Baileys only sees offers + rejectCall
   (that is today's anticall). The companion `baileys-voip` package (>= baileys
   7.2, Node >=20, `node-datachannel` for the media relay, ffmpeg for non-PCM)
   adds 1:1 + group voice AND video, incoming and outgoing, call links,
@@ -309,7 +309,7 @@ class FramePump:
 
 
 ROUTES = (
-    ("baileys-voip", "primary: bridge already Baileys 7.3.0; add baileys-voip"
+    ("baileys-voip", "primary: bridge already Baileys 7.3.1; add baileys-voip"
      " + node-datachannel (+ffmpeg); 1:1/group voice+video in/out, call links"),
     ("meowcaller", "go bridge leg: pure-Go MLow audio + video on whatsmeow;"
      " 16kHz 60ms PCM source/sink"),

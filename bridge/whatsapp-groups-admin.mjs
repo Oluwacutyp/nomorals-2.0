@@ -50,7 +50,7 @@
  *     {"id":"<req>","cmd":"channel_set_name","chat":"<@newsletter>","name":"..."}
  *     {"id":"<req>","cmd":"channel_set_description","chat":"<@newsletter>","description":"..."}
  *
- * Baileys surface (verified against @whiskeysockets/baileys 7.3.0):
+ * Baileys surface (verified against @whiskeysockets/baileys 7.3.1):
  *   lib/Socket/groups.js      — groupCreate, groupParticipantsUpdate,
  *                                groupUpdateSubject, groupUpdateDescription,
  *                                groupLeave, groupSettingUpdate,
@@ -217,8 +217,11 @@ export function registerGroupAdminCommands(ctx) {
       const jid = info && info.id;
       if (!isGroupJid(jid)) throw new Error('that invite link did not resolve to a group');
       const subject = info.subject || '';
+      const meLid = wa.user && wa.user.lid
+        ? jidNormalizedUser(wa.user.lid) : '';
       const memberOf = (meta) => !!me && !!meta && Array.isArray(meta.participants)
-        && meta.participants.some((p) => jidNormalizedUser(p.id || p.jid || '') === me);
+        && meta.participants.some((p) => [p.phoneNumber, p.jid, p.id, p.lid]
+          .some((f) => f && [me, meLid].includes(jidNormalizedUser(f))));
       if (memberOf(info)) {
         return { ok: true, state: 'already_member', chat: jid, subject };
       }

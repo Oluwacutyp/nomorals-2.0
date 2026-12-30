@@ -4,7 +4,7 @@
  *
  * Current upstream (checked 2026-12-29, baileys.wiki/calls/overview,
  * docs updated 2026-12-27): `baileys-voip` plugs into an existing Baileys
- * socket (>= 7.2; this bridge pins @whiskeysockets/baileys 7.3.0 — note
+ * socket (>= 7.2; this bridge pins @whiskeysockets/baileys 7.3.1 — note
  * baileys-voip's peer is the UNSCOPED `baileys` package, so install must
  * alias/resolve that, verify at install time) and adds 1:1 + group voice
  * AND video in/out, call links, mute/reactions. Media is whatsapp-rust
@@ -638,7 +638,7 @@ export function createVoipLeg({
         throw new Error(
           `baileys-voip not loadable (${loadError}) — install it plus `
           + 'node-datachannel in bridge/ (peer is unscoped `baileys` '
-          + '>=7.2; this bridge pins @whiskeysockets/baileys 7.3.0, '
+          + '>=7.2; this bridge pins @whiskeysockets/baileys 7.3.1, '
           + 'alias at install) and restart the bridge');
       }
       if (typeof voip?.createCallManager !== 'function') {

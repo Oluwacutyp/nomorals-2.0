@@ -29,13 +29,13 @@ class TestPinAndLock(unittest.TestCase):
     def test_exact_pin_and_engines(self):
         pkg = json.loads((BRIDGE / "package.json").read_text())
         self.assertEqual(
-            pkg["dependencies"]["@whiskeysockets/baileys"], "7.3.0")
+            pkg["dependencies"]["@whiskeysockets/baileys"], "7.3.1")
         self.assertEqual(pkg["engines"]["node"], ">=20")
 
     def test_lockfile_resolves_pin(self):
         lock = json.loads((BRIDGE / "package-lock.json").read_text())
         entry = lock["packages"]["node_modules/@whiskeysockets/baileys"]
-        self.assertEqual(entry["version"], "7.3.0")
+        self.assertEqual(entry["version"], "7.3.1")
         self.assertEqual(entry["engines"]["node"], ">=20.0.0")
 
 
@@ -107,7 +107,7 @@ const { proto } = baileys;
 const installed = JSON.parse(fs.readFileSync(path.join(
   here, 'node_modules', '@whiskeysockets', 'baileys',
   'package.json'), 'utf8')).version;
-assert.equal(installed, '7.3.0');
+assert.equal(installed, '7.3.1');
 const build = bridge.bridgeBuildBlock();
 assert.equal(build.baileys_version, installed);
 assert.equal(build.node_version, process.version);
@@ -197,6 +197,40 @@ assert.deepEqual(
    DR.connectionReplaced, DR.badSession,
    DR.unavailableService, DR.restartRequired],
   [401, 403, 408, 411, 428, 440, 500, 503, 515]);
+
+// Contact shape (7.3.1): GroupParticipant = Contact
+// {id, lid?, phoneNumber?} — no .jid.  A LID-addressed
+// participant must surface its phoneNumber form, and
+// group admins/owner likewise (ownerPn), through the real
+// group command handlers with a fake socket.
+const { default: registerGroups } =
+  await import('./whatsapp-groups.mjs');
+const fakeMeta = {
+  id: '120363@g.us', subject: 'LID group', size: 2,
+  owner: '999@lid', ownerPn: '234801@s.whatsapp.net',
+  participants: [
+    { id: '111@lid', lid: '111@lid',
+      phoneNumber: '234802@s.whatsapp.net', admin: 'admin' },
+    { id: '222@lid', lid: '222@lid' },
+  ],
+};
+const replies = [];
+const handleGroups = registerGroups({
+  getSocket: () => ({ groupMetadata: async () => fakeMeta }),
+  reply: (sock, id, payload) => replies.push(payload),
+  log: () => {},
+});
+await handleGroups(null,
+  { id: 'r1', cmd: 'group_participants', chat: '120363@g.us' });
+assert.equal(replies[0].participants[0].jid,
+  '234802@s.whatsapp.net');
+assert.equal(replies[0].participants[0].role, 'admin');
+assert.equal(replies[0].participants[1].jid, '222@lid');
+await handleGroups(null,
+  { id: 'r2', cmd: 'group_info', chat: '120363@g.us' });
+assert.deepEqual(replies[1].group.admins,
+  ['234802@s.whatsapp.net']);
+assert.equal(replies[1].group.owner, '234801@s.whatsapp.net');
 
 console.log('wave76 node leg ok');
 """

@@ -17,7 +17,7 @@
  *
  * Replies: {"id":"<req>","ok":true, ...} or {"id":"<req>","ok":false,"error":"..."}.
  *
- * Baileys surface used (verified against @whiskeysockets/baileys 7.3.0):
+ * Baileys surface used (verified against @whiskeysockets/baileys 7.3.1):
  *   lib/Socket/groups.js      — groupFetchAllParticipating, groupMetadata,
  *                                groupInviteCode, groupRequestParticipantsList
  *   lib/Socket/communities.js — communityMetadata (= groupMetadata shape)
@@ -51,13 +51,14 @@ function participantRow(p) {
   const admin = p.admin === 'superadmin' || !!p.isSuperAdmin ? 'superadmin'
     : p.admin === 'admin' || !!p.isAdmin ? 'admin' : '';
   return {
-    // Prefer the phone-number form (Contact.jid) when the
-    // participant carries one: in LID-addressed groups p.id
-    // is the anonymous @lid id, and the number lives on
-    // p.jid. Mirrors the Go bridge's participantRow, which
-    // prefers PhoneNumber the same way. Falls back to p.id
-    // untouched when no PN form exists.
-    jid: jidNormalizedUser(p.jid || p.id || ''),
+    // Prefer the phone-number form (Contact.phoneNumber)
+    // when the participant carries one: in LID-addressed
+    // groups p.id is the anonymous @lid id, and the number
+    // lives on p.phoneNumber (Baileys 7.x Contact has no
+    // .jid field). Mirrors the Go bridge's participantRow,
+    // which prefers PhoneNumber the same way. Falls back
+    // to p.id untouched when no PN form exists.
+    jid: jidNormalizedUser(p.phoneNumber || p.jid || p.id || ''),
     // name/notify come from the local contact store when known; may be
     // empty for strangers — never invented.
     name: p.name || p.notify || '',
@@ -70,14 +71,15 @@ function metaRow(meta, { withParticipants = false, inviteCode = '' } = {}) {
   const participants = Array.isArray(meta.participants) ? meta.participants : [];
   const admins = participants
     .filter((p) => p.isAdmin || p.isSuperAdmin || p.admin)
-    .map((p) => jidNormalizedUser(p.id || ''));
+    .map((p) => jidNormalizedUser(p.phoneNumber || p.jid || p.id || ''));
   const row = {
     id: meta.id || '',
     subject: meta.subject || '',
     desc: (meta.desc || '').slice(0, 500),
     size: typeof meta.size === 'number' ? meta.size : participants.length,
     creation: meta.creation || 0,
-    owner: meta.owner ? jidNormalizedUser(meta.owner) : '',
+    owner: (meta.ownerPn || meta.owner)
+      ? jidNormalizedUser(meta.ownerPn || meta.owner) : '',
     isCommunity: !!meta.isCommunity,
     isCommunityAnnounce: !!meta.isCommunityAnnounce,
     linkedParent: meta.linkedParent || '',
