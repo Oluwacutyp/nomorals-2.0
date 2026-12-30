@@ -23,6 +23,14 @@ Wave-0 mapping missed or mis-shaped, recovered from the live list
   the per-package API (version history) and the public package
   search page (package ids parsed from its links). Shapes are
   fixture-pinned in tests; live proof is owed and named as such.
+* ``facebook_search`` (fix52, Vrede's named Breaker lane): the
+  pakidev facebook-search row is a key-gated scraper endpoint;
+  Devon never wraps it and never scrapes Facebook. Native slice
+  is a labelled lawful-rung plan — Graph Pages Search named as
+  the gated rung (Meta app review for Page Public Content Access
+  plus a token Devon never accepts in a query), a public
+  facebook.com search deep link the user opens themselves, and
+  web discovery. No source is queried, no results invented.
 * ``shoob`` base/series/inventory/user: mapped onto the native
   ``card_arena`` organ (catalog search grouped by series,
   collection as inventory, profile as user). The shoob user_id is
@@ -21742,6 +21750,71 @@ def _search_plan(family: str, query: str, page: int) -> dict[str, Any]:
               "is returned")
 
 
+_FB_KINDS = ("pages", "people", "posts", "videos", "groups",
+             "events")
+_FB_SECRET = re.compile(
+    r"(access[_-]?token|api[_-]?key|password|passwd|secret|"
+    r"cookie|session)\s*[:=]", re.I)
+
+
+def _facebook_search(query: str, kind: str, page: int) -> dict[str, Any]:
+    """Facebook search slice: labelled lawful-rung plan only.
+
+    The third-party (pakidev) facebook-search endpoint scrapes
+    Facebook behind a key; Devon does not wrap it, scrape
+    Facebook, or invent result rows. Rungs in order: the gated
+    Graph Pages Search (named, not run — it needs Meta app
+    review and a token, and tokens are refused in queries), the
+    public facebook.com search URL for the user to open, and
+    Devon's web-discovery organ.
+    """
+    text = query.strip()
+    kind = str(kind or "pages").strip().lower()
+    if kind not in _FB_KINDS:
+        return _err("bad_input",
+                    f"facebook_search kind must be one of "
+                    f"{', '.join(_FB_KINDS)}")
+    if not text or len(text) > 160:
+        return _err("bad_input",
+                    "facebook_search needs a query (q, cap 160)")
+    if text.startswith(("http://", "https://")):
+        return _err("bad_input",
+                    "facebook_search takes search words, not a "
+                    "URL (a facebook.com link is already the "
+                    "destination)")
+    if _FB_SECRET.search(text):
+        return _err("bad_input",
+                    "facebook_search refuses credential-shaped "
+                    "queries; tokens never ride in search text")
+    url = (f"https://www.facebook.com/search/{kind}/?q="
+           + urllib.parse.quote(text))
+    return _row(
+        "local-search-plan",
+        {"family": "facebook", "kind": kind, "query": text,
+         "page": page, "results": [], "search_url": url,
+         "rungs": [
+             {"rung": "graph-pages-search", "state": "gated",
+              "needs": "Meta app review for Page Public "
+                       "Content Access plus an app/Page token "
+                       "held in Devon's credential store; "
+                       "never a token pasted into a query"},
+             {"rung": "facebook-public-search-url",
+              "state": "ready", "url": url,
+              "needs": "the user opens it themselves; Devon "
+                       "does not fetch or scrape facebook.com"},
+             {"rung": "web-discovery", "state": "ready",
+              "needs": "Devon's web search organ with this "
+                       "query for public pages that mention "
+                       "the Facebook presence"}]},
+        "labelled plan; no source queried, no results claimed",
+        action="facebook_search",
+        claim="search plan only — Facebook is not scraped and "
+              "the third-party scraper endpoint is not wrapped; "
+              "open the public search URL or run web-discovery, "
+              "and Graph Pages Search stays gated until Meta "
+              "app review plus a stored token exist")
+
+
 def _snapinfo(username: str, timeout: float,
               fetcher: Fetcher | None) -> dict[str, Any]:
     """Presence only where the public profile page proves it."""
@@ -21949,7 +22022,8 @@ _ACTIONS = (
     "status", "plan", "apple", "dramaboxshare", "dramafren",
     "flextv", "flickreels", "senthamil", "xhs", "cinesubz",
     "cinesubz_search", "cinesubz_download", "snapinfo",
-    "apkversions", "fdroid", "shoob", "shoob_series",
+    "apkversions", "fdroid", "facebook_search", "shoob",
+    "shoob_series",
     "shoob_inventory", "shoob_user",
 )
 
@@ -21957,6 +22031,7 @@ _ACTIONS = (
 def parity_missing(action: str = "status", query: str = "",
                    url: str = "", username: str = "",
                    package: str = "", player: str = "",
+                   kind: str = "pages",
                    page: int = 1, limit: int = 8, offset: int = 0,
                    timeout: float = 6.0,
                    fetcher: Fetcher | None = None,
@@ -21975,7 +22050,8 @@ def parity_missing(action: str = "status", query: str = "",
         return {"ok": True, "action": "status",
                 "families": {
                     "url_plan": sorted(_FAMILIES),
-                    "search_plan": ["senthamil", "cinesubz_search"],
+                    "search_plan": ["senthamil", "cinesubz_search",
+                                    "facebook_search"],
                     "presence": ["snapinfo"],
                     "apps": ["apkversions", "fdroid"],
                     "shoob_native": ["shoob", "shoob_series",
@@ -22017,6 +22093,8 @@ def parity_missing(action: str = "status", query: str = "",
         return _search_plan("cinesubz", query, page)
     if act == "cinesubz_download":
         return download_plan(url, family="cinesubz")
+    if act in ("facebook_search", "facebook", "fb_search"):
+        return _facebook_search(query, kind, page)
     if act == "snapinfo":
         return _snapinfo(username or query, _timeout(timeout), fetcher)
     if act == "apkversions":
@@ -22044,6 +22122,11 @@ def register(registry: Any) -> None:
             "source), 'senthamil search <title>', 'cinesubz search "
             "<title>', 'snapinfo <username>' (presence only where "
             "the public profile proves it, absence never claimed), "
+            "'facebook search <words>' / 'search facebook pages "
+            "for <words>' (labelled lawful-rung plan: gated Graph "
+            "Pages Search named, public search URL to open, web "
+            "discovery; Facebook is never scraped and no results "
+            "are invented), "
             "'apk versions for org.example.app', 'fdroid search "
             "<app>', 'shoob series <title>', 'shoob inventory for "
             "<player>', 'shoob user <player>' (native card arena; "
@@ -22074,19 +22157,23 @@ def register(registry: Any) -> None:
             "action": "str — status|plan|apple|dramaboxshare|"
                       "dramafren|flextv|flickreels|senthamil|xhs|"
                       "cinesubz|cinesubz_search|cinesubz_download|"
-                      "snapinfo|apkversions|fdroid|shoob|"
+                      "snapinfo|apkversions|fdroid|"
+                      "facebook_search|shoob|"
                       "shoob_series|shoob_inventory|shoob_user",
             "query": "str — title/search text or package id",
             "url": "str — family URL for plan actions",
             "username": "str — snapinfo username / shoob player",
             "package": "str — Android package id",
             "player": "str — Devon player for shoob slices",
+            "kind": "str — facebook_search kind: pages|people|"
+                    "posts|videos|groups|events (default pages)",
             "page": "int — 1-based page (search/inventory)",
             "limit": "int — max rows (cap 50)",
             "offset": "int — row offset",
             "timeout": "float — seconds, capped at 10",
         },
-        examples=["download plan for an xhs link",
+        examples=["facebook search Lagos bakery",
+                  "download plan for an xhs link",
                   "snapinfo octocat",
                   "apk versions for org.fdroid.fdroid",
                   "shoob inventory for Anu"],
@@ -22094,10 +22181,12 @@ def register(registry: Any) -> None:
     def parity_missing_tool(action: str = "status", query: str = "",
                             url: str = "", username: str = "",
                             package: str = "", player: str = "",
+                            kind: str = "pages",
                             page: int = 1, limit: int = 8,
                             offset: int = 0,
                             timeout: float = 6.0) -> dict[str, Any]:
         return parity_missing(action=action, query=query, url=url,
                               username=username, package=package,
-                              player=player, page=page, limit=limit,
+                              player=player, kind=kind,
+                              page=page, limit=limit,
                               offset=offset, timeout=timeout)
