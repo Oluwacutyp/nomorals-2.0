@@ -13041,7 +13041,9 @@ class PartnerRuntime(
             return menu_session_render(
                 platform=platform, public_only=public_only,
                 home=True, continuation=True,
-                media=self._menu_head_media(platform))
+                media=self._menu_head_media(platform),
+                beacon_home=getattr(getattr(self, "settings", None),
+                             "home", None))
         if not topic:
             if tapped and command.kind in ("list", "commands"):
                 # The category menu's "All commands" tap: start the
@@ -13054,7 +13056,9 @@ class PartnerRuntime(
             return menu_session_render(
                 platform=platform, public_only=public_only,
                 home=True, continuation=tapped,
-                media=self._menu_head_media(platform))
+                media=self._menu_head_media(platform),
+                beacon_home=getattr(getattr(self, "settings", None),
+                             "home", None))
         return menu_session_render(
             topic, page, platform=platform, public_only=public_only,
             continuation=True,
@@ -15361,7 +15365,7 @@ class PartnerRuntime(
                     if _home is not None:
                         return _home
                 from ...social.chat.control import help_menu
-                return help_menu("whatsapp")
+                return help_menu("whatsapp", beacon_home=getattr(getattr(self, "settings", None), "home", None))
             # Telegram /start is the same front door as /menu
             # (presentation Phase 2, 2026-11-11): the live session
             # home serves it wherever the session can serve — the
@@ -15377,7 +15381,7 @@ class PartnerRuntime(
                     message, chat_key, _menu_cmd)
                 if _home is not None:
                     return _home
-            return public_menu_text()
+            return public_menu_text(beacon_home=getattr(getattr(self, "settings", None), "home", None))
 
         # Natural phrasing for the representation review: "/how did I do"
         # Natural phrasing for the representation review: "/how did I do"
@@ -15689,8 +15693,8 @@ class PartnerRuntime(
             if (chat_key or "").partition(":")[0].strip().lower() \
                     in ("whatsapp", "wa"):
                 from ...social.chat.control import help_menu
-                return help_menu("whatsapp")
-            return public_menu_text()
+                return help_menu("whatsapp", beacon_home=getattr(getattr(self, "settings", None), "home", None))
+            return public_menu_text(beacon_home=getattr(getattr(self, "settings", None), "home", None))
 
         # The originating surface, from the chat key — one computation,
         # used by the grant denial below, the SMS surface gate and the
@@ -15950,7 +15954,7 @@ class PartnerRuntime(
             # (content; the outbound formatter converts per platform).
             if platform in ("whatsapp", "wa") and not (arg or command.tail):
                 from ...social.chat.control import help_menu
-                return help_menu("whatsapp")
+                return help_menu("whatsapp", beacon_home=getattr(getattr(self, "settings", None), "home", None))
             # The FULL tail is the topic (arg is only its first
             # word — /help save a song used to search "save").
             topic = (command.tail or arg or "").strip()

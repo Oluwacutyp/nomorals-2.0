@@ -85,7 +85,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "callback_may_run", "private_reply_required",
            "command_audience",
            "callback_command_kind",
-           "public_menu_text", "menu_home_text", "register_dynamic_command",
+           "public_menu_text", "menu_home_text",
+           "menu_masthead_facts", "register_dynamic_command",
            "unregister_dynamic_command", "dynamic_commands",
            "MAX_STACK_DEPTH", "NON_STACKABLE_COMMANDS", "STACK_DENIAL_REPLY",
            "split_command_stack", "expand_prev_placeholders", "stack_header",
@@ -933,7 +934,8 @@ CONFIRMABLE_COMMANDS: frozenset[str] = frozenset({"quit", "forget"})
 CONFIRM_TTL_S = 300.0
 
 
-def public_menu_text() -> str:
+def public_menu_text(*, owner=None, timezone_name=None,
+                     beacon_home=None) -> str:
     """Menu text for bare /start and bare /menu where the live
     session cannot serve — the PUBLIC set only, in the designed
     menu composition (:func:`menu_home_text`): the same masthead,
@@ -943,7 +945,10 @@ def public_menu_text() -> str:
     via /list. (Before presentation Phase 2 this was a hand-kept
     name list that drifted from the registry; it now composes
     from the registry like every other menu surface.)"""
-    text = menu_home_text("telegram", public_only=True)
+    text = menu_home_text("telegram", public_only=True,
+                          owner=owner,
+                          timezone_name=timezone_name,
+                          beacon_home=beacon_home)
     # fix79: wire the peacethefirst house registry into the public
     # chat menu — channel card from the one registry source, inserted
     # before the tap hint so the styled stamp stays last. The card's
@@ -4078,7 +4083,8 @@ def _help_section_emoji(title: str) -> str:
     return "📌"
 
 
-def help_menu(platform: str = "telegram") -> str:
+def help_menu(platform: str = "telegram", *, owner=None,
+              timezone_name=None, beacon_home=None) -> str:
     """The help catalog rendered as a styled, scannable menu.
 
     ONE declared structure (:func:`menu_sections` — the registry
@@ -4099,7 +4105,9 @@ def help_menu(platform: str = "telegram") -> str:
             # WhatsApp gets its OWN frame (owner rule) over the
             # SAME declared sections — text-first, no
             # inline-button assumptions.
-            return whatsapp_menu()
+            return whatsapp_menu(owner=owner,
+                                   timezone_name=timezone_name,
+                                   beacon_home=beacon_home)
         from .typography import Card, render_card
 
         card = Card("menu", title="Devon — command menu", icon="✨")
@@ -4407,8 +4415,147 @@ def _menu_clusters(
             in zip(_MENU_CLUSTERS, claimed, strict=True) if secs]
 
 
+
+#: Beacon freshness window, mirrored from agents.beacon
+#: ALIVE_WINDOW_S (social cannot import agents — layering).
+_MASTHEAD_BEACON_ALIVE_S = 45.0
+
+
+def _masthead_clean(value, limit: int = 64) -> str:
+    """One-line display value: whitespace (incl. newlines, so an
+    env/owner value can never inject fake masthead lines)
+    collapsed, capped. Empty stays empty (the hide signal)."""
+    text = " ".join(str(value or "").split())
+    return text[:limit].strip()
+
+
+def _daypart_word(hour: int) -> str:
+    if 5 <= hour < 12:
+        return "good morning"
+    if 12 <= hour < 17:
+        return "good afternoon"
+    if 17 <= hour < 22:
+        return "good evening"
+    return "up late"
+
+
+def _masthead_daypart(timezone_name: str, now) -> tuple[str, str]:
+    """(daypart, zone actually used). Explicit/env zone wins;
+    an unresolvable zone is ignored (server-local), never a
+    silent UTC greeting. Naive ``now`` is read as UTC."""
+    from datetime import datetime, timezone
+
+    zone = _masthead_clean(timezone_name, 80)
+    tz = None
+    if zone:
+        try:
+            from zoneinfo import ZoneInfo
+
+            tz = ZoneInfo(zone)
+        except Exception:  # noqa: BLE001 - bad zone/tzdata: local
+            zone, tz = "", None
+    if now is None:
+        moment = (datetime.now(tz) if tz is not None
+                  else datetime.now().astimezone())
+    elif getattr(now, "tzinfo", None) is None:
+        moment = now.replace(tzinfo=timezone.utc)
+        moment = (moment.astimezone(tz) if tz is not None
+                  else moment.astimezone())
+    else:
+        moment = (now.astimezone(tz) if tz is not None
+                  else now.astimezone())
+    return _daypart_word(moment.hour), zone
+
+
+def _masthead_status(home, environ, now) -> tuple[str, str]:
+    """(status, source) from the runtime beacon. Consulted only
+    when a home is explicit or NM_HOME is set, so bare renders
+    stay deterministic: no beacon file means this very render
+    answered in-process (Online, honestly sourced); a beacon
+    that exists but is stale/corrupt is Degraded, stopped is
+    Offline — never an unconditional Online."""
+    import json
+    import os
+    import time
+    from pathlib import Path
+
+    root = _masthead_clean(home, 512) or _masthead_clean(
+        environ.get("NM_HOME"), 512)
+    if not root:
+        return "Online", "in-process"
+    path = Path(root).expanduser() / "state" / "status.json"
+    if not path.is_file():
+        return "Online", "in-process"
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("beacon not an object")
+    except Exception:  # noqa: BLE001 - corrupt beacon is a signal
+        return "Degraded", "beacon-corrupt"
+    if state.get("stopped"):
+        return "Offline", "beacon-stopped"
+    try:
+        ts = float(state.get("ts") or 0.0)
+    except (TypeError, ValueError):
+        return "Degraded", "beacon-corrupt"
+    stamp = (now.timestamp() if now is not None
+             and getattr(now, "tzinfo", None) is not None
+             else time.time())
+    if ts <= 0 or stamp - ts > _MASTHEAD_BEACON_ALIVE_S:
+        return "Degraded", "beacon-stale"
+    return "Online", "beacon"
+
+
+def menu_masthead_facts(*, owner=None, timezone_name=None,
+                        beacon_home=None, now=None,
+                        environ=None) -> dict:
+    """The menu masthead's live fields, resolved from real state
+    (masthead truth): owner explicit > owner env > house brand
+    registry (blank explicit/env hides the field); daypart in
+    the explicit/profile zone, else NM_OWNER_TZ /
+    NM_PULSE_TIMEZONE, else server-local; status from the
+    runtime beacon when a home is known. Never raises."""
+    import os
+
+    env = os.environ if environ is None else environ
+    try:
+        if owner is not None:
+            owner_text = _masthead_clean(owner) or None
+            owner_source = "explicit"
+        else:
+            owner_text, owner_source = None, "brand"
+            for key in ("NM_OWNER_NAME", "DEVON_OWNER_NAME",
+                        "HOUSE_OWNER"):
+                if key in env:
+                    owner_text = _masthead_clean(env.get(key)) or None
+                    owner_source = f"env:{key}"
+                    break
+            else:
+                from ...core.branding import BRAND_NAME
+
+                owner_text = _masthead_clean(BRAND_NAME).lower() or None
+        zone = _masthead_clean(timezone_name, 80)
+        if not zone:
+            for key in ("NM_OWNER_TZ", "NM_PULSE_TIMEZONE"):
+                zone = _masthead_clean(env.get(key), 80)
+                if zone:
+                    break
+        daypart, zone_used = _masthead_daypart(zone, now)
+        status, status_source = _masthead_status(beacon_home, env, now)
+        return {"owner": owner_text, "owner_source": owner_source,
+                "status": status, "status_source": status_source,
+                "daypart": daypart, "timezone": zone_used}
+    except Exception as exc:  # noqa: BLE001 - masthead never breaks
+        record_failure('control.menu_masthead_facts', exc)
+        return {"owner": None, "owner_source": "error",
+                "status": "Online", "status_source": "in-process",
+                "daypart": "hello", "timezone": ""}
+
+
 def _menu_masthead_lines(sections: list, *,
-                         public_only: bool) -> list[str]:
+                         public_only: bool,
+                         owner=None, timezone_name=None,
+                         beacon_home=None) -> list[str]:
     """The composed home's masthead: the live fields the XMD
     fallback header has always carried (daypart greeting, owner,
     status, command total, mode), computed from the same section
@@ -4419,10 +4566,13 @@ def _menu_masthead_lines(sections: list, *,
                 for command, _d in items
                 if command.startswith("/"))
     from .design import surface_number as _number
-    lines = [f"👋 {_whatsapp_daypart()} — here's what I can do"]
-    if not public_only:
-        lines.append("👑 owner: peacethefirst")
-    lines.append("⚡ status: Online")
+    facts = menu_masthead_facts(owner=owner,
+                                timezone_name=timezone_name,
+                                beacon_home=beacon_home)
+    lines = [f"👋 {facts['daypart']} — here's what I can do"]
+    if not public_only and facts["owner"]:
+        lines.append(f"👑 owner: {facts['owner']}")
+    lines.append(f"⚡ status: {facts['status']}")
     lines.append(f"📚 total commands: {_number('help', total)}")
     lines.append("🔐 mode: public" if public_only
                  else "🔐 mode: owner-gated")
@@ -4455,7 +4605,8 @@ def menu_caption_budget(platform: str) -> int | None:
 
 
 def _menu_home_card(sections: list, *, public_only: bool,
-                    compact: int = 0):
+                    compact: int = 0, owner=None,
+                    timezone_name=None, beacon_home=None):
     """The ONE composed session home (presentation Phase 2): a
     masthead of live fields, the plain-words line, then the
     categories clustered by intent — a titled block per cluster,
@@ -4478,7 +4629,8 @@ def _menu_home_card(sections: list, *, public_only: bool,
 
     card = Card("menu", title="Devon — command menu", icon="✨")
     masthead = _menu_masthead_lines(
-        sections, public_only=public_only)
+        sections, public_only=public_only, owner=owner,
+        timezone_name=timezone_name, beacon_home=beacon_home)
     if compact >= 2:
         masthead = [line for line in masthead
                     if "total commands" in line
@@ -4488,6 +4640,11 @@ def _menu_home_card(sections: list, *, public_only: bool,
     if not compact:
         card.line("you don't need to memorize these — just say "
                   "what you want in plain words.")
+    elif compact < 3:
+        # Compact rungs keep the plain-words door (masthead
+        # truth): caption pressure drops counts/dividers, never
+        # the one line that says commands are optional.
+        card.line("just say what you want in plain words.")
     if compact < 3:
         for ci, (cluster_title, members) in enumerate(
                 _menu_clusters(sections)):
@@ -4514,7 +4671,9 @@ def _menu_home_card(sections: list, *, public_only: bool,
                  f"{_number('help', len(items))} commands"
                  for emoji, title, items in members],
                 title=cluster_title)
-    card.note("tap a category — every page lives in this one "
+    card.note(("just say what you want in plain words · "
+               if compact >= 3 else "")
+              + "tap a category — every page lives in this one "
               "message · /help <command> for the full page on "
               "one command")
     return card
@@ -4541,7 +4700,8 @@ _MENU_UNDERSCORE_SENTINEL = "\ue000"
 
 
 def menu_home_text(platform: str = "telegram", *,
-                   public_only: bool = False) -> str:
+                   public_only: bool = False, owner=None,
+                   timezone_name=None, beacon_home=None) -> str:
     """The designed menu as TEXT, for surfaces that take text
     only (the /start and bare-/menu fallback where the live
     session cannot serve): the same masthead + intent clusters +
@@ -4560,7 +4720,8 @@ def menu_home_text(platform: str = "telegram", *,
     sections = _menu_session_sections(platform, public_only)
     card = Card("menu", title="Devon — command menu", icon="✨")
     for masthead_line in _menu_masthead_lines(
-            sections, public_only=public_only):
+            sections, public_only=public_only, owner=owner,
+            timezone_name=timezone_name, beacon_home=beacon_home):
         card.line(masthead_line)
     for ci, (_cluster_title, members) in enumerate(
             _menu_clusters(sections)):
@@ -4591,7 +4752,9 @@ def menu_session_render(topic: str = "", page: int = 1, *,
                         home: bool = False,
                         continuation: bool = False,
                         media: dict | None = None,
-                        caption_bound: bool = False):
+                        caption_bound: bool = False,
+                        owner=None, timezone_name=None,
+                        beacon_home=None):
     """Render one page of the live bot-DM menu — an ActionableMessage
     declaring ``session="menu"`` — or ``None`` when ``topic`` names
     no section (the caller then answers with the catalog text path).
@@ -4620,7 +4783,10 @@ def menu_session_render(topic: str = "", page: int = 1, *,
               f"list {_menu_section_key(title)}")]
            for emoji, title, _items in sections]
     if home:
-        card = _menu_home_card(sections, public_only=public_only)
+        card = _menu_home_card(sections, public_only=public_only,
+                               owner=owner,
+                               timezone_name=timezone_name,
+                               beacon_home=beacon_home)
         if media is not None:
             # The home rides the banner's caption: compose it
             # caption-sized (compact rungs) instead of letting
@@ -4634,7 +4800,8 @@ def menu_session_render(topic: str = "", page: int = 1, *,
                         break
                     card = _menu_home_card(
                         sections, public_only=public_only,
-                        compact=rung)
+                        compact=rung, owner=owner,
+                        timezone_name=timezone_name, beacon_home=beacon_home)
         singles = [row[0] for row in nav]
         if not public_only:
             # Parity with the personal category menu's Power row (an
@@ -4718,30 +4885,25 @@ def _whatsapp_find_section(sections: list, page: str) -> int | None:
     return None
 
 
-def _whatsapp_daypart() -> str:
+def _whatsapp_daypart(timezone_name=None, *, now=None,
+                      environ=None) -> str:
     """The time-aware daypart word for the menu header ("good
-    morning" …).  A greeting, never a name: the menu surface does
-    not know the requester's display name, so it does not invent
-    one.  Never raises."""
+    morning" …), in the requester's/profile zone when known
+    (explicit, else NM_OWNER_TZ), else server-local — never a
+    name, never a silent UTC greeting.  Never raises."""
     try:
-        from datetime import datetime
-        hour = datetime.now().hour
-        if 5 <= hour < 12:
-            return "good morning"
-        if 12 <= hour < 17:
-            return "good afternoon"
-        if 17 <= hour < 22:
-            return "good evening"
-        return "up late"
+        return menu_masthead_facts(
+            timezone_name=timezone_name, now=now,
+            environ=environ)["daypart"]
     except Exception as exc:  # noqa: BLE001
         record_failure('control._whatsapp_daypart', exc)
         return "hello"
 
 
-def _whatsapp_greeting() -> str:
+def _whatsapp_greeting(timezone_name=None) -> str:
     """Time-aware menu header. Never raises."""
     try:
-        return (f"✨ *Devon — {_whatsapp_daypart()}* · "
+        return (f"✨ *Devon — {_whatsapp_daypart(timezone_name)}* · "
                 "here's what I can do")
     except Exception as exc:  # noqa: BLE001
         record_failure('control._whatsapp_greeting', exc)
@@ -4783,7 +4945,8 @@ def _whatsapp_menu_desc(desc: str,
     return cut + "…"
 
 
-def whatsapp_menu(page: str = "") -> str:
+def whatsapp_menu(page: str = "", *, owner=None,
+                  timezone_name=None, beacon_home=None) -> str:
     """WhatsApp-native command menu — the XMD frame over the real
     catalog (owner order 2026-11-05: "one Whatsapp bot menu like
     that" — the boxed FEI XMD format, Devon's own content).
@@ -4865,11 +5028,16 @@ def whatsapp_menu(page: str = "") -> str:
             from ...version import __version__ as _version
         except Exception:  # noqa: BLE001 - version line omits
             _version = ""
+        facts = menu_masthead_facts(
+            owner=owner, timezone_name=timezone_name, beacon_home=beacon_home)
         fields = [
             ("👋", "hello",
-             f"{_whatsapp_daypart()} — here's what I can do"),
-            ("👑", "owner", "peacethefirst"),
-            ("⚡", "status", "Online"),
+             f"{facts['daypart']} — here's what I can do"),
+        ]
+        if facts["owner"]:
+            fields.append(("👑", "owner", facts["owner"]))
+        fields += [
+            ("⚡", "status", facts["status"]),
             ("🔰", "prefix", "/"),
         ]
         if _version:
