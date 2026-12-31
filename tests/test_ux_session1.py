@@ -128,7 +128,11 @@ class BrowserCardTests(unittest.TestCase):
         block = self.SERVER.split('"/browser/sessions"', 1)[1][:900]
         self.assertIn("Capability.SYS_CONFIG", block)
         self.assertIn("from ..browser.sessions import live_view", block)
-        self.assertIn('"scope": "api-process"', block)
+        # fix94: scope is dynamic since cross-process live_view;
+        # api-process is only the fallback, not the claim.
+        self.assertIn('"scope": view.get("scope", "api-process")',
+                      block)
+        self.assertIn("cross-process", self.JS)
 
     def test_web_browser_door_wired(self):
         self.assertIn('data-view="browser"', self.HTML)
