@@ -702,6 +702,16 @@ class PartnerRuntime(
         self.mind = CoreMind(context, runtime=self)
         self.gateway = gateway
         self.dry_run = dry_run
+        #: IdentityStore handle for meta person_id stamping
+        #: (devon-identity2).  Resolved lazily by
+        #: _identity_store(): the gateway's store when it
+        #: has one, else ONE runtime-owned store bound
+        #: back into an injected real gateway, so gateway
+        #: and runtime never hold diverging instances of
+        #: the same file.  False latches explicit-off /
+        #: creation failure (never retried per message).
+        self._identity_store_handle: Any = None
+        self._identity_store_lock = threading.Lock()
         #: Published on context.extras so the tool loop can reach the
         #: runtime (the run_command bridge, braindispatch F3) — the
         #: same pattern as session_bridge below. The bridge tool reads
@@ -1783,7 +1793,164 @@ class PartnerRuntime(
                 "runtime.PartnerRuntime.group_slow_error_send",
                 send_exc)
 
+    # ── identity stamping (devon-identity2) ──────────────────
+    #: Sender ids naming many humans / the platform itself
+    #: (mirror of the gateway registry guard): stamping one
+    #: would merge every anonymous admin into one person.
+    _IDENTITY_SHARED_SENDER_IDS = frozenset({
+        "1087968824", "136817688", "777000"})
+    #: Operator-seat platforms: the local human at the
+    #: machine.  No sender surface to register; an owner
+    #: verdict stamps the EXISTING owner person only.
+    _IDENTITY_OPERATOR_PLATFORMS = frozenset(
+        {"voice", "local", "console"})
+
+    def _identity_store(self) -> Any:
+        """The one IdentityStore for this runtime, or None.
+
+        Resolution order: explicit off
+        (``NM_IDENTITY_STORE_PATH=off``) > injected
+        gateway's store (``False`` there is the explicit-
+        unbound sentinel, mirroring member_registry) >
+        runtime-owned store at ``NM_IDENTITY_STORE_PATH``
+        or the store default, bound back into an injected
+        real ChatGateway so its inbound/lid/contact doors
+        share the instance.  Fail-open: a creation failure
+        latches off and is journaled once — identity
+        bookkeeping never drops a message."""
+        handle = getattr(self, "_identity_store_handle", None)
+        if handle is not None:
+            return handle or None
+        lock = getattr(self, "_identity_store_lock", None)
+        if lock is None:  # partial construction (test doubles)
+            lock = self._identity_store_lock = threading.Lock()
+        with lock:
+            handle = getattr(
+                self, "_identity_store_handle", None)
+            if handle is not None:
+                return handle or None
+            gateway = getattr(self, "gateway", None)
+            bound = getattr(gateway, "identity_store", None) \
+                if gateway is not None else None
+            if bound is False:
+                self._identity_store_handle = False
+                return None
+            if bound is not None and callable(
+                    getattr(bound, "register", None)):
+                self._identity_store_handle = bound
+                return bound
+            path = str(os.environ.get(
+                "NM_IDENTITY_STORE_PATH", "") or "").strip()
+            if path.lower() in ("off", "none", "disabled"):
+                self._identity_store_handle = False
+                return None
+            try:
+                from ...social.identity import IdentityStore
+                store = IdentityStore(path) if path \
+                    else IdentityStore()
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime.PartnerRuntime.identity_store", exc)
+                self._identity_store_handle = False
+                return None
+            self._identity_store_handle = store
+            if isinstance(gateway, ChatGateway) and \
+                    getattr(gateway, "identity_store",
+                            None) is None:
+                gateway.identity_store = store
+            return store
+
+    def _stamp_identity(self, message: ChatMessage) -> None:
+        """Stamp ``meta["person_id"]`` from the IdentityStore
+        at runtime intake (devon-identity2).
+
+        Before this, only messages flowing through a
+        ChatGateway constructed WITH a store carried a
+        person_id: injected gateways (voice CLI, embedders)
+        and direct ``on_message`` surfaces (console/API/
+        synthetic) reached /settings with platform+name
+        only, splitting the owner's record per surface —
+        and a caller-asserted ``meta["person_id"]`` on the
+        direct path was trusted unstripped.  Now the stamp
+        is always recomputed from the platform sender
+        surface (never trusted from meta), with the
+        gateway's skip shapes: service feed, bots, shared
+        anonymous/service ids, group/broadcast/newsletter
+        senders, unsigned webhook.  ``sender_alt_id`` is
+        popped to a private attribute (gateway privacy
+        parity: a phone-JID alt is plaintext digits and
+        must not reach brain/logs/settings); the attested
+        LID bridge remains the gateway coordinator's door.
+        Fail-open: never drops a message."""
+        try:
+            meta = message.meta
+            if not isinstance(meta, dict):
+                return
+            meta.pop("person_id", None)
+            alt = str(meta.pop("sender_alt_id", "")
+                      or "").strip()
+            if alt:
+                message._sender_alt_pending = alt
+            if not getattr(message, "incoming", True):
+                return
+            sender_id = str(
+                getattr(message, "sender_id", "") or "").strip()
+            platform = str(getattr(
+                getattr(message, "chat", None), "platform", "")
+                or "").strip().lower()
+            is_owner = meta.get("is_owner") is True
+            if not sender_id:
+                # Operator seat: stamp the existing owner
+                # person only — never mint an owner record
+                # from a seat with no sender surface.
+                if is_owner and platform in \
+                        self._IDENTITY_OPERATOR_PLATFORMS:
+                    store = self._identity_store()
+                    owner = store.owner() \
+                        if store is not None else None
+                    if owner is not None:
+                        meta["person_id"] = owner.person_id
+                return
+            if (meta.get("service")
+                    or meta.get("sender_is_bot") is True
+                    or sender_id in
+                    self._IDENTITY_SHARED_SENDER_IDS
+                    or sender_id.lower().endswith(
+                        ("@g.us", "@broadcast", "@newsletter"))
+                    or (platform == "webhook"
+                        and meta.get("webhook_auth") != "hmac")):
+                return
+            store = self._identity_store()
+            if store is None:
+                return
+            known = None
+            surface = getattr(store, "surface_person", None)
+            if callable(surface):
+                known = surface(platform, sender_id)
+            if known and not known[2] and \
+                    (known[1] or not is_owner):
+                meta["person_id"] = known[0]
+                return
+            person = store.register(
+                platform, sender_id,
+                display_name=str(
+                    getattr(message, "sender", "") or ""),
+                username=str(getattr(
+                    message, "sender_username", "") or ""),
+                is_owner=is_owner)
+            pid = str(getattr(person, "person_id", "")
+                      or "").strip()
+            if pid:
+                meta["person_id"] = pid
+        except Exception as exc:  # noqa: BLE001 - never drops
+            record_failure(
+                "runtime.PartnerRuntime._stamp_identity", exc)
+
     def on_message(self, message: ChatMessage) -> None:
+        # Identity stamp first: every downstream consumer
+        # (record, lanes, /settings) sees the recomputed
+        # person_id, whatever surface delivered the turn.
+        self._stamp_identity(message)
         # /ping stage stamp: the moment the runtime took this message
         # in (receipt). The platform's own timestamp on the message is
         # the arrival stage; _process stamps the processing stage.

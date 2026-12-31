@@ -595,6 +595,34 @@ class PersonIdentityStore:
             person = self._find_live(platform, platform_id)
             return copy.deepcopy(person) if person else None
 
+    def surface_person(
+            self, platform: str, platform_id: str,
+    ) -> tuple[str, bool, bool] | None:
+        """``(person_id, is_owner, quarantined)`` for one
+        surface, or None — the cheap stamp lookup (no
+        deepcopy) for per-message meta stamping."""
+        with self._lock:
+            person = self._find_live(platform, platform_id)
+            if person is None:
+                return None
+            return (person.person_id, bool(person.is_owner),
+                    bool(person.quarantine))
+
+    def _owner_person_live(
+            self, exclude_id: str = "") -> Person | None:
+        """The canonical owner person: earliest-created
+        non-quarantined ``is_owner`` record.  Legacy stores
+        may hold split owner duplicates (minted before the
+        owner flag auto-linked); earliest wins so every
+        new owner surface joins ONE record."""
+        owners = [p for p in self._people.values()
+                  if p.is_owner and not p.quarantine
+                  and p.person_id != exclude_id]
+        if not owners:
+            return None
+        return min(owners, key=lambda p: (
+            p.created_at or 0.0, p.person_id))
+
     def _find_by_phone_live(
             self, phone: str) -> Person | None:
         digits = _lookup_phone(phone)
@@ -706,6 +734,26 @@ class PersonIdentityStore:
                                 _ident, _digits_in, _src_in)
                             self._save()
                         break
+            if is_owner and not existing.quarantine:
+                # Owner verdict on a known surface (devon-
+                # identity2): the flag is HIGH-confidence
+                # same-human evidence.  A distinct owner
+                # record absorbs this surface's person;
+                # otherwise this person becomes the owner.
+                # Before this, a second owner surface minted
+                # a second owner person and settings/memory
+                # split by platform.
+                _other = self._owner_person_live(
+                    exclude_id=existing.person_id)
+                if _other is not None:
+                    if self._merge_locked(
+                            _other.person_id,
+                            existing.person_id,
+                            signal="owner-flag"):
+                        return _other
+                elif not existing.is_owner:
+                    existing.is_owner = True
+                    self._save()
             return existing
 
         # HIGH-confidence auto-link: same phone number.  The
@@ -766,6 +814,39 @@ class PersonIdentityStore:
                     linked.person_id,
                 )
                 return linked
+
+        # HIGH-confidence auto-link: owner flag.  A new
+        # surface the gateway verdicts as the owner joins
+        # the existing owner person instead of minting a
+        # second owner (the docstring always promised
+        # this; the code only auto-linked on phone).
+        if is_owner:
+            _owner = self._owner_person_live()
+            if _owner is not None:
+                _owner.identities.append(
+                    PlatformIdentity(
+                        platform=platform,
+                        platform_id=platform_id,
+                        display_name=display_name,
+                        username=username,
+                        **self._phone_fields(digits, source),
+                    )
+                )
+                self._by_platform[
+                    (platform, platform_id)] = _owner.person_id
+                _owner.links[
+                    f"{platform}:{platform_id}"] = {
+                    "signal": "owner-flag",
+                    "confidence": CONF_HIGH,
+                    "ts": time.time(),
+                    "basis": "owner-flag",
+                }
+                self._save()
+                _log.info(
+                    "identity: auto-linked %s:%s to %s "
+                    "(owner flag)", platform, platform_id,
+                    _owner.person_id)
+                return _owner
 
         # New person.
         import random as _random
