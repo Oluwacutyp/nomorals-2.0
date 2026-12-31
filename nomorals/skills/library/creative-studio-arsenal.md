@@ -1,126 +1,142 @@
 ---
 id: creative-studio-arsenal
-title: Creative studio arsenal — the 20-repo motion stack, routed
-summary: Devon's routing registry for the viral 20-repo creative/motion studio list (three.js, anime.js, FFmpeg, Remotion, Motion, R3F, GSAP, Howler, SVGO, Motion Canvas, GSAP/Remotion skills, Satori, drei, Mediabunny, Rapier, postprocessing, Rive, dotLottie, Motion AI kit): what is already landed, which gaps earn a rung (Mediabunny browser media, Satori cards, SVGO pipeline, dotLottie/Rive state machines), and what stays registry-only. No bulk install; registry is not wiring.
-topics: creative studio, motion studio, mediabunny, satori, svgo, dotlottie, rive, video, animation, 3d
-triggers: creative studio, motion studio, mediabunny, satori, svgo, dotlottie, rive, motion canvas, anime.js, howler, rapier, postprocessing, convert video in browser, og image card, state machine animation
+title: Creative studio arsenal — the Qin 20, routed
+summary: Devon's routing registry for the actual Qin 20 creative list (MotionSites claude-skill + walk-in-skill, GSAP, scroll-world, three.js, teardown, mcp-for-blender, tailfin, papercraft, abyssal-garden, Claude-of-Tanks, factory-skill, HY-World-2.0, claymation, ComfyUI, stickman-video-director, manim, Remotion, HyperFrames, lemo-animi), verified live 2026-12-30: what is already landed, which gaps earn a rung across Arena/Canary/Devon/Peace/media, and what stays registry-only for GPU/compute honesty. No bulk install; registry is not wiring.
+topics: creative studio, qin 20, motionsites, walk-in, scroll-world, teardown, papercraft, claymation, hyperframes, stickman, manim, comfyui, blender mcp, three.js, gsap, remotion, video, animation, 3d
+triggers: creative studio, qin 20, motionsites, walk-in website, scroll world, teardown simulator, papercraft, claymation, hyperframes, stickman video, manim, comfyui, blender mcp, cinematic landing, fly through world, stop motion
 layer: media
-version: 1
+version: 2
 ---
 
-# Creative studio arsenal
+# Creative studio arsenal — the Qin 20, routed
 
-The "20 repos = a full motion studio" lists (Qin/Asteri shape, mined
-2026-12-30) name one pick per layer: brief -> typography -> motion ->
-scene -> sound -> render -> review -> ship. Devon already owns most
-layers. This skill is the router: it stops the same list being
-re-installed every time it goes viral, and names the few real gaps.
-**Registry is not wiring, and no bulk install** — a rung is built
-only when a surface needs it, on the profile that can carry it.
+Correction (2026-12-30): v1 mined the wrong canonical list (the
+Asteri motion-stack shape). The actual Qin list
+(x.com/0xqinshi/status/2137946907188056301) is the 20 below, each
+verified live by `git ls-remote HEAD` + README/licence read
+2026-12-30. This skill is the router: it stops the list being
+bulk-installed every time it goes viral, and names the real gaps
+per surface. **Registry is not wiring, and no bulk install** — a
+rung is built only when a surface needs it, on the profile that
+can carry it. Paid compute is named honestly, never assumed free.
 
 ## Already landed — do not re-add
 
-- **GSAP + gsap-skills** (greensock/GSAP ~32k stars, no-charge
-  licence, free incl. former Club plugins; gsap-skills MIT ~20k):
-  timeline/scroll discipline lives in `design-taste` + motion rungs.
-  Licence fact: no building a no-code animation editor that competes
-  with Webflow.
-- **Motion + Motion AI kit** (motiondivision/motion ~36k, MIT;
-  ai-kit small, no licence file): `motion-web` owns springs/CSS
-  `linear()` easings; Motion+ paid parts are never promised.
-- **Remotion + remotion skills** (~79k, Remotion licence — free for
-  individuals and companies up to 3 people, company licence above;
-  skills repo has no licence file, pattern only, nothing copied):
-  `remotion-video` owns the router; engine installed for the
-  lyric-video renderer only, Devon's own motion_studio/edit_engine
-  + FFmpeg is the general working answer. The
-  Remotion licence cliff is why Motion Canvas/HyperFrames shapes
-  stay in the registry as the no-seat-cap alternative.
-- **three.js** (mrdoob, ~123k, MIT): landed rung for Home3D/Arena;
-  vanilla, no React required.
-- **FFmpeg** (~71k mirror, LGPL-2.1+ core, GPL with GPL parts —
-  licence follows the build): already the render/mux/loudness spine.
-  Frame check = freezedetect/blackdetect + contact sheet; loudness
-  = loudnorm EBU R128. Never claim a render shipped without both.
+- **greensock/GSAP**: timeline/scroll discipline in `design-taste`
+  + motion rungs; free incl. former Club plugins, no building a
+  competing no-code animation editor.
+- **mrdoob/three.js** (MIT): vanilla 3D rung for Home3D/Arena/
+  Canary; no React required.
+- **remotion-dev/remotion** (Remotion licence — free individuals/
+  companies up to 3 people, company licence above): `remotion-
+  video` owns the router, engine for lyric-video only; Devon's
+  motion_studio/edit_engine + FFmpeg is the general answer. The
+  licence cliff is why HyperFrames (below) now earns a rung.
 
 ## Gaps that earn a rung (build on demand, in this order)
 
-1. **Mediabunny** (Vanilagy/mediabunny ~7.7k, MPL-2.0, active Dec
-   2026): pure-TypeScript media read/write/convert on WebCodecs —
-   probe, trim, remux, transcode MP4/MOV/WebM/MKV/MP3 in the
-   browser, no server FFmpeg. This is the Canary media-organ rung
-   (user drops a clip, Devon converts/trims client-side, honest
-   fallback to server FFmpeg when WebCodecs/codec is missing) and
-   the Peace menu-loop/clip rung. Profile gate: browser/workstation
-   only; Termux keeps FFmpeg. Pin exact version, MPL files stay
-   unmodified or their changes are shared.
-2. **Satori** (vercel/satori ~14k, MPL-2.0): JSX/HTML+CSS -> SVG
-   title/OG/share cards without a browser. Peace house/menu cards,
-   Canary share cards, channel post art: one card template system
-   instead of per-surface image scripts. Caveats: subset of CSS
-   (flexbox only), fonts must be embedded as buffers, emoji needs a
-   grapheme/image provider — design cards inside those limits, then
-   rasterise via resvg/sharp or browser screenshot check.
-3. **SVGO** (svg/svgo ~22.9k, MIT, v4.1.0 Aug 2026): asset pipeline
-   step for every icon/logo/diagram Devon ships. Safe preset only:
-   keep viewBox, keep ids that CSS/JS reference, never strip
-   `<title>`/desc on meaningful icons. Measure bytes before/after;
-   an optimised SVG that breaks a referenced id is a defect.
-4. **dotLottie Web** (LottieFiles/dotlottie-web ~1k, MIT, Rust/WASM
-   ThorVG, active): the maintained Lottie player — state machines,
-   theming, slots, worker off-main-thread. Devon avatar/emotion,
-   Canary empty/loading states, Peace sticker-adjacent motion.
-   Prefer over legacy lottie-web for new work.
-5. **Rive Web** (rive-app/rive-wasm ~1.1k, MIT runtime; editor is a
-   separate product): designer-authored interactive state machine
-   artboards. Earns a rung only when a `.riv` asset exists or is
-   being authored; runtime MIT does not make the authoring pipeline
-   free. dotLottie first unless the asset is already Rive.
+1. **heygen-com/hyperframes** (Apache-2.0): HTML/CSS/JS + seekable
+   animations -> deterministic MP4, no React, CLI + agent skills.
+   The no-seat-cap Remotion alternative: Canary/Peace promo clips,
+   channel post video, menu-loop renders. Deterministic seek is
+   the proof shape — same input, same frames, frame check after.
+2. **oso95/scroll-world** (MIT) + **Motionsites-AI/walk-in-skill**
+   (MIT) + **MotionSites-AI/claude-skill** (custom licence —
+   examples/designs excluded, skill shape only): scroll-scrubbed
+   camera fly-through, walk-into-the-shop sites, cinematic
+   landing pages from finished designs. Canary landing hero
+   (fly through Devon's world, no cuts), Arena lobby walk-in,
+   Peace house page. Shape ported into Devon's own design system
+   (purple/galaxy identity), never their templates shipped as ours.
+3. **elvarofficial/teardown** (MIT): any machine -> one offline
+   HTML 3D simulator, panels read real numbers, button opens the
+   working part, idle auto-tour. Devon system explainer (organs
+   as parts, live numbers), GoldenSwing instrument panel tour,
+   Arena fighter inspect. Real-numbers rule is the lesson: panels
+   bound to actual state, never decorative dials.
+4. **xikhar/papercraft** (MIT) + **fournarin/claymation** (MIT,
+   three.js clay kit, draw -> alive, scene -> film): handcrafted
+   style systems for games/scenes/video. Peace Jianghu scene
+   cards and story beats in papercraft; claymation shorts/
+   stickers and an Arena alt-style skin. Style is a system
+   (hinges, shadows, lens, sound), not a filter.
+5. **doorlessai/stickman-video-director** (MIT, 25 styles) +
+   **lemomo-ai/lemo-animi** (custom licence, shape only):
+   one message -> script/voiceover/captions/sound -> finished
+   faceless video; stop-motion puppets drawn by an image model,
+   moved frame-by-frame in code. Devon media organ / YouTube
+   pipeline shape. Honest costs: image-model and TTS calls are
+   paid/quota compute unless a free rung answers; approve-script
+   gate before render spend.
+6. **AirsupHQ/factory-skill** (MIT, zero deps): one line -> live
+   tilt-shift 3D factory driven by a real discrete-event
+   simulation, throughput vs target, bottleneck HUD. Devon
+   living_economy/business visualiser shape — simulation first,
+   miniature second; the HUD reads the sim, never fakes it.
+7. **Noniv/abyssal-garden** (MIT): dreamy swim-through underwater
+   world, no images/models/sound files, one 96 KB HTML file.
+   Perf proof for Canary/Arena/Devon-home ambient worlds:
+   procedural everything, single-file budget, frame-time measured
+   on phone-class GPU before any heavier world ships.
+8. **felixpy/tailfin** (MIT, ~701 stars): browser flight sim,
+   Three.js + WebGPU, fly anywhere on Earth, share aerial photos.
+   Arena/Canary world-streaming + WebGPU gate shape; WebGPU
+   absence must degrade to WebGL honestly, never a blank canvas.
+9. **Kevin-Liu-01/Claude-of-Tanks** (MIT): Three.js+Vite armored
+   combat, 325 vehicles, 33 destructible battlefields, 16 modes,
+   plate armor/ballistics/modules/spotting/physics, built by a
+   multi-agent pipeline. Arena combat shape library: destructible
+   cover, module damage, spotting, bot modes — measured and
+   ported piecemeal into Arena's server-authoritative sim, never
+   bulk-copied; client physics alone is not Arena truth.
 
-## Registry only — named, not installed
+## Registry only — named, compute-gated, not installed
 
-- **Motion Canvas** (motion-canvas ~21k, MIT): generator-function
-  procedural explainer scenes, no Remotion licence cliff — but last
-  stable release Dec 2024, commits sparse. Shape only: scene-as-
-  generator timing for explainers; build on Devon's engine.
-- **anime.js** (juliangarnier/anime ~76k, MIT, v5 Dec 2026):
-  excellent vanilla timeline engine, duplicate of GSAP's job in
-  Devon. Registry alternative if a surface forbids GSAP's licence
-  shape; never both engines on one page.
-- **Howler.js** (goldfire/howler.js ~25.5k, MIT): audio sprites/
-  fades, but last release Sep 2023. Shape only — native WebAudio
-  (or Tone.js where synthesis is needed) is the living rung.
-  Unlock-on-gesture and sprite maps are the portable lessons.
-- **React Three Fiber + drei** (pmndrs, ~34.8k/~10.4k, MIT):
-  React renderer + helpers for three.js. Devon/Canary/Arena are
-  vanilla; adopting R3F means adopting React for that surface — a
-  product decision, not a library add. drei's helper catalogue is
-  a checklist of three.js shapes to port vanilla (environment,
-  contact shadows, bounds, instancing).
-- **React Three Rapier** (pmndrs ~2.6k, MIT): Rapier WASM physics
-  in R3F. Physics shape earns Arena consideration (rigid bodies,
-  colliders, joints) but server-authoritative sim stays Devon's
-  rule, and the wrapper's maintenance is thin — wrap Rapier
-  directly if physics lands, measure determinism first.
-- **React Postprocessing** (pmndrs ~2.0k, MIT): bloom/DOF/vignette
-  for R3F. The film-look checklist ports to vanilla three.js
-  postprocessing; budget rule: one composer, effects counted,
-  mobile frame-time measured, reduced-motion/perf fallback still.
+- **Comfy-Org/ComfyUI** (GPL-3.0, external-tool process boundary):
+  node-graph image/video generation. Earns a rung only on a
+  GPU workstation/VPS profile; phone/Termux and free-tier
+  hosting cannot carry it, and hosted GPU is paid compute —
+  named as such, never promised free. Devon media organ calls
+  it as an external process when a GPU profile exists.
+- **Tencent-Hunyuan/HY-World-2.0** (no licence file found;
+  WorldStereo/Pano weights open): text/image -> explorable 3D
+  world. GPU-heavy inference; registry shape for Arena world
+  generation until a GPU profile + licence clarity exist.
+- **ahujasid/mcp-for-blender** (GPL-3.0): prompt-assisted Blender
+  modeling/scene via MCP. Workstation-only rung for Arena asset
+  authoring (hero/Vex/props); Blender is not a phone/server
+  dependency. External process, assets exported, runtime clean.
+- **3b1b/manim** (MIT): math explainer animation engine.
+  GoldenSwing/education explainer shape; heavy native deps
+  (cairo/ffmpeg/LaTeX) gate it to workstation renders, output
+  shipped as video, never a live dependency.
+
+## Prior-list gaps kept, correctly attributed
+
+Mediabunny (WebCodecs browser convert — Canary media), Satori
+(JSX -> SVG cards — Peace/Canary), SVGO (asset pipeline),
+dotLottie/Rive (state-machine animation) came from the wrong
+v1 list, not Qin. They stay valid gaps on their own merits;
+do not attribute them to Qin 20.
 
 ## Composition rules
 
-- One engine per job per surface: GSAP *or* anime.js, Motion for
-  React gestures, three.js vanilla *or* R3F, Mediabunny in browser
-  *or* FFmpeg on server — chosen by profile gate (Termux phone /
-  browser / workstation / VPS), never stacked for fashion.
-- Agent-skill repos (gsap-skills, remotion skills, Motion AI kit)
-  are knowledge, not capability: their shapes already live in
-  `design-taste`, `motion-web`, `remotion-video`. Reading a skill
+- One engine per job per surface, chosen by profile gate
+  (Termux phone / browser / workstation / GPU VPS), never stacked
+  for fashion: GSAP scroll + three.js scene + HyperFrames render
+  compose; Remotion and HyperFrames do not both render one clip.
+- Agent-skill repos (MotionSites, walk-in, scroll-world,
+  teardown, papercraft, factory) are knowledge, not capability:
+  their shapes live here and in `design-taste`; reading a skill
   repo never counts as the rung being built.
-- Every render ships with proof: frame check (freeze/black/contact
-  sheet), loudness numbers, dimensions/fps/duration, and a visual
-  open of the actual output. Stars and list position are not proof.
-- Licence is recorded as fact, never a port blocker; the two real
-  conditions are Remotion's company licence and GSAP's no-code-
-  editor exclusion. MPL-2.0 (Mediabunny, Satori) = share changes
-  to their files, own code stays own.
+- Every render ships with proof: frame check (freeze/black/
+  contact sheet), loudness numbers, dimensions/fps/duration, and
+  a visual open of the actual output. Stars and list position
+  are not proof.
+- Licence is recorded as fact, never a port blocker; real
+  conditions: Remotion company licence, GSAP no-code-editor
+  exclusion, MotionSites/lemo-animi custom terms (shape only),
+  GPL tools (ComfyUI, mcp-for-blender) stay external processes.
+- GPU/paid compute (ComfyUI, HY-World, image-model puppets,
+  TTS voiceover) is budgeted before it runs; no free claim
+  without a free rung actually answering.

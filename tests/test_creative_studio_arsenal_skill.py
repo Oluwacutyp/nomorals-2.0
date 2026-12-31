@@ -31,19 +31,22 @@ class CreativeStudioArsenalSkillTests(unittest.TestCase):
         self.assertIsNotNone(self.doc)
         body = self.doc.body.lower()
         for needle in (
-            "mediabunny", "satori", "svgo", "dotlottie", "rive",
-            "motion canvas", "anime.js", "howler", "rapier",
-            "postprocessing", "registry is not wiring",
-            "no bulk install", "webcodecs", "state machine",
+            "hyperframes", "scroll-world", "walk-in", "motionsites",
+            "teardown", "papercraft", "claymation", "stickman",
+            "lemo-animi", "factory-skill", "abyssal-garden",
+            "tailfin", "claude-of-tanks", "comfyui", "hy-world",
+            "mcp-for-blender", "manim", "gsap", "three.js",
+            "registry is not wiring", "no bulk install",
             "profile gate", "remotion licence", "canary", "peace",
-            "arena", "frame check", "loudness",
+            "arena", "frame check", "loudness", "paid compute",
+            "mediabunny", "satori",
         ):
             self.assertIn(needle, body, needle)
 
     def test_routing_reaches_creative_studio_arsenal(self):
         for query in (
-            "creative studio mediabunny satori video convert browser",
-            "dotlottie rive state machine animation asset",
+            "creative studio hyperframes scroll-world cinematic landing",
+            "papercraft claymation stickman video comfyui blender",
         ):
             routed = self.lib.route(query, limit=3)
             self.assertIn(SKILL_ID, [d.id for d, _ in routed], query)
