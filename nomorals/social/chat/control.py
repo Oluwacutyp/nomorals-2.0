@@ -942,7 +942,21 @@ def public_menu_text() -> str:
     via /list. (Before presentation Phase 2 this was a hand-kept
     name list that drifted from the registry; it now composes
     from the registry like every other menu surface.)"""
-    return menu_home_text("telegram", public_only=True)
+    text = menu_home_text("telegram", public_only=True)
+    # fix79: wire the peacethefirst house registry into the public
+    # chat menu — channel card from the one registry source, inserted
+    # before the tap hint so the styled stamp stays last. The card's
+    # own bare brand line is dropped here (the menu stamp closes).
+    from ...core.branding import BRAND_TEXT as _BRAND_TEXT
+    from ...core.branding import house_card as _house_card
+
+    card = _house_card("channel")
+    if card.endswith(_BRAND_TEXT):
+        card = card[: -len(_BRAND_TEXT)].rstrip()
+    anchor = "\n\ntap a button below"
+    if anchor in text:
+        return text.replace(anchor, "\n\n" + card + anchor, 1)
+    return text + "\n\n" + card
 
 
 #: Catalog navigation kinds. They are not BotFather public-menu

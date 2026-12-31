@@ -34,7 +34,8 @@ from dataclasses import dataclass
 
 __all__ = ["BRAND_NAME", "BRAND_TEXT", "BrandMark", "resolve_brand_mark",
            "HOUSE_SIGNATURE", "HOUSE_TAGLINE", "HOUSE_LINKS",
-           "HOUSE_PRODUCTS", "HOUSE_ASSETS", "house_card"]
+           "HOUSE_PRODUCTS", "HOUSE_ASSETS", "house_card",
+           "house_asset_path"]
 
 #: The brand, mirrored from social.chat.typography (whose
 #: DEFAULT_STAMP_TEXT is the canonical chat form) — core cannot
@@ -139,6 +140,25 @@ HOUSE_ASSETS = {
     "square": "assets/house/devon-square-1080.png",
     "avatar": "assets/house/peacethefirst-avatar-1024.png",
 }
+
+
+def house_asset_path(name: str) -> str:
+    """Filesystem path to a house asset, wheel- and repo-safe (fix79).
+
+    The packaged copy under ``nomorals/core/house_assets/`` ships in
+    the wheel (package-data) and sdist (MANIFEST.in); the repo-root
+    ``assets/house/`` copy stays for GitHub README rendering. The
+    packaged copy wins when present; a bare repo checkout without it
+    falls back to the root copy. Unknown names raise ``KeyError`` —
+    named, never defaulted to another asset.
+    """
+    rel = HOUSE_ASSETS[name]
+    from pathlib import Path as _Path
+
+    packaged = _Path(__file__).resolve().parent / "house_assets" / _Path(rel).name
+    if packaged.is_file():
+        return str(packaged)
+    return str(_Path(__file__).resolve().parents[2] / rel)
 
 
 def house_card(kind: str = "house") -> str:

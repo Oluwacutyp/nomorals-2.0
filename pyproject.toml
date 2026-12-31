@@ -154,6 +154,7 @@ include = ["nomorals*"]
 "nomorals.games" = ["data/words.txt"]
 "nomorals.training" = ["seeds/*.jsonl"]
 "nomorals.agents.reverse" = ["pins/*.txt"]
+"nomorals.core" = ["house_assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
