@@ -26,6 +26,14 @@ Usage: DEVON_WEB_URL=https://... DEVON_EXPECTED_SHA=<main sha> \
   TELEGRAM_BOT_TOKEN=... DEVON_WHATSAPP_HEALTH_URL=https://... \
   python3 scripts/devon_live_walk.py [--check] [--require web,telegram,whatsapp]
 Exit: 0 only when live is proven; 1 otherwise with --check.
+
+--readiness: pre-deploy config-coherence check, NO network probe and
+NO deploy performed or claimed. Verdict CONFIG_READY_DEPLOY_OWED only
+means the operator config is coherent enough to attempt a deploy +
+live walk; live stays false and deploy/billing/tap remain owed
+operator acts. A short/garbage expected SHA, credential-bearing or
+local URL, malformed bot token, or empty/unknown surface scope is
+NOT_READY -- such config could otherwise fake a stamp match.
 """
 import argparse
 import datetime
@@ -88,6 +96,74 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{20,}$")
+
+
+def _stamp_matches(expected_sha, body):
+    """Build stamp must be a real sha token, not a substring accident:
+    a 1-char expected sha previously matched any health body."""
+    sha = str(expected_sha or "").lower()
+    if len(sha) < 12 or not re.fullmatch(r"[0-9a-f]+", sha):
+        return False
+    return re.search(r"(?<![0-9a-f])" + sha + r"(?![0-9a-f])",
+                     body.lower()) is not None
+
+
+def _url_config_ok(url):
+    """Deploy-target URL coherence: https, non-local, no embedded
+    credentials/query/fragment (secrets never ride a config URL)."""
+    if not url:
+        return False
+    u = urllib.parse.urlparse(url)
+    return (u.scheme == "https" and bool(u.hostname)
+            and not _is_local(url) and not u.username
+            and not u.password and not u.query and not u.fragment)
+
+
+def readiness(config=None):
+    """Pre-deploy readiness: config coherence only. Never probes the
+    network, never deploys, never claims live. Secrets are checked
+    for shape/presence only and never echoed."""
+    config = config or {}
+    raw_require = config.get("require")
+    required = list(SURFACES) if raw_require is None else list(raw_require)
+    unknown = [s for s in required if s not in SURFACES]
+    scope = [s for s in required if s in SURFACES]
+    sha = str(config.get("expected_sha") or "").lower()
+    checks = {
+        "scope_nonempty": bool(scope),
+        "scope_known": not unknown,
+        "expected_sha_full_40hex": bool(_SHA_RE.match(sha)),
+    }
+    if "web" in scope:
+        checks["web_url_https_nonlocal_clean"] = _url_config_ok(
+            config.get("web_url", ""))
+    if "telegram" in scope:
+        checks["telegram_token_shape"] = bool(_TOKEN_RE.match(
+            str(config.get("telegram_token") or "")))
+    if "whatsapp" in scope:
+        checks["whatsapp_url_https_nonlocal_clean"] = _url_config_ok(
+            config.get("whatsapp_url", ""))
+    missing = [k for k, ok in checks.items() if not ok]
+    if unknown:
+        missing.append("unknown_surfaces:" + ",".join(sorted(set(unknown))))
+    ready = not missing
+    return {"verdict": "CONFIG_READY_DEPLOY_OWED" if ready else "NOT_READY",
+            "ready": ready, "live": False, "deploy_performed": False,
+            "network_probed": False, "scope": scope, "checks": checks,
+            "missing": missing,
+            "expected_sha": sha if _SHA_RE.match(sha) else None,
+            "operator_owed": ["deploy approval + hosting/billing",
+                              "deploy exact expected_sha",
+                              "run live walk against deployed surfaces",
+                              "human send-and-tap attestation"],
+            "next": "config coherent; operator deploy + live walk + tap "
+                    "still owed, landed != live" if ready else
+                    "fix missing config coherence, rerun --readiness; "
+                    "nothing deployed, live=false"}
+
+
 def walk(base_url, fetcher=probe, expected_sha="", allow_local=False):
     """Web surface. live here means endpoint-proven only; the overall
     verdict in walk_all additionally requires tap evidence."""
@@ -102,7 +178,7 @@ def walk(base_url, fetcher=probe, expected_sha="", allow_local=False):
     home = fetcher(base + "/")
     hbody, body = health["body"], home["body"]
     low = body.lower()
-    stamp_ok = bool(expected_sha) and expected_sha.lower() in hbody.lower()
+    stamp_ok = _stamp_matches(expected_sha, hbody)
     checks = {
         "https_endpoint": base.startswith("https://") or local,
         "not_local_recording": not local,
@@ -199,7 +275,8 @@ def tap_evidence_ok(evidence, expected_sha, now=None):
     if not evidence.get("actor"):
         missing.append("tap actor not named")
     sha = str(evidence.get("build_sha") or "").lower()
-    if not expected_sha or not sha or not (
+    if not expected_sha or len(sha) < 12 or not (
+            re.fullmatch(r"[0-9a-f]+", sha)) or not (
             expected_sha.lower().startswith(sha) or sha.startswith(expected_sha.lower())):
         missing.append("tap build_sha does not match expected sha")
     try:
@@ -218,7 +295,10 @@ def tap_evidence_ok(evidence, expected_sha, now=None):
 def walk_all(config=None, fetchers=None, tap_evidence=None, now=None):
     config = config or {}
     fetchers = fetchers or {}
-    required = [s for s in (config.get("require") or SURFACES) if s in SURFACES]
+    raw_require = config.get("require")
+    required = [s for s in (SURFACES if raw_require is None else raw_require)
+                if s in SURFACES]
+    unknown = [s for s in (raw_require or []) if s not in SURFACES]
     expected_sha = config.get("expected_sha", "")
     runners = {
         "web": lambda: walk(config.get("web_url", ""),
@@ -231,7 +311,12 @@ def walk_all(config=None, fetchers=None, tap_evidence=None, now=None):
     }
     surfaces = {s: runners[s]() for s in required}
     missing = [f"{s}:{m}" for s in required for m in surfaces[s]["missing"]]
-    endpoints = all(surfaces[s]["live"] for s in required)
+    if unknown:
+        missing.append("unknown_surfaces:" + ",".join(sorted(set(unknown))))
+    if not required:
+        missing.append("scope_empty:no surfaces required")
+    endpoints = bool(required) and not unknown and all(
+        surfaces[s]["live"] for s in required)
     tap_ok, tap_missing = tap_evidence_ok(tap_evidence, expected_sha, now)
     if not tap_ok:
         missing += [f"send_and_tap:{m}" for m in tap_missing]
@@ -260,6 +345,9 @@ def main(argv=None):
     ap.add_argument("--allow-local", action="store_true",
                     help="scoped local run; verdict stays not-live")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--readiness", action="store_true",
+                    help="pre-deploy config coherence only; no probe, "
+                         "no deploy, live stays false")
     args = ap.parse_args(argv)
     evidence = None
     if args.tap_evidence:
@@ -267,12 +355,17 @@ def main(argv=None):
             evidence = json.loads(open(args.tap_evidence).read())
         except Exception as e:
             evidence = {"result": "unreadable", "error": type(e).__name__}
-    report = walk_all({
+    config = {
         "web_url": args.url, "expected_sha": args.expected_sha,
         "telegram_token": os.environ.get("TELEGRAM_BOT_TOKEN", ""),
         "whatsapp_url": os.environ.get("DEVON_WHATSAPP_HEALTH_URL", ""),
         "require": [s.strip() for s in args.require.split(",") if s.strip()],
-        "allow_local": args.allow_local}, tap_evidence=evidence)
+        "allow_local": args.allow_local}
+    if args.readiness:
+        report = readiness(config)
+        print(json.dumps(report, indent=2))
+        return 1 if (args.check and not report["ready"]) else 0
+    report = walk_all(config, tap_evidence=evidence)
     print(json.dumps(report, indent=2))
     return 1 if (args.check and not report["live"]) else 0
 
