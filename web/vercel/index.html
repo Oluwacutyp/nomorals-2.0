@@ -116,8 +116,10 @@
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <h2 id="settings-title">Settings</h2>
     <p class="panel-note">Devon herself stays on her own server. This page only talks to her
-    API. The address and token live in <em>your</em> browser only — they are never
-    sent anywhere else and never saved in the repo.</p>
+    API. The address and token are stored in <em>your</em> browser only and never
+    saved in the repo. In Direct mode the token goes straight from your browser
+    to her API; in Vercel proxy mode it transits this site's Vercel edge on its
+    way there -- only use proxy mode on a deployment you trust and control.</p>
     <form id="settings-form" autocomplete="off">
       <label>Devon API address
         <input id="set-api-base" type="url" inputmode="url"
@@ -141,7 +143,7 @@
         <label class="radio">
           <input type="radio" name="set-mode" value="proxy">
           <span><strong>Vercel proxy</strong> — the browser calls this same site
-          (<code>/api/…</code>) and Vercel forwards it to her API. No CORS and no
+          (<code>/api/…</code>) and Vercel forwards it -- including your token -- to her API. No CORS and no
           API address needed here; the site operator sets
           <code>DEVON_API_ORIGIN</code> on the Vercel project (README).</span>
         </label>

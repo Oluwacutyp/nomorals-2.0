@@ -15,8 +15,11 @@
  *                      {ok:false, action, error}
  *
  * Auth is a Bearer token (the owner's API token, NM_API_TOKEN). The token
- * and the API address live in this browser's localStorage only — they are
- * never baked into the page and never sent anywhere except Devon's API.
+ * and the API address live in this browser's localStorage only and are
+ * never baked into the page. Direct: token goes browser -> Devon's API.
+ * Proxy: token transits this site's Vercel edge (Authorization forwarded
+ * by the rewrite) on its way to the API -- only use proxy mode on a
+ * deployment you trust and control.
  *
  * Two ways to reach the API (Settings -> mode):
  *   direct — the browser calls the API address straight. Needs the API to
@@ -106,6 +109,22 @@
    * browser blocking a cross-origin call — CORS). An HTTP response with
    * a status is a real answer from the API. The two are told apart here
    * so the UI can say which one it is instead of guessing. */
+  /* Classify an HTTP error once, generically, so every surface (conn
+   * bar, Settings result, chat, status cards) says the same true thing.
+   * The proxy's own 503 (proxy_not_configured) is an operator setup
+   * gap, not Devon being down; an API 503 (e.g. /ready) is not. */
+  function describeApiError(status, data, method, path, mode) {
+    var detail = "", code = "";
+    if (data) { detail = data.detail || data.error || data.title || ""; code = data.code || data.error || ""; }
+    if (status === 503 && code === "proxy_not_configured") {
+      return { code: code, proxyNotConfigured: true,
+        message: "Vercel proxy is not configured yet (503): the site operator must set DEVON_API_ORIGIN on the Vercel project and redeploy \u2014 or switch to Direct mode in Settings. Devon herself may be fine; this site just has nowhere to forward to." };
+    }
+    if (detail && code && detail !== code) detail = detail + " (" + code + ")";
+    return { code: code, proxyNotConfigured: false,
+      message: detail || ("Devon's API answered " + status + " for " + method + " " + path) };
+  }
+
   function api(path, opts) {
     opts = opts || {};
     var method = opts.method || "GET";
@@ -128,15 +147,10 @@
         var data = null;
         try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
         if (!resp.ok) {
-          var detail = "";
-          if (data) {
-            detail = data.detail || data.error || data.title || "";
-            if (data.code) detail = detail ? detail + " (" + data.code + ")" : data.code;
-          }
-          var err = new Error(detail ||
-            ("Devon's API answered " + resp.status + " for " + method + " " + path));
-          err.status = resp.status;
-          err.http = true;
+          var described = describeApiError(resp.status, data, method, path, settings.mode);
+          var err = new Error(described.message);
+          err.status = resp.status; err.code = described.code;
+          err.proxyNotConfigured = described.proxyNotConfigured; err.http = true;
           throw err;
         }
         return data;
@@ -166,9 +180,11 @@
   /* ── connection bar ───────────────────────────────────────── */
 
   var connState = "unknown"; /* unknown | ok | bad */
+  var lastConnText = "";
 
   function setConn(state, text) {
     connState = state;
+    lastConnText = text;
     var dot = $("conn-dot");
     dot.className = "conn-dot " + state;
     $("conn-text").textContent = text;
@@ -635,8 +651,10 @@
         "Leave it blank, or keep an address saved for Direct fallback."
       : "Her API on the server she runs on, with the port. No trailing slash.";
     $("set-token-hint").textContent = proxy
-      ? "Needed for health, chat and pairing — but you can save proxy " +
-        "mode first and add the token after."
+      ? "Needed for health, chat and pairing \u2014 you can save proxy mode " +
+        "first and add it after. In proxy mode the token transits this " +
+        "site's Vercel edge on its way to her API, so only use proxy " +
+        "mode on a deployment you trust and control."
       : "The owner token gives full control. Anyone holding it runs " +
         "Devon — keep it to yourself and do not share this browser profile.";
     return proxy ? "proxy" : "direct";
@@ -739,7 +757,12 @@
     var mode = syncSettingsMode();
     var prev = settings;
     settings = { apiBase: apiBase, token: token, mode: mode };
-    testConnection(true).finally(function () { settings = prev; });
+    $("settings-result").textContent = "Testing\u2026";
+    testConnection(true).then(function (ok) {
+      /* Conn bar sits behind this modal; surface verdict (incl. proxy
+       * 503) where the user actually is. */
+      $("settings-result").textContent = ok ? "Connected \u2014 " + lastConnText : lastConnText;
+    }).finally(function () { settings = prev; });
   });
   $("settings-clear").addEventListener("click", function () {
     clearSettings();

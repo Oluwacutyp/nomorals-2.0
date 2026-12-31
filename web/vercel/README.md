@@ -53,9 +53,13 @@ Three views, all real, all against Devon's actual API
 5. Press **Test connection**. It calls `GET /live` (no token needed) and then
    `GET /health` (needs the token) and reports what it finds.
 
-The address and token live in **your browser's localStorage only**. They are
-never written into the repo, never sent anywhere except Devon's API, and
-never leave your machine. Anyone holding the token runs Devon, so do not
+The address and token are stored in **your browser's localStorage only** and
+never written into the repo. Where the token travels depends on the mode:
+Direct sends it browser -> Devon's API; Vercel proxy sends it browser ->
+this site's Vercel edge -> Devon's API (the rewrite forwards the
+Authorization header), so the token transits Vercel infrastructure --
+only use proxy mode on a deployment you trust and control. Anyone holding
+the token runs Devon, so do not
 share the browser profile you save it in. If the site itself must not be
 public, add Vercel's password protection to the project.
 
@@ -78,9 +82,13 @@ DEVON_API_ORIGIN=https://her-real-api-host:8731
 
 Then pick **Vercel proxy** in Settings — no API address is needed there (the
 middleware decides where the calls go), and the mode can be saved before a
-token is entered; the token still comes from Settings and is needed for
-health/chat/pairing. If `DEVON_API_ORIGIN` is unset or invalid, `/api/…`
-answers `503` JSON naming the missing setting instead of a silent 404.
+token is entered; the token still comes from Settings, is needed for
+health/chat/pairing, and transits the Vercel edge (token-transit note
+above). If `DEVON_API_ORIGIN` is unset or invalid, `/api/...` answers
+`503` JSON (`proxy_not_configured`) naming the missing setting instead of
+a silent 404, and the page surfaces that verdict in the connection bar
+and in Settings' Test-connection result -- an operator setup gap, not
+Devon being down.
 
 ## CORS — what her API needs (Direct mode)
 
