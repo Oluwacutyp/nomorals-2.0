@@ -1860,6 +1860,116 @@ class PartnerRuntime(
                 gateway.identity_store = store
             return store
 
+    def _bridge_sender_alt(self, store: Any, sender_id: str,
+                           alt: str, meta: dict, *,
+                           is_owner: bool = False) -> str:
+        """Attested WhatsApp LID<->PN bridge for direct
+        turns (devon-identity3).  Returns the joined
+        person_id, or "" when the pair shape refuses or
+        the coordinator refuses (conflict/quarantine) —
+        the caller keeps the sender's own stamp.  Pair
+        coalescing mirrors the gateway (1h) so a busy
+        chat does not re-preflight every turn.  Verdict
+        stamps kinds only; digits never ride meta."""
+        try:
+            from nomorals.core.cross_stack_bridge import (
+                LidMappingCoordinator, canon_surface_id,
+                whatsapp_id_kind)
+            sender = canon_surface_id("whatsapp", sender_id)
+            alt_c = canon_surface_id("whatsapp", alt)
+            kinds = {whatsapp_id_kind(sender),
+                     whatsapp_id_kind(alt_c)}
+            if sender == alt_c or kinds not in (
+                    {"lid", "phone_jid"}, {"lid", "bare"}):
+                meta["lid_mapping"] = {
+                    "ok": False,
+                    "error": "alt_pair_shape_refused",
+                    "kinds": sorted(kinds)}
+                return ""
+            pair = tuple(sorted((sender, alt_c)))
+            seen = getattr(self, "_lid_pair_seen", None)
+            if seen is None:
+                seen = self._lid_pair_seen = {}
+            now = time.time()
+            if pair in seen and now - seen[pair] < 3600.0:
+                meta["lid_mapping"] = {
+                    "ok": True, "coalesced": True,
+                    "kinds": sorted(kinds)}
+                known = store.surface_person(
+                    "whatsapp", sender)
+                return known[0] if known else ""
+            gateway = getattr(self, "gateway", None)
+            registry = getattr(
+                gateway, "member_registry", None) \
+                if gateway is not None else None
+            if registry is False:
+                registry = None
+            _known = {
+                sid: store.surface_person("whatsapp", sid)
+                for sid in (sender, alt_c)}
+            _owners = [v for v in _known.values()
+                       if v and v[1] and not v[2]]
+            _unknown = [sid for sid, v in _known.items()
+                        if v is None]
+            if _owners and len(_unknown) == 1 \
+                    and registry is None:
+                # Known owner surface + adapter-observed
+                # alt: link the alt onto the owner person
+                # directly.  Mint-then-bridge would refuse
+                # owner+non-owner under adapter-pn, and
+                # register_missing is adapter-only in the
+                # coordinator.  No registry bound here, so
+                # no second store can diverge.
+                if store.link(
+                        _owners[0][0], "whatsapp",
+                        _unknown[0],
+                        signal=(
+                            "whatsapp-bridge "
+                            f"{sorted(kinds)[0]}<->"
+                            f"{sorted(kinds)[1]} attested "
+                            "by owner-confirmed"),
+                        basis="whatsapp-bridge"):
+                    meta["lid_mapping"] = {
+                        "ok": True, "error": "",
+                        "kinds": sorted(kinds)}
+                    if len(seen) >= 10000:
+                        seen.pop(next(iter(seen)), None)
+                    seen[pair] = now
+                    return _owners[0][0]
+                meta["lid_mapping"] = {
+                    "ok": False, "error": "link_refused",
+                    "kinds": sorted(kinds)}
+                return ""
+            # Both-known owner mismatch: the adapter
+            # mapping plus an owner surface/verdict is an
+            # owner-confirmed attestation; adapter-pn
+            # alone rightly refuses to absorb an owner.
+            _attestor = "owner-confirmed" if (
+                _owners and not _unknown) or (
+                    is_owner and _owners) else "adapter-pn"
+            out = LidMappingCoordinator(
+                identity_store=store, registry=registry,
+                allow_single_store=registry is None).apply(
+                    sender, alt_c, attestor=_attestor,
+                    signal="adapter sender alt (runtime)",
+                    register_missing=not _unknown
+                    or _attestor == "adapter-pn")
+            meta["lid_mapping"] = {
+                "ok": bool(out.get("ok")),
+                "error": str(out.get("error") or ""),
+                "kinds": sorted(kinds)}
+            if not out.get("ok"):
+                return ""
+            if len(seen) >= 10000:
+                seen.pop(next(iter(seen)), None)
+            seen[pair] = now
+            return str(out.get("person_id") or "")
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                "runtime.PartnerRuntime.bridge_sender_alt",
+                exc)
+            return ""
+
     def _stamp_identity(self, message: ChatMessage) -> None:
         """Stamp ``meta["person_id"]`` from the IdentityStore
         at runtime intake (devon-identity2).
@@ -1879,9 +1989,14 @@ class PartnerRuntime(
         senders, unsigned webhook.  ``sender_alt_id`` is
         popped to a private attribute (gateway privacy
         parity: a phone-JID alt is plaintext digits and
-        must not reach brain/logs/settings); the attested
-        LID bridge remains the gateway coordinator's door.
-        Fail-open: never drops a message."""
+        must not reach brain/logs/settings).  A WhatsApp
+        sender-alt (LID <-> PN, adapter-observed) bridges
+        through the same LidMappingCoordinator the
+        gateway uses (devon-identity3) so direct turns
+        that bypass the gateway join the same person the
+        gateway path would; any other platform's alt is
+        stripped, never trusted.  Fail-open: never drops
+        a message."""
         try:
             meta = message.meta
             if not isinstance(meta, dict):
@@ -1923,23 +2038,53 @@ class PartnerRuntime(
             store = self._identity_store()
             if store is None:
                 return
+            # LID <-> PN bridging (devon-identity3) runs
+            # BEFORE the owner verdict is applied: minting
+            # the alt surface first and bridging second
+            # refuses owner+non-owner, so the bridge joins
+            # the surfaces as adapter-observed equals and
+            # the register below then folds the joined
+            # person into the owner record.  Same guard as
+            # the gateway door: WhatsApp seat only,
+            # lid+phone_jid / lid+bare shapes, never
+            # own-account senders, attestor fixed by the
+            # adapter/owner surface — never meta content.
+            # A conflict/quarantine refusal merges neither
+            # store and the stamp stays the sender's own.
+            _wa = {"wa": "whatsapp",
+                   "baileys": "whatsapp"}.get(
+                       platform, platform)
+            bridged = ""
+            if alt and _wa == "whatsapp" and not (
+                    meta.get("from_owner") is True
+                    or meta.get("self_chat") is True
+                    or meta.get("own_message") is True):
+                _lid = meta.get("lid_mapping")
+                if not (isinstance(_lid, dict)
+                        and _lid.get("ok")):
+                    bridged = self._bridge_sender_alt(
+                        store, sender_id, alt, meta,
+                        is_owner=is_owner)
             known = None
             surface = getattr(store, "surface_person", None)
             if callable(surface):
                 known = surface(platform, sender_id)
             if known and not known[2] and \
                     (known[1] or not is_owner):
-                meta["person_id"] = known[0]
-                return
-            person = store.register(
-                platform, sender_id,
-                display_name=str(
-                    getattr(message, "sender", "") or ""),
-                username=str(getattr(
-                    message, "sender_username", "") or ""),
-                is_owner=is_owner)
-            pid = str(getattr(person, "person_id", "")
-                      or "").strip()
+                pid = known[0]
+            else:
+                person = store.register(
+                    platform, sender_id,
+                    display_name=str(
+                        getattr(message, "sender", "") or ""),
+                    username=str(getattr(
+                        message, "sender_username", "")
+                        or ""),
+                    is_owner=is_owner)
+                pid = str(getattr(person, "person_id", "")
+                          or "").strip()
+            if bridged and not is_owner:
+                pid = bridged
             if pid:
                 meta["person_id"] = pid
         except Exception as exc:  # noqa: BLE001 - never drops

@@ -535,6 +535,14 @@ class PersonIdentityStore:
                 self._people[pid] = person
             except Exception:  # noqa: BLE001 — one bad row, not all
                 _log.warning("identity store: skipping bad row %s", pid)
+        # Legacy split owners (devon-identity3): duplicates
+        # minted before the owner flag auto-linked are ONE
+        # owner by definition — merge them into the earliest
+        # record at load instead of leaving settings/memory
+        # split until an operator notices.  Quarantined
+        # records never absorb or fold; conflicting trusted
+        # phones refuse by name (split review, not a guess).
+        self._reconcile_split_owners_locked()
         if _folded:
             # Plaintext tier-0 digits folded in memory must
             # leave the DISK now, not at some unrelated
@@ -622,6 +630,59 @@ class PersonIdentityStore:
             return None
         return min(owners, key=lambda p: (
             p.created_at or 0.0, p.person_id))
+
+    def reconcile_split_owners(self) -> dict[str, Any]:
+        """Merge legacy split-owner duplicates into one.
+
+        Public door for the load-time reconciliation
+        (devon-identity3): every non-quarantined
+        ``is_owner`` record is the same human by the
+        owner-flag definition, so duplicates fold into
+        the earliest-created record with a
+        ``legacy-split-owner`` audit signal.  Quarantined
+        owner records are split-review state and never
+        fold or absorb.  Distinct trusted phones across
+        the duplicates refuse the whole merge by name —
+        that shape is two humans or a poisoned flag, and
+        guessing would conflated them.  Kinds/counts
+        only; phone digits never echoed."""
+        with self._lock:
+            return self._reconcile_split_owners_locked()
+
+    def _reconcile_split_owners_locked(
+            self) -> dict[str, Any]:
+        owners = sorted(
+            (p for p in self._people.values()
+             if p.is_owner and not p.quarantine),
+            key=lambda p: (p.created_at or 0.0,
+                           p.person_id))
+        if len(owners) < 2:
+            return {"ok": True, "merged": 0,
+                    "person_id": owners[0].person_id
+                    if owners else ""}
+        phones = {
+            _trusted_phone(i) or _phone_from_jid(
+                i.platform_id)
+            for person in owners
+            for i in person.identities} - {""}
+        if len(phones) > 1:
+            _log.warning(
+                "identity: split-owner merge refused "
+                "(%d owner records, conflicting trusted "
+                "phones)", len(owners))
+            return {"ok": False,
+                    "error": "split_owner_phone_conflict",
+                    "merged": 0, "owners": len(owners)}
+        keep = owners[0]
+        merged = 0
+        for absorb in owners[1:]:
+            if self._merge_locked(
+                    keep.person_id, absorb.person_id,
+                    signal="legacy-split-owner"):
+                merged += 1
+        return {"ok": merged == len(owners) - 1,
+                "merged": merged,
+                "person_id": keep.person_id}
 
     def _find_by_phone_live(
             self, phone: str) -> Person | None:
@@ -886,6 +947,7 @@ class PersonIdentityStore:
         username: str = "",
         phone: str = "",
         phone_provenance: str = "",
+        basis: str = "",
     ) -> bool:
         """Explicitly link a platform identity to a person (owner-confirmed
         or username match). Records WHY for audit."""
@@ -940,6 +1002,7 @@ class PersonIdentityStore:
             "signal": signal,
             "confidence": confidence,
             "ts": time.time(),
+            **({"basis": basis} if basis else {}),
         }
         self._save()
         return True
@@ -1007,6 +1070,16 @@ class PersonIdentityStore:
             }
         if not keep.display_name and absorb.display_name:
             keep.display_name = absorb.display_name
+        # Absorb's audit trail and notes survive the fold:
+        # a merge that drops WHY a surface linked (or what
+        # the operator noted) makes the next split review
+        # guess.  Keep's own link rows win on conflict.
+        for _key, _row in absorb.links.items():
+            keep.links.setdefault(_key, _row)
+        if absorb.notes and absorb.notes not in keep.notes:
+            keep.notes = (
+                f"{keep.notes}\n{absorb.notes}".strip()
+                if keep.notes else absorb.notes)
         if absorb.is_owner:
             keep.is_owner = True
         del self._people[absorb_id]
