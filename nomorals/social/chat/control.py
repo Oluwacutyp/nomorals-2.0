@@ -90,7 +90,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "unregister_dynamic_command", "dynamic_commands",
            "MAX_STACK_DEPTH", "NON_STACKABLE_COMMANDS", "STACK_DENIAL_REPLY",
            "split_command_stack", "expand_prev_placeholders", "stack_header",
-           "start_door",
+           "start_door", "start_door_for",
            "WHATSAPP_UNSUPPORTED_KINDS", "TELEGRAM_CLEANUP_KINDS",
            "UsageError", "DeclaredAction", "PendingInput",
            "PendingInputStore", "USAGE_ERROR_REASONS",
@@ -3794,6 +3794,28 @@ def start_door(text) -> tuple[str, str] | None:
         if payload.lower() in PLATFORMS:
             return None  # owner's hot-start, not the front door
     return (addressee.strip().lower(), payload)
+
+def start_door_for(text, owners=None) -> tuple[str, str] | None:
+    """start_door, addressee-checked against our surface usernames.
+
+    fix95: dispatch already refused /start@OtherBot, but the
+    grid-clear and first-run sites asked only
+    ``start_door(...) is not None``, so another bot's /start
+    burned the once-per-chat grid-clear and first-run marks.
+    Bare/deep-link doors are always ours; an addressed door is
+    ours only when the addressee is a known surface username.
+    Unknown owners (empty/None) = unproven, handle as before,
+    matching dispatch. ``owners`` may be a mapping
+    {username: platform} or any iterable of usernames.
+    """
+    door = start_door(text)
+    if door is None or not door[0]:
+        return door
+    known = {str(k).strip().lower().lstrip("@")
+             for k in (owners or ())}
+    if known and door[0] not in known:
+        return None
+    return door
 
 
 # ── command stacking ───────────────────────────────────────────────────────

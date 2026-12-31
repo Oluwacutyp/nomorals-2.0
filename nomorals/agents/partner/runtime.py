@@ -12007,9 +12007,11 @@ class PartnerRuntime(
                 # abolished — the inline menu is the action
                 # surface; bare-menu replies clear any grid a
                 # client still holds, once per chat.
-                from ...social.chat.control import start_door as _sd
+                from ...social.chat.control import \
+                    start_door_for as _sd_for
                 if message.text.strip() == "/menu" or \
-                        _sd(message.text) is not None:
+                        _sd_for(message.text,
+                                self._surface_usernames()) is not None:
                     self._clear_menu_grid_once(message)
                 _okind, _ometa = self._control_output_kind(_cmd)
                 self._send_control_reply(
@@ -15418,7 +15420,7 @@ class PartnerRuntime(
             except Exception as exc:  # noqa: BLE001 parity never eats dispatch
                 record_failure("runtime.PartnerRuntime.parity_funnel", exc)
         from ...social.chat.control import parse_control as _parse
-        from ...social.chat.control import start_door as _start_door
+        from ...social.chat.control import start_door_for as _start_door_for
         delivered_before = _control_deliveries.get()
         # gapfix144 funnel progress: the timer arms before the
         # dispatch and the send step consumes the turn — a slow
@@ -15568,7 +15570,7 @@ class PartnerRuntime(
             # Bare /start parses as an arity error (it needs a
             # platform) but the inner dispatch serves it as the
             # menu trigger — its first-run row still applies.
-            if _start_door(text) is not None and reply:
+            if _start_door_for(text, self._surface_usernames()) is not None and reply:
                 with contextlib.suppress(Exception):
                     reply = self._help_first_run_row(
                         reply, chat_key, message)
@@ -15583,7 +15585,7 @@ class PartnerRuntime(
             # Best-effort — never eats or breaks a reply.
             with contextlib.suppress(Exception):
                 self._help_note_use(command.kind, chat_key, message)
-            if _start_door(text) is not None:
+            if _start_door_for(text, self._surface_usernames()) is not None:
                 with contextlib.suppress(Exception):
                     reply = self._help_first_run_row(
                         reply, chat_key, message)
