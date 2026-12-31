@@ -1,8 +1,9 @@
 name: team-system-gate
-# Anu correction 2026-12-30: hardening increments alone are not work.
-# Registry audit must pass (frozen treadmill successors stay frozen);
-# window audit is printed every push and must pass before any new
-# hardening lane claims. Landed != live.
+# Gate v3 (Merlin review3 challenge): treadmill <=0.34, real >=0.34,
+# evidence audit catches renamed lexicon slices, guard lists must
+# shrink, plan owners verified. Registry check must pass; window
+# audit printed every push and must pass before hardening claims.
+# Landed != live.
 on:
   push:
     branches: [main]
@@ -21,11 +22,9 @@ jobs:
           python-version: "3.12"
       - name: gate tests
         run: python3 -m unittest tests.test_team_system_gate tests.test_review2_slices -v
-      - name: lane registry audit (freeze enforcement)
+      - name: registry + named owners + freeze (must pass)
         run: |
           git log -30 --format=%s > /tmp/subjects.txt
-          python3 tools/team_system_gate.py --subjects /tmp/subjects.txt --lanes team_lanes.json > /tmp/gate.json || true
-          cat /tmp/gate.json
-          python3 -c "import json,sys; r=json.load(open('/tmp/gate.json')); sys.exit(1 if r.get('lane_problems') else 0)"
-      - name: window audit (tripwire, printed)
+          python3 tools/team_system_gate.py --subjects /tmp/subjects.txt --lanes team_lanes.json --check-registry
+      - name: window audit v3 (tripwire, printed)
         run: python3 tools/team_system_gate.py --subjects /tmp/subjects.txt || true

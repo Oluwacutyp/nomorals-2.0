@@ -302,3 +302,5 @@ one registry every surface reads.
 ✦ Think Creativity · Think Peace ✦ · Powered by peacethefirst
 
 Team system gate adopted (review2): tools/team_system_gate.py + team_lanes.json freeze treadmill successors (redact112+ etc.) unless closes_gap names a live/product gap; plan items 1-7 owned; scripts/devon_live_walk.py honest live-proof harness (BLOCKED when unconfigured/unreachable, never fixture-as-live); CI .github/workflows/team-system-gate.yml. Landed is not live.
+
+Team system gate v3 (review3, Merlin challenge): treadmill <=0.34, real progress >=0.34 across >=2 buckets, evidence audit over diffs catches renamed lexicon slices, finite guard lists must shrink via shape engine or name closes_gap, plan 1-7 named owners verified. Canary motion.py finite registry/exact-keep lists deleted by shape rules (-576KB). Landed is not live.
