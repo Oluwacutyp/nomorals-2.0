@@ -365,6 +365,11 @@ class PersonIdentityStore:
                 raw = json.load(fh)
         except (OSError, ValueError):
             return
+        if not isinstance(raw, dict):
+            # fix96: corrupt top level (list/str/number store)
+            # crashed load; corrupt rows already skip, so must
+            # the whole file. Legit dict stores unchanged.
+            return
         _folded = False
         _salt = str(raw.get("phone_claim_salt") or "")
         self._resolve_claim_salt(
@@ -376,7 +381,7 @@ class PersonIdentityStore:
             # discipline as folded plaintext digits.  When
             # strip is NOT ok the only copy stays put.
             _folded = True
-        for pid, prow in (raw.get("people") or {}).items():
+        for pid, prow in (raw.get("people") if isinstance(raw.get("people"), dict) else {}).items():
             try:
                 person = Person(
                     person_id=pid,
