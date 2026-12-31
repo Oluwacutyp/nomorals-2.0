@@ -52,15 +52,23 @@ Surfaces degrade honestly, never fakely:
   adapter with revoke + a fresh settled send).
 
 This module never raises: a session failure degrades to the plain
-send path, which is always available.
+send path, which is always available. The registry persists to
+``<home>/state/live_sessions.json`` when the runtime wires a path
+(ux-session1), so a restart edits the same live message instead
+of orphaning it; expiry + a size cap keep the store bounded.
 """
 
 from __future__ import annotations
 
 import inspect
+import json
 import logging
+import math
+import os
 import threading
-from typing import Any
+import time
+from pathlib import Path
+from typing import Any, Callable
 
 _log = logging.getLogger(__name__)
 
@@ -74,43 +82,192 @@ __all__ = [
 
 class LiveSessionRegistry:
     """(chat key, session) → the platform message id of the one
-    live message. In-memory by design: a restart forgets the map,
-    the next render posts fresh and re-records — the flow degrades
-    to one extra post, never to a broken state."""
+    live message.
 
-    def __init__(self) -> None:
+    With ``path`` set the map survives a restart: a render after
+    reboot edits the SAME live message instead of orphaning it
+    above a fresh post (the stale menu stayed tappable). The
+    store is one small JSON file, written atomically on every
+    record/forget; a corrupt, oversized or unwritable store
+    degrades to the old in-memory behaviour — this module never
+    raises. Entries expire (``max_age_s``) and the map is capped
+    (``max_entries``, newest kept) so a long-lived house cannot
+    grow it without bound; an expired record is never returned,
+    so a months-old message is not edited as if it were live.
+    Without ``path`` the registry is purely in-memory, exactly
+    as before (tests, ephemeral surfaces)."""
+
+    _MAX_KEY = 512
+    _MAX_ID = 256
+
+    def __init__(self, path: str | Path | None = None, *,
+                 max_entries: int = 512,
+                 max_age_s: float = 30 * 86400.0,
+                 clock: Callable[[], float] = time.time) -> None:
         self._lock = threading.Lock()
         self._live: dict[tuple[str, str], str] = {}
         # Which live messages carry MEDIA (a photo head): their
         # renders edit through the caption verb, not the text
         # verb (Telegram: editMessageCaption).
         self._media: dict[tuple[str, str], bool] = {}
+        self._updated: dict[tuple[str, str], float] = {}
+        self._path = Path(path) if path else None
+        self._max_entries = max(1, int(max_entries))
+        self._max_age_s = float(max_age_s)
+        self._clock = clock
+        if self._path is not None:
+            with self._lock:
+                self._load_locked()
 
+    # -- persistence (never raises) ------------------------------
+    def _fresh(self, updated: float, now: float) -> bool:
+        return (math.isfinite(updated)
+                and now - self._max_age_s <= updated <= now + 3600.0)
+
+    def _prune_locked(self, now: float) -> None:
+        stale = [k for k, ts in self._updated.items()
+                 if not self._fresh(ts, now)]
+        for k in stale:
+            self._live.pop(k, None)
+            self._media.pop(k, None)
+            self._updated.pop(k, None)
+        if len(self._live) > self._max_entries:
+            newest = sorted(self._updated.items(),
+                            key=lambda kv: kv[1], reverse=True)
+            for k, _ts in newest[self._max_entries:]:
+                self._live.pop(k, None)
+                self._media.pop(k, None)
+                self._updated.pop(k, None)
+
+    def _load_locked(self) -> None:
+        try:
+            raw = self._path.read_bytes()  # type: ignore[union-attr]
+            if len(raw) > 1_000_000:
+                return
+            data = json.loads(raw.decode("utf-8"))
+            rows = data.get("sessions") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                return
+            now = float(self._clock())
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                chat = str(row.get("chat") or "")
+                session = str(row.get("session") or "")
+                mid = str(row.get("message_id") or "")
+                if (not chat or not session or not mid
+                        or len(chat) > self._MAX_KEY
+                        or len(session) > self._MAX_KEY
+                        or len(mid) > self._MAX_ID):
+                    continue
+                try:
+                    updated = float(row.get("updated_at") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if not self._fresh(updated, now):
+                    continue
+                key = (chat, session)
+                if updated >= self._updated.get(key, -1.0):
+                    self._live[key] = mid
+                    self._media[key] = bool(row.get("media"))
+                    self._updated[key] = updated
+            self._prune_locked(now)
+        except Exception as exc:  # noqa: BLE001 - degrade to memory
+            _log.debug("live_session: store load failed: %s", exc)
+            self._live.clear()
+            self._media.clear()
+            self._updated.clear()
+
+    def _save_locked(self) -> None:
+        if self._path is None:
+            return
+        tmp = None
+        try:
+            self._prune_locked(float(self._clock()))
+            rows = [
+                {"chat": chat, "session": session,
+                 "message_id": self._live[(chat, session)],
+                 "media": bool(self._media.get((chat, session))),
+                 "updated_at": self._updated[(chat, session)]}
+                for (chat, session) in sorted(self._live)
+            ]
+            payload = json.dumps(
+                {"version": 1, "sessions": rows},
+                ensure_ascii=False, separators=(",", ":"))
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(
+                f".{self._path.name}.{os.getpid()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self._path)
+        except Exception as exc:  # noqa: BLE001 - degrade to memory
+            _log.debug("live_session: store save failed: %s", exc)
+            try:
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # -- registry -------------------------------------------------
     def record(self, chat_key: str, session: str, message_id: str,
                *, media: bool = False) -> None:
-        if not chat_key or not session or not message_id:
+        chat, sess, mid = str(chat_key or ""), str(session or ""), str(message_id or "")
+        if (not chat or not sess or not mid
+                or len(chat) > self._MAX_KEY
+                or len(sess) > self._MAX_KEY
+                or len(mid) > self._MAX_ID):
             return
         with self._lock:
-            self._live[(str(chat_key), str(session))] = str(message_id)
-            self._media[(str(chat_key), str(session))] = bool(media)
+            key = (chat, sess)
+            self._live[key] = mid
+            self._media[key] = bool(media)
+            self._updated[key] = float(self._clock())
+            self._save_locked()
 
     def lookup(self, chat_key: str, session: str) -> str:
         if not chat_key or not session:
             return ""
         with self._lock:
-            return self._live.get((str(chat_key), str(session)), "")
+            key = (str(chat_key), str(session))
+            if not self._fresh(self._updated.get(key, 0.0),
+                               float(self._clock())):
+                return ""
+            return self._live.get(key, "")
 
     def is_media(self, chat_key: str, session: str) -> bool:
         if not chat_key or not session:
             return False
         with self._lock:
-            return bool(self._media.get(
-                (str(chat_key), str(session)), False))
+            key = (str(chat_key), str(session))
+            if not self._fresh(self._updated.get(key, 0.0),
+                               float(self._clock())):
+                return False
+            return bool(self._media.get(key, False))
 
     def forget(self, chat_key: str, session: str) -> None:
         with self._lock:
-            self._live.pop((str(chat_key), str(session)), None)
-            self._media.pop((str(chat_key), str(session)), None)
+            key = (str(chat_key), str(session))
+            existed = key in self._live
+            self._live.pop(key, None)
+            self._media.pop(key, None)
+            self._updated.pop(key, None)
+            if existed:
+                self._save_locked()
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """JSON-safe view of the live records (newest first)."""
+        with self._lock:
+            now = float(self._clock())
+            return [
+                {"chat": chat, "session": session,
+                 "message_id": self._live[(chat, session)],
+                 "media": bool(self._media.get((chat, session))),
+                 "updated_at": self._updated[(chat, session)]}
+                for (chat, session), ts in sorted(
+                    self._updated.items(), key=lambda kv: kv[1],
+                    reverse=True)
+                if (chat, session) in self._live
+                and self._fresh(ts, now)
+            ]
 
 
 def tapped_message_id(message: Any) -> str:

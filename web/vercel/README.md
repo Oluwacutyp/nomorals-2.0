@@ -6,7 +6,7 @@ her own server — this page is the front, Devon is the back.
 
 ## What it is
 
-Three views, all real, all against Devon's actual API
+Four views, all real, all against Devon's actual API
 (`nomorals/api/server.py`):
 
 - **Chat** — sends messages to `POST /chat` (her model router) and shows the
@@ -17,6 +17,10 @@ Three views, all real, all against Devon's actual API
   beacon), `GET /ready` (database), `GET /events` (recent activity,
   auto-refreshes every 15s), `GET /tools` (what the saved token may call),
   plus links to her public pages (`/devon`, `/rules`) on the API address.
+- **Browser** — `GET /browser/sessions` (owner token): Devon's live
+  browser tabs in her API process as cards (session, kind, title, URL;
+  only http(s) URLs become links). Runtime-process tabs stay on chat
+  `/browser watch`; the card says so instead of inventing them.
 - **Pairing** — `GET /pair/state` and `POST /pair/action`: every account as a
   card with its status, live toggle verdicts, WhatsApp pairing code,
   Telegram login flow (code + 2FA password), the nine personal toggles as
@@ -146,7 +150,7 @@ settings default) with the port open.
 
 ## Files
 
-- `index.html` — the page: Chat / Status / Pairing views + Settings.
+- `index.html` — the page: Chat / Status / Browser / Pairing views + Settings.
 - `app.js` — the API client and all view logic. No dependency.
 - `styles.css` — vanilla CSS, no build step.
 - `README.md` — this file.
@@ -165,6 +169,7 @@ settings default) with the port open.
 | `POST /chat` | server.py:747 | `MODEL_CALL` | Chat with the model router |
 | `GET /events` | server.py:823 | `DB_READ` | Recent activity (polled) |
 | `GET /tools` | server.py:685 | token (filtered to grant) | Tools the token may call |
+| `GET /browser/sessions` | server.py (ux-session1) | `SYS_CONFIG` (owner) | Live browser session cards |
 | `GET /pair/state` | server.py:1145 | `SYS_CONFIG` (owner) | Pairing pool state |
 | `POST /pair/action` | server.py:1157 | `SYS_CONFIG` (owner) | Pairing actions |
 

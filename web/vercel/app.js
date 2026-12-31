@@ -10,6 +10,7 @@
  *                      -> LLMResponse dict {text, model, provider, ...}
  *   GET  /events       {events: [...]}  (EventBus snapshot)
  *   GET  /tools        {tools: [...]}   (schemas the token may call)
+ *   GET  /browser/sessions {ok, scope, live, sessions[]} (owner only)
  *   GET  /pair/state   {ok, counts, accounts[], owner_stopped, toggles, ...}
  *   POST /pair/action  {action, ...}    -> {ok, action, note, state} or
  *                      {ok:false, action, error}
@@ -213,7 +214,7 @@
 
   /* ── routing ──────────────────────────────────────────────── */
 
-  var VIEWS = ["chat", "status", "pair"];
+  var VIEWS = ["chat", "status", "browser", "pair"];
   var currentView = "chat";
 
   function route() {
@@ -227,6 +228,7 @@
       if (link) link.classList.toggle("active", v === hash);
     });
     if (hash === "status") refreshStatus();
+    if (hash === "browser") refreshBrowser();
     if (hash === "pair") refreshPair();
   }
 
@@ -422,6 +424,60 @@
     statusTimer = setInterval(function () {
       if (currentView === "status") refreshStatus();
     }, 15000);
+  }
+
+
+  /* ── browser card ─────────────────────────────────────────── */
+
+  /* Only http(s) session URLs become links; anything else the
+   * registry reports (about:, file:, a hostile scheme) renders
+   * as plain text, never a tappable door. */
+  function safeBrowserUrl(url) {
+    var u = String(url || "").trim();
+    return /^https?:\/\//i.test(u) ? u : "";
+  }
+
+  function refreshBrowser() {
+    var cards = $("browser-cards");
+    cards.innerHTML = "";
+    var note = function (text, tone) {
+      var c = el("div", "status-card" + (tone ? " " + tone : ""));
+      c.appendChild(el("p", "", text));
+      cards.appendChild(c);
+    };
+    note("Asking Devon's API for live browser sessions…");
+    return api("/browser/sessions").then(function (r) {
+      cards.innerHTML = "";
+      var sessions = (r && r.sessions) || [];
+      if (!sessions.length) {
+        note("No live browser sessions in her API process right now. " +
+          "Runtime tabs are watched from chat with /browser watch.");
+        return;
+      }
+      sessions.forEach(function (sess) {
+        var c = el("div", "status-card");
+        c.appendChild(el("h3", "", sess.display || sess.session || "browser"));
+        var meta = [sess.kind, sess.service].filter(Boolean).join(" · ");
+        if (meta) c.appendChild(el("p", "", meta));
+        if (sess.title) c.appendChild(el("p", "", sess.title));
+        var url = safeBrowserUrl(sess.url);
+        if (url) {
+          var a = el("a", "", url);
+          a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+          var row = el("p", ""); row.appendChild(a); c.appendChild(row);
+        } else if (sess.url) {
+          c.appendChild(el("p", "", String(sess.url)));
+        } else {
+          c.appendChild(el("p", "", "(no page yet)"));
+        }
+        cards.appendChild(c);
+      });
+    }).catch(function (err) {
+      cards.innerHTML = "";
+      note("Could not list browser sessions: " + err.message +
+        (err.status === 403
+          ? " (this card needs the owner token — check Settings.)" : ""), "err");
+    });
   }
 
   /* ── pairing ──────────────────────────────────────────────── */
@@ -696,6 +752,7 @@
   });
 
   $("status-refresh").addEventListener("click", function () { refreshStatus(); });
+  $("browser-refresh").addEventListener("click", function () { refreshBrowser(); });
   $("pair-refresh").addEventListener("click", function () { refreshPair(); });
   $("conn-test").addEventListener("click", function () { testConnection(true); });
 
@@ -749,6 +806,7 @@
     closeSettings();
     testConnection(true);
     if (currentView === "status") refreshStatus();
+    if (currentView === "browser") refreshBrowser();
     if (currentView === "pair") refreshPair();
   });
   $("settings-test").addEventListener("click", function () {

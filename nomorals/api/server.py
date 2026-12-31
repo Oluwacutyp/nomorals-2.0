@@ -1818,6 +1818,28 @@ class APIServer:
             from ..social.pairing_web import pairing_action
             return pairing_action(context, body)
 
+        # Live browser sessions for the web Browser card
+        # (ux-session1): the JSON-safe watch surface over the
+        # process-wide session registry. Same owner gate as
+        # pairing (sys.config, which the bounded default grant
+        # does not carry): live URLs/titles are the owner's
+        # browsing, not a public status field. Scope is honest:
+        # these are THIS API process's tabs; runtime-process
+        # sessions are watched from chat (/browser watch).
+        @self.route("GET", "/browser/sessions",
+                    description="Live browser sessions in this "
+                                "process: display, kind, url, "
+                                "title per tab (owner only)")
+        def browser_sessions(body: dict[str, Any],
+                             query: dict[str, str]) -> dict[str, Any]:
+            _require_capability(server._current_principal(),
+                                Capability.SYS_CONFIG)
+            from ..browser.sessions import live_view
+            view = live_view()
+            return {"ok": True, "scope": "api-process",
+                    "live": view.get("live", ""),
+                    "sessions": view.get("sessions", [])}
+
         # GET /stream is served directly by the request handler (SSE cannot
         # go through the JSON dispatch); its docs entry is registered here.
         self._route_docs[("GET", "/stream")] = (

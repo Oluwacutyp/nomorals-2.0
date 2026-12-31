@@ -16,6 +16,7 @@
   <nav class="nav" aria-label="Views">
     <a href="#/chat" data-view="chat" class="nav-link">Chat</a>
     <a href="#/status" data-view="status" class="nav-link">Status</a>
+    <a href="#/browser" data-view="browser" class="nav-link">Browser</a>
     <a href="#/pair" data-view="pair" class="nav-link">Pairing</a>
   </nav>
   <button id="settings-btn" class="btn btn-ghost" type="button">Settings</button>
@@ -75,6 +76,21 @@
         <a id="link-devon" class="btn" href="#" target="_blank" rel="noopener">Open her page</a>
         <a id="link-rules" class="btn" href="#" target="_blank" rel="noopener">Open group rules</a>
       </div>
+    </div>
+  </section>
+
+  <!-- ── Browser ──────────────────────────────────────────── -->
+  <section id="view-browser" class="view" aria-label="Live browser sessions" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <h1>Browser</h1>
+        <p class="panel-note">Devon's live browser tabs in her API process,
+        from her own session registry. Needs the owner token. Tabs in her
+        chat runtime process are watched from chat with
+        <code>/browser watch</code> — this card never invents them.</p>
+        <button id="browser-refresh" class="btn btn-small" type="button">Refresh</button>
+      </div>
+      <div id="browser-cards" class="status-cards"></div>
     </div>
   </section>
 

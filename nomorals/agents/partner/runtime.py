@@ -14062,13 +14062,21 @@ class PartnerRuntime(
         """The runtime's one live-session map (presentation
         architecture): (chat, session) → the platform id of the
         session's ONE live message. Lazily built like the other
-        runtime registries; in-memory — a restart forgets it and
-        the next render posts fresh (see live_session)."""
+        runtime registries; persisted beside the beacon under
+        ``<home>/state/`` (ux-session1) so a restart edits the
+        same live message instead of orphaning it above a fresh
+        post. No home → in-memory, exactly as before; a corrupt
+        or unwritable store degrades inside the registry."""
         registry = getattr(self, "_live_sessions_obj", None)
         if registry is None:
             from ...social.chat.live_session import LiveSessionRegistry
 
-            registry = self._live_sessions_obj = LiveSessionRegistry()
+            home = (getattr(self.settings, "home_path", None)
+                    or getattr(self.settings, "home", None) or "")
+            path = (os.path.join(str(home), "state",
+                                 "live_sessions.json")
+                    if home else None)
+            registry = self._live_sessions_obj = LiveSessionRegistry(path)
         return registry
 
     def _send_reply_media_head(self, message, media, text,  # type: ignore[no-untyped-def]
