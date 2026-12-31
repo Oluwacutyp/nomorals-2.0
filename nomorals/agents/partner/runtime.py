@@ -16254,19 +16254,35 @@ class PartnerRuntime(
             # The /settings door over the unified per-person
             # settings organ (audit #5): public, own record
             # only, group reply private via
-            # EPHEMERAL_GROUP_KINDS. Identity is the sender
-            # name the organ already keys on (canon_identity),
-            # falling back to the platform sender id.
+            # EPHEMERAL_GROUP_KINDS. Identity unification
+            # (devon-identity1): pass the full descriptor —
+            # person_id when meta carries one, platform +
+            # sender id (+ WhatsApp alt id), display name —
+            # so the organ keys on the strong id, aliases the
+            # name, and same-name strangers never collide.
             from ...social.chat.tgbot_buttons import actionable
             from ...tools.devon_settings import (
-                SETTINGS_DEFAULTS, read_settings, settings_door)
+                SETTINGS_DEFAULTS, identity_aliases,
+                read_settings, settings_door)
 
-            _who = str(getattr(message, "sender", "") or ""
-                       ).strip() or str(
-                           getattr(message, "sender_id", "")
-                           or "").strip()
+            _meta = getattr(message, "meta", None)
+            _meta = _meta if isinstance(_meta, dict) else {}
+            _who = {
+                "person_id": str(
+                    _meta.get("person_id") or "").strip(),
+                "platform": str(getattr(
+                    getattr(message, "chat", None),
+                    "platform", "") or "").strip(),
+                "platform_id": str(
+                    getattr(message, "sender_id", "")
+                    or _meta.get("user_id") or "").strip(),
+                "sender_alt_id": str(
+                    _meta.get("sender_alt_id") or "").strip(),
+                "name": str(getattr(message, "sender", "")
+                            or "").strip(),
+            }
             _text = settings_door(_who, command.tail)
-            if not _who:
+            if not identity_aliases(_who):
                 return _text
             _current, _explicit = read_settings(_who)
             _rows = []
