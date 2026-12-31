@@ -21,9 +21,10 @@
  * Two ways to reach the API (Settings -> mode):
  *   direct — the browser calls the API address straight. Needs the API to
  *            allow this site's origin (CORS on the API side).
- *   proxy  — the browser calls this same site under /api/..., and Vercel
- *            rewrites it to the API. No CORS needed, but the rewrite rule
- *            must be added to vercel.json first (see README).
+ *   proxy  — the browser calls this same site under /api/..., and the
+ *            shipped edge middleware (middleware.js) rewrites it to the
+ *            operator-set DEVON_API_ORIGIN. No CORS and no API address
+ *            needed in Settings; unset origin answers an honest 503.
  */
 (function () {
   "use strict";
@@ -151,7 +152,7 @@
         ". " +
         (settings.mode === "direct"
           ? "If she is running, this is usually CORS: her API must allow this site's address — see the README (CORS), or switch to Vercel proxy mode in Settings."
-          : "If the proxy rule is not in vercel.json yet, add it (README) and redeploy — or switch to Direct mode in Settings."));
+          : "If DEVON_API_ORIGIN is not set on the Vercel project yet, set it (README) and redeploy — or switch to Direct mode in Settings."));
       e.network = true;
       throw e;
     });
@@ -612,14 +613,44 @@
 
   /* ── settings modal ───────────────────────────────────────── */
 
+  function selectedMode() {
+    var mode = "direct";
+    document.querySelectorAll('input[name="set-mode"]').forEach(function (r) {
+      if (r.checked) mode = r.value;
+    });
+    return mode === "proxy" ? "proxy" : "direct";
+  }
+
+  /* Required follows the mode, never the other way round: Direct cannot
+   * work without an address + token, while proxy's whole point is that
+   * the browser needs neither address (the site forwards /api/...) nor
+   * a token just to save the choice. Static `required` attributes made
+   * proxy unsavable — browser validation fired before this JS ran. */
+  function syncSettingsMode() {
+    var proxy = selectedMode() === "proxy";
+    $("set-api-base").required = !proxy;
+    $("set-token").required = !proxy;
+    $("set-api-hint").textContent = proxy
+      ? "Not needed in proxy mode — this site forwards /api/… to her API. " +
+        "Leave it blank, or keep an address saved for Direct fallback."
+      : "Her API on the server she runs on, with the port. No trailing slash.";
+    $("set-token-hint").textContent = proxy
+      ? "Needed for health, chat and pairing — but you can save proxy " +
+        "mode first and add the token after."
+      : "The owner token gives full control. Anyone holding it runs " +
+        "Devon — keep it to yourself and do not share this browser profile.";
+    return proxy ? "proxy" : "direct";
+  }
+
   function openSettings() {
     $("set-api-base").value = settings.apiBase;
     $("set-token").value = settings.token;
     var radios = document.querySelectorAll('input[name="set-mode"]');
     radios.forEach(function (r) { r.checked = (r.value === settings.mode); });
+    var mode = syncSettingsMode();
     $("settings-result").textContent = "";
     $("settings-modal").hidden = false;
-    $("set-api-base").focus();
+    $(mode === "proxy" ? "set-token" : "set-api-base").focus();
   }
   function closeSettings() { $("settings-modal").hidden = true; }
 
@@ -672,6 +703,9 @@
     });
   });
 
+  document.querySelectorAll('input[name="set-mode"]').forEach(function (r) {
+    r.addEventListener("change", syncSettingsMode);
+  });
   $("settings-btn").addEventListener("click", openSettings);
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-modal").addEventListener("click", function (ev) {
@@ -681,12 +715,14 @@
     ev.preventDefault();
     var apiBase = $("set-api-base").value.trim().replace(/\/+$/, "");
     var token = $("set-token").value;
-    var mode = "direct";
-    document.querySelectorAll('input[name="set-mode"]').forEach(function (r) {
-      if (r.checked) mode = r.value;
-    });
+    var mode = syncSettingsMode();
     if (mode === "direct" && !apiBase) {
       $("settings-result").textContent = "Enter the API address for Direct mode.";
+      return;
+    }
+    if (mode === "direct" && !token) {
+      $("settings-result").textContent =
+        "Enter the API token for Direct mode — or switch to Vercel proxy to save without it.";
       return;
     }
     settings = { apiBase: apiBase, token: token, mode: mode };
@@ -700,10 +736,7 @@
   $("settings-test").addEventListener("click", function () {
     var apiBase = $("set-api-base").value.trim().replace(/\/+$/, "");
     var token = $("set-token").value;
-    var mode = "direct";
-    document.querySelectorAll('input[name="set-mode"]').forEach(function (r) {
-      if (r.checked) mode = r.value;
-    });
+    var mode = syncSettingsMode();
     var prev = settings;
     settings = { apiBase: apiBase, token: token, mode: mode };
     testConnection(true).finally(function () { settings = prev; });
@@ -716,6 +749,7 @@
     document.querySelectorAll('input[name="set-mode"]').forEach(function (r) {
       r.checked = (r.value === "direct");
     });
+    syncSettingsMode();
     $("settings-result").textContent = "Saved settings forgotten.";
     setConn("bad", "Not connected — open Settings and enter Devon's API address and token.");
   });

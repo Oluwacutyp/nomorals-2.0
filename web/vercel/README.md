@@ -66,22 +66,21 @@ clean architecture. It needs her API to allow this site's origin — see
 **CORS** below. Until CORS is set, the browser blocks the calls and the page
 says so (it names CORS as the likely cause).
 
-**Vercel proxy.** The browser calls this same site under `/api/…` and Vercel
-forwards it to her API, server to server. The browser never talks to her API
-directly, so no CORS is needed and nothing on her server has to change. To
-use it, add this rewrite to the `vercel.json` at the repo root and redeploy:
+**Vercel proxy.** The browser calls this same site under `/api/…` and the
+shipped edge middleware (`middleware.js` at the repo root) rewrites it to her
+API, server to server. The browser never talks to her API directly, so no
+CORS is needed and nothing on her server has to change. The site operator
+sets one environment variable on the Vercel project and redeploys:
 
-```json
-{
-  "rewrites": [
-    { "source": "/api/:match*", "destination": "https://YOUR-EC2-API-HOST:8731/:match*" }
-  ]
-}
+```
+DEVON_API_ORIGIN=https://her-real-api-host:8731
 ```
 
-Replace `YOUR-EC2-API-HOST:8731` with her real API host and port. Then pick
-**Vercel proxy** in Settings. In proxy mode the API address field is ignored
-(the rewrite decides where the calls go); the token still comes from Settings.
+Then pick **Vercel proxy** in Settings — no API address is needed there (the
+middleware decides where the calls go), and the mode can be saved before a
+token is entered; the token still comes from Settings and is needed for
+health/chat/pairing. If `DEVON_API_ORIGIN` is unset or invalid, `/api/…`
+answers `503` JSON naming the missing setting instead of a silent 404.
 
 ## CORS — what her API needs (Direct mode)
 
@@ -126,7 +125,7 @@ route except `/live`, so an unknown site still cannot act without it).
 Restart her API after the change.
 
 Until that wiring lands, **use Vercel proxy mode** — it works with no change
-on her server.
+on her server, once `DEVON_API_ORIGIN` is set on the Vercel project.
 
 ## Her server must be reachable
 
@@ -144,8 +143,9 @@ settings default) with the port open.
 - `styles.css` — vanilla CSS, no build step.
 - `README.md` — this file.
 - `../vercel.json` (repo root) — `outputDirectory: web/vercel`,
-  `framework: null`, `cleanUrls: true`. The proxy rewrite is **not** in it
-  by default; add it from the snippet above if you use proxy mode.
+  `framework: null`, `cleanUrls: true`.
+- `../middleware.js` (repo root) — the proxy rewrite: `/api/…` →
+  `DEVON_API_ORIGIN`, or an honest `503` when that env var is unset.
 
 ## Endpoints used (all real — read from `nomorals/api/server.py`)
 
@@ -175,7 +175,7 @@ failed turn in the conversation.
 ## Honest limits
 
 - The page cannot reach her API at all until either CORS is wired (Direct)
-  or the proxy rewrite is added (proxy). Both are documented above; neither
+  or `DEVON_API_ORIGIN` is set (proxy). Both are documented above; neither
   is faked — if the connection is not set up, the page says so and names the
   cause instead of showing a spinner forever.
 - The chat is the model router, not the full runtime. It will not run slash

@@ -121,14 +121,14 @@
     <form id="settings-form" autocomplete="off">
       <label>Devon API address
         <input id="set-api-base" type="url" inputmode="url"
-               placeholder="https://your-server:8731" required>
-        <span class="field-hint">Her API on the server she runs on, with the port.
+               placeholder="https://your-server:8731">
+        <span class="field-hint" id="set-api-hint">Her API on the server she runs on, with the port.
         Example: <code>https://203.0.113.10:8731</code>. No trailing slash.</span>
       </label>
       <label>API token
         <input id="set-token" type="password" autocomplete="current-password"
-               placeholder="Devon's API token (NM_API_TOKEN)" required>
-        <span class="field-hint">The owner token gives full control. Anyone holding it
+               placeholder="Devon's API token (NM_API_TOKEN)">
+        <span class="field-hint" id="set-token-hint">The owner token gives full control. Anyone holding it
         runs Devon — keep it to yourself and do not share this browser profile.</span>
       </label>
       <fieldset>
@@ -141,8 +141,9 @@
         <label class="radio">
           <input type="radio" name="set-mode" value="proxy">
           <span><strong>Vercel proxy</strong> — the browser calls this same site
-          (<code>/api/…</code>) and Vercel forwards it to her API. No CORS needed,
-          but you must add the proxy rule to <code>vercel.json</code> first (README).</span>
+          (<code>/api/…</code>) and Vercel forwards it to her API. No CORS and no
+          API address needed here; the site operator sets
+          <code>DEVON_API_ORIGIN</code> on the Vercel project (README).</span>
         </label>
       </fieldset>
       <p id="settings-result" class="settings-result" role="status"></p>
