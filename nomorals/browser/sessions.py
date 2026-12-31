@@ -20,7 +20,10 @@ Rules of this module:
 """
 from __future__ import annotations
 
+import json
+import os
 import threading
+import time
 import weakref
 from typing import Any
 
@@ -263,22 +266,178 @@ def describe_sessions(sessions: list[dict[str, Any]]) -> str:
     for rec in sessions:
         where = rec["url"] or "(no page yet)"
         title = f" — {rec['title']}" if rec["title"] else ""
+        where_proc = (f", {rec['process']}" if rec.get("remote")
+                      else "")
         lines.append(f"  {rec['display']} — {where} "
-                     f"({rec['kind']}){title}")
+                     f"({rec['kind']}{where_proc}){title}")
     return "\n".join(lines)
 
 
-def live_view() -> dict[str, Any]:
+# --- cross-process session feed (ux-session2) ---------------------
+# The API and chat runtime are often separate processes sharing one
+# home. Each process publishes a bounded, heartbeat-stamped snapshot
+# of ITS tabs to <home>/state/browser_sessions_feed.json; readers
+# merge fresh snapshots from other processes with their own local
+# registry. Stale/corrupt/hostile feed data is excluded, never
+# invented around. No home/feed env = process-local, as before.
+_FEED_FIELDS = ("service", "session", "display", "tab_id", "url",
+                "title", "kind")
+_FEED_MAX_AGE_S = 45.0
+_FEED_KEEP_S = 300.0
+_FEED_MAX_PROCESSES = 16
+_FEED_MAX_SESSIONS = 64
+
+
+def feed_path(home: Any = None) -> str:
+    """Feed file for a home, or "" when no home is known."""
+    explicit = os.environ.get("NM_BROWSER_SESSION_FEED", "").strip()
+    if explicit:
+        return explicit
+    base = _safe_str(home) or os.environ.get("NM_HOME", "").strip()
+    if not base:
+        return ""
+    return os.path.join(base, "state", "browser_sessions_feed.json")
+
+
+def _bounded(value: Any, limit: int = 500) -> str:
+    return _safe_str(value)[:limit]
+
+
+def _feed_record(rec: dict[str, Any]) -> dict[str, Any]:
+    return {k: _bounded(rec.get(k), 1000 if k == "url" else 300)
+            for k in _FEED_FIELDS}
+
+
+def _read_feed_raw(path: str) -> tuple[list[dict[str, Any]], bool]:
+    """(process entries, corrupt?) — never raises."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except FileNotFoundError:
+        return [], False
+    except Exception:  # noqa: BLE001 - corrupt feed = no feed
+        return [], True
+    if not isinstance(raw, dict):
+        return [], True
+    entries = raw.get("processes")
+    if not isinstance(entries, list):
+        return [], True
+    return [e for e in entries if isinstance(e, dict)][
+        :_FEED_MAX_PROCESSES * 4], False
+
+
+def publish_feed(home: Any = None, *, label: str = "",
+                 now: float | None = None) -> bool:
+    """Publish this process's tabs to the shared feed. Never raises;
+    returns False when no feed is configured or the write fails."""
+    path = feed_path(home)
+    if not path:
+        return False
+    stamp = time.time() if now is None else float(now)
+    try:
+        mine = [_feed_record(r) for r in live_sessions()][
+            :_FEED_MAX_SESSIONS]
+        entries, _ = _read_feed_raw(path)
+        kept = []
+        for e in entries:
+            try:
+                pid = int(e.get("pid") or 0)
+                beat = float(e.get("heartbeat") or 0)
+            except (TypeError, ValueError):
+                continue
+            if pid == os.getpid() or stamp - beat > _FEED_KEEP_S:
+                continue
+            kept.append(e)
+        kept.append({
+            "pid": os.getpid(),
+            "label": _bounded(label or os.environ.get(
+                "NM_PROCESS_LABEL", "") or "process", 80),
+            "heartbeat": stamp, "sessions": mine})
+        kept = kept[-_FEED_MAX_PROCESSES:]
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "processes": kept}, fh)
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001 - feed never breaks browsing
+        _log.debug("browser session feed publish failed",
+                   exc_info=True)
+        return False
+
+
+def read_feed(home: Any = None, *, now: float | None = None,
+              max_age_s: float = _FEED_MAX_AGE_S) -> dict[str, Any]:
+    """Fresh other-process sessions from the feed. Never raises."""
+    path = feed_path(home)
+    out: dict[str, Any] = {"configured": bool(path), "corrupt": False,
+                           "fresh_processes": 0, "stale_processes": 0,
+                           "sessions": []}
+    if not path:
+        return out
+    stamp = time.time() if now is None else float(now)
+    entries, corrupt = _read_feed_raw(path)
+    out["corrupt"] = corrupt
+    for e in entries:
+        try:
+            pid = int(e.get("pid") or 0)
+            beat = float(e.get("heartbeat") or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid == os.getpid() or pid <= 0:
+            continue
+        age = stamp - beat
+        if age < -60 or age > max_age_s:
+            out["stale_processes"] += 1
+            continue
+        out["fresh_processes"] += 1
+        label = _bounded(e.get("label") or "process", 80)
+        rows = e.get("sessions")
+        if not isinstance(rows, list):
+            continue
+        for row in rows[:_FEED_MAX_SESSIONS]:
+            if not isinstance(row, dict):
+                continue
+            rec = _feed_record(row)
+            if not rec["session"]:
+                continue
+            rec.update({"process": label, "pid": pid,
+                        "age_s": round(max(0.0, age), 1),
+                        "remote": True})
+            out["sessions"].append(rec)
+    return out
+
+
+def live_view(home: Any = None, *, label: str = "api") -> dict[str, Any]:
     """JSON-safe live view: the human list plus one plain record per
-    tab (no live objects, no hooks). Shared by the CLI (local +
-    daemon) so both surfaces describe the same process the same
-    way. This is the PROCESS's own live tabs — Devon's runtime
-    sessions live in her process and are watched from chat
-    (``/browser watch``), never from here."""
-    sessions = live_sessions()
+    tab (no live objects, no hooks), merged with fresh
+    other-process snapshots from the shared feed when a home is
+    known (ux-session2). Remote rows are labelled process/pid/
+    age; stale processes are counted, not shown as live."""
+    publish_feed(home, label=label)
+    feed = read_feed(home)
+    sessions = [{**_feed_record(rec), "process": label,
+                 "pid": os.getpid(), "age_s": 0.0, "remote": False}
+                for rec in live_sessions()]
+    seen = {(r["pid"], r["service"], r["session"], r["tab_id"])
+            for r in sessions}
+    for rec in feed["sessions"]:
+        key = (rec["pid"], rec["service"], rec["session"],
+               rec["tab_id"])
+        if key not in seen:
+            sessions.append(rec)
+            seen.add(key)
+    counts: dict[str, int] = {}
+    for rec in sessions:
+        counts[rec["session"]] = counts.get(rec["session"], 0) + 1
+    for rec in sessions:
+        if counts[rec["session"]] > 1:
+            rec["display"] = (f"{rec['session']} "
+                              f"[{rec['process']}]")
     return {"live": describe_sessions(sessions),
-            "sessions": [
-                {k: rec[k] for k in (
-                    "service", "session", "display", "tab_id",
-                    "url", "title", "kind")}
-                for rec in sessions]}
+            "scope": ("cross-process" if feed["configured"]
+                      else "api-process"),
+            "feed": {k: feed[k] for k in (
+                "configured", "corrupt", "fresh_processes",
+                "stale_processes")},
+            "sessions": sessions}

@@ -8130,6 +8130,16 @@ class PartnerRuntime(
             from ..beacon import build_beacon_state, write_status
 
             write_status(self.settings.home, build_beacon_state(self))
+            # ux-session2: publish this process's browser tabs to
+            # the shared feed on the same cadence, so the API/web
+            # Browser card sees runtime tabs (freshness-labelled).
+            try:
+                from ...browser.sessions import publish_feed
+
+                publish_feed(self.settings.home, label="runtime")
+            except Exception:  # noqa: BLE001 - feed is best-effort
+                _log.debug("browser feed publish failed",
+                           exc_info=True)
         except Exception as e:
             record_failure("runtime.PartnerRuntime._tick_beacon", e)
             _log.debug("status beacon write failed", exc_info=True)

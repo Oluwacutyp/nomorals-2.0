@@ -84,10 +84,9 @@
     <div class="panel">
       <div class="panel-head">
         <h1>Browser</h1>
-        <p class="panel-note">Devon's live browser tabs in her API process,
-        from her own session registry. Needs the owner token. Tabs in her
-        chat runtime process are watched from chat with
-        <code>/browser watch</code> — this card never invents them.</p>
+        <p class="panel-note">Devon's live browser tabs across processes sharing her home (fresh feed snapshots, labelled by process and age),
+        Needs the owner token. Stale processes are excluded, never
+        shown as live; <code>/browser watch</code> remains the chat view.</p>
         <button id="browser-refresh" class="btn btn-small" type="button">Refresh</button>
       </div>
       <div id="browser-cards" class="status-cards"></div>

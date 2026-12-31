@@ -450,14 +450,17 @@
       cards.innerHTML = "";
       var sessions = (r && r.sessions) || [];
       if (!sessions.length) {
-        note("No live browser sessions in her API process right now. " +
-          "Runtime tabs are watched from chat with /browser watch.");
+        note("No live browser sessions right now" +
+          (r && r.scope === "cross-process"
+            ? " in any fresh process sharing her home." 
+            : " in her API process. Runtime tabs are watched " +
+              "from chat with /browser watch."));
         return;
       }
       sessions.forEach(function (sess) {
         var c = el("div", "status-card");
         c.appendChild(el("h3", "", sess.display || sess.session || "browser"));
-        var meta = [sess.kind, sess.service].filter(Boolean).join(" · ");
+        var meta = [sess.kind, sess.service, sess.remote ? (sess.process + " · " + Math.round(sess.age_s || 0) + "s ago") : sess.process].filter(Boolean).join(" · ");
         if (meta) c.appendChild(el("p", "", meta));
         if (sess.title) c.appendChild(el("p", "", sess.title));
         var url = safeBrowserUrl(sess.url);

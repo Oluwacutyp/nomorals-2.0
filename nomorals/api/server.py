@@ -1819,24 +1819,26 @@ class APIServer:
             return pairing_action(context, body)
 
         # Live browser sessions for the web Browser card
-        # (ux-session1): the JSON-safe watch surface over the
-        # process-wide session registry. Same owner gate as
-        # pairing (sys.config, which the bounded default grant
-        # does not carry): live URLs/titles are the owner's
-        # browsing, not a public status field. Scope is honest:
-        # these are THIS API process's tabs; runtime-process
-        # sessions are watched from chat (/browser watch).
+        # (ux-session1/2): JSON-safe watch surface, owner-gated
+        # like pairing. With a home, live_view merges fresh
+        # other-process feed snapshots (runtime tabs included,
+        # labelled process/age; stale excluded). No home =
+        # honest api-process scope.
         @self.route("GET", "/browser/sessions",
-                    description="Live browser sessions in this "
-                                "process: display, kind, url, "
+                    description="Live browser sessions across "
+                                "processes sharing this home: "
                                 "title per tab (owner only)")
         def browser_sessions(body: dict[str, Any],
                              query: dict[str, str]) -> dict[str, Any]:
             _require_capability(server._current_principal(),
                                 Capability.SYS_CONFIG)
             from ..browser.sessions import live_view
-            view = live_view()
-            return {"ok": True, "scope": "api-process",
+            home = (getattr(getattr(context, "settings", None),
+                            "home", "") or "")
+            view = live_view(home=home or None, label="api")
+            return {"ok": True,
+                    "scope": view.get("scope", "api-process"),
+                    "feed": view.get("feed", {}),
                     "live": view.get("live", ""),
                     "sessions": view.get("sessions", [])}
 
