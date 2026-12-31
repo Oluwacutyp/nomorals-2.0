@@ -56,11 +56,23 @@ class LiveWalk(unittest.TestCase):
         self.assertIn("not_billing_blocked", r["missing"])
 
     def test_healthy_live(self):
+        # livewalk1: a fixture page saying "chat composer" is not live;
+        # endpoint proof needs build stamp + real composer + greeting.
+        sha = "a" * 40
         def fetch(url):
-            body = "ok" if url.endswith("/health") else "chat composer"
+            body = ('{"ok": true, "build": "' + sha + '"}'
+                    if url.endswith("/health") else
+                    "Good evening <textarea></textarea><button>Send</button>")
             return {"url": url, "status": 200, "seconds": 0.5, "body": body}
-        r = walk_mod.walk("https://example.invalid", fetcher=fetch)
+        r = walk_mod.walk("https://example.invalid", fetcher=fetch,
+                          expected_sha=sha)
         self.assertTrue(r["live"], r)
+        fixture = walk_mod.walk(
+            "https://example.invalid",
+            fetcher=lambda url: {"url": url, "status": 200,
+                                 "seconds": 0.5, "body": "chat composer"},
+            expected_sha=sha)
+        self.assertFalse(fixture["live"], fixture)
 
 
 try:
