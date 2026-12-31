@@ -4,7 +4,7 @@ Devon recruits for vacancies: each vacancy is an independent job
 with its own candidate queue, its own scraper, its own stats and
 its own CV flow.  The complement of :mod:`nomorals.careers` (the
 owner's own job hunt) — this package is the hiring side, the
-Jobilate recruiter's domain built as Devon's own module, not a
+JobForge recruiter's domain built as Devon's own module, not a
 wrapper around the separate recruiter bot.
 
 The complete corporation, specialist by specialist:

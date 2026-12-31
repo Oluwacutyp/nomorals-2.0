@@ -295,7 +295,7 @@ one registry every surface reads.
 | Peace-xmd | WhatsApp economy · Jianghu | [Peace-xmd](https://github.com/Oluwacutyp/Peace-xmd) |
 | GoldenSwing | XAUUSD engine · measured | [goldenswing](https://github.com/Oluwacutyp/goldenswing) |
 | Devon Arena | playable arena | [Devon_arena](https://github.com/Oluwacutyp/Devon_arena) |
-| Jobilate | recruiter bot | [jobilate-recruiter-bot](https://github.com/Oluwacutyp/jobilate-recruiter-bot) |
+| JobForge | recruiter bot | [jobforge](https://github.com/Oluwacutyp/jobforge) |
 
 ◆ Telegram https://t.me/mjhmtgrg · ◆ WhatsApp https://whatsapp.com/channel/0029Vb98gZO1noz9cuVDbo47 · ◆ X https://x.com/Oluwacutyp
 

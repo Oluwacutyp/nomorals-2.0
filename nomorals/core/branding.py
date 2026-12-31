@@ -129,8 +129,8 @@ HOUSE_PRODUCTS = (
      "https://github.com/Oluwacutyp/goldenswing"),
     ("Devon Arena", "playable arena",
      "https://github.com/Oluwacutyp/Devon_arena"),
-    ("Jobilate", "recruiter bot",
-     "https://github.com/Oluwacutyp/jobilate-recruiter-bot"),
+    ("JobForge", "recruiter bot",
+     "https://github.com/Oluwacutyp/jobforge"),
 )
 
 HOUSE_ASSETS = {
