@@ -12987,6 +12987,52 @@ class PartnerRuntime(
                 f"{reply if reply else '(no output)'}")
         return "\n".join(parts)
 
+    def _masthead_timezone_name(self, message=None,
+                                  chat_key: str = ""):
+        """The zone this chat's masthead greets in, or None.
+
+        Precedence: explicit per-message zone (adapter-set
+        ``message.meta`` timezone_name/timezone/tz) > the chat's
+        active profile zone (``/profile switch`` — owner default,
+        member/custom when switched) > None, leaving
+        ``menu_masthead_facts`` on its NM_OWNER_TZ/server-local
+        chain. A zone that does not resolve is skipped to the
+        next source, so garbage meta can never mask a valid
+        profile zone or force a silent-UTC greeting. Never
+        raises: a menu must render even when profile state is
+        unreadable (masthead2)."""
+        def _valid(value):
+            if not isinstance(value, str):
+                return None
+            zone = " ".join(value.split())[:80]
+            if not zone:
+                return None
+            try:
+                from zoneinfo import ZoneInfo
+
+                ZoneInfo(zone)
+            except Exception:  # noqa: BLE001 - bad zone: next source
+                return None
+            return zone
+
+        try:
+            meta = getattr(message, "meta", None)
+            if isinstance(meta, dict):
+                for key in ("timezone_name", "timezone", "tz"):
+                    zone = _valid(meta.get(key))
+                    if zone:
+                        return zone
+            from ...profiles.service import ProfileService
+
+            profile = ProfileService.from_context(
+                getattr(self, "context", None)).active_profile(
+                    chat_key or "")
+            return _valid(getattr(profile, "timezone", None))
+        except Exception as exc:  # noqa: BLE001 - menu survives it
+            record_failure(
+                "runtime.PartnerRuntime._masthead_timezone_name", exc)
+            return None
+
     def _menu_session_reply(self, message, chat_key, command):  # type: ignore[no-untyped-def]
         """The live menu render for /menu, /list, /commands and bare
         /help — or None when this surface keeps the catalog text path.
@@ -13042,6 +13088,8 @@ class PartnerRuntime(
                 platform=platform, public_only=public_only,
                 home=True, continuation=True,
                 media=self._menu_head_media(platform),
+                timezone_name=self._masthead_timezone_name(
+                    message, chat_key),
                 beacon_home=getattr(getattr(self, "settings", None),
                              "home", None))
         if not topic:
@@ -13057,6 +13105,8 @@ class PartnerRuntime(
                 platform=platform, public_only=public_only,
                 home=True, continuation=tapped,
                 media=self._menu_head_media(platform),
+                timezone_name=self._masthead_timezone_name(
+                    message, chat_key),
                 beacon_home=getattr(getattr(self, "settings", None),
                              "home", None))
         return menu_session_render(
@@ -15365,7 +15415,7 @@ class PartnerRuntime(
                     if _home is not None:
                         return _home
                 from ...social.chat.control import help_menu
-                return help_menu("whatsapp", beacon_home=getattr(getattr(self, "settings", None), "home", None))
+                return help_menu("whatsapp", timezone_name=self._masthead_timezone_name(message, chat_key), beacon_home=getattr(getattr(self, "settings", None), "home", None))
             # Telegram /start is the same front door as /menu
             # (presentation Phase 2, 2026-11-11): the live session
             # home serves it wherever the session can serve — the
@@ -15381,7 +15431,7 @@ class PartnerRuntime(
                     message, chat_key, _menu_cmd)
                 if _home is not None:
                     return _home
-            return public_menu_text(beacon_home=getattr(getattr(self, "settings", None), "home", None))
+            return public_menu_text(timezone_name=self._masthead_timezone_name(message, chat_key), beacon_home=getattr(getattr(self, "settings", None), "home", None))
 
         # Natural phrasing for the representation review: "/how did I do"
         # Natural phrasing for the representation review: "/how did I do"
@@ -15693,8 +15743,8 @@ class PartnerRuntime(
             if (chat_key or "").partition(":")[0].strip().lower() \
                     in ("whatsapp", "wa"):
                 from ...social.chat.control import help_menu
-                return help_menu("whatsapp", beacon_home=getattr(getattr(self, "settings", None), "home", None))
-            return public_menu_text(beacon_home=getattr(getattr(self, "settings", None), "home", None))
+                return help_menu("whatsapp", timezone_name=self._masthead_timezone_name(message, chat_key), beacon_home=getattr(getattr(self, "settings", None), "home", None))
+            return public_menu_text(timezone_name=self._masthead_timezone_name(message, chat_key), beacon_home=getattr(getattr(self, "settings", None), "home", None))
 
         # The originating surface, from the chat key — one computation,
         # used by the grant denial below, the SMS surface gate and the
@@ -15954,7 +16004,7 @@ class PartnerRuntime(
             # (content; the outbound formatter converts per platform).
             if platform in ("whatsapp", "wa") and not (arg or command.tail):
                 from ...social.chat.control import help_menu
-                return help_menu("whatsapp", beacon_home=getattr(getattr(self, "settings", None), "home", None))
+                return help_menu("whatsapp", timezone_name=self._masthead_timezone_name(message, chat_key), beacon_home=getattr(getattr(self, "settings", None), "home", None))
             # The FULL tail is the topic (arg is only its first
             # word — /help save a song used to search "save").
             topic = (command.tail or arg or "").strip()
