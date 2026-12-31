@@ -89,6 +89,7 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "unregister_dynamic_command", "dynamic_commands",
            "MAX_STACK_DEPTH", "NON_STACKABLE_COMMANDS", "STACK_DENIAL_REPLY",
            "split_command_stack", "expand_prev_placeholders", "stack_header",
+           "start_door",
            "WHATSAPP_UNSUPPORTED_KINDS", "TELEGRAM_CLEANUP_KINDS",
            "UsageError", "DeclaredAction", "PendingInput",
            "PendingInputStore", "USAGE_ERROR_REASONS",
@@ -3748,6 +3749,44 @@ def parse_control(text: str) -> ControlCommand | None:
                               usage_error=error)
     return ControlCommand(kind=kind, arg=arg, tail=tail,
                           addressee=addressee)
+
+
+def start_door(text) -> tuple[str, str] | None:
+    """The /start front door, in every shape Telegram sends it.
+
+    Returns ``(addressee, payload)`` when the text is the menu /
+    greeting trigger: bare ``/start``, the group command-menu
+    form ``/start@BotName`` (optionally with a payload), and the
+    deep-link form ``/start <payload>`` (t.me/<bot>?start=...).
+    Returns ``None`` for everything else — in particular
+    ``/start <known-platform>`` stays the owner's hot-start, and
+    a multi-word tail is not a deep-link payload (Telegram
+    payloads are one token), so it keeps its existing parse.
+
+    One generic mechanism for every surface: dispatch, the
+    non-owner gate, the first-run row and the grid-clear all ask
+    this instead of comparing ``text == "/start"``, which missed
+    the addressed and deep-link shapes and sent new users to a
+    hot-start usage error instead of the menu (ux-real3).
+    """
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return None
+    words = stripped[1:].split(None, 1)
+    if not words:
+        return None
+    kind, _, addressee = words[0].partition("@")
+    if kind.lower() != "start":
+        return None
+    payload = words[1].strip() if len(words) > 1 else ""
+    if payload:
+        if len(payload.split()) != 1:
+            return None
+        if payload.lower() in PLATFORMS:
+            return None  # owner's hot-start, not the front door
+    return (addressee.strip().lower(), payload)
 
 
 # ── command stacking ───────────────────────────────────────────────────────

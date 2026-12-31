@@ -4181,6 +4181,7 @@ class PartnerRuntime(
                     GROUP_ADMIN_COMMANDS,
                     GROUP_DECISION_COMMANDS,
                     caller_may_run,
+                    start_door,
                 )
 
                 # Bare /start and bare /menu are menu triggers (the
@@ -4190,13 +4191,17 @@ class PartnerRuntime(
                 # when the addressee is THIS surface. /menu <group>
                 # is catalog navigation (audience-filtered render);
                 # /start <platform> is the owner's hot-start.
+                _door = start_door(message.text)
                 bare_menu = (
-                    command.kind in ("menu", "start")
-                    and not command.tail
-                    and (not command.addressee
-                         or self._surface_usernames().get(
-                             command.addressee)
-                         == message.chat.platform))
+                    (command.kind == "menu" and not command.tail
+                     and (not command.addressee
+                          or self._surface_usernames().get(
+                              command.addressee)
+                          == message.chat.platform))
+                    or (_door is not None
+                        and (not _door[0]
+                             or self._surface_usernames().get(_door[0])
+                             == message.chat.platform)))
                 _is_op = self._is_operator(message)
                 if (bare_menu or command.kind == "error"
                         or caller_may_run(command.kind, _is_op,
@@ -11680,7 +11685,9 @@ class PartnerRuntime(
                 # abolished — the inline menu is the action
                 # surface; bare-menu replies clear any grid a
                 # client still holds, once per chat.
-                if message.text.strip() in ("/start", "/menu"):
+                from ...social.chat.control import start_door as _sd
+                if message.text.strip() == "/menu" or \
+                        _sd(message.text) is not None:
                     self._clear_menu_grid_once(message)
                 _okind, _ometa = self._control_output_kind(_cmd)
                 self._send_control_reply(
@@ -15027,6 +15034,7 @@ class PartnerRuntime(
             except Exception as exc:  # noqa: BLE001 parity never eats dispatch
                 record_failure("runtime.PartnerRuntime.parity_funnel", exc)
         from ...social.chat.control import parse_control as _parse
+        from ...social.chat.control import start_door as _start_door
         delivered_before = _control_deliveries.get()
         # gapfix144 funnel progress: the timer arms before the
         # dispatch and the send step consumes the turn — a slow
@@ -15176,7 +15184,7 @@ class PartnerRuntime(
             # Bare /start parses as an arity error (it needs a
             # platform) but the inner dispatch serves it as the
             # menu trigger — its first-run row still applies.
-            if text.strip() == "/start" and reply:
+            if _start_door(text) is not None and reply:
                 with contextlib.suppress(Exception):
                     reply = self._help_first_run_row(
                         reply, chat_key, message)
@@ -15191,7 +15199,7 @@ class PartnerRuntime(
             # Best-effort — never eats or breaks a reply.
             with contextlib.suppress(Exception):
                 self._help_note_use(command.kind, chat_key, message)
-            if text.strip() == "/start":
+            if _start_door(text) is not None:
                 with contextlib.suppress(Exception):
                     reply = self._help_first_run_row(
                         reply, chat_key, message)
@@ -15296,13 +15304,36 @@ class PartnerRuntime(
             detailed_help,
             parse_control,
             public_menu_text,
+            start_door as _start_door,
         )
         from ..power import power_mode_for
 
-        # Bare /start is a menu trigger, not the /start <platform>
-        # hot-start (which needs an argument). Checked before
-        # parse_control, which would error on the missing argument.
-        if text.strip() == "/start":
+        # The /start front door is a menu trigger in every shape
+        # Telegram sends it — bare, /start@BotName (group command
+        # menu), /start <payload> (deep link) — not the
+        # /start <platform> hot-start, which start_door leaves to
+        # parse_control. Checked before parse_control, which
+        # would error on the missing platform argument or treat
+        # a deep-link payload as a platform name (ux-real3).
+        _door = _start_door(text)
+        if _door is not None and _door[0]:
+            # Addressed to an account that is not one of ours:
+            # not our door at all (claim layer rule 1, repeated
+            # here so direct dispatch cannot answer for another
+            # bot). Unknown owners = unproven, handle as before.
+            _owners = self._surface_usernames()
+            if _owners and _door[0] not in _owners:
+                return ""
+        if _door is not None:
+            if _door[1] and message is not None:
+                # Preserve the deep-link payload for onboarding;
+                # never echo it into the menu (untrusted text).
+                try:
+                    _meta = getattr(message, "meta", None)
+                    if isinstance(_meta, dict):
+                        _meta.setdefault("start_payload", _door[1])
+                except Exception:  # noqa: BLE001 - never breaks chat
+                    pass
             # Personal bot (owner-only surface): the hub card, whose
             # inline buttons the adapter derives from the card's
             # header (gated path) / the hub origin (personal path).
