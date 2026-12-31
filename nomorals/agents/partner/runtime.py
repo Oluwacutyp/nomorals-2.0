@@ -16192,6 +16192,39 @@ class PartnerRuntime(
         if kind == "repdismiss":
             return self._control_repdismiss(command.tail, message)
 
+        if kind == "settings":
+            # The /settings door over the unified per-person
+            # settings organ (audit #5): public, own record
+            # only, group reply private via
+            # EPHEMERAL_GROUP_KINDS. Identity is the sender
+            # name the organ already keys on (canon_identity),
+            # falling back to the platform sender id.
+            from ...social.chat.tgbot_buttons import actionable
+            from ...tools.devon_settings import (
+                SETTINGS_DEFAULTS, read_settings, settings_door)
+
+            _who = str(getattr(message, "sender", "") or ""
+                       ).strip() or str(
+                           getattr(message, "sender_id", "")
+                           or "").strip()
+            _text = settings_door(_who, command.tail)
+            if not _who:
+                return _text
+            _current, _explicit = read_settings(_who)
+            _rows = []
+            _keys = list(SETTINGS_DEFAULTS)
+            for _i in range(0, len(_keys), 2):
+                _row = []
+                for _k in _keys[_i:_i + 2]:
+                    _other = "off" if _current[_k] else "on"
+                    _row.append((
+                        f"{_k}: {'on' if _current[_k] else 'off'}"
+                        f" → {_other}",
+                        f"settings {_k} {_other}"))
+                _rows.append(_row)
+            _rows.append([("↺ Reset all", "settings reset")])
+            return actionable(_text, _rows)
+
         if kind == "gsettings":
             return self._control_gsettings(command.tail, message)
 

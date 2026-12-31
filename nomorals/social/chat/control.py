@@ -141,7 +141,8 @@ TELEGRAM_P5_KINDS: frozenset[str] = frozenset(
 #: group's p5 ephemeral switch cannot make it public.  A
 #: failed ephemeral attempt falls back to DM, then to a
 #: pointer line: it is never silently public.
-EPHEMERAL_GROUP_KINDS: frozenset[str] = frozenset({"balance"})
+EPHEMERAL_GROUP_KINDS: frozenset[str] = frozenset(
+    {"balance", "settings"})
 
 #: wave 87: the commands that start a game directly.  The Social Operator
 #: lets these through in EVERY chat (games are social); the Core Mind only
@@ -774,7 +775,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "map-route", "headline", "teardown", "movie",
     "tts", "stt", "look", "image", "lens", "decode", "dns", "whois",
     "cipher", "wisdom", "think",
-    "rules", "member", "lookup", "getpp", "glog", "gsettings", "strikes",
+    "rules", "member", "lookup", "getpp", "glog", "gsettings", "settings", "strikes",
     "setlog", "unsetlog", "log", "nolog", "lock", "unlock",
     "locks",
     "recheck", "joinq", "captcha", "raidtime", "raidactiontime",
@@ -2370,6 +2371,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "rep": (0, None),         # /rep [@member] — the reputation book: one person's file, or the book's shape (§32)
     "repclear": (0, None),    # /repclear <member id> — lift a reputation restriction in this group (§32)
     "repdismiss": (0, None),  # /repdismiss <record id> — dismiss a reputation record's warnings for this group (§32)
+    "settings": (0, 3),     # /settings [list|<name> [on|off]|reset [<name>]] — YOUR Devon switches (per-person, public; group reply private)
     "gsettings": (0, None),   # /gsettings [welcome|goodbye|clean on|off|rules add|clear|flood <n>|links ...] — group settings (admins; P1)
     "balance": (0, 2),        # /balance — your sparks + the group treasury (P2 economy)
     "tokens": (0, None),      # /tokens [transfer @member <n>|treasury <n>|reverse <entry>|verify|flags [member]|clear <member>] — the TokenEconomy transfer/admin surface (dead-things revival D-4)
@@ -7937,6 +7939,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/gsettings | /gsettings welcome on|off | /gsettings rules add <text> | /gsettings rules clear | /gsettings flood <n> | /gsettings links <domains>|off | /gsettings economy on|off | /gsettings tax <pct> | /gsettings autonomy on|off | /gsettings anticrash on|off | /gsettings antitag <n>",
             "example": "/gsettings rules add No spam",
             "related": "/rules /glog /strikes"},
+    "settings": {"what": "your own Devon switches — commands, living economy, clan/alliance and their invites, tap buttons, instant feedback, quote context, daily brief, anticipatory nudges, silent DM, group redaction. One per-person record honoured everywhere it applies; defaults are all on, you turn any of them off or back on, or reset. Yours alone — nobody else's record is touched, and in a group the answer comes to you privately. Group switches are /gsettings (admins).",
+            "usage": "/settings | /settings <name> on|off | /settings <name> | /settings reset [<name>]",
+            "example": "/settings buttons off",
+            "related": "/gsettings /profile /features"},
     "balance": {"what": "your sparks balance in this group, with your recent ledger and the group treasury. Sparks are group game points — earned by chatting, streaks, quests, work, mining and in-group game wins.",
             "usage": "/balance",
             "example": "/balance",
@@ -9342,7 +9348,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "calendar", "repurpose", "engage", "cases", "runs", "jobs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
                            "browser", "takeover", "paper", "backup"]),
-    ("platform control", ["start", "stop", "profile", "chatmode", "style",
+    ("platform control", ["start", "stop", "settings", "profile", "chatmode", "style",
                           "doctor", "registry", "core", "context", "organs",
                           "update", "pull", "deploy", "restart"]),
     ("groups & communities", ["rules", "member", "lookup", "getpp", "phone", "glog", "gsettings",
@@ -9709,7 +9715,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",
-     ["rules", "member", "lookup", "getpp", "phone", "glog", "gsettings", "strikes",
+     ["rules", "member", "lookup", "getpp", "phone", "glog", "gsettings", "settings", "strikes",
       "setlog", "unsetlog", "log", "nolog", "lock", "unlock", "locks",
       "recheck", "joinq", "captcha", "raidtime", "raidactiontime",
       "autoantiraid", "console", "groups", "ghealth", "digest", "community", "gbackup",

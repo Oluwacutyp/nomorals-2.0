@@ -50,6 +50,7 @@ __all__ = [
     "explicit_settings", "setting_key", "parse_setting_value",
     "canon_identity", "settings_store_path", "sync_settings",
     "read_settings", "write_setting", "reset_settings",
+    "settings_door", "render_settings",
 ]
 
 #: Have-all defaults: ON for every new person, every surface.
@@ -284,3 +285,123 @@ def reset_settings(identity: Any, *,
                                   "migrated": True}
             _save(path, data)
     return dict(SETTINGS_DEFAULTS), {}
+
+
+#: Plain label per setting for the chat door (generic: any new
+#: default key renders from its own name until labelled here).
+SETTING_LABELS: dict[str, str] = {
+    "commands": "commands", "economy": "living economy",
+    "gang": "clan (gang)", "federation": "alliance (federation)",
+    "gang_invites": "clan invites",
+    "federation_invites": "alliance invites",
+    "ux_buttons": "tap buttons",
+    "instant_feedback": "instant feedback",
+    "quote_context": "quote context",
+    "daily_brief": "daily brief",
+    "anticipatory": "anticipatory nudges",
+    "silent_dm": "silent DM",
+    "group_redaction": "group redaction",
+}
+
+
+def render_settings(current: dict[str, bool],
+                    explicit: dict[str, bool]) -> str:
+    """The /settings list: every switch, its state, and whether
+    the person chose it or it is the have-all default."""
+    lines = ["⚙️ Your Devon settings — one record, honoured "
+             "everywhere it applies:"]
+    for key in SETTINGS_DEFAULTS:
+        label = SETTING_LABELS.get(key, key.replace("_", " "))
+        state = "on" if current.get(key, True) else "off"
+        mark = " · your choice" if key in explicit else ""
+        lines.append(f"• {label} ({key}): {state}{mark}")
+    lines.append("")
+    lines.append("Change one: /settings <name> on|off — e.g. "
+                 "/settings buttons off, /settings brief on. "
+                 "Plain aliases work (clan, alliance, feedback, "
+                 "quote, dm, redaction).")
+    lines.append("Back to defaults: /settings reset. "
+                 "One switch: /settings <name>.")
+    lines.append("Group switches live in /gsettings (admins); "
+                 "these are yours alone.")
+    return "\n".join(lines)
+
+
+def settings_door(identity: Any, tail: Any = "", *,
+                  organ_store_path: str = "",
+                  settings_store_path: str = "") -> str:
+    """The /settings chat door over this organ — list, toggle,
+    reset, in plain words. Generic over SETTINGS_DEFAULTS and
+    SETTING_ALIASES: a new setting is reachable the day it is
+    added, no door edit. Writes only the caller's own record;
+    unknown names/values write nothing and say so."""
+    if not canon_identity(identity):
+        return ("I can't tell whose settings these are on this "
+                "surface, so I won't guess — send /settings "
+                "from an account Devon can name.")
+    kw = {"organ_store_path": organ_store_path,
+          "settings_store_path": settings_store_path}
+    words = str(tail or "").strip().lower().replace("=", " ").split()
+    # Plain-word forms: "turn off buttons" / "set brief on".
+    if words[:1] in (["turn"], ["switch"], ["set"]):
+        words = words[1:]
+        if len(words) == 2 and parse_setting_value(words[0]) is not None:
+            words = [words[1], words[0]]
+    if not words or words in (["list"], ["status"], ["show"],
+                              ["help"]):
+        current, explicit = read_settings(identity, **kw)
+        return render_settings(current, explicit)
+    if words == ["reset"]:
+        current, explicit = reset_settings(identity, **kw)
+        return ("Settings reset — everything back on "
+                "(have-all defaults).\n\n"
+                + render_settings(current, explicit))
+    if words[0] == "reset" and len(words) == 2:
+        key = setting_key(words[1])
+        if key not in SETTINGS_DEFAULTS:
+            return _unknown_setting(words[1])
+        current, explicit = write_setting(
+            identity, key, SETTINGS_DEFAULTS[key], **kw)
+        return (f"{key} is back to its default "
+                f"({'on' if current[key] else 'off'}).\n\n"
+                + render_settings(current, explicit))
+    if len(words) == 1:
+        key = setting_key(words[0])
+        if key not in SETTINGS_DEFAULTS:
+            return _unknown_setting(words[0])
+        current, explicit = read_settings(identity, **kw)
+        label = SETTING_LABELS.get(key, key.replace("_", " "))
+        state = "on" if current[key] else "off"
+        other = "off" if current[key] else "on"
+        return (f"{label} ({key}) is {state}"
+                + (" — your choice." if key in explicit
+                   else " — the default.")
+                + f" Change it: /settings {key} {other}.")
+    if len(words) == 2:
+        key = setting_key(words[0])
+        value = parse_setting_value(words[1])
+        if key not in SETTINGS_DEFAULTS:
+            return _unknown_setting(words[0])
+        if value is None:
+            return (f"I didn't change anything — '{words[1]}' "
+                    f"isn't on or off. Try /settings {key} on "
+                    f"or /settings {key} off.")
+        current, explicit = write_setting(
+            identity, key, value, **kw)
+        label = SETTING_LABELS.get(key, key.replace("_", " "))
+        return (f"{label} ({key}) is now "
+                f"{'on' if current[key] else 'off'} — honoured "
+                f"everywhere it applies.\n\n"
+                + render_settings(current, explicit))
+    return ("I didn't change anything — that shape isn't one "
+            "I know. /settings lists yours; /settings "
+            "<name> on|off changes one; /settings reset "
+            "restores defaults.")
+
+
+def _unknown_setting(raw: str) -> str:
+    known = ", ".join(SETTINGS_DEFAULTS)
+    return (f"I didn't change anything — '{raw}' isn't a "
+            f"setting I know. Yours are: {known}. "
+            f"Aliases: clan, alliance, buttons, feedback, "
+            f"quote, brief, dm, redaction.")
