@@ -119,6 +119,29 @@ class IndependentCensusTests(unittest.TestCase):
                if r["tool"] == "telegram_unban"][0]
         self.assertNotEqual(row["class"], "reachable")
 
+    def test_compiler_overlay_dedupes_site_example(self):
+        # Site example identical to an overlay utterance must not
+        # double-count: merge is site-first with dedupe, and the
+        # candidate still matches on the examples field.
+        overlay = examples_for("git_commit")
+        self.assertTrue(overlay)
+        specs = [spec("git_commit", "Commit.",
+                      examples=[overlay[0]]),
+                 spec("evolve_git",
+                      "Branch control for evolution commits.")]
+        plan = compile_intent(overlay[0], specs)
+        step = plan["steps"][0]
+        self.assertEqual(step["candidates"][0]["tool"],
+                         "git_commit")
+        self.assertIn("examples",
+                      step["candidates"][0]["matched"])
+
+    def test_registry_imports_merge_examples(self):
+        # Registry registration applies the same overlay; the
+        # import chain must resolve in a clean tree.
+        from nomorals.tools import registry as registry_mod
+        self.assertIs(registry_mod.merge_examples, merge_examples)
+
     def test_rich_description_reaches_independently(self):
         specs = [
             spec("telegram_unban",

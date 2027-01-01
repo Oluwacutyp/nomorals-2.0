@@ -62,6 +62,8 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
+from .plain_word_examples import merge_examples
+
 __all__ = ["watch_learned_recovery_audit",
            "verify_learned_recovery_audit_watch_receipt",
            "render_learned_recovery_audit_watch_digest",
@@ -389,7 +391,12 @@ def _candidate_index(specs: list[Any]) -> tuple[list[dict[str, Any]],
         if not name or name.startswith("__"):
             continue
         description = str(_spec_field(spec, "description", "") or "")
-        examples = _spec_field(spec, "examples", []) or []
+        # Overlay applied in the candidate index too (as at
+        # registration and in the census probe): a spec dict that
+        # never passed through registry.register still carries the
+        # curated plain-word examples, deduplicated site-first.
+        examples = merge_examples(
+            name, _spec_field(spec, "examples", []) or [])
         actions = list((_spec_field(spec, "action_capabilities", {})
                         or {}).keys())
         params = _spec_field(spec, "parameters", {}) or {}
