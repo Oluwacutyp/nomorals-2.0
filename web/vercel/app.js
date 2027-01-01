@@ -578,9 +578,17 @@
     var out = { id: raw.id, role: role,
       text: raw.text.slice(0, 1000) };
     if (raw.edited === true) out.edited = true;
+    /* Only the random sending-device tag rides a quote
+     * of an owner entry; claimed names never ride, junk
+     * strips, Devon/deleted/unresolved name none. */
+    if (role === "you" &&
+        typeof raw.device === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
+      out.device = raw.device;
+    }
     return out;
   }
-  function quoteLabel(quote) {
+  function quoteLabel(quote, presenceRaw) {
     var q = cleanQuote(quote);
     if (!q) return "";
     if (q.unresolved) {
@@ -591,10 +599,15 @@
       return "Replying to a message that was deleted.";
     }
     var who = q.role === "devon" ? "Devon" : "you";
+    var deviceName = (q.device &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(q.device, presenceRaw) : "";
     var text = q.text.length > 140
       ? q.text.slice(0, 140) + "…" : q.text;
-    return "Replying to " + who + ": " + text +
-      (q.edited ? " (edited)" : "");
+    return "Replying to " + who +
+      (deviceName
+        ? " (sent on " + deviceName + ")" : "") +
+      ": " + text + (q.edited ? " (edited)" : "");
   }
   function canReply(entry) {
     return !!(entry && typeof entry.id === "string" &&
@@ -8660,7 +8673,7 @@ function editedItemLabel(row) {
  * outside this window is named as such and its words are
  * never invented beyond that snapshot. Queued,
  * undelivered and deleted replies never list. */
-function quotedPanelRow(entries, entry, idx) {
+function quotedPanelRow(entries, entry, idx, presenceRaw) {
   if (!entry || entry.undelivered === true ||
       entry.queued === true ||
       entry.deleted === true) return null;
@@ -8722,6 +8735,9 @@ function quotedPanelRow(entries, entry, idx) {
     attachments: names,
     quoteId: quote.id,
     quoteSender: quoteSender,
+    quoteDeviceName: (quote.device &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(quote.device, presenceRaw) : "",
     quotePreview: quotePreview || "[attachment]",
     parentIndex: parentIndex,
     parentState: parentState,
@@ -8729,14 +8745,14 @@ function quotedPanelRow(entries, entry, idx) {
       isFinite(entry.ts) && entry.ts > 0)
       ? entry.ts : 0 };
 }
-function buildQuotedPanel(rawEntries, query, filter) {
+function buildQuotedPanel(rawEntries, query, filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var q = String(query || "").trim().toLowerCase();
   var f = (filter === "in-window" || filter === "outside")
     ? filter : "all";
   var rows = [], total = 0, inWindow = 0;
   entries.forEach(function (entry, idx) {
-    var row = quotedPanelRow(entries, entry, idx);
+    var row = quotedPanelRow(entries, entry, idx, presenceRaw);
     if (!row) return;
     total += 1;
     if (row.parentState === "in-window") inWindow += 1;
@@ -8746,6 +8762,7 @@ function buildQuotedPanel(rawEntries, query, filter) {
         row.parentState === "in-window") return;
     var hay = (row.sender + " " + row.preview + " " +
       row.quoteSender + " " + row.quotePreview + " " +
+      (row.quoteDeviceName || "") + " " +
       row.parentState + " " +
       row.attachments.join(" ")).toLowerCase();
     if (q && hay.indexOf(q) < 0) return;
@@ -8787,7 +8804,10 @@ function quotedItemLabel(row) {
     }).join(" "));
   }
   parts.push("quoting " +
-    (row.quoteSender ? row.quoteSender + ": " : "") +
+    (row.quoteSender ? row.quoteSender : "") +
+    (row.quoteDeviceName
+      ? " (sent on " + row.quoteDeviceName + ")" : "") +
+    (row.quoteSender ? ": " : "") +
     row.quotePreview);
   parts.push(row.parentState === "in-window"
     ? "quoted message in this window"
@@ -10312,7 +10332,7 @@ function buildConversationOverview(entries, floor,
         preview: threadItemLabel(item) });
     });
   var quotedInWindow = 0, quotedOutside = 0;
-  buildQuotedPanel(list, "", "all").items
+  buildQuotedPanel(list, "", "all", presenceRaw).items
     .forEach(function (row) {
       var entry = list[row.index];
       if (!conversationVisible(entry, fl) ||
@@ -10325,6 +10345,7 @@ function buildConversationOverview(entries, floor,
           sender: row.sender, preview: row.preview,
           attachments: row.attachments,
           quoteId: row.quoteId, quoteSender: "",
+          quoteDeviceName: "",
           quotePreview: "a message outside this " +
             "window",
           parentIndex: -1, parentState: "outside",
@@ -10913,7 +10934,17 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     if (e.edited === true) item.edited = true;
     if (e.undelivered === true) item.undelivered = true;
     if (e.queued === true) item.queued = true;
-    if (quote && quote.id !== item.id) item.quote = quote;
+    if (quote && quote.id !== item.id) {
+      var exportedQuote = { id: quote.id };
+      if (quote.unresolved) exportedQuote.unresolved = true;
+      else if (quote.deleted) exportedQuote.deleted = true;
+      else {
+        exportedQuote.role = quote.role;
+        exportedQuote.text = quote.text;
+        if (quote.edited) exportedQuote.edited = true;
+      }
+      item.quote = exportedQuote;
+    }
     var list = [], seen = {};
     (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
       : []).forEach(function (m) {
@@ -13093,9 +13124,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
     pendingReply = { id: entry.id,
       role: entry.role === "user" ? "you" : entry.role,
       text: entry.text };
+    if (entry.sent_device) {
+      pendingReply.device = entry.sent_device;
+    }
     var bar = $("chat-reply-bar"), label = $("chat-reply-text");
     if (bar && label) {
-      label.textContent = quoteLabel(pendingReply);
+      label.textContent = quoteLabel(pendingReply,
+        presenceSynced);
       bar.hidden = false;
     }
     saveDraft();
@@ -13184,7 +13219,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
       label = $("chat-reply-text");
     if (bar && label) {
       label.textContent =
-        quoteLabel(pendingReply);
+        quoteLabel(pendingReply, presenceSynced);
       bar.hidden = !pendingReply;
     }
     try {
@@ -13251,7 +13286,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
       var bar = $("chat-reply-bar"),
         label = $("chat-reply-text");
       if (bar && label) {
-        label.textContent = quoteLabel(pendingReply);
+        label.textContent = quoteLabel(pendingReply,
+        presenceSynced);
         bar.hidden = false;
       }
     }
@@ -13261,7 +13297,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
   function quoteBlock(quote) {
     var q = cleanQuote(quote);
     if (!q) return null;
-    return el("div", "chat-quote", quoteLabel(q));
+    return el("div", "chat-quote",
+      quoteLabel(q, presenceSynced));
   }
   function replyButton(entry) {
     if (!canReply(entry)) return null;
@@ -14290,10 +14327,15 @@ function searchFilterStatusText(rawQuery, rawFilters,
   var sentNameSig = null;
   function sentNameRender() {
     var sig = chatTranscript.map(function (e) {
-      return e.sent_device ? e.sent_device + ":" +
-        (typeof deviceLabelFor === "function"
-          ? deviceLabelFor(e.sent_device,
-              presenceSynced) : "") : "";
+      var q = e.quote && e.quote.device
+        ? e.quote.device : "";
+      return (e.sent_device || q)
+        ? (e.sent_device || "") + ":" + q + ":" +
+          (typeof deviceLabelFor === "function"
+            ? deviceLabelFor(e.sent_device || q,
+                presenceSynced) + "/" +
+              deviceLabelFor(q, presenceSynced)
+            : "") : "";
     }).join("|");
     if (sig === sentNameSig) return;
     sentNameSig = sig;
@@ -17718,7 +17760,7 @@ function lightboxDownloadName(m){
   }
   function renderQuotedPanel() {
     var total = buildQuotedPanel(
-      chatTranscript, "", "all").total;
+      chatTranscript, "", "all", presenceSynced).total;
     var toggle = $("chat-quoted-toggle");
     if (toggle) {
       toggle.textContent = total
@@ -17734,7 +17776,7 @@ function lightboxDownloadName(m){
     var filter = $("chat-quoted-filter");
     var panel = buildQuotedPanel(chatTranscript,
       search ? search.value : "",
-      filter ? filter.value : "all");
+      filter ? filter.value : "all", presenceSynced);
     $("chat-quoted-head").textContent =
       quotedPanelHeader(panel);
     var list = $("chat-quoted-list");

@@ -805,9 +805,16 @@ function cleanQuote(raw) {
   var out = { id: raw.id, role: role,
     text: raw.text.slice(0, 1000) };
   if (raw.edited === true) out.edited = true;
+  /* Only the random sending-device tag rides a quote of
+   * an owner entry; claimed names never ride, junk
+   * strips, Devon/deleted/unresolved quotes name none. */
+  if (role === "you" && typeof raw.device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
+    out.device = raw.device;
+  }
   return out;
 }
-function quoteLabel(quote) {
+function quoteLabel(quote, presenceRaw) {
   var q = cleanQuote(quote);
   if (!q) return "";
   if (q.unresolved) {
@@ -818,9 +825,13 @@ function quoteLabel(quote) {
     return "Replying to a message that was deleted.";
   }
   var who = q.role === "devon" ? "Devon" : "you";
+  var deviceName = (q.device &&
+      typeof deviceLabelFor === "function")
+    ? deviceLabelFor(q.device, presenceRaw) : "";
   var text = q.text.length > 140 ? q.text.slice(0, 140) + "…" : q.text;
-  return "Replying to " + who + ": " + text +
-    (q.edited ? " (edited)" : "");
+  return "Replying to " + who +
+    (deviceName ? " (sent on " + deviceName + ")" : "") +
+    ": " + text + (q.edited ? " (edited)" : "");
 }
 function canReply(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -8885,7 +8896,7 @@ function editedItemLabel(row) {
  * outside this window is named as such and its words are
  * never invented beyond that snapshot. Queued,
  * undelivered and deleted replies never list. */
-function quotedPanelRow(entries, entry, idx) {
+function quotedPanelRow(entries, entry, idx, presenceRaw) {
   if (!entry || entry.undelivered === true ||
       entry.queued === true ||
       entry.deleted === true) return null;
@@ -8947,6 +8958,9 @@ function quotedPanelRow(entries, entry, idx) {
     attachments: names,
     quoteId: quote.id,
     quoteSender: quoteSender,
+    quoteDeviceName: (quote.device &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(quote.device, presenceRaw) : "",
     quotePreview: quotePreview || "[attachment]",
     parentIndex: parentIndex,
     parentState: parentState,
@@ -8954,14 +8968,14 @@ function quotedPanelRow(entries, entry, idx) {
       isFinite(entry.ts) && entry.ts > 0)
       ? entry.ts : 0 };
 }
-function buildQuotedPanel(rawEntries, query, filter) {
+function buildQuotedPanel(rawEntries, query, filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var q = String(query || "").trim().toLowerCase();
   var f = (filter === "in-window" || filter === "outside")
     ? filter : "all";
   var rows = [], total = 0, inWindow = 0;
   entries.forEach(function (entry, idx) {
-    var row = quotedPanelRow(entries, entry, idx);
+    var row = quotedPanelRow(entries, entry, idx, presenceRaw);
     if (!row) return;
     total += 1;
     if (row.parentState === "in-window") inWindow += 1;
@@ -8971,6 +8985,7 @@ function buildQuotedPanel(rawEntries, query, filter) {
         row.parentState === "in-window") return;
     var hay = (row.sender + " " + row.preview + " " +
       row.quoteSender + " " + row.quotePreview + " " +
+      (row.quoteDeviceName || "") + " " +
       row.parentState + " " +
       row.attachments.join(" ")).toLowerCase();
     if (q && hay.indexOf(q) < 0) return;
@@ -9012,7 +9027,10 @@ function quotedItemLabel(row) {
     }).join(" "));
   }
   parts.push("quoting " +
-    (row.quoteSender ? row.quoteSender + ": " : "") +
+    (row.quoteSender ? row.quoteSender : "") +
+    (row.quoteDeviceName
+      ? " (sent on " + row.quoteDeviceName + ")" : "") +
+    (row.quoteSender ? ": " : "") +
     row.quotePreview);
   parts.push(row.parentState === "in-window"
     ? "quoted message in this window"
@@ -10537,7 +10555,7 @@ function buildConversationOverview(entries, floor,
         preview: threadItemLabel(item) });
     });
   var quotedInWindow = 0, quotedOutside = 0;
-  buildQuotedPanel(list, "", "all").items
+  buildQuotedPanel(list, "", "all", presenceRaw).items
     .forEach(function (row) {
       var entry = list[row.index];
       if (!conversationVisible(entry, fl) ||
@@ -10550,6 +10568,7 @@ function buildConversationOverview(entries, floor,
           sender: row.sender, preview: row.preview,
           attachments: row.attachments,
           quoteId: row.quoteId, quoteSender: "",
+          quoteDeviceName: "",
           quotePreview: "a message outside this " +
             "window",
           parentIndex: -1, parentState: "outside",
@@ -11138,7 +11157,17 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     if (e.edited === true) item.edited = true;
     if (e.undelivered === true) item.undelivered = true;
     if (e.queued === true) item.queued = true;
-    if (quote && quote.id !== item.id) item.quote = quote;
+    if (quote && quote.id !== item.id) {
+      var exportedQuote = { id: quote.id };
+      if (quote.unresolved) exportedQuote.unresolved = true;
+      else if (quote.deleted) exportedQuote.deleted = true;
+      else {
+        exportedQuote.role = quote.role;
+        exportedQuote.text = quote.text;
+        if (quote.edited) exportedQuote.edited = true;
+      }
+      item.quote = exportedQuote;
+    }
     var list = [], seen = {};
     (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
       : []).forEach(function (m) {
@@ -13290,9 +13319,10 @@ var pendingReply=null,pins=[],reactions=[],savedList=[],savedOpen=false;
 var reminderList=[],remindersOpen=false,remindTarget=null;
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
+if(entry.sent_device)pendingReply.device=entry.sent_device;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
-if(bar&&label){label.textContent=quoteLabel(pendingReply);bar.hidden=false;}
+if(bar&&label){label.textContent=quoteLabel(pendingReply,presenceSynced);bar.hidden=false;}
 saveDraft();
 var box=document.getElementById("text");if(box)box.focus();}
 function clearReply(){pendingReply=null;
@@ -13345,7 +13375,7 @@ pendingReply=synced&&synced.quote?synced.quote:null;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
 if(bar&&label){
-label.textContent=quoteLabel(pendingReply);
+label.textContent=quoteLabel(pendingReply,presenceSynced);
 bar.hidden=!pendingReply;}
 try{
 ["devon.web.draft.v1","devon.console.draft.v1"]
@@ -13389,13 +13419,13 @@ if(box&&draft.text)box.value=draft.text;
 if(draft.quote){pendingReply=draft.quote;
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
-if(bar&&label){label.textContent=quoteLabel(pendingReply);
+if(bar&&label){label.textContent=quoteLabel(pendingReply,presenceSynced);
 bar.hidden=false;}}
 var status=document.getElementById("draftstatus");
 if(status)status.textContent=draftNotice(draft);}
 function quoteBlock(e){var q=cleanQuote(e&&e.quote);if(!q)return null;
 var d=document.createElement("div");d.className="quote";
-d.textContent=quoteLabel(q);return d;}
+d.textContent=quoteLabel(q,presenceSynced);return d;}
 function replyButton(e){if(!canReply(e))return null;
 var b=document.createElement("button");b.type="button";
 b.className="reply";b.textContent="Reply";
@@ -13855,9 +13885,11 @@ node.className="datedivider";node.textContent=div.label;
 node.title=timezoneNote(tzName);log.appendChild(node);}
 var sentNameSig=null;
 function sentNameRender(){
-var sig=transcript.map(function(e){return e.sent_device?
-e.sent_device+":"+(typeof deviceLabelFor==="function"?
-deviceLabelFor(e.sent_device,presenceSynced):""):"";}).join("|");
+var sig=transcript.map(function(e){var q=e.quote&&e.quote.device?
+e.quote.device:"";return (e.sent_device||q)?
+(e.sent_device||"")+":"+q+":"+(typeof deviceLabelFor==="function"?
+deviceLabelFor(e.sent_device||q,presenceSynced)+"/"+
+deviceLabelFor(q,presenceSynced):""):"";}).join("|");
 if(sig===sentNameSig)return;sentNameSig=sig;
 if(transcript.length)renderAll();}
 function stampNode(like){
@@ -14858,7 +14890,7 @@ return entry.id===row.quoteId;},
 "The quoted message is not in this browser's "+
 "retained window.");}
 function renderQuotedPanel(){
-var total=buildQuotedPanel(transcript,"","all").total;
+var total=buildQuotedPanel(transcript,"","all",presenceSynced).total;
 var toggle=document.getElementById("quotedtoggle");
 if(toggle){toggle.textContent=total?
 "Quoted ("+total+")":"Quoted";
@@ -14870,7 +14902,7 @@ bar.hidden=!quotedOpen;if(!quotedOpen)return;
 var search=document.getElementById("quotedsearch");
 var filter=document.getElementById("quotedfilter");
 var panel=buildQuotedPanel(transcript,
-search?search.value:"",filter?filter.value:"all");
+search?search.value:"",filter?filter.value:"all",presenceSynced);
 document.getElementById("quotedhead").textContent=
 quotedPanelHeader(panel);
 var list=document.getElementById("quotedlist");
@@ -14935,7 +14967,7 @@ if(!voiceOpen){voiceSignature="";return;}
 var search=document.getElementById("voicesearch");
 var filter=document.getElementById("voicefilter");
 var panel=buildVoicePanel(transcript,syncFloor,
-search?search.value:"",filter?filter.value:"all");
+search?search.value:"",filter?filter.value:"all",presenceSynced);
 var signature=panel.query+"|"+panel.filter+"|"+
 panel.items.map(function(r){return r.mediaId;}).join(",");
 if(signature===voiceSignature)return;
@@ -15037,7 +15069,7 @@ if(!documentsOpen)return;
 var search=document.getElementById("documentssearch");
 var filter=document.getElementById("documentsfilter");
 var panel=buildDocumentsPanel(transcript,syncFloor,
-search?search.value:"",filter?filter.value:"all");
+search?search.value:"",filter?filter.value:"all",presenceSynced);
 document.getElementById("documentshead").textContent=
 documentsPanelHeader(panel);
 var list=document.getElementById("documentslist");
@@ -15128,7 +15160,7 @@ if(!imagesOpen)return;
 var search=document.getElementById("imagessearch");
 var filter=document.getElementById("imagesfilter");
 var panel=buildImagesPanel(transcript,syncFloor,
-search?search.value:"",filter?filter.value:"all");
+search?search.value:"",filter?filter.value:"all",presenceSynced);
 document.getElementById("imageshead").textContent=
 imagesPanelHeader(panel);
 var list=document.getElementById("imageslist");
@@ -15261,7 +15293,7 @@ if(!videoOpen){videoSignature="";return;}
 var search=document.getElementById("videosearch");
 var filter=document.getElementById("videofilter");
 var panel=buildVideoPanel(transcript,syncFloor,
-search?search.value:"",filter?filter.value:"all");
+search?search.value:"",filter?filter.value:"all",presenceSynced);
 var signature=panel.query+"|"+panel.filter+"|"+
 panel.items.map(function(r){return r.mediaId;}).join(",");
 if(signature===videoSignature)return;
@@ -17715,6 +17747,11 @@ def _clean_synced_draft(
                      "text": quote_text[:1000]}
             if raw_quote.get("edited") is True:
                 quote["edited"] = True
+            device = raw_quote.get("device")
+            if role == "you" and isinstance(
+                    device, str) and \
+                    _PLACE_DEVICE_RE.match(device):
+                quote["device"] = device
     if not text and not quote and not attach:
         return None
     out: dict[str, Any] = {
@@ -18535,6 +18572,10 @@ def _clean_quote(raw: Any) -> dict[str, Any] | None:
            "text": text[:_QUOTE_MAX_TEXT]}
     if raw.get("edited") is True:
         out["edited"] = True
+    device = raw.get("device")
+    if role == "you" and isinstance(device, str) and \
+            _PLACE_DEVICE_RE.match(device):
+        out["device"] = device
     return out
 
 
@@ -18553,6 +18594,10 @@ def _quote_snapshot(entry: dict[str, Any]) -> dict[str, Any]:
            "text": str(entry.get("text") or "")[:_QUOTE_MAX_TEXT]}
     if entry.get("edited") is True:
         out["edited"] = True
+    device = entry.get("sent_device")
+    if out["role"] == "you" and isinstance(
+            device, str) and _PLACE_DEVICE_RE.match(device):
+        out["device"] = device
     return out
 
 
