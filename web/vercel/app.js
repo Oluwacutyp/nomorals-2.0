@@ -1643,6 +1643,122 @@ function rescheduleScheduledAt(kind, item, nowMs) {
   return NaN;
 }
 /* scheduled:end */
+/* prefsync:start — pure preferences-sync logic,
+ * node-tested by extraction, identical in both
+ * UIs. Theme, text size and audio speed sync
+ * through Devon as whitelisted choices only;
+ * unset (null) is distinct from an explicit
+ * choice of the defaults, so a browser that
+ * never chose cannot overwrite another
+ * device's choices on first sync. */
+var PREFERENCE_THEMES = ["auto", "light", "dark"];
+var PREFERENCE_TEXT_SIZES =
+  ["small", "default", "large", "xlarge"];
+var PREFERENCE_AUDIO_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+function preferenceDefaults() {
+  return {theme: "auto", text_size: "default",
+    audio_speed: 1};
+}
+function cleanPreferencePartial(raw) {
+  /* One partial update, or null: every field
+   * present must be a whitelisted choice, so
+   * junk or credential-shaped text never
+   * queues, crosses or is echoed. */
+  if (!raw || typeof raw !== "object" ||
+      Array.isArray(raw)) return null;
+  var out = {};
+  if ("theme" in raw) {
+    if (PREFERENCE_THEMES.indexOf(raw.theme) < 0)
+      return null;
+    out.theme = raw.theme;
+  }
+  if ("text_size" in raw) {
+    if (PREFERENCE_TEXT_SIZES.indexOf(
+        raw.text_size) < 0) return null;
+    out.text_size = raw.text_size;
+  }
+  if ("audio_speed" in raw) {
+    if (typeof raw.audio_speed !== "number" ||
+        PREFERENCE_AUDIO_SPEEDS.indexOf(
+          raw.audio_speed) < 0) return null;
+    out.audio_speed = raw.audio_speed;
+  }
+  return Object.keys(out).length ? out : null;
+}
+function cleanPreferences(raw) {
+  /* A full synced choice, or null for unset /
+   * anything malformed — never a guess. */
+  if (raw === null || raw === undefined)
+    return null;
+  var partial = cleanPreferencePartial(raw);
+  if (!partial || !("theme" in partial) ||
+      !("text_size" in partial) ||
+      !("audio_speed" in partial)) return null;
+  return partial;
+}
+function cleanPreferenceOps(raw) {
+  /* Pending changes queued while Devon is
+   * unreachable, merged last-wins per field
+   * into at most one atomic update. */
+  var merged = {};
+  if (!Array.isArray(raw)) return [];
+  raw.forEach(function (op) {
+    var clean = cleanPreferencePartial(op);
+    if (!clean) return;
+    Object.keys(clean).forEach(function (key) {
+      merged[key] = clean[key];
+    });
+  });
+  return Object.keys(merged).length ? [merged] : [];
+}
+function applyPreferenceOps(base, ops) {
+  var out = cleanPreferences(base) ||
+    preferenceDefaults();
+  cleanPreferenceOps(ops).forEach(function (op) {
+    Object.keys(op).forEach(function (key) {
+      out[key] = op[key];
+    });
+  });
+  return out;
+}
+function preferenceOpsAfterFlush(ops, sent) {
+  /* Drop only fields the flush actually
+   * carried; a newer change made while the
+   * request was in flight stays queued. */
+  var current = cleanPreferenceOps(ops)[0] || {};
+  var carried = cleanPreferencePartial(sent) || {};
+  var out = {};
+  Object.keys(current).forEach(function (key) {
+    if (current[key] !== carried[key])
+      out[key] = current[key];
+  });
+  return Object.keys(out).length ? [out] : [];
+}
+function preferenceSeedPlan(synced, local) {
+  /* First sync: seed an unset synced choice
+   * from this browser only when it holds a
+   * non-default choice (defaults alone prove
+   * no choice was made). A synced choice is
+   * adopted as-is — a stale browser never
+   * overwrites another device's. */
+  if (cleanPreferences(synced)) return [];
+  var mine = cleanPreferences(local);
+  if (!mine) return [];
+  var d = preferenceDefaults();
+  if (mine.theme === d.theme &&
+      mine.text_size === d.text_size &&
+      mine.audio_speed === d.audio_speed)
+    return [];
+  return [mine];
+}
+function preferencesNoteText() {
+  return "Theme, text size and audio speed " +
+    "synced through Devon — the same choices " +
+    "on every device. Changes made while " +
+    "Devon is unreachable stay in this " +
+    "browser and sync when it answers.";
+}
+/* prefsync:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -3832,6 +3948,174 @@ function emojiRecentsNoteSync(raw) {
   favouritesWrite(EMOJI_RECENTS_KEY, synced);
   emojiRecentsRender();
   emojiRecentsFlush();
+}
+var PREFERENCES_KEY =
+  "devon.web.preferences.v1";
+var PREFERENCES_OPS_KEY =
+  "devon.web.preferences.ops.v1";
+var PREFERENCES_MERGED_KEY =
+  "devon.web.preferences.merged.v1";
+var preferencesBase = (function () {
+  var cached = favouritesRead(
+    PREFERENCES_KEY, undefined);
+  return cached === undefined ? undefined
+    : cleanPreferences(cached);
+})();
+var preferencesPost = null;
+var preferencesFlushing = false;
+var preferencesSyncError = "";
+var preferencesAppliers = [];
+function preferencesLocal() {
+  /* Pre-sync choices live under the legacy
+   * per-choice keys shared by both UIs. */
+  var theme = "auto", textSize = "default",
+    speed = 1;
+  try {
+    theme = localStorage.getItem(
+      "devon.theme.v1") || "auto";
+    textSize = localStorage.getItem(
+      "devon.textsize.v1") || "default";
+    speed = parseFloat(localStorage.getItem(
+      "devon.audiospeed.v1") || "1");
+  } catch (e) { /* defaults stand */ }
+  return applyPreferenceOps(null, [{
+    theme: PREFERENCE_THEMES.indexOf(theme) >= 0
+      ? theme : "auto",
+    text_size: PREFERENCE_TEXT_SIZES.indexOf(
+      textSize) >= 0 ? textSize : "default",
+    audio_speed: PREFERENCE_AUDIO_SPEEDS.indexOf(
+      speed) >= 0 ? speed : 1}]);
+}
+function preferencesWriteLocal(prefs) {
+  /* Keep the legacy keys (and the boot
+   * script that reads them before first
+   * paint) in step with the synced choice. */
+  var clean = cleanPreferences(prefs);
+  if (!clean) return;
+  try {
+    localStorage.setItem(
+      "devon.theme.v1", clean.theme);
+    localStorage.setItem(
+      "devon.textsize.v1", clean.text_size);
+    localStorage.setItem(
+      "devon.audiospeed.v1",
+      String(clean.audio_speed));
+  } catch (e) { /* applies for this tab */ }
+}
+function preferencesOps() {
+  return cleanPreferenceOps(favouritesRead(
+    PREFERENCES_OPS_KEY, []));
+}
+function preferencesCurrent() {
+  var base = preferencesBase === undefined
+    ? cleanPreferences(favouritesRead(
+        PREFERENCES_KEY, null))
+    : preferencesBase;
+  if (!base)
+    return applyPreferenceOps(
+      preferencesLocal(), preferencesOps());
+  return applyPreferenceOps(base, preferencesOps());
+}
+function preferencesApplyAll() {
+  var current = preferencesCurrent();
+  preferencesAppliers.forEach(function (fn) {
+    fn(current);
+  });
+  return current;
+}
+function preferencesQueue(op) {
+  var clean = cleanPreferencePartial(op);
+  if (!clean) return;
+  favouritesWrite(PREFERENCES_OPS_KEY,
+    cleanPreferenceOps(
+      preferencesOps().concat([clean])));
+}
+function preferencesRecord(op) {
+  var clean = cleanPreferencePartial(op);
+  if (!clean) return;
+  /* While the synced choice is unknown or
+   * unset, queue the full local choice so a
+   * partial update cannot fill the other
+   * fields with defaults over this browser's
+   * choices; once synced, partial updates
+   * preserve another device's concurrent
+   * change to a different field. */
+  preferencesQueue(cleanPreferences(preferencesBase)
+    ? clean
+    : applyPreferenceOps(preferencesLocal(),
+        [clean]));
+  preferencesSyncError = "";
+  preferencesWriteLocal(preferencesCurrent());
+  preferencesFlush();
+}
+function preferencesFlush() {
+  /* Never flush before the first sync that
+   * reports preferences: a stale browser must
+   * adopt a synced choice, not overwrite it. */
+  if (preferencesFlushing ||
+      !preferencesPost ||
+      preferencesBase === undefined) return;
+  var ops = preferencesOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  preferencesFlushing = true;
+  var ok = false;
+  preferencesPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(PREFERENCES_OPS_KEY,
+      preferenceOpsAfterFlush(
+        preferencesOps(), op));
+    if (d && "preferences" in d) {
+      preferencesBase =
+        cleanPreferences(d.preferences);
+      favouritesWrite(PREFERENCES_KEY,
+        preferencesBase);
+    }
+    preferencesSyncError = "";
+  }).catch(function () {
+    preferencesSyncError = "Not synced yet " +
+      "— kept in this browser until Devon " +
+      "is reachable.";
+  }).then(function () {
+    preferencesFlushing = false;
+    preferencesWriteLocal(preferencesCurrent());
+    preferencesApplyAll();
+    if (ok) preferencesFlush();
+  });
+}
+function preferencesNoteSync(raw) {
+  /* Undefined means the server said nothing
+   * about preferences (older Devon): keep
+   * local choices, seed nothing. Null is
+   * unset; an object is the synced choice. */
+  if (raw === undefined) {
+    if (preferencesOps().length) {
+      preferencesSyncError = "Not synced yet " +
+        "— Devon did not report preferences.";
+      preferencesApplyAll();
+    }
+    return;
+  }
+  var synced = cleanPreferences(raw);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      PREFERENCES_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    preferenceSeedPlan(synced, preferencesLocal())
+      .forEach(preferencesQueue);
+    try {
+      localStorage.setItem(
+        PREFERENCES_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue; ops merge */ }
+  }
+  preferencesBase = synced;
+  favouritesWrite(PREFERENCES_KEY, synced);
+  if (synced || preferencesOps().length)
+    preferencesWriteLocal(preferencesCurrent());
+  preferencesApplyAll();
+  preferencesFlush();
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -10313,6 +10597,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
       body: { emoji: op.emoji },
     });
   };
+  preferencesPost = function (op) {
+    return api("/console/preferences", {
+      method: "POST",
+      body: op,
+    });
+  };
   function setSaved(id, want) {
     return api("/console/transcript/save", {
       method: "POST", body: { id: id, saved: want },
@@ -11432,10 +11722,12 @@ function lightboxDownloadName(m){
                                  remindersRaw,
                                  favouritesRaw,
                                  recentsRaw,
-                                 emojiRecentsRaw) {
+                                 emojiRecentsRaw,
+                                 preferencesRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
+    preferencesNoteSync(preferencesRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -11570,7 +11862,8 @@ function lightboxDownloadName(m){
               d2 && d2.reminders,
               d2 && d2.favourites,
               d2 && d2.recents,
-              d2 && d2.emoji_recents);
+              d2 && d2.emoji_recents,
+              d2 ? d2.preferences : undefined);
             noteChatCursor(d2);
           });
       }
@@ -11578,7 +11871,8 @@ function lightboxDownloadName(m){
       mergeServerTranscript(d && d.entries, d && d.updates,
         d && d.pins, d && d.reactions, d && d.saved,
         d && d.reminders, d && d.favourites,
-        d && d.recents, d && d.emoji_recents);
+        d && d.recents, d && d.emoji_recents,
+        d ? d.preferences : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -16370,6 +16664,9 @@ function lightboxDownloadName(m){
       btn.textContent = label;
       btn.setAttribute("aria-label",
         label + ". Activate to change theme");
+      btn.title = preferencesNoteText() +
+        (preferencesSyncError
+          ? " " + preferencesSyncError : "");
     }
     return resolved;
   }
@@ -16386,6 +16683,11 @@ function lightboxDownloadName(m){
       choice = themeNext(choice);
       try { localStorage.setItem(THEME_KEY, choice); }
       catch (e) { /* applies for this tab; named in label */ }
+      applyTheme(choice);
+      preferencesRecord({theme: choice});
+    });
+    preferencesAppliers.push(function (prefs) {
+      choice = prefs.theme;
       applyTheme(choice);
     });
     if (window.matchMedia) {
@@ -16424,7 +16726,10 @@ function lightboxDownloadName(m){
       reset.textContent = label.replace(/ \(\d+%\)$/, "");
       reset.setAttribute("aria-label",
         label + ". Activate to reset text size");
-      reset.title = label + " \u2014 reset";
+      reset.title = label + " \u2014 reset. " +
+        preferencesNoteText() +
+        (preferencesSyncError
+          ? " " + preferencesSyncError : "");
     }
     var down = $("textsize-down"), up = $("textsize-up");
     if (down) down.disabled = c === "small";
@@ -16459,7 +16764,10 @@ function lightboxDownloadName(m){
         btn.textContent = audioSpeedLabel(audioSpeed);
         btn.setAttribute("aria-label", audioSpeedLabel(audioSpeed) +
           ". Activate to change audio playback speed");
-        btn.title = "Audio playback speed \u2014 activate to change";
+        btn.title = "Audio playback speed \u2014 activate to change. " +
+          preferencesNoteText() +
+          (preferencesSyncError
+            ? " " + preferencesSyncError : "");
       });
   }
   function setAudioSpeed(next) {
@@ -16468,7 +16776,12 @@ function lightboxDownloadName(m){
       localStorage.setItem(AUDIO_SPEED_KEY, String(audioSpeed));
     } catch (e) { /* applies for this tab; label stays honest */ }
     refreshAudioSpeed();
+    preferencesRecord({audio_speed: audioSpeed});
   }
+  preferencesAppliers.push(function (prefs) {
+    audioSpeed = prefs.audio_speed;
+    refreshAudioSpeed();
+  });
   function cycleAudioSpeed() {
     setAudioSpeed(audioSpeedNext(audioSpeed));
   }
@@ -16521,7 +16834,12 @@ function lightboxDownloadName(m){
       try { localStorage.setItem(TEXTSIZE_KEY, choice); }
       catch (e) { /* applies for this tab; label stays honest */ }
       applyTextSize(choice);
+      preferencesRecord({text_size: choice});
     }
+    preferencesAppliers.push(function (prefs) {
+      choice = prefs.text_size;
+      applyTextSize(choice);
+    });
     down.addEventListener("click", function () {
       set(textSizeStep(choice, -1));
     });

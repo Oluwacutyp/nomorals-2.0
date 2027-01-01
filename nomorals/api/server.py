@@ -2317,6 +2317,32 @@ class APIServer:
                 "POST", "/console/emoji-recents",
                 {"emoji": emoji})
 
+        @self.route("POST", "/console/preferences",
+                    description="Record synced "
+                                "Devon web-console "
+                                "theme/text-size/"
+                                "audio-speed choices "
+                                "(owner only)")
+        def console_preferences(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            # Only the three choice fields cross
+            # the bridge; the adapter
+            # re-validates atomically, so junk
+            # or claimed labels cannot ride.
+            partial = {
+                key: body[key]
+                for key in ("theme", "text_size",
+                            "audio_speed")
+                if key in body}
+            return server._console_call(
+                "POST", "/console/preferences",
+                partial)
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "
