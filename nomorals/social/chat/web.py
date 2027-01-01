@@ -440,7 +440,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
 <button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button><button id="voicetoggle" type="button" aria-expanded="false" aria-controls="voicebar">Voice</button><button id="documentstoggle" type="button" aria-expanded="false" aria-controls="documentsbar">Documents</button><button id="imagestoggle" type="button" aria-expanded="false" aria-controls="imagesbar">Images</button><button id="videotoggle" type="button" aria-expanded="false" aria-controls="videobar">Video</button><button id="hometoggle" type="button" aria-expanded="false" aria-controls="homebar">Home</button><button id="attachmentstoggle" type="button" aria-expanded="false" aria-controls="attachmentsbar">Attachments</button><button id="activitytoggle" type="button" aria-expanded="false" aria-controls="activitybar">Activity</button><button id="pendingtoggle" type="button" aria-expanded="false" aria-controls="pendingbar">Pending</button><button id="markstoggle" type="button" aria-expanded="false" aria-controls="marksbar">Marks</button><button id="conversationtoggle" type="button" aria-expanded="false" aria-controls="conversationbar">Conversation</button><button id="contenttoggle" type="button" aria-expanded="false" aria-controls="contentbar">Content</button>
-<button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
+<button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button><button id="panelcloseall" type="button" disabled title="No panels open">Close panels</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
 <div id="linksbar" hidden aria-label="Links panel"><div id="linkshead" role="status"></div><input id="linkssearch" type="search" placeholder="Search links in this window" aria-label="Search links"><div id="linkslist"></div><button id="linksclose" type="button">Close links</button></div>
@@ -1603,7 +1603,8 @@ var SHORTCUT_BINDINGS = [
   ["Ctrl/Cmd + K", "Focus transcript search"],
   ["Ctrl/Cmd + /  or  ?", "Show or hide this shortcuts list"],
   ["Esc", "Close the topmost open layer (this list, settings, " +
-    "image viewer, emoji picker, slash suggestions), cancel " +
+    "image viewer, emoji picker, slash suggestions, open " +
+    "panel), cancel " +
     "a pending reply, or clear search"],
   ["Enter", "Send the message (in the composer)"],
   ["Shift + Enter", "New line in the composer"],
@@ -1640,6 +1641,88 @@ function shortcutTypingTarget(tag, editable) {
   return t === "INPUT" || t === "TEXTAREA" || t === "SELECT";
 }
 /* shortcuts:end */
+/* panel-nav:start — pure panel-navigation logic, node-tested
+ * by extraction, identical in both UIs. Panels stack in the
+ * order they were opened; Escape closes the panel holding
+ * focus, else the topmost open panel, and never yanks focus
+ * out of the composer or transcript search while typing
+ * outside a panel. Opening a panel moves focus into it;
+ * closing the panel that held focus returns focus to its
+ * toggle. Unknown or duplicate keys never enter the stack. */
+var PANEL_NAV_KEYS = ["saved", "remind", "gallery", "links",
+  "code", "reactions", "threads", "outbox", "undelivered",
+  "edited", "quoted", "voice", "documents", "images",
+  "video", "home", "attachments", "activity", "pending",
+  "marks", "conversation", "content", "stats"];
+var PANEL_NAV_TITLES = {saved: "Saved", remind: "Reminders",
+  gallery: "Gallery", links: "Links", code: "Code",
+  reactions: "Reactions", threads: "Threads",
+  outbox: "Outbox", undelivered: "Undelivered",
+  edited: "Edited & deleted", quoted: "Quoted",
+  voice: "Voice", documents: "Documents", images: "Images",
+  video: "Video", home: "Home", attachments: "Attachments",
+  activity: "Activity", pending: "Pending", marks: "Marks",
+  conversation: "Conversation", content: "Content",
+  stats: "Stats"};
+function panelNavClean(stack) {
+  var out = [];
+  if (!Array.isArray(stack)) return out;
+  stack.forEach(function (key) {
+    if (PANEL_NAV_KEYS.indexOf(key) >= 0 &&
+        out.indexOf(key) < 0) out.push(key);
+  });
+  return out.slice(0, PANEL_NAV_KEYS.length);
+}
+function panelNavSync(stack, openKeys) {
+  var open = panelNavClean(openKeys);
+  var out = panelNavClean(stack).filter(function (key) {
+    return open.indexOf(key) >= 0;
+  });
+  open.forEach(function (key) {
+    if (out.indexOf(key) < 0) out.push(key);
+  });
+  return out;
+}
+function panelNavReconcile(stack, openKeys, focusKey) {
+  var before = panelNavClean(stack);
+  var after = panelNavSync(before, openKeys);
+  var opened = after.filter(function (key) {
+    return before.indexOf(key) < 0;
+  });
+  var closed = before.filter(function (key) {
+    return after.indexOf(key) < 0;
+  });
+  var focus = null;
+  if (opened.length) {
+    focus = "panel:" + opened[opened.length - 1];
+  } else if (focusKey && closed.indexOf(focusKey) >= 0) {
+    focus = "toggle:" + focusKey;
+  }
+  return {stack: after, opened: opened, closed: closed,
+    focus: focus};
+}
+function panelNavEscapeTarget(stack, ctx) {
+  var s = panelNavClean(stack);
+  if (!s.length) return null;
+  var c = ctx || {};
+  var focusKey = PANEL_NAV_KEYS.indexOf(c.focusKey) >= 0
+    ? c.focusKey : null;
+  if (c.typing && !focusKey) return null;
+  var key = focusKey && s.indexOf(focusKey) >= 0
+    ? focusKey : s[s.length - 1];
+  return {key: key,
+    stack: s.filter(function (k) { return k !== key; }),
+    focus: "toggle:" + key};
+}
+function panelNavLabel(stack) {
+  var s = panelNavClean(stack);
+  if (!s.length) return "No panels open";
+  var top = PANEL_NAV_TITLES[s[s.length - 1]];
+  return s.length + (s.length === 1 ? " panel" : " panels") +
+    " open — Esc closes " + top +
+    (s.length === 1 ? "" : " (topmost)");
+}
+/* panel-nav:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -11026,6 +11109,128 @@ if(document.getElementById("emojibox").contains(ev.target)||
 document.getElementById("emojibtn").contains(ev.target))return;
 emojiSetOpen(false,false);});
 
+/* Panel navigation: every panel joins one open stack.
+   Opening a panel (toggle, Home card, overview Open)
+   moves focus into it; closing the panel that held
+   focus returns focus to its toggle; Escape closes
+   the focused/topmost panel (see shortcuts wiring);
+   Close panels empties the stack. The stack reconciles
+   from the bars' real hidden state after every click,
+   so no panel's own toggle/close handler changes. */
+var PANEL_NAV = [
+["saved","savedbar","savedtoggle","savedsearch",function(){savedOpen=false;renderSaved();}],
+["remind","remindbar","remindtoggle","remindsearch",function(){remindersOpen=false;renderReminders();}],
+["gallery","gallerybar","gallerytoggle","galleryfilter",function(){galleryOpen=false;renderGallery();}],
+["links","linksbar","linkstoggle","linkssearch",function(){linksOpen=false;renderLinks();}],
+["code","codebar","codetoggle","codesearch",function(){codeOpen=false;renderCode();}],
+["reactions","reactionsbar","reactionstoggle","reactionssearch",function(){reactionsOpen=false;renderReactionsPanel();}],
+["threads","threadsbar","threadstoggle","threadssearch",function(){threadsOpen=false;renderThreadsPanel();}],
+["outbox","outboxbar","outboxtoggle","outboxsearch",function(){outboxOpen=false;renderOutboxPanel();}],
+["undelivered","undeliveredbar","undeliveredtoggle","undeliveredsearch",function(){undeliveredOpen=false;renderUndeliveredPanel();}],
+["edited","editedbar","editedtoggle","editedsearch",function(){editedOpen=false;renderEditedPanel();}],
+["quoted","quotedbar","quotedtoggle","quotedsearch",function(){quotedOpen=false;renderQuotedPanel();}],
+["voice","voicebar","voicetoggle","voicesearch",function(){voiceOpen=false;renderVoicePanel();}],
+["documents","documentsbar","documentstoggle","documentssearch",function(){documentsOpen=false;renderDocumentsPanel();}],
+["images","imagesbar","imagestoggle","imagessearch",function(){imagesOpen=false;renderImagesPanel();}],
+["video","videobar","videotoggle","videosearch",function(){videoOpen=false;renderVideoPanel();}],
+["home","homebar","hometoggle","homesearch",function(){homeOpen=false;renderHomeOverview();}],
+["attachments","attachmentsbar","attachmentstoggle","attachmentssearch",function(){attachmentsOpen=false;renderAttachmentsOverview();}],
+["activity","activitybar","activitytoggle","activitysearch",function(){activityOpen=false;renderActivityOverview();}],
+["pending","pendingbar","pendingtoggle","pendingsearch",function(){pendingOpen=false;renderPendingOverview();}],
+["marks","marksbar","markstoggle","markssearch",function(){marksOpen=false;renderMarksOverview();}],
+["conversation","conversationbar","conversationtoggle","conversationsearch",function(){conversationOpen=false;renderConversationOverview();}],
+["content","contentbar","contenttoggle","contentsearch",function(){contentOpen=false;renderContentOverview();}],
+["stats","statsbar","statstoggle","statsclose",function(){statsOpen=false;renderStats();}]];
+var panelNavStack = [];
+var panelNavFocusBefore = null;
+function panelNavEntry(key) {
+  for (var i = 0; i < PANEL_NAV.length; i++) {
+    if (PANEL_NAV[i][0] === key) return PANEL_NAV[i];
+  }
+  return null;
+}
+function panelNavOpenKeys() {
+  var out = [];
+  PANEL_NAV.forEach(function (e) {
+    var bar = document.getElementById(e[1]);
+    if (bar && !bar.hidden) out.push(e[0]);
+  });
+  return out;
+}
+function panelNavFocusKey() {
+  var a = document.activeElement;
+  if (!a) return null;
+  for (var i = 0; i < PANEL_NAV.length; i++) {
+    var e = PANEL_NAV[i];
+    var bar = document.getElementById(e[1]);
+    var focusEl = document.getElementById(e[3]);
+    if ((bar && bar.contains && bar.contains(a)) ||
+        a === focusEl) return e[0];
+  }
+  return null;
+}
+function panelNavSyncButton() {
+  var btn = document.getElementById("panelcloseall");
+  if (!btn) return;
+  btn.disabled = !panelNavStack.length;
+  btn.textContent = panelNavStack.length
+    ? "Close panels (" + panelNavStack.length + ")"
+    : "Close panels";
+  btn.title = panelNavLabel(panelNavStack);
+}
+function panelNavApplyFocus(focus) {
+  if (!focus) return;
+  var i = focus.indexOf(":");
+  var e = panelNavEntry(focus.slice(i + 1));
+  if (!e) return;
+  var el = document.getElementById(focus.slice(0, i) === "panel" ? e[3] : e[2]);
+  if (el && el.focus) el.focus();
+}
+function panelNavEscape(typing) {
+  var r = panelNavEscapeTarget(panelNavStack,
+    {typing: typing, focusKey: panelNavFocusKey()});
+  if (!r) return false;
+  panelNavStack = r.stack;
+  var e = panelNavEntry(r.key);
+  if (e) e[4]();
+  panelNavSyncButton();
+  panelNavApplyFocus(r.focus);
+  return true;
+}
+function panelNavCloseAll() {
+  if (!panelNavStack.length) return;
+  panelNavOpenKeys().forEach(function (key) {
+    var e = panelNavEntry(key);
+    if (e) e[4]();
+  });
+  panelNavStack = [];
+  panelNavSyncButton();
+  panelNavApplyFocus("toggle:home");
+}
+PANEL_NAV.forEach(function (e) {
+  var bar = document.getElementById(e[1]);
+  if (bar && !bar.getAttribute("role")) {
+    bar.setAttribute("role", "region");
+  }
+});
+panelNavStack = panelNavSync([], panelNavOpenKeys());
+panelNavSyncButton();
+var panelNavCloseAllBtn = document.getElementById("panelcloseall");
+if (panelNavCloseAllBtn) {
+  panelNavCloseAllBtn.addEventListener("click",
+    panelNavCloseAll);
+}
+document.addEventListener("click", function () {
+  panelNavFocusBefore = panelNavFocusKey();
+}, true);
+document.addEventListener("click", function () {
+  var r = panelNavReconcile(panelNavStack,
+    panelNavOpenKeys(), panelNavFocusBefore);
+  panelNavStack = r.stack;
+  panelNavFocusBefore = null;
+  panelNavSyncButton();
+  panelNavApplyFocus(r.focus);
+});
 /* Keyboard shortcuts: Ctrl/Cmd+K focuses transcript search,
    Ctrl/Cmd+/ (or ? outside text fields) toggles the shortcuts
    list, and Escape closes only the topmost open layer.
@@ -11097,6 +11302,7 @@ else if(lightboxIsOpen()){ev.preventDefault();
 closeLightbox();}
 else if(emojiState.open){ev.preventDefault();
 emojiSetOpen(false,true);}
+else if(panelNavEscape(typing)){ev.preventDefault();}
 else if(!document.getElementById("replybar").hidden){
 ev.preventDefault();clearReply();}
 else if(!typing&&

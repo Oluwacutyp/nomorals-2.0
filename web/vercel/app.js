@@ -1539,7 +1539,8 @@ var SHORTCUT_BINDINGS = [
   ["Ctrl/Cmd + K", "Focus transcript search"],
   ["Ctrl/Cmd + /  or  ?", "Show or hide this shortcuts list"],
   ["Esc", "Close the topmost open layer (this list, settings, " +
-    "image viewer, emoji picker, slash suggestions), cancel " +
+    "image viewer, emoji picker, slash suggestions, open " +
+    "panel), cancel " +
     "a pending reply, or clear search"],
   ["Enter", "Send the message (in the composer)"],
   ["Shift + Enter", "New line in the composer"],
@@ -1576,6 +1577,88 @@ function shortcutTypingTarget(tag, editable) {
   return t === "INPUT" || t === "TEXTAREA" || t === "SELECT";
 }
 /* shortcuts:end */
+/* panel-nav:start — pure panel-navigation logic, node-tested
+ * by extraction, identical in both UIs. Panels stack in the
+ * order they were opened; Escape closes the panel holding
+ * focus, else the topmost open panel, and never yanks focus
+ * out of the composer or transcript search while typing
+ * outside a panel. Opening a panel moves focus into it;
+ * closing the panel that held focus returns focus to its
+ * toggle. Unknown or duplicate keys never enter the stack. */
+var PANEL_NAV_KEYS = ["saved", "remind", "gallery", "links",
+  "code", "reactions", "threads", "outbox", "undelivered",
+  "edited", "quoted", "voice", "documents", "images",
+  "video", "home", "attachments", "activity", "pending",
+  "marks", "conversation", "content", "stats"];
+var PANEL_NAV_TITLES = {saved: "Saved", remind: "Reminders",
+  gallery: "Gallery", links: "Links", code: "Code",
+  reactions: "Reactions", threads: "Threads",
+  outbox: "Outbox", undelivered: "Undelivered",
+  edited: "Edited & deleted", quoted: "Quoted",
+  voice: "Voice", documents: "Documents", images: "Images",
+  video: "Video", home: "Home", attachments: "Attachments",
+  activity: "Activity", pending: "Pending", marks: "Marks",
+  conversation: "Conversation", content: "Content",
+  stats: "Stats"};
+function panelNavClean(stack) {
+  var out = [];
+  if (!Array.isArray(stack)) return out;
+  stack.forEach(function (key) {
+    if (PANEL_NAV_KEYS.indexOf(key) >= 0 &&
+        out.indexOf(key) < 0) out.push(key);
+  });
+  return out.slice(0, PANEL_NAV_KEYS.length);
+}
+function panelNavSync(stack, openKeys) {
+  var open = panelNavClean(openKeys);
+  var out = panelNavClean(stack).filter(function (key) {
+    return open.indexOf(key) >= 0;
+  });
+  open.forEach(function (key) {
+    if (out.indexOf(key) < 0) out.push(key);
+  });
+  return out;
+}
+function panelNavReconcile(stack, openKeys, focusKey) {
+  var before = panelNavClean(stack);
+  var after = panelNavSync(before, openKeys);
+  var opened = after.filter(function (key) {
+    return before.indexOf(key) < 0;
+  });
+  var closed = before.filter(function (key) {
+    return after.indexOf(key) < 0;
+  });
+  var focus = null;
+  if (opened.length) {
+    focus = "panel:" + opened[opened.length - 1];
+  } else if (focusKey && closed.indexOf(focusKey) >= 0) {
+    focus = "toggle:" + focusKey;
+  }
+  return {stack: after, opened: opened, closed: closed,
+    focus: focus};
+}
+function panelNavEscapeTarget(stack, ctx) {
+  var s = panelNavClean(stack);
+  if (!s.length) return null;
+  var c = ctx || {};
+  var focusKey = PANEL_NAV_KEYS.indexOf(c.focusKey) >= 0
+    ? c.focusKey : null;
+  if (c.typing && !focusKey) return null;
+  var key = focusKey && s.indexOf(focusKey) >= 0
+    ? focusKey : s[s.length - 1];
+  return {key: key,
+    stack: s.filter(function (k) { return k !== key; }),
+    focus: "toggle:" + key};
+}
+function panelNavLabel(stack) {
+  var s = panelNavClean(stack);
+  if (!s.length) return "No panels open";
+  var top = PANEL_NAV_TITLES[s[s.length - 1]];
+  return s.length + (s.length === 1 ? " panel" : " panels") +
+    " open — Esc closes " + top +
+    (s.length === 1 ? "" : " (topmost)");
+}
+/* panel-nav:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -13857,6 +13940,128 @@ function lightboxDownloadName(m){
     });
   }
 
+  /* Panel navigation: every panel joins one open stack.
+     Opening a panel (toggle, Home card, overview Open)
+     moves focus into it; closing the panel that held
+     focus returns focus to its toggle; Escape closes
+     the focused/topmost panel (see shortcuts wiring);
+     Close panels empties the stack. The stack reconciles
+     from the bars' real hidden state after every click,
+     so no panel's own toggle/close handler changes. */
+  var PANEL_NAV = [
+  ["saved", "chat-saved-bar", "chat-saved-toggle", "chat-saved-search", function () { chatSavedOpen = false; renderSaved(); }],
+    ["remind", "chat-remind-bar", "chat-remind-toggle", "chat-remind-search", function () { chatRemindersOpen = false; renderReminders(); }],
+    ["gallery", "chat-gallery-bar", "chat-gallery-toggle", "chat-gallery-filter", function () { chatGalleryOpen = false; renderGallery(); }],
+    ["links", "chat-links-bar", "chat-links-toggle", "chat-links-search", function () { chatLinksOpen = false; renderLinks(); }],
+    ["code", "chat-code-bar", "chat-code-toggle", "chat-code-search", function () { chatCodeOpen = false; renderCode(); }],
+    ["reactions", "chat-reactions-bar", "chat-reactions-toggle", "chat-reactions-search", function () { chatReactionsOpen = false; renderReactionsPanel(); }],
+    ["threads", "chat-threads-bar", "chat-threads-toggle", "chat-threads-search", function () { chatThreadsOpen = false; renderThreadsPanel(); }],
+    ["outbox", "chat-outbox-bar", "chat-outbox-toggle", "chat-outbox-search", function () { chatOutboxOpen = false; renderOutboxPanel(); }],
+    ["undelivered", "chat-undelivered-bar", "chat-undelivered-toggle", "chat-undelivered-search", function () { chatUndeliveredOpen = false; renderUndeliveredPanel(); }],
+    ["edited", "chat-edited-bar", "chat-edited-toggle", "chat-edited-search", function () { chatEditedOpen = false; renderEditedPanel(); }],
+    ["quoted", "chat-quoted-bar", "chat-quoted-toggle", "chat-quoted-search", function () { chatQuotedOpen = false; renderQuotedPanel(); }],
+    ["voice", "chat-voice-bar", "chat-voice-toggle", "chat-voice-search", function () { chatVoiceOpen = false; renderVoicePanel(); }],
+    ["documents", "chat-documents-bar", "chat-documents-toggle", "chat-documents-search", function () { chatDocumentsOpen = false; renderDocumentsPanel(); }],
+    ["images", "chat-images-bar", "chat-images-toggle", "chat-images-search", function () { chatImagesOpen = false; renderImagesPanel(); }],
+    ["video", "chat-video-bar", "chat-video-toggle", "chat-video-search", function () { chatVideoOpen = false; renderVideoPanel(); }],
+    ["home", "chat-home-bar", "chat-home-toggle", "chat-home-search", function () { chatHomeOpen = false; renderHomeOverview(); }],
+    ["attachments", "chat-attachments-bar", "chat-attachments-toggle", "chat-attachments-search", function () { chatAttachmentsOpen = false; renderAttachmentsOverview(); }],
+    ["activity", "chat-activity-bar", "chat-activity-toggle", "chat-activity-search", function () { chatActivityOpen = false; renderActivityOverview(); }],
+    ["pending", "chat-pending-bar", "chat-pending-toggle", "chat-pending-search", function () { chatPendingOpen = false; renderPendingOverview(); }],
+    ["marks", "chat-marks-bar", "chat-marks-toggle", "chat-marks-search", function () { chatMarksOpen = false; renderMarksOverview(); }],
+    ["conversation", "chat-conversation-bar", "chat-conversation-toggle", "chat-conversation-search", function () { chatConversationOpen = false; renderConversationOverview(); }],
+    ["content", "chat-content-bar", "chat-content-toggle", "chat-content-search", function () { chatContentOpen = false; renderContentOverview(); }],
+    ["stats", "chat-stats-bar", "chat-stats-toggle", "chat-stats-close", function () { chatStatsOpen = false; renderStats(); }]];
+  var panelNavStack = [];
+  var panelNavFocusBefore = null;
+  function panelNavEntry(key) {
+    for (var i = 0; i < PANEL_NAV.length; i++) {
+      if (PANEL_NAV[i][0] === key) return PANEL_NAV[i];
+    }
+    return null;
+  }
+  function panelNavOpenKeys() {
+    var out = [];
+    PANEL_NAV.forEach(function (e) {
+      var bar = $(e[1]);
+      if (bar && !bar.hidden) out.push(e[0]);
+    });
+    return out;
+  }
+  function panelNavFocusKey() {
+    var a = document.activeElement;
+    if (!a) return null;
+    for (var i = 0; i < PANEL_NAV.length; i++) {
+      var e = PANEL_NAV[i];
+      var bar = $(e[1]);
+      var focusEl = $(e[3]);
+      if ((bar && bar.contains && bar.contains(a)) ||
+          a === focusEl) return e[0];
+    }
+    return null;
+  }
+  function panelNavSyncButton() {
+    var btn = $("chat-panel-close-all");
+    if (!btn) return;
+    btn.disabled = !panelNavStack.length;
+    btn.textContent = panelNavStack.length
+      ? "Close panels (" + panelNavStack.length + ")"
+      : "Close panels";
+    btn.title = panelNavLabel(panelNavStack);
+  }
+  function panelNavApplyFocus(focus) {
+    if (!focus) return;
+    var i = focus.indexOf(":");
+    var e = panelNavEntry(focus.slice(i + 1));
+    if (!e) return;
+    var el = $(focus.slice(0, i) === "panel" ? e[3] : e[2]);
+    if (el && el.focus) el.focus();
+  }
+  function panelNavEscape(typing) {
+    var r = panelNavEscapeTarget(panelNavStack,
+      {typing: typing, focusKey: panelNavFocusKey()});
+    if (!r) return false;
+    panelNavStack = r.stack;
+    var e = panelNavEntry(r.key);
+    if (e) e[4]();
+    panelNavSyncButton();
+    panelNavApplyFocus(r.focus);
+    return true;
+  }
+  function panelNavCloseAll() {
+    if (!panelNavStack.length) return;
+    panelNavOpenKeys().forEach(function (key) {
+      var e = panelNavEntry(key);
+      if (e) e[4]();
+    });
+    panelNavStack = [];
+    panelNavSyncButton();
+    panelNavApplyFocus("toggle:home");
+  }
+  PANEL_NAV.forEach(function (e) {
+    var bar = $(e[1]);
+    if (bar && !bar.getAttribute("role")) {
+      bar.setAttribute("role", "region");
+    }
+  });
+  panelNavStack = panelNavSync([], panelNavOpenKeys());
+  panelNavSyncButton();
+  var panelNavCloseAllBtn = $("chat-panel-close-all");
+  if (panelNavCloseAllBtn) {
+    panelNavCloseAllBtn.addEventListener("click",
+      panelNavCloseAll);
+  }
+  document.addEventListener("click", function () {
+    panelNavFocusBefore = panelNavFocusKey();
+  }, true);
+  document.addEventListener("click", function () {
+    var r = panelNavReconcile(panelNavStack,
+      panelNavOpenKeys(), panelNavFocusBefore);
+    panelNavStack = r.stack;
+    panelNavFocusBefore = null;
+    panelNavSyncButton();
+    panelNavApplyFocus(r.focus);
+  });
   /* Keyboard shortcuts: Ctrl/Cmd+K focuses transcript search,
    * Ctrl/Cmd+/ (or ? outside text fields) toggles the shortcuts
    * list, and Escape closes only the topmost open layer.
@@ -13960,6 +14165,8 @@ function lightboxDownloadName(m){
       } else if (emojiState.open) {
         ev.preventDefault();
         emojiSetOpen(false, true);
+      } else if (panelNavEscape(typing)) {
+        ev.preventDefault();
       } else if (!$("chat-reply-bar").hidden) {
         ev.preventDefault();
         clearReply();
