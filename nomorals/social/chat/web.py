@@ -42,7 +42,13 @@ its own HTTP in-process). Endpoints, all JSON:
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
-  header from tab storage, never in the URL).
+  header from tab storage, never in the URL). Its transcript persists
+  in browser local storage (text plus opaque media descriptors only —
+  never the token, never a server path), so a reload or a new tab
+  restores the conversation and re-fetches media inside its TTL,
+  matching the Vercel UI; expired media and undelivered sends render
+  honestly instead of vanishing, and clearing the transcript is
+  local-only (Devon's memory and session are untouched).
 
 Authentication is header-only: the ``X-Console-Token`` header must
 match ``chat.web_console_token`` when one is configured. The legacy
@@ -88,6 +94,8 @@ button{border-radius:10px;padding:0 18px;cursor:pointer}#meta{color:#9fb0c0;min-
 input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row img,.row video{max-width:100%;border-radius:10px;display:block}
 .row audio{width:100%}.row a{color:#9fc3ff}
+.row.undelivered{outline:1px dashed #e0a458}
+#clear{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
 </style></head><body><main>
 <h1>Devon</h1>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
@@ -96,6 +104,7 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <input id="token" type="password" autocomplete="current-password"></label>
 <button id="savetoken" type="button">Save for this tab</button></div>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
+<button id="clear" type="button">Clear local transcript</button>
 <form id="f"><textarea id="text" placeholder="Say something to Devon…" aria-label="Message to Devon"></textarea>
 <button id="send" type="submit">Send</button></form>
 </main><script>
@@ -105,17 +114,48 @@ var sid=sessionStorage.getItem("devon.console.session");
 if(!sid){sid="web-"+Math.random().toString(36).slice(2)+Date.now().toString(36);
 sessionStorage.setItem("devon.console.session",sid);}
 function tok(){return sessionStorage.getItem("devon.console.token")||"";}
-function add(who,text){var d=document.createElement("div");d.className="row "+who;
-d.textContent=text;log.appendChild(d);window.scrollTo(0,document.body.scrollHeight);
-try{var h=JSON.parse(sessionStorage.getItem("devon.console.log")||"[]");
-h.push([who,text]);sessionStorage.setItem("devon.console.log",JSON.stringify(h.slice(-100)));}catch(e){}}
-function addMedia(m){var d=document.createElement("div");d.className="row devon";
-var label=document.createElement("div");
-label.textContent=(m.caption?m.caption+"\n":"")+"Loading "+(m.name||"media")+"…";
-d.appendChild(label);log.appendChild(d);
+/* Transcript parity with the Vercel UI: history lives in
+   localStorage (survives reload and new tabs) as validated entries
+   {role,text,media?,undelivered?}. Only the opaque media descriptor
+   is kept -- never the token (tab sessionStorage only), never a
+   server path -- so a reload re-fetches media bytes header-only
+   while they are inside the server TTL and says so honestly after. */
+var TKEY="devon.console.transcript.v1",transcript=[],lockedMedia=[];
+function cleanMedia(m){if(!m||typeof m!=="object"||typeof m.id!=="string"||
+!/^[A-Za-z0-9_-]{1,128}$/.test(m.id))return null;
+return{id:m.id,kind:["image","audio","video","document"].indexOf(m.kind)>=0?m.kind:"document",
+name:String(m.name||"file").slice(0,200),caption:String(m.caption||"").slice(0,2000),
+mime:String(m.mime||"").slice(0,100)};}
+function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
+typeof r.text!=="string")return null;
+var e={role:r.role,text:r.text.slice(0,20000)},m=cleanMedia(r.media);
+if(m)e.media=m;if(r.undelivered===true)e.undelivered=true;return e;}
+function saveTranscript(){try{localStorage.setItem(TKEY,
+JSON.stringify(transcript.slice(-100)));}catch(e){}}
+function loadTranscript(){
+try{var raw=JSON.parse(localStorage.getItem(TKEY)||"[]");
+if(Array.isArray(raw))transcript=raw.map(cleanEntry).filter(Boolean).slice(-100);}catch(e){}
+if(!transcript.length){try{var old=JSON.parse(sessionStorage.getItem("devon.console.log")||"[]");
+if(Array.isArray(old))transcript=old.map(function(r){return Array.isArray(r)?
+cleanEntry({role:r[0],text:String(r[1]||"")}):null;}).filter(Boolean).slice(-100);
+if(transcript.length)saveTranscript();}catch(e){}}}
+function renderText(e){var d=document.createElement("div");
+d.className="row "+e.role+(e.undelivered?" undelivered":"");
+d.textContent=(e.undelivered?"Undelivered — ":"")+e.text;log.appendChild(d);
+window.scrollTo(0,document.body.scrollHeight);return d;}
+function add(who,text,opts){var e={role:who,text:String(text)};
+if(opts&&opts.undelivered)e.undelivered=true;renderText(e);
+if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}}
+function fetchMedia(d,label,m){label.textContent=(m.caption?m.caption+"\\n":"")+
+"Loading "+(m.name||"media")+"…";
 var headers={};if(tok())headers["X-Console-Token"]=tok();
 fetch("/console/media?id="+encodeURIComponent(m.id),{headers:headers})
-.then(function(r){if(!r.ok)throw new Error(r.status===410?
+.then(function(r){if(r.status===403){document.getElementById("tokenbox").hidden=false;
+label.textContent=(m.caption?m.caption+"\\n":"")+
+"Media locked: enter the console token above and it will load here.";
+lockedMedia.push(function(){fetchMedia(d,label,m);});
+throw new Error("locked");}
+if(!r.ok)throw new Error(r.status===410?
 "this media expired or is no longer available":"console answered "+r.status);
 return r.blob();}).then(function(b){var url=URL.createObjectURL(b);var node;
 if(m.kind==="image"){node=document.createElement("img");node.alt=m.caption||m.name||"image from Devon";}
@@ -126,13 +166,22 @@ node.download=m.name||"download";}
 node.src=url;if(node.tagName==="A")node.href=url;
 label.textContent=m.caption||"";d.appendChild(node);
 window.scrollTo(0,document.body.scrollHeight);})
-.catch(function(e){label.textContent=(m.caption?m.caption+"\n":"")+
-"Media unavailable: "+e.message;});
-try{var h=JSON.parse(sessionStorage.getItem("devon.console.log")||"[]");
-h.push(["devon",(m.caption?m.caption+" ":"")+"["+(m.kind||"media")+": "+(m.name||"file")+"]"]);
-sessionStorage.setItem("devon.console.log",JSON.stringify(h.slice(-100)));}catch(e){}}
-try{JSON.parse(sessionStorage.getItem("devon.console.log")||"[]").forEach(function(r){
-var d=document.createElement("div");d.className="row "+r[0];d.textContent=r[1];log.appendChild(d);});}catch(e){}
+.catch(function(e){if(e.message!=="locked")label.textContent=
+(m.caption?m.caption+"\\n":"")+"Media unavailable: "+e.message;});}
+function renderMedia(m){var d=document.createElement("div");d.className="row devon";
+var label=document.createElement("div");d.appendChild(label);log.appendChild(d);
+fetchMedia(d,label,m);return d;}
+function addMedia(raw){var m=cleanMedia(raw);
+if(!m){add("devon","Media unavailable: no valid media id was supplied.");return;}
+renderMedia(m);
+transcript.push({role:"devon",text:(m.caption?m.caption+" ":"")+
+"["+m.kind+": "+m.name+"]",media:m});saveTranscript();}
+loadTranscript();
+transcript.forEach(function(e){if(e.media)renderMedia(e.media);else renderText(e);});
+document.getElementById("clear").onclick=function(){transcript=[];
+try{localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
+log.innerHTML="";meta.textContent=
+"Local transcript cleared — Devon's memory and session are untouched.";};
 function call(path,opts){opts=opts||{};opts.headers={"Content-Type":"application/json"};
 if(tok())opts.headers["X-Console-Token"]=tok();
 return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){
@@ -141,18 +190,21 @@ function fail(e){if(e.status===403){document.getElementById("tokenbox").hidden=f
 meta.textContent="Console token needed or rejected — enter it above. It stays in this tab only, never in the URL.";}
 else meta.textContent="That did not reach Devon: "+e.message;}
 function poll(){return call("/console/parts?session_id="+encodeURIComponent(sid)).then(function(d){
-if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before this tab read them.)");
+if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before this tab read them.)",{persist:false});
 (d.parts||[]).forEach(function(p){if(p&&typeof p==="object"&&p.kind==="media")addMedia(p.media||{});else add("devon",String(p));});
 return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function(t){
 meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
 document.getElementById("savetoken").onclick=function(){
 sessionStorage.setItem("devon.console.token",document.getElementById("token").value);
-document.getElementById("token").value="";document.getElementById("tokenbox").hidden=true;poll();};
+document.getElementById("token").value="";document.getElementById("tokenbox").hidden=true;
+var retry=lockedMedia;lockedMedia=[];retry.forEach(function(f){f();});poll();};
 document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
 var box=document.getElementById("text"),text=box.value.trim();if(!text)return;
 add("you",text);box.value="";meta.textContent="Sending to Devon…";
 call("/console/message",{method:"POST",body:JSON.stringify({text:text,session_id:sid})})
-.then(function(){meta.textContent="Devon is working…";poll();}).catch(fail);};
+.then(function(){meta.textContent="Devon is working…";poll();})
+.catch(function(e){fail(e);
+add("devon","That did not reach Devon: "+e.message,{undelivered:true});});};
 document.getElementById("text").addEventListener("keydown",function(ev){
 if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
 document.getElementById("f").requestSubmit();}});
