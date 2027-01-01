@@ -22090,7 +22090,14 @@ class WebAdapter(ChatAdapter):
 
     def cancel_scheduled(
             self, sched_id: str) -> tuple[int, dict[str, Any]]:
-        """Cancel one pending scheduled send by id."""
+        """Cancel one pending scheduled send by id.
+
+        A message already claimed by the fire tick refuses
+        in words (it is sending; claiming otherwise would
+        be a lie). One due but not yet claimed cancels for
+        real: the tick re-reads the store at claim time
+        and skips what is no longer there.
+        """
         with self._lock:
             kept = [i for i in self._scheduled
                     if i["id"] != sched_id]
@@ -22102,6 +22109,13 @@ class WebAdapter(ChatAdapter):
                              "not pending (it may already "
                              "have been sent or cancelled); "
                              "nothing was changed"}
+            if sched_id in self._scheduled_firing:
+                return 409, {
+                    "ok": False,
+                    "code": "scheduled_firing",
+                    "error": "that scheduled message is "
+                             "sending right now; nothing "
+                             "was changed"}
             self._scheduled = kept
             self._persist_scheduled_locked()
             return 200, {"ok": True,
@@ -22193,13 +22207,30 @@ class WebAdapter(ChatAdapter):
         if self._handler is None:
             return 0
         with self._lock:
-            due = [dict(i) for i in self._scheduled
-                   if i["send_at"] <= now
-                   and i["id"] not in self._scheduled_firing]
-            for item in due:
-                self._scheduled_firing.add(item["id"])
+            due_ids = [i["id"] for i in self._scheduled
+                       if i["send_at"] <= now
+                       and i["id"]
+                       not in self._scheduled_firing]
         fired = 0
-        for item in due:
+        for sched_id in due_ids:
+            # Claim one at a time, re-reading the store:
+            # delivery runs the runtime handler and can
+            # take a while, so a cancel/reschedule landing
+            # mid-batch for a not-yet-started item must
+            # win, not be answered 200 and then ignored.
+            with self._lock:
+                if sched_id in self._scheduled_firing:
+                    continue
+                current = None
+                for held in self._scheduled:
+                    if held["id"] == sched_id:
+                        current = held
+                        break
+                if current is None or \
+                        current["send_at"] > now:
+                    continue
+                self._scheduled_firing.add(sched_id)
+                item = dict(current)
             try:
                 if self.delivered_reply(item["id"]) is not None:
                     # Delivered before a crash that lost the
@@ -22497,7 +22528,13 @@ class WebAdapter(ChatAdapter):
     def cancel_reminder(
             self, reminder_id: str,
     ) -> tuple[int, dict[str, Any]]:
-        """Cancel one pending reminder by reminder id."""
+        """Cancel one pending reminder by reminder id.
+
+        A reminder already claimed by the fire tick
+        refuses in words; one due but not yet claimed
+        cancels for real (the tick re-reads the store at
+        claim time and skips what is no longer there).
+        """
         with self._lock:
             kept = [r for r in self._reminders
                     if r["reminder_id"] != reminder_id]
@@ -22509,6 +22546,13 @@ class WebAdapter(ChatAdapter):
                              "(it may already have fired "
                              "or been cancelled); nothing "
                              "was changed"}
+            if reminder_id in self._reminders_firing:
+                return 409, {
+                    "ok": False,
+                    "code": "reminder_firing",
+                    "error": "that reminder is firing "
+                             "right now; nothing was "
+                             "changed"}
             self._reminders = kept
             self._persist_reminders_locked()
             return 200, {
@@ -22614,15 +22658,30 @@ class WebAdapter(ChatAdapter):
         """
         now = time.time() if now is None else now
         with self._lock:
-            due = [dict(r) for r in self._reminders
-                   if r["remind_at"] <= now
-                   and r["reminder_id"]
-                   not in self._reminders_firing]
-            for record in due:
-                self._reminders_firing.add(
-                    record["reminder_id"])
+            due_ids = [r["reminder_id"]
+                       for r in self._reminders
+                       if r["remind_at"] <= now
+                       and r["reminder_id"]
+                       not in self._reminders_firing]
         fired = 0
-        for record in due:
+        for reminder_id in due_ids:
+            # Claim one at a time, re-reading the store:
+            # a cancel/snooze landing mid-batch for a
+            # not-yet-started reminder must win, not be
+            # answered 200 and then ignored.
+            with self._lock:
+                if reminder_id in self._reminders_firing:
+                    continue
+                current = None
+                for held in self._reminders:
+                    if held["reminder_id"] == reminder_id:
+                        current = held
+                        break
+                if current is None or \
+                        current["remind_at"] > now:
+                    continue
+                self._reminders_firing.add(reminder_id)
+                record = dict(current)
             try:
                 if self.delivered_reply(
                         record["reminder_id"]) is not None:
