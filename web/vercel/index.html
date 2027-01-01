@@ -38,6 +38,14 @@
         settings and slash commands as chat (try <code>/menu</code> or
         <code>/settings</code>), through her web console. Owner token required.</p>
       </div>
+      <div class="chat-search-bar">
+        <label class="visually-hidden" for="chat-search">Search transcript</label>
+        <input id="chat-search" type="search" placeholder="Search this transcript — text, captions, file names" autocomplete="off">
+        <button id="chat-search-prev" class="btn btn-ghost" type="button">Prev</button>
+        <button id="chat-search-next" class="btn btn-ghost" type="button">Next</button>
+        <button id="chat-search-clear" class="btn btn-ghost" type="button">Clear search</button>
+        <span id="chat-search-status" class="field-hint" role="status"></span>
+      </div>
       <div id="chat-log" class="chat-log" aria-live="polite"></div>
       <div id="chat-meta" class="chat-meta"></div>
       <div id="chat-reply-bar" class="chat-reply-bar" hidden>

@@ -63,6 +63,8 @@ class El {
 const ids = {};
 ["log", "meta", "tokenbox", "token", "savetoken", "clear",
  "clearall", "f", "replybar", "replytext", "replycancel",
+ "search", "searchprev", "searchnext", "searchclear",
+ "searchstatus",
  "text", "send"].forEach((id) => { ids[id] = new El("div"); });
 ids.replybar.hidden = true;
 ids.tokenbox.hidden = true;

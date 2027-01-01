@@ -468,6 +468,212 @@
   }
   /* reply-quote:end */
 
+  /* transcript-search:start — pure search logic, node-tested by
+   * extraction. Search covers only the retained transcript window
+   * kept in this browser (synced entries from other devices
+   * included); it never claims to search Devon's memory or
+   * aged-out/cleared history. Matching is plain case-insensitive
+   * substring over message text, attachment captions and
+   * attachment names — no regex, so a query is always literal. */
+  function searchQuery(raw) {
+    return String(raw === undefined || raw === null ? "" : raw)
+      .trim().slice(0, 200);
+  }
+  function entrySearchFields(entry) {
+    var fields = [];
+    if (!entry) return fields;
+    if (typeof entry.text === "string" && entry.text) {
+      fields.push({ field: "text", text: entry.text });
+    }
+    var list = Array.isArray(entry.attachments) &&
+      entry.attachments.length ? entry.attachments
+      : (entry.media ? [entry.media] : []);
+    list.forEach(function (m) {
+      if (!m) return;
+      if (m.caption) {
+        fields.push({ field: "caption", text: String(m.caption) });
+      }
+      if (m.name) {
+        fields.push({ field: "attachment", text: String(m.name) });
+      }
+    });
+    return fields;
+  }
+  function findTranscriptMatches(entries, rawQuery) {
+    var q = searchQuery(rawQuery);
+    if (!q || !Array.isArray(entries)) return [];
+    var needle = q.toLowerCase(), out = [];
+    entries.forEach(function (entry, index) {
+      var fields = entrySearchFields(entry), hit = null;
+      for (var i = 0; i < fields.length; i++) {
+        if (fields[i].text.toLowerCase().indexOf(needle) >= 0) {
+          hit = fields[i].field;
+          break;
+        }
+      }
+      if (hit) {
+        out.push({ index: index,
+          id: entry && entry.id ? entry.id : null, field: hit });
+      }
+    });
+    return out;
+  }
+  function highlightParts(text, rawQuery) {
+    var s = String(text === undefined || text === null ? "" : text);
+    var q = searchQuery(rawQuery);
+    if (!q || !s) return [{ text: s, match: false }];
+    var hay = s.toLowerCase(), needle = q.toLowerCase();
+    var parts = [], pos = 0, hits = 0;
+    while (hits < 50) {
+      var at = hay.indexOf(needle, pos);
+      if (at < 0) break;
+      if (at > pos) parts.push({ text: s.slice(pos, at), match: false });
+      parts.push({ text: s.slice(at, at + q.length), match: true });
+      pos = at + q.length;
+      hits++;
+    }
+    if (pos < s.length) {
+      parts.push({ text: s.slice(pos), match: false });
+    }
+    return parts.length ? parts : [{ text: s, match: false }];
+  }
+  function searchStatusText(rawQuery, matchCount, total) {
+    var q = searchQuery(rawQuery);
+    var note = " Search covers only the " + total +
+      " message(s) kept in this browser's retained transcript " +
+      "window (synced entries included) — older or cleared " +
+      "messages are not searched.";
+    if (!q) return "Search the transcript kept here." + note;
+    if (!matchCount) return "No matches for \"" + q + "\"." + note;
+    return matchCount + " matching message(s) for \"" + q + "\"." + note;
+  }
+  /* transcript-search:end */
+
+
+  /* Transcript search DOM: highlights are <mark> elements built
+   * from textContent/text nodes only — message text and the
+   * query are never parsed as HTML. Jump scrolls the matching
+   * entry into view in its transcript context and outlines it. */
+  var searchMatches = [], searchPos = -1, searchPainted = [];
+  function linkEntryNode(entry, row, bubble, body, displayText) {
+    if (!entry) return;
+    Object.defineProperty(entry, "_node",
+      { value: row, configurable: true });
+    Object.defineProperty(entry, "_bubble",
+      { value: bubble, configurable: true });
+    if (body) {
+      Object.defineProperty(entry, "_body",
+        { value: body, configurable: true });
+      Object.defineProperty(entry, "_displayText",
+        { value: displayText, configurable: true });
+    }
+  }
+  function paintHighlighted(node, text, q) {
+    node.textContent = "";
+    highlightParts(text, q).forEach(function (p) {
+      if (p.match) {
+        node.appendChild(el("mark", "chat-search-mark", p.text));
+      } else {
+        node.appendChild(document.createTextNode(p.text));
+      }
+    });
+  }
+  function clearSearchPaint() {
+    searchPainted.forEach(function (rec) {
+      if (rec.line && rec.line.parentNode) {
+        rec.line.parentNode.removeChild(rec.line);
+      }
+    });
+    searchPainted = [];
+    chatTranscript.forEach(function (e) {
+      if (e._body && typeof e._displayText === "string") {
+        e._body.textContent = e._displayText;
+      }
+      if (e._node) e._node.classList.remove("chat-search-current");
+    });
+  }
+  function searchStatusLine(q) {
+    var status = $("chat-search-status");
+    if (!status) return;
+    var prefix = searchMatches.length && searchPos >= 0
+      ? "Match " + (searchPos + 1) + " of " +
+        searchMatches.length + ". " : "";
+    status.textContent = prefix +
+      searchStatusText(q, searchMatches.length,
+        chatTranscript.length);
+  }
+  function applyTranscriptSearch(jumpFirst) {
+    var input = $("chat-search");
+    var q = searchQuery(input ? input.value : "");
+    clearSearchPaint();
+    searchMatches = findTranscriptMatches(chatTranscript, q);
+    if (!q) { searchPos = -1; searchStatusLine(q); return; }
+    if (searchPos >= searchMatches.length) {
+      searchPos = searchMatches.length - 1;
+    }
+    searchMatches.forEach(function (m) {
+      var e = chatTranscript[m.index];
+      if (!e) return;
+      if (e._body && typeof e._displayText === "string" &&
+          highlightParts(e._displayText, q).some(function (p) {
+            return p.match;
+          })) {
+        paintHighlighted(e._body, e._displayText, q);
+      }
+      var needle = q.toLowerCase();
+      var fields = entrySearchFields(e).filter(function (f) {
+        return f.field !== "text" &&
+          f.text.toLowerCase().indexOf(needle) >= 0;
+      });
+      if (fields.length && e._bubble) {
+        var line = el("div", "chat-search-line");
+        fields.forEach(function (f, i) {
+          if (i) line.appendChild(document.createTextNode(" · "));
+          var span = el("span", "");
+          paintHighlighted(span, f.text, q);
+          line.appendChild(span);
+        });
+        e._bubble.appendChild(line);
+        searchPainted.push({ entry: e, line: line });
+      }
+    });
+    if (jumpFirst && searchMatches.length) {
+      searchPos = 0;
+      markSearchCurrent(true);
+    } else if (searchPos >= 0 && searchMatches.length) {
+      markSearchCurrent(false);
+    }
+    searchStatusLine(q);
+  }
+  function markSearchCurrent(scroll) {
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove("chat-search-current");
+    });
+    var m = searchMatches[searchPos];
+    var e = m && chatTranscript[m.index];
+    if (e && e._node) {
+      e._node.classList.add("chat-search-current");
+      if (scroll && e._node.scrollIntoView) {
+        e._node.scrollIntoView({ block: "center",
+          behavior: "smooth" });
+      }
+    }
+  }
+  function jumpTranscriptSearch(delta) {
+    if (!searchMatches.length) return;
+    searchPos = (searchPos + delta + searchMatches.length) %
+      searchMatches.length;
+    markSearchCurrent(true);
+    var input = $("chat-search");
+    searchStatusLine(searchQuery(input ? input.value : ""));
+  }
+  function clearTranscriptSearch() {
+    var input = $("chat-search");
+    if (input) input.value = "";
+    searchPos = -1;
+    applyTranscriptSearch(false);
+  }
+
   var pendingReply = null;
   function setReply(entry) {
     if (!canReply(entry)) return;
@@ -566,6 +772,10 @@
   function renderChatAll() {
     $("chat-log").innerHTML = "";
     chatTranscript.forEach(renderChatEntry);
+    var input = $("chat-search");
+    if (input && searchQuery(input.value)) {
+      applyTranscriptSearch(false);
+    }
   }
   function newChatSession() {
     chatSessionId = "web-" + Math.random().toString(36).slice(2) +
@@ -601,6 +811,10 @@
     Object.defineProperty(entry, "_body", { value: body });
     Object.defineProperty(entry, "_replyBtn",
       { value: rb, configurable: true });
+    linkEntryNode(entry, row, bubble, body, text);
+    if (opts && opts.entry) {
+      linkEntryNode(opts.entry, row, bubble, body, text);
+    }
     if (persist !== false) {
       chatTranscript.push(entry);
       saveChatState();
@@ -657,8 +871,12 @@
         var q = cleanQuote(opts.quote);
         if (q) mediaEntry.quote = q;
       }
+      linkEntryNode(mediaEntry, row, bubble, null, null);
       chatTranscript.push(mediaEntry);
       saveChatState();
+    }
+    if (opts && opts.entry) {
+      linkEntryNode(opts.entry, row, bubble, null, null);
     }
     if (!media.id) {
       label.textContent = (caption ? caption + "\n" : "") +
@@ -1878,6 +2096,7 @@
     } catch (e) { /* ignore */ }
     chatTranscript = [];
     clearReply();
+    clearTranscriptSearch();
     newChatSession();
     saveChatState();
     $("chat-log").innerHTML = "";
@@ -1892,6 +2111,36 @@
     chatReplyCancel.addEventListener("click", function () {
       clearReply();
     });
+  }
+  var chatSearch = $("chat-search");
+  if (chatSearch) {
+    chatSearch.addEventListener("input", function () {
+      applyTranscriptSearch(true);
+    });
+    chatSearch.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        jumpTranscriptSearch(ev.shiftKey ? -1 : 1);
+      } else if (ev.key === "Escape") {
+        clearTranscriptSearch();
+      }
+    });
+  }
+  var chatSearchPrev = $("chat-search-prev");
+  if (chatSearchPrev) {
+    chatSearchPrev.addEventListener("click", function () {
+      jumpTranscriptSearch(-1);
+    });
+  }
+  var chatSearchNext = $("chat-search-next");
+  if (chatSearchNext) {
+    chatSearchNext.addEventListener("click", function () {
+      jumpTranscriptSearch(1);
+    });
+  }
+  var chatSearchClear = $("chat-search-clear");
+  if (chatSearchClear) {
+    chatSearchClear.addEventListener("click", clearTranscriptSearch);
   }
   var chatClearAll = $("chat-clear-all");
   if (chatClearAll) chatClearAll.addEventListener("click", function () {
@@ -1909,6 +2158,7 @@
         saveChatState();
         renderChatAll();
         clearReply();
+        clearTranscriptSearch();
         chatAdd("devon", "Synced transcript cleared everywhere — " +
           "other devices drop their synced copy on next sync. " +
           "Undelivered notes stay on the device that wrote them. " +

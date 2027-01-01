@@ -162,6 +162,12 @@ button.reply{background:none;border:1px solid #33404e;color:#9fb0c0;
 padding:2px 10px;margin-top:6px;font-size:.85em}
 #replybar{display:flex;gap:8px;align-items:center;margin-top:10px;color:#c7d5e4}
 #replybar[hidden]{display:none}#replycancel{padding:2px 10px}
+#searchbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+#search{flex:1;min-width:220px;padding:10px;border-radius:10px}
+#searchstatus{color:#9fb0c0;font-size:.9em}
+mark.searchmark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 1px}
+.searchline{margin-top:6px;font-size:.92em}
+.row.searchcurrent{outline:2px solid #6ea8fe;outline-offset:2px}
 #clear,#clearall{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
 </style></head><body><main>
 <h1>Devon</h1>
@@ -170,6 +176,13 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <div id="tokenbox" hidden><label>Console token
 <input id="token" type="password" autocomplete="current-password"></label>
 <button id="savetoken" type="button">Save for this tab</button></div>
+<div id="searchbar"><input id="search" type="search"
+placeholder="Search this transcript — text, captions, file names"
+aria-label="Search transcript" autocomplete="off">
+<button id="searchprev" type="button">Prev</button>
+<button id="searchnext" type="button">Next</button>
+<button id="searchclear" type="button">Clear search</button>
+<span id="searchstatus" role="status"></span></div>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
@@ -245,6 +258,86 @@ function canReply(entry) {
     entry.undelivered !== true);
 }
 /* reply-quote:end */
+/* transcript-search:start — pure search logic, node-tested by
+ * extraction. Search covers only the retained transcript window
+ * kept in this browser (synced entries from other devices
+ * included); it never claims to search Devon's memory or
+ * aged-out/cleared history. Matching is plain case-insensitive
+ * substring over message text, attachment captions and
+ * attachment names — no regex, so a query is always literal. */
+function searchQuery(raw) {
+  return String(raw === undefined || raw === null ? "" : raw)
+    .trim().slice(0, 200);
+}
+function entrySearchFields(entry) {
+  var fields = [];
+  if (!entry) return fields;
+  if (typeof entry.text === "string" && entry.text) {
+    fields.push({ field: "text", text: entry.text });
+  }
+  var list = Array.isArray(entry.attachments) &&
+    entry.attachments.length ? entry.attachments
+    : (entry.media ? [entry.media] : []);
+  list.forEach(function (m) {
+    if (!m) return;
+    if (m.caption) {
+      fields.push({ field: "caption", text: String(m.caption) });
+    }
+    if (m.name) {
+      fields.push({ field: "attachment", text: String(m.name) });
+    }
+  });
+  return fields;
+}
+function findTranscriptMatches(entries, rawQuery) {
+  var q = searchQuery(rawQuery);
+  if (!q || !Array.isArray(entries)) return [];
+  var needle = q.toLowerCase(), out = [];
+  entries.forEach(function (entry, index) {
+    var fields = entrySearchFields(entry), hit = null;
+    for (var i = 0; i < fields.length; i++) {
+      if (fields[i].text.toLowerCase().indexOf(needle) >= 0) {
+        hit = fields[i].field;
+        break;
+      }
+    }
+    if (hit) {
+      out.push({ index: index,
+        id: entry && entry.id ? entry.id : null, field: hit });
+    }
+  });
+  return out;
+}
+function highlightParts(text, rawQuery) {
+  var s = String(text === undefined || text === null ? "" : text);
+  var q = searchQuery(rawQuery);
+  if (!q || !s) return [{ text: s, match: false }];
+  var hay = s.toLowerCase(), needle = q.toLowerCase();
+  var parts = [], pos = 0, hits = 0;
+  while (hits < 50) {
+    var at = hay.indexOf(needle, pos);
+    if (at < 0) break;
+    if (at > pos) parts.push({ text: s.slice(pos, at), match: false });
+    parts.push({ text: s.slice(at, at + q.length), match: true });
+    pos = at + q.length;
+    hits++;
+  }
+  if (pos < s.length) {
+    parts.push({ text: s.slice(pos), match: false });
+  }
+  return parts.length ? parts : [{ text: s, match: false }];
+}
+function searchStatusText(rawQuery, matchCount, total) {
+  var q = searchQuery(rawQuery);
+  var note = " Search covers only the " + total +
+    " message(s) kept in this browser's retained transcript " +
+    "window (synced entries included) — older or cleared " +
+    "messages are not searched.";
+  if (!q) return "Search the transcript kept here." + note;
+  if (!matchCount) return "No matches for \\"" + q + "\\"." + note;
+  return matchCount + " matching message(s) for \\"" + q + "\\"." + note;
+}
+/* transcript-search:end */
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
@@ -263,6 +356,80 @@ if(!transcript.length){try{var old=JSON.parse(sessionStorage.getItem("devon.cons
 if(Array.isArray(old))transcript=old.map(function(r){return Array.isArray(r)?
 cleanEntry({role:r[0],text:String(r[1]||"")}):null;}).filter(Boolean).slice(-100);
 if(transcript.length)saveTranscript();}catch(e){}}}
+
+/* Transcript search DOM: highlights are <mark> elements built
+ * from textContent/text nodes only — message text and the query
+ * are never parsed as HTML. Jump scrolls the matching entry
+ * into view in its transcript context and outlines it. */
+var searchMatches=[],searchPos=-1,searchPainted=[];
+function paintHighlighted(node,text,q){node.textContent="";
+highlightParts(text,q).forEach(function(p){
+if(p.match){var m=document.createElement("mark");
+m.className="searchmark";m.textContent=p.text;node.appendChild(m);}
+else node.appendChild(document.createTextNode(p.text));});}
+function clearSearchPaint(){searchPainted.forEach(function(rec){
+if(rec.line&&rec.line.parentNode)
+rec.line.parentNode.removeChild(rec.line);});
+searchPainted=[];
+transcript.forEach(function(e){
+if(e._body&&typeof e._displayText==="string")
+e._body.textContent=e._displayText;
+if(e._node)e._node.classList.remove("searchcurrent");});}
+function searchStatusLine(q){
+var status=document.getElementById("searchstatus");if(!status)return;
+var prefix=searchMatches.length&&searchPos>=0?
+"Match "+(searchPos+1)+" of "+searchMatches.length+". ":"";
+status.textContent=prefix+
+searchStatusText(q,searchMatches.length,transcript.length);}
+function markSearchCurrent(scroll){
+transcript.forEach(function(e){
+if(e._node)e._node.classList.remove("searchcurrent");});
+var m=searchMatches[searchPos];
+var e=m&&transcript[m.index];
+if(e&&e._node){e._node.classList.add("searchcurrent");
+if(scroll&&e._node.scrollIntoView)
+e._node.scrollIntoView({block:"center",behavior:"smooth"});}}
+function applyTranscriptSearch(jumpFirst){
+var input=document.getElementById("search");
+var q=searchQuery(input?input.value:"");
+clearSearchPaint();
+searchMatches=findTranscriptMatches(transcript,q);
+if(!q){searchPos=-1;searchStatusLine(q);return;}
+if(searchPos>=searchMatches.length)
+searchPos=searchMatches.length-1;
+searchMatches.forEach(function(m){
+var e=transcript[m.index];if(!e)return;
+if(e._body&&typeof e._displayText==="string"&&
+highlightParts(e._displayText,q).some(function(p){return p.match;}))
+paintHighlighted(e._body,e._displayText,q);
+var needle=q.toLowerCase();
+var fields=entrySearchFields(e).filter(function(f){
+return f.field!=="text"&&
+f.text.toLowerCase().indexOf(needle)>=0;});
+if(fields.length&&e._node){
+var line=document.createElement("div");line.className="searchline";
+fields.forEach(function(f,i){
+if(i)line.appendChild(document.createTextNode(" · "));
+var span=document.createElement("span");
+paintHighlighted(span,f.text,q);line.appendChild(span);});
+e._node.appendChild(line);
+searchPainted.push({entry:e,line:line});}});
+if(jumpFirst&&searchMatches.length){searchPos=0;
+markSearchCurrent(true);}
+else if(searchPos>=0&&searchMatches.length)
+markSearchCurrent(false);
+searchStatusLine(q);}
+function jumpTranscriptSearch(delta){
+if(!searchMatches.length)return;
+searchPos=(searchPos+delta+searchMatches.length)%
+searchMatches.length;
+markSearchCurrent(true);
+var input=document.getElementById("search");
+searchStatusLine(searchQuery(input?input.value:""));}
+function clearTranscriptSearch(){
+var input=document.getElementById("search");
+if(input)input.value="";
+searchPos=-1;applyTranscriptSearch(false);}
 var pendingReply=null;
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
@@ -286,6 +453,9 @@ var body=document.createElement("div");
 body.textContent=(e.undelivered?"Undelivered — ":"")+e.text;
 d.appendChild(body);var rb=replyButton(e);if(rb)d.appendChild(rb);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
+Object.defineProperty(e,"_displayText",
+{value:body.textContent,configurable:true});
+Object.defineProperty(e,"_node",{value:d,configurable:true});
 Object.defineProperty(e,"_replyBtn",{value:rb,configurable:true});
 log.appendChild(d);
 window.scrollTo(0,document.body.scrollHeight);return d;}
@@ -293,13 +463,16 @@ function add(who,text,opts){var e={role:who,text:String(text)};
 if(opts&&opts.undelivered)e.undelivered=true;
 if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
 if(opts&&opts.quote){var q=cleanQuote(opts.quote);if(q)e.quote=q;}
-Object.defineProperty(e,"_node",{value:renderText(e)});
+Object.defineProperty(e,"_node",
+{value:renderText(e),configurable:true});
 if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}
 return e;}
 function renderEntry(e){var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
 if(list.length)list.forEach(function(m,i){
 renderMedia(m,e.role,e.undelivered,i===0?e:null);});else renderText(e);}
-function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);}
+function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);
+var si=document.getElementById("search");
+if(si&&searchQuery(si.value))applyTranscriptSearch(false);}
 function maxSeq(){var m=syncFloor;transcript.forEach(function(e){
 if(e.seq&&e.seq>m)m=e.seq;});return m;}
 var mediaWorkerReady=null;
@@ -367,7 +540,8 @@ function renderMedia(m,role,undelivered,entry){var d=document.createElement("div
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
 var label=document.createElement("div");d.appendChild(label);
-if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);}
+if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
+Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 log.appendChild(d);
 fetchMedia(d,label,m);return d;}
 function addMedia(raw,entryId,seq,role){addAttachments([raw],entryId,seq,role);}
@@ -386,11 +560,28 @@ loadTranscript();
 transcript.forEach(renderEntry);
 var replyCancelBtn=document.getElementById("replycancel");
 if(replyCancelBtn)replyCancelBtn.onclick=function(){clearReply();};
+var searchInput=document.getElementById("search");
+if(searchInput){searchInput.addEventListener("input",function(){
+applyTranscriptSearch(true);});
+searchInput.addEventListener("keydown",function(ev){
+if(ev.key==="Enter"){ev.preventDefault();
+jumpTranscriptSearch(ev.shiftKey?-1:1);}
+else if(ev.key==="Escape")clearTranscriptSearch();});}
+var searchPrevBtn=document.getElementById("searchprev");
+if(searchPrevBtn)searchPrevBtn.onclick=function(){
+jumpTranscriptSearch(-1);};
+var searchNextBtn=document.getElementById("searchnext");
+if(searchNextBtn)searchNextBtn.onclick=function(){
+jumpTranscriptSearch(1);};
+var searchClearBtn=document.getElementById("searchclear");
+if(searchClearBtn)searchClearBtn.onclick=function(){
+clearTranscriptSearch();};
 document.getElementById("clear").onclick=function(){
 syncFloor=maxSeq();
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
-transcript=[];log.innerHTML="";clearReply();meta.textContent=
+transcript=[];log.innerHTML="";clearReply();
+clearTranscriptSearch();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
 "Devon's memory and session are untouched.";};
@@ -401,7 +592,8 @@ syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
 transcript=transcript.filter(function(e){return e.undelivered;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
-saveTranscript();renderAll();clearReply();meta.textContent=
+saveTranscript();renderAll();clearReply();
+clearTranscriptSearch();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
 "that wrote them. Devon's memory and session are untouched.";

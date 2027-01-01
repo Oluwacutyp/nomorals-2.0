@@ -247,6 +247,7 @@ webhook and bridge surface: a legacy `?token=` in the URL is refused
 with code `token_in_query` and a migration hint, even next to a valid
 header — move the credential into `Authorization: Bearer` (bridge),
 `X-Console-Token` (console) or `X-Webhook-Token` (webhook).
+The chat view also searches the transcript kept in this browser (synced entries included) over text, captions and file names, with highlighted matches and Prev/Next jump; the status line states the retained-window limit plainly.
 
 ## Honest limits
 
