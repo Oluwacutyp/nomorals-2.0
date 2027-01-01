@@ -2208,7 +2208,8 @@ function markFocusKey(panel, id, action) {
   var actions = {
     pin: ["jump", "unpin"],
     saved: ["jump", "unsave"],
-    remind: ["jump", "1h", "tomorrow", "cancel"],
+    remind: ["jump", "1h", "tomorrow", "cancel",
+      "undo"],
     outbox: ["retry", "cancel"],
     undelivered: ["resend", "dismiss"]
   };
@@ -2321,6 +2322,69 @@ function pendingRestoreText(current, words) {
   return draft.replace(/\\s+$/, "") + "\\n\\n" + held;
 }
 /* pendingrestore:end */
+/* remindcancel:start — pure reminder-cancel
+ * confirmation/undo logic, node-tested by
+ * extraction; identical in both UIs. Cancel
+ * reminder fired on one click beside the Snooze
+ * buttons, with no confirmation and no undo,
+ * while every sibling destructive door asks
+ * first. A stray click lost the exact due time;
+ * for a deleted or aged-out message the reminder
+ * cannot be set again at all. Both handlers now
+ * confirm through this text before touching row
+ * or server state, and a restorable cancel leaves
+ * an Undo door that re-sets the same entry for
+ * exactly the same time. Junk never restores and
+ * still asks, generically. */
+function remindCancelItem(item) {
+  if (!item || typeof item !== "object" ||
+      typeof item.reminder_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(item.reminder_id) ||
+      typeof item.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(item.id) ||
+      typeof item.remind_at !== "number" ||
+      !isFinite(item.remind_at) || item.remind_at <= 0 ||
+      item.remind_at >= 4102444800)
+    return null;
+  return { reminder_id: item.reminder_id,
+    id: item.id, remind_at: item.remind_at,
+    deleted: item.deleted === true,
+    unavailable: item.unavailable === true };
+}
+function remindCancelUndoPlan(item, nowMs) {
+  var p = remindCancelItem(item);
+  if (!p || typeof nowMs !== "number" ||
+      !isFinite(nowMs) || p.deleted || p.unavailable)
+    return { undo: null };
+  var atMs = p.remind_at * 1000;
+  if (atMs <= nowMs + 4000 ||
+      atMs > nowMs + 366 * 24 * 3600 * 1000)
+    return { undo: null };
+  return { undo: { reminder_id: p.reminder_id,
+    id: p.id, remind_at: p.remind_at } };
+}
+function remindCancelConfirmText(item, nowMs) {
+  var p = remindCancelItem(item);
+  if (p && p.deleted)
+    return "Cancel this reminder? The message was " +
+      "deleted, so this reminder cannot be set " +
+      "again. This cannot be undone.";
+  if (p && p.unavailable)
+    return "Cancel this reminder? The message is " +
+      "no longer in the synced transcript, so this " +
+      "reminder cannot be set again. This cannot " +
+      "be undone.";
+  if (remindCancelUndoPlan(item, nowMs).undo)
+    return "Cancel this reminder? Devon will not " +
+      "surface that message at the set time. Undo " +
+      "in this panel can set it again for exactly " +
+      "the same time while that time is still ahead.";
+  return "Cancel this reminder? Devon will not " +
+    "surface that message, and it cannot be set " +
+    "again for the same time. This cannot be " +
+    "undone.";
+}
+/* remindcancel:end */
 /* schedcomposer:start — pure scheduled-composer race
  * logic, node-tested by extraction; identical in both
  * UIs. Scheduling captures the composer words but the box
@@ -15571,6 +15635,7 @@ search?search.value:"",role?role.value:"all",
 media?media.value:"all",retainedIds,presenceSynced);
 var status=document.getElementById("remindstatus");
 if(status)status.textContent=reminderSearchHeader(panel);
+var undoRow=remindUndoRow();if(undoRow)bar.appendChild(undoRow);
 if(!panel.items.length){var empty=document.createElement("div");
 empty.className="remindempty";
 empty.textContent=panel.total?
@@ -15578,7 +15643,8 @@ empty.textContent=panel.total?
 "No reminders pending — Remind on any message and Devon "+
 "will surface it again at the time you pick, on every "+
 "synced device.";
-bar.appendChild(empty);restoreMarkFocus("remind",bar,[]);
+bar.appendChild(empty);restoreMarkFocus("remind",bar,
+lastCancelledReminder?[lastCancelledReminder.reminder_id]:[]);
 return;}
 panel.items.forEach(function(item){
 var row=document.createElement("div");row.className="reminditem";
@@ -15602,11 +15668,12 @@ var un=document.createElement("button");un.type="button";
 un.className="remindcancel";un.textContent="Cancel reminder";
 un.setAttribute("data-mark-focus",
 markFocusKey("remind",item.reminder_id,"cancel"));
-un.onclick=function(){cancelReminder(item.reminder_id);};
+un.onclick=function(){cancelReminder(item);};
 row.appendChild(un);bar.appendChild(row);});
 restoreMarkFocus("remind",bar,
 panel.items.map(function(item){
-return item.reminder_id;}));}
+return item.reminder_id;}).concat(lastCancelledReminder?
+[lastCancelledReminder.reminder_id]:[]));}
 var remindRowInFlight=[];
 function snoozeReminder(item,kind){
 var atMs=snoozeReminderAt(kind,item,Date.now());
@@ -15696,9 +15763,55 @@ remindTarget&&remindTarget.id).closeChooser)
 closeRemindChooser();
 meta.textContent=
 "Could not set the reminder: "+err.message;});}
-function cancelReminder(reminderId){
+var lastCancelledReminder=null;
+function remindUndoRow(){
+if(!lastCancelledReminder)return null;
+if(!remindCancelUndoPlan(lastCancelledReminder,
+Date.now()).undo){lastCancelledReminder=null;return null;}
+var row=document.createElement("div");row.className="reminditem";
+var undo=document.createElement("button");undo.type="button";
+undo.className="remindcancel";
+undo.textContent="Undo cancel — set that reminder again for "+
+"exactly the same time";
+undo.setAttribute("data-mark-focus",
+markFocusKey("remind",lastCancelledReminder.reminder_id,"undo"));
+undo.onclick=function(){undoCancelReminder();};
+row.appendChild(undo);return row;}
+function undoCancelReminder(){
+var plan=remindCancelUndoPlan(lastCancelledReminder,Date.now());
+if(!plan.undo){lastCancelledReminder=null;renderReminders();
+meta.textContent="That reminder can no longer be set "+
+"again for the same time.";return;}
+var begin=remindRowBeginPlan(remindRowInFlight,
+plan.undo.reminder_id);
+if(!begin.send){meta.textContent=begin.note;return;}
+remindRowInFlight=begin.inFlight;
+markListMutations=markListBumpPlan(markListMutations,"remind");
+var mutation=markListMutations.remind;
+call("/console/reminders",{method:"POST",
+body:JSON.stringify({id:plan.undo.id,
+remind_at:plan.undo.remind_at,device:placeDevice()})})
+.then(function(d){
+remindRowInFlight=remindRowSettlePlan(
+remindRowInFlight,plan.undo.reminder_id);
+lastCancelledReminder=null;
+if(markListMutationSettlePlan(markListMutations,"remind",mutation).apply){
+reminderList=cleanReminders(d.reminders);renderReminders();
+}else syncTranscript();
+meta.textContent="Reminder set again — Devon will surface "+
+"that message "+reminderWhenText(plan.undo.remind_at*1000,
+Date.now())+", on every synced device.";
+}).catch(function(err){
+remindRowInFlight=remindRowSettlePlan(
+remindRowInFlight,plan.undo.reminder_id);
+lastCancelledReminder=null;renderReminders();
+meta.textContent=
+"Could not set that reminder again: "+err.message;});}
+function cancelReminder(item){
+var reminderId=item&&item.reminder_id;
 var begin=remindRowBeginPlan(remindRowInFlight,reminderId);
 if(!begin.send){meta.textContent=begin.note;return;}
+if(!confirm(remindCancelConfirmText(item,Date.now())))return;
 remindRowInFlight=begin.inFlight;
 markListMutations=markListBumpPlan(markListMutations,"remind");
 var mutation=markListMutations.remind;
@@ -15706,11 +15819,15 @@ call("/console/reminders/cancel",{method:"POST",
 body:JSON.stringify({id:reminderId})}).then(function(d){
 remindRowInFlight=remindRowSettlePlan(
 remindRowInFlight,reminderId);
+lastCancelledReminder=
+remindCancelUndoPlan(item,Date.now()).undo;
 if(markListMutationSettlePlan(markListMutations,"remind",mutation).apply){
 reminderList=cleanReminders(d.reminders);renderReminders();
 }else syncTranscript();
 meta.textContent="Reminder cancelled everywhere the "+
-"synced transcript shows.";
+"synced transcript shows."+(lastCancelledReminder?
+" Undo in this panel sets it again for exactly the "+
+"same time.":"");
 }).catch(function(err){
 remindRowInFlight=remindRowSettlePlan(
 remindRowInFlight,reminderId);
