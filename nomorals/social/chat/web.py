@@ -1252,7 +1252,7 @@ function slashQuery(text, caret) {
   return { query: query.toLowerCase(), start: start, end: end };
 }
 function cleanSlashCommands(raw) {
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   if (!Array.isArray(raw)) return out;
   for (var i = 0; i < raw.length && out.length < 25; i++) {
     var item = raw[i];
@@ -1964,7 +1964,7 @@ function scheduledWhenText(sendAtMs, nowMs) {
 }
 function scheduledCleanList(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   for (var i = 0; i < raw.length && out.length < 50; i++) {
     var item = raw[i];
     if (!item || typeof item !== "object") continue;
@@ -7953,7 +7953,7 @@ function buildReactionsPanel(entries, reactions, floor,
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
-  var byId = {};
+  var byId = Object.create(null);
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
@@ -7967,7 +7967,7 @@ function buildReactionsPanel(entries, reactions, floor,
         e.queued === true) return;
     if (!byId[e.id]) byId[e.id] = { entry: e, role: role };
   });
-  var groups = {}, total = 0, outside = 0, matching = 0;
+  var groups = Object.create(null), total = 0, outside = 0, matching = 0;
   visibleReactions(reactions, fl).forEach(function (r) {
     var hit = byId[r.id];
     if (!hit) { outside += 1; return; }
@@ -8105,7 +8105,7 @@ function cleanOutboxItem(raw) {
 }
 function cleanOutbox(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanOutboxItem(entry);
     if (item && !seen[item.client_id] &&
@@ -8180,7 +8180,7 @@ function buildOutboxPanel(rawItems, query, busy,
                           syncedRaw, presenceRaw) {
   var queue = cleanOutbox(rawItems);
   var synced = cleanSyncedOutbox(syncedRaw);
-  var syncedIds = {};
+  var syncedIds = Object.create(null);
   synced.forEach(function (item) {
     syncedIds[item.client_id] = true;
   });
@@ -8209,7 +8209,7 @@ function buildOutboxPanel(rawItems, query, busy,
       synced: !!syncedIds[item.client_id],
       sending: idx === 0 && busy === true });
   });
-  var localIds = {};
+  var localIds = Object.create(null);
   queue.forEach(function (item) {
     localIds[item.client_id] = true;
   });
@@ -8365,7 +8365,7 @@ function cleanSyncedOutboxItem(raw) {
 }
 function cleanSyncedOutbox(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedOutboxItem(entry);
     if (item && !seen[item.client_id] &&
@@ -8378,7 +8378,7 @@ function cleanSyncedOutbox(raw) {
 }
 function cleanOutboxCancelled(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
@@ -8459,7 +8459,7 @@ function outboxSyncPlan(localItems, syncedRaw,
   var synced = cleanSyncedOutbox(syncedRaw);
   var cancelled = cleanOutboxCancelled(
     cancelledRaw);
-  var syncedById = {}, cancelledIds = {};
+  var syncedById = Object.create(null), cancelledIds = Object.create(null);
   synced.forEach(function (item) {
     syncedById[item.client_id] = item;
   });
@@ -8527,7 +8527,7 @@ function buildUndeliveredPanel(rawEntries, query,
   var q = String(query || "").trim().toLowerCase();
   var rows = [], total = 0;
   var synced = cleanSyncedUndelivered(syncedRaw);
-  var syncedById = {}, localIds = {};
+  var syncedById = Object.create(null), localIds = Object.create(null);
   synced.forEach(function (item) {
     syncedById[item.client_id] = item;
   });
@@ -8690,7 +8690,7 @@ function cleanSyncedUndeliveredItem(raw) {
 }
 function cleanSyncedUndelivered(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedUndeliveredItem(entry);
     if (item && !seen[item.client_id] &&
@@ -8702,7 +8702,7 @@ function cleanSyncedUndelivered(raw) {
 }
 function cleanUndeliveredResolved(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
@@ -8783,7 +8783,7 @@ function undeliveredSyncPlan(localEntries, syncedRaw,
                              resolvedRaw, device) {
   var synced = cleanSyncedUndelivered(syncedRaw);
   var resolved = cleanUndeliveredResolved(resolvedRaw);
-  var syncedById = {}, resolvedIds = {};
+  var syncedById = Object.create(null), resolvedIds = Object.create(null);
   synced.forEach(function (item) {
     syncedById[item.client_id] = item;
   });
@@ -9121,7 +9121,7 @@ function buildVoicePanel(rawEntries, floor, query,
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = voicePanelFilter(filter);
-  var rows = [], total = 0, voice = 0, seen = {};
+  var rows = [], total = 0, voice = 0, seen = Object.create(null);
   entries.forEach(function (entry, idx) {
     if (!entry || typeof entry !== "object" ||
         entry.undelivered === true ||
@@ -9256,7 +9256,7 @@ function buildDocumentsPanel(rawEntries, floor, query,
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = documentsPanelFilter(filter);
-  var rows = [], total = 0, seen = {};
+  var rows = [], total = 0, seen = Object.create(null);
   entries.forEach(function (entry, idx) {
     if (!entry || typeof entry !== "object" ||
         entry.undelivered === true ||
@@ -9397,7 +9397,7 @@ function buildImagesPanel(rawEntries, floor, query,
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = imagesPanelFilter(filter);
-  var rows = [], total = 0, seen = {};
+  var rows = [], total = 0, seen = Object.create(null);
   entries.forEach(function (entry, idx) {
     if (!entry || typeof entry !== "object" ||
         entry.undelivered === true ||
@@ -9538,7 +9538,7 @@ function buildVideoPanel(rawEntries, floor, query,
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = videoPanelFilter(filter);
-  var rows = [], total = 0, seen = {};
+  var rows = [], total = 0, seen = Object.create(null);
   entries.forEach(function (entry, idx) {
     if (!entry || typeof entry !== "object" ||
         entry.undelivered === true ||
@@ -9709,7 +9709,7 @@ function buildAttachmentsOverview(rawEntries, floor,
     latest: { image: null, audio: null, video: null,
       document: null },
     items: [], query: q, kind: kf, sender: sf };
-  var seen = {}, seenPending = {};
+  var seen = Object.create(null), seenPending = Object.create(null);
   entries.forEach(function (entry, idx) {
     if (!entry || typeof entry !== "object" ||
         entry.deleted === true) return;
@@ -10140,7 +10140,7 @@ function buildPendingOverview(scheduled, reminders,
     .slice(0, 200);
   var kf = pendingKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
-  var retained = {};
+  var retained = Object.create(null);
   list.forEach(function (entry) {
     if (!entry || typeof entry.id !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(entry.id)) return;
@@ -10429,7 +10429,7 @@ function buildMarksOverview(entries, saved, pins,
     .slice(0, 200);
   var kf = marksKindFilter(kind);
   var list = Array.isArray(entries) ? entries : [];
-  var retained = {};
+  var retained = Object.create(null);
   list.forEach(function (entry) {
     if (!entry || typeof entry.id !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(entry.id)) return;
@@ -10444,9 +10444,9 @@ function buildMarksOverview(entries, saved, pins,
     retained[entry.id] = true;
   });
   var rows = [];
-  var kindsById = {};
+  var kindsById = Object.create(null);
   function noteKind(id, kindName) {
-    if (!kindsById[id]) kindsById[id] = {};
+    if (!kindsById[id]) kindsById[id] = Object.create(null);
     kindsById[id][kindName] = true;
   }
   visibleSaved(saved, fl).forEach(function (item) {
@@ -10488,7 +10488,7 @@ function buildMarksOverview(entries, saved, pins,
     });
   });
   var reactionTotal = 0;
-  var emojiCounts = {};
+  var emojiCounts = Object.create(null);
   visibleReactions(reactions, fl).forEach(function (r) {
     reactionTotal += 1;
     noteKind(r.id, "reaction");
@@ -10833,7 +10833,7 @@ function buildContentOverview(entries, floor,
         e.queued !== true && e.undelivered !== true;
     });
   var rows = [];
-  var seenLinks = {}, distinctLinks = 0;
+  var seenLinks = Object.create(null), distinctLinks = 0;
   buildLinksPanel(delivered, fl, "", tz,
     presenceRaw).items
     .forEach(function (item) {
@@ -10878,7 +10878,7 @@ function buildContentOverview(entries, floor,
         (item.deviceName || "") });
   });
   var counts = { link: 0, code: 0, media: 0 };
-  var seenEntries = {}, distinctMessages = 0;
+  var seenEntries = Object.create(null), distinctMessages = 0;
   rows.forEach(function (row) {
     counts[row.kind] += 1;
     if (row.entryId) {
@@ -11035,7 +11035,7 @@ function cleanHomeDeviceName(raw) {
 function homeDeviceBreakdown(part) {
   var items = (part && Array.isArray(part.items))
     ? part.items.slice(0, 10000) : [];
-  var counts = {}, order = [];
+  var counts = Object.create(null), order = [];
   items.forEach(function (row) {
     var name = cleanHomeDeviceName(
       row && row.deviceName);
@@ -11929,7 +11929,7 @@ function buildTranscriptStats(entries, pins, reactions, floor,
     media: { image: 0, audio: 0, video: 0, document: 0 },
     saved: 0, savedOutside: 0, pinned: 0, pinnedOutside: 0,
     reminders: 0, remindersOutside: 0, reactions: 0,
-    reactionsOutside: 0, reactionKinds: {},
+    reactionsOutside: 0, reactionKinds: Object.create(null),
     sentDevices: [],
     daysActive: 0, firstDay: "", lastDay: "",
     busiestDay: "", busiestCount: 0, noTime: 0,
@@ -12118,7 +12118,7 @@ function buildMediaGallery(entries, floor, filter,
     ? Math.floor(floor) : 0;
   var want = galleryFilter(filter);
   var counts = { image: 0, audio: 0, video: 0, document: 0 };
-  var items = [], seen = {};
+  var items = [], seen = Object.create(null);
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
@@ -12213,7 +12213,7 @@ function extractEntryLinks(text) {
     .slice(0, 20000)
     .replace(/```[\\s\\S]*?(?:```|$)/g, " ")
     .replace(/`[^`\\n]*`/g, " ");
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   function add(href, label) {
     var safe = safeRichHref(href);
     if (!safe || seen[safe]) return;
@@ -12271,7 +12271,7 @@ function buildLinksPanel(entries, floor, query, tz,
     if (e.media && typeof e.media.caption === "string") {
       words.push(e.media.caption);
     }
-    var found = [], seenHere = {};
+    var found = [], seenHere = Object.create(null);
     words.forEach(function (w) {
       extractEntryLinks(w).forEach(function (l) {
         if (seenHere[l.href]) return;
