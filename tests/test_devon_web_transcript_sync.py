@@ -156,12 +156,14 @@ class TranscriptStoreTests(unittest.TestCase):
         adapter.note_session("web:console", "tab-b")
         adapter.send(CHAT, "for both tabs")
         for tab in ("tab-a", "tab-b"):
-            parts, dropped, ids, seqs = adapter.drain_parts_tagged(
-                "web:console", tab)
+            parts, dropped, ids, seqs, tss = \
+                adapter.drain_parts_tagged("web:console", tab)
             self.assertEqual(parts, ["for both tabs"])
             self.assertEqual(dropped, 0)
             self.assertEqual(ids, ["t-1"])
             self.assertEqual(seqs, [1])
+            self.assertEqual(len(tss), 1)
+            self.assertGreater(tss[0], 0)
         # Legacy drain shape unchanged.
         adapter.send(CHAT, "second")
         parts, dropped = adapter.drain_parts("web:console", "tab-a")

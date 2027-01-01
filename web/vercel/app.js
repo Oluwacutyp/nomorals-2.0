@@ -373,6 +373,13 @@
   var CHAT_FLOOR_KEY = "devon.web.chat.floor";
   var CHAT_CURSOR_KEY = "devon.web.chat.cursor";
   var CHAT_DRAFT_KEY = "devon.web.draft.v1";
+  var CHAT_TZ_KEY = "devon.web.chat.timezone";
+  /* Chat timezone reported by the server on transcript
+   * sync ("" = none configured, render browser-local and
+   * say so). Persisted so a reload renders the same times
+   * before the first sync lands. */
+  var chatTimezone = "";
+  var lastStampDay = "";
   var chatTranscript = []; /* [{role, text, media?, id?, seq?,
                                undelivered?}] synced + local-only */
   var chatSyncEpoch = 0;
@@ -403,6 +410,10 @@
          * is exactly the cursor collision this fixes. */
       }
     } catch (e) { /* private mode: transcript just doesn't persist */ }
+    try {
+      chatTimezone = cleanTimezone(
+        localStorage.getItem(CHAT_TZ_KEY) || "");
+    } catch (e) { /* browser-local times then */ }
     try {
       chatSyncEpoch = parseInt(
         localStorage.getItem(CHAT_EPOCH_KEY) || "0", 10) || 0;
@@ -540,6 +551,126 @@ function draftSavedNote(draft) {
   return note;
 }
 /* draft:end */
+/* timestamps:start — pure timestamp logic, node-tested by
+ * extraction. Every entry shows the time it was recorded;
+ * date dividers group the transcript by day. Times render in
+ * the chat timezone the server reports (NM_OWNER_TZ /
+ * NM_PULSE_TIMEZONE) when one is configured, else this
+ * browser's own timezone — and the title says which. An entry
+ * with no recorded time (pre-sync legacy history) is labelled
+ * "Time not recorded"; a time is never invented for it.
+ * Queued/undelivered stamps name the queue/attempt time, not
+ * a send time; an edited entry keeps its original time and
+ * says the edit time is not recorded. */
+function cleanTimezone(raw) {
+  if (typeof raw !== "string") return "";
+  var zone = raw.trim();
+  if (!zone || zone.length > 80) return "";
+  var ok = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" +
+    "abcdefghijklmnopqrstuvwxyz0123456789_+-/";
+  for (var i = 0; i < zone.length; i++) {
+    if (ok.indexOf(zone[i]) < 0) return "";
+  }
+  try { new Intl.DateTimeFormat("en", { timeZone: zone }); }
+  catch (e) { return ""; }
+  return zone;
+}
+function stampTs(raw) {
+  return (typeof raw === "number" && isFinite(raw) &&
+    raw > 0 && raw < 4102444800) ? raw : 0;
+}
+function stampZone(tz) {
+  var zone = cleanTimezone(tz);
+  if (zone) return zone;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone ||
+      "local time";
+  } catch (e) { return "local time"; }
+}
+function stampParts(ts, tz) {
+  var t = stampTs(ts);
+  if (!t) return null;
+  var zone = cleanTimezone(tz);
+  var opts = { year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit",
+    hourCycle: "h23" };
+  if (zone) opts.timeZone = zone;
+  var parts = {};
+  try {
+    new Intl.DateTimeFormat("en-GB", opts)
+      .formatToParts(new Date(t * 1000))
+      .forEach(function (p) { parts[p.type] = p.value; });
+  } catch (e) { return null; }
+  if (!parts.year || !parts.month || !parts.day ||
+      !parts.hour || !parts.minute) return null;
+  return { day: parts.year + "-" + parts.month + "-" +
+      parts.day,
+    time: (parts.hour === "24" ? "00" : parts.hour) + ":" +
+      parts.minute,
+    zone: stampZone(tz), serverZone: !!zone };
+}
+function stampDayLabel(day, today) {
+  if (day === today) return "Today";
+  var t = today ? new Date(today + "T00:00:00Z") : null;
+  if (t && !isNaN(t.getTime())) {
+    var y = new Date(t.getTime() - 86400000)
+      .toISOString().slice(0, 10);
+    if (day === y) return "Yesterday";
+  }
+  var d = new Date(day + "T00:00:00Z");
+  if (isNaN(d.getTime())) return day;
+  return new Intl.DateTimeFormat("en-GB",
+    { weekday: "short", day: "numeric", month: "short",
+      year: "numeric", timeZone: "UTC" }).format(d);
+}
+function stampDivider(prevDay, entry, tz, nowTs) {
+  var p = stampParts(entry && entry.ts, tz);
+  if (!p) {
+    if (prevDay === "unknown") {
+      return { day: "unknown", label: "" };
+    }
+    return { day: "unknown", label: prevDay
+      ? "Time not recorded"
+      : "Earlier \u2014 time not recorded" };
+  }
+  if (p.day === prevDay) return { day: p.day, label: "" };
+  var today = stampParts(nowTs, tz);
+  return { day: p.day,
+    label: stampDayLabel(p.day, today ? today.day : "") };
+}
+function entryStamp(entry, tz) {
+  var e = entry || {};
+  var state = e.queued ? "Queued"
+    : (e.undelivered ? "Undelivered" : "");
+  var p = stampParts(e.ts, tz);
+  if (!p) {
+    return { text: (state ? state + " \u00b7 " : "") +
+        "Time not recorded",
+      title: "No time was recorded for this message, " +
+        "so none is shown." };
+  }
+  var title = (state === "Queued" ? "Queued at "
+      : state === "Undelivered" ? "Last tried at " : "Sent ") +
+    p.day + " " + p.time + " (" + p.zone +
+    (p.serverZone ? "" : " \u2014 this browser's timezone") +
+    ").";
+  if (e.edited && !e.deleted) {
+    title += " Edited since; the edit time is not recorded.";
+  }
+  if (e.deleted) {
+    title += " Deleted since; the deletion time is not " +
+      "recorded.";
+  }
+  return { text: (state ? state + " \u00b7 " : "") + p.time,
+    title: title };
+}
+function timezoneNote(tz) {
+  var zone = cleanTimezone(tz);
+  return zone ? "Times in " + zone
+    : "Times in this browser's timezone (" + stampZone(tz) +
+      ")";
+}
+/* timestamps:end */
 /* edit-delete:start — pure edit/delete logic, node-tested by
  * extraction. Only your own synced entries can be edited or
  * deleted; Devon's entries, undelivered local notes and
@@ -2239,10 +2370,52 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       } catch (e) { /* ignore */ }
     }
   }
+  function noteChatTimezone(d) {
+    if (!d || typeof d.timezone !== "string") return;
+    var zone = cleanTimezone(d.timezone);
+    if (zone === chatTimezone) return;
+    chatTimezone = zone;
+    try {
+      if (zone) localStorage.setItem(CHAT_TZ_KEY, zone);
+      else localStorage.removeItem(CHAT_TZ_KEY);
+    } catch (e) { /* render still uses it this session */ }
+    if (chatTranscript.length) renderChatAll();
+  }
+  /* Timestamp DOM: a date divider whenever the recorded day
+   * changes (legacy entries with no recorded time get an
+   * honest "time not recorded" divider, never an invented
+   * date), and a per-entry stamp in the chat timezone. */
+  function stampLike(opts, persist) {
+    var entry = (opts && opts.entry) || {};
+    var ts = stampTs(opts && opts.ts) || stampTs(entry.ts) ||
+      (persist === false ? Date.now() / 1000 : 0);
+    return { ts: ts, queued: !!entry.queued,
+      undelivered: !!(opts && opts.undelivered) ||
+        !!entry.undelivered,
+      edited: !!entry.edited,
+      deleted: !!(opts && opts.deleted) || !!entry.deleted };
+  }
+  function appendStampDivider(log, like) {
+    var div = stampDivider(lastStampDay, like, chatTimezone,
+      Date.now() / 1000);
+    lastStampDay = div.day;
+    if (!div.label) return;
+    var node = el("div", "chat-date-divider", div.label);
+    node.title = timezoneNote(chatTimezone);
+    log.appendChild(node);
+  }
+  function stampNode(like) {
+    var stamp = entryStamp(like, chatTimezone);
+    var node = el("div", "chat-stamp", stamp.text);
+    node.title = stamp.title;
+    node.setAttribute("aria-label", stamp.title);
+    return node;
+  }
   function renderChatEntry(e) {
     if (e.deleted) {
       chatAdd(e.role, deletedEntryText(), false,
-        { id: e.id, seq: e.seq, deleted: true, entry: e });
+        { id: e.id, seq: e.seq, ts: e.ts, deleted: true,
+          entry: e });
       return;
     }
     var list = e.attachments && e.attachments.length
@@ -2250,7 +2423,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     if (list.length) {
       list.forEach(function (m, i) {
         chatAddMedia(m, false, { role: e.role,
-          id: e.id, seq: e.seq,
+          id: e.id, seq: e.seq, ts: e.ts,
           quote: i === 0 ? e.quote : undefined,
           entry: i === 0 ? e : undefined });
       });
@@ -2259,7 +2432,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         e.queued ? queuedEntryText(e.text)
           : (e.undelivered ? "Undelivered — " : "") + e.text,
         false,
-        { id: e.id, seq: e.seq, quote: e.quote,
+        { id: e.id, seq: e.seq, ts: e.ts, quote: e.quote,
           undelivered: e.undelivered, entry: e });
     }
   }
@@ -2268,6 +2441,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     var wasNear = unreadNear();
     var prevTop = log ? log.scrollTop : 0;
     log.innerHTML = "";
+    lastStampDay = "";
     chatTranscript.forEach(renderChatEntry);
     renderPins();
     refreshReactions();
@@ -2301,6 +2475,8 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       bubble.appendChild(el("div", "chat-edited-mark",
         "(edited)"));
     }
+    var like = stampLike(opts, persist);
+    bubble.appendChild(stampNode(like));
     if (opts && opts.deleted) row.classList.add("chat-deleted");
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
@@ -2327,6 +2503,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     row.appendChild(who);
     row.appendChild(bubble);
     var wasNearAdd = unreadNear();
+    appendStampDivider(log, like);
     log.appendChild(row);
     if (wasNearAdd || role === "user") {
       log.scrollTop = log.scrollHeight;
@@ -2335,6 +2512,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     Object.defineProperty(entry, "_bubble", { value: bubble });
     if (opts && opts.id) entry.id = opts.id;
     if (opts && opts.seq) entry.seq = opts.seq;
+    if (stampTs(like.ts)) entry.ts = like.ts;
     if (opts && opts.undelivered) entry.undelivered = true;
     if (opts && opts.quote) {
       var q = cleanQuote(opts.quote);
@@ -2545,6 +2723,8 @@ function lightboxDownloadName(m){
       bubble.appendChild(el("div", "chat-edited-mark",
         "(edited)"));
     }
+    var mediaLike = stampLike(opts, persist);
+    bubble.appendChild(stampNode(mediaLike));
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
     if (opts && opts.entry) {
@@ -2556,6 +2736,7 @@ function lightboxDownloadName(m){
     }
     row.appendChild(bubble);
     var wasNearMedia = unreadNear();
+    appendStampDivider(log, mediaLike);
     log.appendChild(row);
     if (wasNearMedia || role === "user") {
       log.scrollTop = log.scrollHeight;
@@ -2578,6 +2759,7 @@ function lightboxDownloadName(m){
       }
       if (opts && opts.id) mediaEntry.id = opts.id;
       if (opts && opts.seq) mediaEntry.seq = opts.seq;
+      if (stampTs(mediaLike.ts)) mediaEntry.ts = mediaLike.ts;
       if (opts && opts.quote) {
         var q = cleanQuote(opts.quote);
         if (q) mediaEntry.quote = q;
@@ -2773,12 +2955,14 @@ function lightboxDownloadName(m){
         chatSyncCursor = 0;
         return api("/console/transcript?after=0&limit=200")
           .then(function (d2) {
-            mergeServerTranscript(d2 && d2.entries,
+            noteChatTimezone(d2);
+          mergeServerTranscript(d2 && d2.entries,
               d2 && d2.updates, d2 && d2.pins,
               d2 && d2.reactions);
             noteChatCursor(d2);
           });
       }
+      noteChatTimezone(d);
       mergeServerTranscript(d && d.entries, d && d.updates,
         d && d.pins, d && d.reactions);
       noteChatCursor(d);
@@ -2805,11 +2989,13 @@ function lightboxDownloadName(m){
       }
       var entryIds = (resp && resp.entry_ids) || [];
       var entrySeqs = (resp && resp.entry_seqs) || [];
+      var entryTss = (resp && resp.entry_ts) || [];
       parts.forEach(function (part, i) {
         if (entryIds[i] && chatTranscript.some(function (e) {
           return e.id === entryIds[i];
         })) return; /* already merged from sync — never twice */
-        var tag = { id: entryIds[i], seq: entrySeqs[i] };
+        var tag = { id: entryIds[i], seq: entrySeqs[i],
+          ts: entryTss[i] };
         if (part && typeof part === "object" && part.kind === "media") {
           chatAddMedia(part.media || {}, true, tag);
         } else {
@@ -3022,6 +3208,7 @@ function lightboxDownloadName(m){
       if (!queuedEntry(item)) {
         var e = { role: "user", text: item.label,
           queued: true, client_id: item.client_id };
+        if (item.queued_ts) e.ts = item.queued_ts / 1000;
         if (item.quote) e.quote = item.quote;
         chatTranscript.push(e);
         changed = true;
@@ -3057,6 +3244,7 @@ function lightboxDownloadName(m){
     }
     mine.queued = true;
     mine.client_id = item.client_id;
+    if (item.queued_ts) mine.ts = item.queued_ts / 1000;
     delete mine.undelivered;
     saveChatState();
     renderChatAll();
@@ -3093,19 +3281,21 @@ function lightboxDownloadName(m){
       saveChatState();
       list.forEach(function (media, i) {
         chatAddMedia(media, i === 0,
-          { id: resp.entry_id, seq: resp.seq, role: "user",
+          { id: resp.entry_id, seq: resp.seq, ts: resp.ts,
+            role: "user",
             text: text || undefined,
             quote: i === 0
               ? (resp.quote || replyTarget) : undefined,
             attachments: i === 0 ? list : undefined,
             entry: i === 0 ? { id: resp.entry_id,
-              seq: resp.seq, role: "user",
+              seq: resp.seq, ts: resp.ts, role: "user",
               text: mine.text } : undefined });
       });
       renderChatAll();
     } else {
       if (resp && resp.entry_id) mine.id = resp.entry_id;
       if (resp && resp.seq) mine.seq = resp.seq;
+      if (resp && stampTs(resp.ts)) mine.ts = resp.ts;
       var sq = cleanQuote(resp && resp.quote);
       if (sq) mine.quote = sq;
       saveChatState();
@@ -3161,12 +3351,14 @@ function lightboxDownloadName(m){
           delete mine.queued;
           delete mine.client_id;
           mine.undelivered = true;
+          if (!mine.ts) mine.ts = Date.now() / 1000;
           saveChatState();
           renderChatAll();
         }
         chatAdd("devon",
           "That queued message did not reach Devon: " +
-          err.message, true, { undelivered: true });
+          err.message, true, { undelivered: true,
+            ts: Date.now() / 1000 });
       }
     }).then(function () {
       outboxBusy = false;
@@ -3186,7 +3378,8 @@ function lightboxDownloadName(m){
     }).join(" ");
     var replyTarget = pendingReply;
     var mine = chatAdd("user", label, true,
-      replyTarget ? { quote: replyTarget } : undefined);
+      { ts: Date.now() / 1000,
+        quote: replyTarget || undefined });
     input.value = "";
     input.disabled = true;
     sendBtn.disabled = true;
@@ -3223,11 +3416,12 @@ function lightboxDownloadName(m){
       /* Honest final failure: visible, labelled undelivered,
        * local-only, never imports. Picks stay for resend. */
       mine.undelivered = true;
+      if (!mine.ts) mine.ts = Date.now() / 1000;
       saveChatState();
       renderChatAll();
       chatAdd("devon", note ||
         ("That did not reach Devon: " + err.message),
-        true, { undelivered: true });
+        true, { undelivered: true, ts: Date.now() / 1000 });
       $("chat-meta").textContent = "";
     }
     function tryQueue(payload, attempts, cause) {

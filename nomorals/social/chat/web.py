@@ -68,6 +68,10 @@ its own HTTP in-process). Endpoints, all JSON:
   that queued offline, or lost the response, can retry safely.
   Dedupe records are bounded and persist with the transcript.
 * ``GET /console/transcript?after=<seq>&limit=<n>`` — the synced
+  transcript also carries ``timezone`` (the configured chat
+  timezone, ``NM_OWNER_TZ`` / ``NM_PULSE_TIMEZONE``, validated;
+  empty when none is configured, so clients render browser-local
+  times and say so) for per-entry timestamps and date dividers.
   owner-seat transcript: every owner message and reply part this
   adapter records, bounded and (when a transcript directory is
   configured) persisted across bot restarts, so opening Devon on
@@ -208,6 +212,9 @@ border:1px solid #33404e;color:#9fb0c0;padding:2px 10px;
 margin-top:6px;margin-right:6px;font-size:.85em}
 .row.deleted{opacity:.65;font-style:italic}
 .editedmark{color:#9fb0c0;font-size:.85em;margin-top:4px}
+.datedivider{align-self:center;color:#9fb0c0;font-size:.8em;
+padding:2px 10px;border-radius:999px;background:#1d2630;margin:4px 0}
+.stamp{color:#9fb0c0;font-size:.78em;margin-top:4px;text-align:right}
 textarea.editbox{width:100%;min-height:56px;border-radius:8px;
 padding:8px;margin-top:6px}
 #replybar{display:flex;gap:8px;align-items:center;margin-top:10px;color:#c7d5e4}
@@ -322,6 +329,10 @@ var TKEY="devon.console.transcript.v1",transcript=[],lockedMedia=[];
 var EKEY="devon.console.transcript.epoch",FKEY="devon.console.transcript.floor";
 var CKEY="devon.console.transcript.cursor";
 var DKEY="devon.console.draft.v1";
+var TZKEY="devon.console.chat.timezone";
+var tzName="";try{tzName=cleanTimezone(
+localStorage.getItem(TZKEY)||"");}catch(e){}
+var lastStampDay="";
 var syncEpoch=0,syncFloor=0,syncCursor=0,syncBusy=false,pollCount=0;
 try{syncEpoch=parseInt(localStorage.getItem(EKEY)||"0",10)||0;
 syncFloor=parseInt(localStorage.getItem(FKEY)||"0",10)||0;
@@ -435,6 +446,126 @@ function draftSavedNote(draft) {
   return note;
 }
 /* draft:end */
+/* timestamps:start — pure timestamp logic, node-tested by
+ * extraction. Every entry shows the time it was recorded;
+ * date dividers group the transcript by day. Times render in
+ * the chat timezone the server reports (NM_OWNER_TZ /
+ * NM_PULSE_TIMEZONE) when one is configured, else this
+ * browser's own timezone — and the title says which. An entry
+ * with no recorded time (pre-sync legacy history) is labelled
+ * "Time not recorded"; a time is never invented for it.
+ * Queued/undelivered stamps name the queue/attempt time, not
+ * a send time; an edited entry keeps its original time and
+ * says the edit time is not recorded. */
+function cleanTimezone(raw) {
+  if (typeof raw !== "string") return "";
+  var zone = raw.trim();
+  if (!zone || zone.length > 80) return "";
+  var ok = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" +
+    "abcdefghijklmnopqrstuvwxyz0123456789_+-/";
+  for (var i = 0; i < zone.length; i++) {
+    if (ok.indexOf(zone[i]) < 0) return "";
+  }
+  try { new Intl.DateTimeFormat("en", { timeZone: zone }); }
+  catch (e) { return ""; }
+  return zone;
+}
+function stampTs(raw) {
+  return (typeof raw === "number" && isFinite(raw) &&
+    raw > 0 && raw < 4102444800) ? raw : 0;
+}
+function stampZone(tz) {
+  var zone = cleanTimezone(tz);
+  if (zone) return zone;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone ||
+      "local time";
+  } catch (e) { return "local time"; }
+}
+function stampParts(ts, tz) {
+  var t = stampTs(ts);
+  if (!t) return null;
+  var zone = cleanTimezone(tz);
+  var opts = { year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit",
+    hourCycle: "h23" };
+  if (zone) opts.timeZone = zone;
+  var parts = {};
+  try {
+    new Intl.DateTimeFormat("en-GB", opts)
+      .formatToParts(new Date(t * 1000))
+      .forEach(function (p) { parts[p.type] = p.value; });
+  } catch (e) { return null; }
+  if (!parts.year || !parts.month || !parts.day ||
+      !parts.hour || !parts.minute) return null;
+  return { day: parts.year + "-" + parts.month + "-" +
+      parts.day,
+    time: (parts.hour === "24" ? "00" : parts.hour) + ":" +
+      parts.minute,
+    zone: stampZone(tz), serverZone: !!zone };
+}
+function stampDayLabel(day, today) {
+  if (day === today) return "Today";
+  var t = today ? new Date(today + "T00:00:00Z") : null;
+  if (t && !isNaN(t.getTime())) {
+    var y = new Date(t.getTime() - 86400000)
+      .toISOString().slice(0, 10);
+    if (day === y) return "Yesterday";
+  }
+  var d = new Date(day + "T00:00:00Z");
+  if (isNaN(d.getTime())) return day;
+  return new Intl.DateTimeFormat("en-GB",
+    { weekday: "short", day: "numeric", month: "short",
+      year: "numeric", timeZone: "UTC" }).format(d);
+}
+function stampDivider(prevDay, entry, tz, nowTs) {
+  var p = stampParts(entry && entry.ts, tz);
+  if (!p) {
+    if (prevDay === "unknown") {
+      return { day: "unknown", label: "" };
+    }
+    return { day: "unknown", label: prevDay
+      ? "Time not recorded"
+      : "Earlier \\u2014 time not recorded" };
+  }
+  if (p.day === prevDay) return { day: p.day, label: "" };
+  var today = stampParts(nowTs, tz);
+  return { day: p.day,
+    label: stampDayLabel(p.day, today ? today.day : "") };
+}
+function entryStamp(entry, tz) {
+  var e = entry || {};
+  var state = e.queued ? "Queued"
+    : (e.undelivered ? "Undelivered" : "");
+  var p = stampParts(e.ts, tz);
+  if (!p) {
+    return { text: (state ? state + " \\u00b7 " : "") +
+        "Time not recorded",
+      title: "No time was recorded for this message, " +
+        "so none is shown." };
+  }
+  var title = (state === "Queued" ? "Queued at "
+      : state === "Undelivered" ? "Last tried at " : "Sent ") +
+    p.day + " " + p.time + " (" + p.zone +
+    (p.serverZone ? "" : " \\u2014 this browser's timezone") +
+    ").";
+  if (e.edited && !e.deleted) {
+    title += " Edited since; the edit time is not recorded.";
+  }
+  if (e.deleted) {
+    title += " Deleted since; the deletion time is not " +
+      "recorded.";
+  }
+  return { text: (state ? state + " \\u00b7 " : "") + p.time,
+    title: title };
+}
+function timezoneNote(tz) {
+  var zone = cleanTimezone(tz);
+  return zone ? "Times in " + zone
+    : "Times in this browser's timezone (" + stampZone(tz) +
+      ")";
+}
+/* timestamps:end */
 /* edit-delete:start — pure edit/delete logic, node-tested by
  * extraction. Only your own synced entries can be edited or
  * deleted; Devon's entries, undelivered local notes and
@@ -1830,6 +1961,28 @@ b.onclick=function(){setReaction(e.id,
 nextReaction(reactionFor(visibleReactions(reactions,syncFloor),e.id),emoji));};
 bar.appendChild(b);});
 return bar;}
+function noteTimezone(d){
+if(!d||typeof d.timezone!=="string")return;
+var zone=cleanTimezone(d.timezone);
+if(zone===tzName)return;
+tzName=zone;
+try{if(zone)localStorage.setItem(TZKEY,zone);
+else localStorage.removeItem(TZKEY);}catch(e){}
+if(transcript.length)renderAll();}
+function appendStampDivider(like){
+var div=stampDivider(lastStampDay,like,tzName,Date.now()/1000);
+lastStampDay=div.day;
+if(!div.label)return;
+var node=document.createElement("div");
+node.className="datedivider";node.textContent=div.label;
+node.title=timezoneNote(tzName);log.appendChild(node);}
+function stampNode(like){
+var stamp=entryStamp(like,tzName);
+var node=document.createElement("div");
+node.className="stamp";node.textContent=stamp.text;
+node.title=stamp.title;
+if(node.setAttribute)node.setAttribute("aria-label",stamp.title);
+return node;}
 function renderText(e){var d=document.createElement("div");
 d.className="row "+e.role+(e.undelivered?" undelivered":"")+
 (e.queued?" queued":"")+(e.deleted?" deleted":"");
@@ -1843,6 +1996,7 @@ d.appendChild(body);
 if(e.edited&&!e.deleted){var em=document.createElement("div");
 em.className="editedmark";em.textContent="(edited)";
 d.appendChild(em);}
+d.appendChild(stampNode(e));
 var rb=replyButton(e);if(rb)d.appendChild(rb);
 if(e.queued&&e.client_id){var cb=document.createElement(
 "button");cb.type="button";cb.className="cancelqueued";
@@ -1857,11 +2011,14 @@ Object.defineProperty(e,"_displayText",
 {value:displayText,configurable:true});
 Object.defineProperty(e,"_node",{value:d,configurable:true});
 Object.defineProperty(e,"_replyBtn",{value:rb,configurable:true});
-var wasNearText=unreadNear();log.appendChild(d);
+var wasNearText=unreadNear();appendStampDivider(e);
+log.appendChild(d);
 if(wasNearText||e.role==="you")window.scrollTo(0,document.body.scrollHeight);return d;}
 function add(who,text,opts){var e={role:who,text:String(text)};
 if(opts&&opts.undelivered)e.undelivered=true;
 if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
+if(opts&&stampTs(opts.ts))e.ts=opts.ts;
+else if(opts&&opts.persist===false)e.ts=Date.now()/1000;
 if(opts&&opts.quote){var q=cleanQuote(opts.quote);if(q)e.quote=q;}
 Object.defineProperty(e,"_node",
 {value:renderText(e),configurable:true});
@@ -1870,9 +2027,11 @@ refreshUnread(true);return e;}
 function renderEntry(e){if(e.deleted){renderText(e);return;}
 var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
 if(list.length)list.forEach(function(m,i){
-renderMedia(m,e.role,e.undelivered,i===0?e:null);});else renderText(e);}
+renderMedia(m,e.role,e.undelivered,i===0?e:null,e.ts);
+});else renderText(e);}
 function renderAll(){var wasNearAll=unreadNear();
 var prevY=window.scrollY;log.innerHTML="";
+lastStampDay="";
 transcript.forEach(renderEntry);
 renderPins();refreshReactions();
 var si=document.getElementById("search");
@@ -1901,6 +2060,7 @@ function ensureQueuedEntries(){var changed=false;
 outbox.forEach(function(item){if(!queuedEntry(item)){
 var e={role:"you",text:item.label,queued:true,
 client_id:item.client_id};
+if(item.queued_ts)e.ts=item.queued_ts/1000;
 if(item.quote)e.quote=item.quote;
 transcript.push(e);changed=true;}});
 if(changed)saveTranscript();}
@@ -1922,6 +2082,7 @@ if(!saveOutbox()){outbox=before;return {ok:false,error:
 "(storage full or blocked) — it stays undelivered here; "+
 "reconnect and resend"};}
 mine.queued=true;mine.client_id=item.client_id;
+if(item.queued_ts)mine.ts=item.queued_ts/1000;
 delete mine.undelivered;
 saveTranscript();renderAll();
 scheduleOutbox(outboxBackoffMs(item.attempts));
@@ -1942,9 +2103,10 @@ if(list.length){var at=transcript.indexOf(mine);
 if(at>=0)transcript.splice(at,1);
 saveTranscript();
 addAttachments(list,d.entry_id,d.seq,"you",text||undefined,
-d.quote||replyTarget);renderAll();}
+d.quote||replyTarget,d.ts);renderAll();}
 else{if(d.entry_id)mine.id=d.entry_id;
 if(d.seq)mine.seq=d.seq;
+if(stampTs(d.ts))mine.ts=d.ts;
 var sq=cleanQuote(d.quote);if(sq)mine.quote=sq;
 saveTranscript();renderAll();}}
 function flushOutbox(){
@@ -1977,9 +2139,11 @@ scheduleOutbox(outboxBackoffMs(item.attempts));
 outbox=outbox.slice(1);saveOutbox();proceed=true;
 var mine=queuedEntry(item);
 if(mine){delete mine.queued;delete mine.client_id;
-mine.undelivered=true;saveTranscript();renderAll();}
+mine.undelivered=true;
+if(!mine.ts)mine.ts=Date.now()/1000;
+saveTranscript();renderAll();}
 add("devon","That queued message did not reach Devon: "+
-e.message,{undelivered:true});}
+e.message,{undelivered:true,ts:Date.now()/1000});}
 }).then(function(){outboxBusy=false;
 if(proceed&&outbox.length)flushOutbox();});}
 window.addEventListener("online",function(){
@@ -2180,19 +2344,23 @@ if(unreadNear())window.scrollTo(0,document.body.scrollHeight);})
 mediaCache[m.id]={error:e.message};
 label.textContent=(m.caption?m.caption+"\\n":"")+
 "Media unavailable: "+e.message;}});}
-function renderMedia(m,role,undelivered,entry){var d=document.createElement("div");
+function renderMedia(m,role,undelivered,entry,ts){var d=document.createElement("div");
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
 var label=document.createElement("div");d.appendChild(label);
+d.appendChild(stampNode(entry||{ts:ts,
+undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
 editDeleteButtons(entry,d);
 var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
 var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
+appendStampDivider(entry||{ts:ts});
 log.appendChild(d);
 fetchMedia(d,label,m);return d;}
-function addMedia(raw,entryId,seq,role){addAttachments([raw],entryId,seq,role);}
-function addAttachments(rawList,entryId,seq,role,text,quote){var list=cleanMediaList(rawList);
+function addMedia(raw,entryId,seq,role,ts){
+addAttachments([raw],entryId,seq,role,undefined,undefined,ts);}
+function addAttachments(rawList,entryId,seq,role,text,quote,ts){var list=cleanMediaList(rawList);
 role=role==="you"?"you":"devon";
 if(!list.length){add(role,"Media unavailable: no valid media id was supplied.",
 {id:entryId,seq:seq,quote:quote});return;}
@@ -2200,8 +2368,10 @@ var e={role:role,text:text||list.map(function(m){
 return (m.caption?m.caption+" ":"")+"["+m.kind+": "+m.name+"]";}).join(" "),
 media:list[0],attachments:list};
 if(entryId)e.id=entryId;if(seq)e.seq=seq;
+if(stampTs(ts))e.ts=ts;
 var q=cleanQuote(quote);if(q)e.quote=q;
-list.forEach(function(m,i){renderMedia(m,role,false,i===0?e:null);});
+list.forEach(function(m,i){
+renderMedia(m,role,false,i===0?e:null,e.ts);});
 transcript.push(e);saveTranscript();refreshUnread(true);}
 loadTranscript();
 transcript.forEach(renderEntry);
@@ -2343,8 +2513,10 @@ try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
-.then(function(d2){mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions);
+.then(function(d2){noteTimezone(d2);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions);
 noteCursor(d2);});}
+noteTimezone(d);
 mergeServer(d.entries,d.updates,d.pins,d.reactions);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
@@ -2353,11 +2525,13 @@ function poll(){pollCount++;
 if(pollCount%10===1)syncTranscript();
 return call("/console/parts?session_id="+encodeURIComponent(sid)).then(function(d){
 if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before this tab read them.)",{persist:false});
-var ids=d.entry_ids||[],seqs=d.entry_seqs||[];
+var ids=d.entry_ids||[],seqs=d.entry_seqs||[],
+tss=d.entry_ts||[];
 (d.parts||[]).forEach(function(p,i){
 if(ids[i]&&transcript.some(function(e){return e.id===ids[i];}))return;
-if(p&&typeof p==="object"&&p.kind==="media")addMedia(p.media||{},ids[i],seqs[i]);
-else add("devon",String(p),{id:ids[i],seq:seqs[i]});});
+if(p&&typeof p==="object"&&p.kind==="media")
+addMedia(p.media||{},ids[i],seqs[i],"devon",tss[i]);
+else add("devon",String(p),{id:ids[i],seq:seqs[i],ts:tss[i]});});
 return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function(t){
 meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
 document.getElementById("savetoken").onclick=function(){
@@ -2637,7 +2811,8 @@ if(total>MAX_TOTAL_BYTES){meta.textContent=
 var label=text||items.map(function(it){return "["+
 (it.file.type.split("/")[0]||"file")+": "+(it.name||it.file.name)+"]";}).join(" ");
 var replyTarget=pendingReply;
-var mine=add("you",label,replyTarget?{quote:replyTarget}:null);box.value="";
+var mine=add("you",label,{ts:Date.now()/1000,
+quote:replyTarget||undefined});box.value="";
 meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
 var clientId=mintClientId();
 var prepare=Promise.all(items.map(function(it){
@@ -2653,9 +2828,10 @@ if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
 clearRecording();clearDraft();}
 function undelivered(e,note){fail(e);mine.undelivered=true;
+if(!mine.ts)mine.ts=Date.now()/1000;
 saveTranscript();renderAll();
 add("devon",note||("That did not reach Devon: "+e.message),
-{undelivered:true});}
+{undelivered:true,ts:Date.now()/1000});}
 function tryQueue(payload,attempts,cause){
 var stored={text:payload.text};
 if(payload.reply_to)stored.reply_to=payload.reply_to;
@@ -2930,6 +3106,28 @@ _MEDIA_MIME_ALLOW = frozenset({
 _MEDIA_KIND_BY_MIME = (
     ("image/", "image"), ("audio/", "audio"), ("video/", "video"),
 )
+
+
+def _console_timezone_name() -> str:
+    """Configured chat timezone for web timestamps, or "".
+
+    Same source as the menu masthead (``NM_OWNER_TZ`` then
+    ``NM_PULSE_TIMEZONE``); an unresolvable zone is ignored
+    (clients render browser-local and say so), never a silent
+    UTC stamp.
+    """
+    for key in ("NM_OWNER_TZ", "NM_PULSE_TIMEZONE"):
+        zone = " ".join(str(os.environ.get(key) or "").split())[:80]
+        if not zone:
+            continue
+        try:
+            from zoneinfo import ZoneInfo
+
+            ZoneInfo(zone)
+        except Exception:  # noqa: BLE001 - bad zone: local
+            continue
+        return zone
+    return ""
 
 
 def _media_mime(media: MediaRef) -> str:
@@ -3671,7 +3869,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         reply: dict[str, Any] = {"ok": True,
                                  "chat": message.chat.key,
                                  "entry_id": entry["id"],
-                                 "seq": entry["seq"]}
+                                 "seq": entry["seq"],
+                                 "ts": entry["ts"]}
         if descriptors:
             reply["media"] = descriptors[0]
             reply["attachments"] = descriptors
@@ -3846,13 +4045,14 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                       "error": "invalid session_id"})
                 return
             if path == "/console/parts":
-                parts, dropped, entry_ids, entry_seqs = \
-                    adapter.drain_parts_tagged(
+                parts, dropped, entry_ids, entry_seqs, \
+                    entry_ts = adapter.drain_parts_tagged(
                         adapter.chat.key, session_id)
                 self._send_json(200, {
                     "ok": True, "parts": parts, "dropped": dropped,
                     "entry_ids": entry_ids,
-                    "entry_seqs": entry_seqs})
+                    "entry_seqs": entry_seqs,
+                    "entry_ts": entry_ts})
             else:
                 self._send_json(200, {"ok": True, "typing":
                                       adapter.typing_active(
@@ -4023,7 +4223,7 @@ class WebAdapter(ChatAdapter):
         as its opaque descriptor only), so a device that was not
         polling still sees the reply on next sync.
         """
-        entry_id, entry_seq = "", 0
+        entry_id, entry_seq, entry_ts = "", 0, 0.0
         if chat.key == self.chat.key:
             if isinstance(part, dict) and part.get("kind") == "media":
                 descriptor = _clean_media_descriptor(
@@ -4040,11 +4240,13 @@ class WebAdapter(ChatAdapter):
             else:
                 entry = self.record_transcript("devon", str(part))
             entry_id, entry_seq = entry["id"], int(entry["seq"])
+            entry_ts = float(entry["ts"])
         with self._lock:
             seq = self._parts_seq.get(chat.key, 0) + 1
             self._parts_seq[chat.key] = seq
             log = self._parts_log.setdefault(chat.key, [])
-            log.append((seq, part, entry_id, entry_seq))
+            log.append((seq, part, entry_id, entry_seq,
+                        entry_ts))
             if _MAX_PARTS_RETAINED and len(log) > _MAX_PARTS_RETAINED:
                 del log[:len(log) - _MAX_PARTS_RETAINED]
             self._last_send[chat.key] = time.time()
@@ -4091,14 +4293,16 @@ class WebAdapter(ChatAdapter):
     def drain_parts(self, key: str,
                     session_id: str = "") -> tuple[list[Any], int]:
         """Parts past this session's cursor, plus how many expired."""
-        parts, dropped, _ids, _seqs = self.drain_parts_tagged(
+        parts, dropped, _ids, _seqs, _ts = \
+            self.drain_parts_tagged(
             key, session_id)
         return parts, dropped
 
     def drain_parts_tagged(
             self, key: str, session_id: str = "",
-    ) -> tuple[list[Any], int, list[str], list[int]]:
-        """Drain with each part's synced-transcript id/seq alongside.
+    ) -> tuple[list[Any], int, list[str], list[int],
+               list[float]]:
+        """Drain with each part's synced-transcript id/seq/ts.
 
         Each session advances only its own cursor: two tabs polling
         the same chat both receive every part exactly once.
@@ -4119,7 +4323,8 @@ class WebAdapter(ChatAdapter):
             entry["cursor"] = float(self._parts_seq.get(key, 0))
             return ([item[1] for item in fresh], dropped,
                     [item[2] for item in fresh],
-                    [item[3] for item in fresh])
+                    [item[3] for item in fresh],
+                    [item[4] for item in fresh])
 
     def take_parts(self, key: str, session_id: str = "") -> list[Any]:
         """Drain captured reply parts for one session (oldest first)."""
@@ -4431,7 +4636,8 @@ class WebAdapter(ChatAdapter):
                         "ok": True, "duplicate": True,
                         "chat": self.chat.key,
                         "entry_id": rec["entry_id"],
-                        "seq": rec["seq"]}
+                        "seq": rec["seq"],
+                        "ts": rec.get("ts", 0)}
                     atts = rec.get("attachments") or []
                     if atts:
                         reply["media"] = atts[0]
@@ -4456,7 +4662,8 @@ class WebAdapter(ChatAdapter):
             rec: dict[str, Any] = {
                 "client_id": client_id,
                 "entry_id": entry["id"],
-                "seq": int(entry["seq"]), "ts": time.time()}
+                "seq": int(entry["seq"]),
+                "ts": float(entry.get("ts") or time.time())}
             if descriptors:
                 rec["attachments"] = [
                     dict(d) for d in descriptors]
@@ -4539,6 +4746,7 @@ class WebAdapter(ChatAdapter):
                 "pins": self._pin_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
                 "latest_seq": self._transcript_seq,
+                "timezone": _console_timezone_name(),
                 "epoch": self._transcript_epoch,
                 "truncated": after < oldest - 1,
             }
