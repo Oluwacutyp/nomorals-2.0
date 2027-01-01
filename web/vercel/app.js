@@ -15682,6 +15682,15 @@ function lightboxDownloadName(m){
     }
     return changed;
   }
+  function dropRefusedLegacy(legacy) {
+    var ids = {};
+    legacy.forEach(function (e) { ids[e.id] = true; });
+    chatTranscript = chatTranscript.filter(function (e) {
+      return !ids[e.id];
+    });
+    saveChatState();
+    renderChatAll();
+  }
   function importLegacyTranscript() {
     var legacy = chatTranscript.filter(function (e) {
       return isLegacyImportable(e);
@@ -15698,12 +15707,21 @@ function lightboxDownloadName(m){
         chain = chain.then(function () {
           return api("/console/transcript/import", {
             method: "POST",
-            body: { entries: batch.map(function (e) {
+            body: { epoch: chatSyncEpoch,
+                    entries: batch.map(function (e) {
               return { id: e.id, role: e.role, text: e.text,
                        media: e.media,
                        attachments: e.attachments,
                        quote: e.quote };
             }) },
+          }).catch(function (err) {
+            if (err && err.code === "transcript_cleared") {
+              /* Pre-clear legacy history: drop it here too
+               * and let sync adopt the new epoch. */
+              dropRefusedLegacy(legacy);
+              return null;
+            }
+            throw err;
           });
         });
       })(legacy.slice(i, i + 10));

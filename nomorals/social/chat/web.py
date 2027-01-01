@@ -16880,6 +16880,10 @@ if(changed){transcript.sort(function(a,b){
 return (a.seq||1e15)-(b.seq||1e15);});
 transcript=transcript.slice(-100);saveTranscript();renderAll();}
 return changed;}
+function dropRefusedLegacy(legacy){var ids={};
+legacy.forEach(function(e){ids[e.id]=true;});
+transcript=transcript.filter(function(e){return !ids[e.id];});
+saveTranscript();renderAll();}
 function importLegacy(){var legacy=transcript.filter(function(e){
 return isLegacyImportable(e);});
 if(!legacy.length)return Promise.resolve();
@@ -16888,7 +16892,9 @@ Date.now().toString(36);});saveTranscript();
 var chain=Promise.resolve();
 for(var i=0;i<legacy.length;i+=10){(function(batch){
 chain=chain.then(function(){return call("/console/transcript/import",
-{method:"POST",body:JSON.stringify({entries:batch,epoch:syncEpoch})});});
+{method:"POST",body:JSON.stringify({entries:batch,epoch:syncEpoch})})
+.catch(function(e){if(e.data&&e.data.code==="transcript_cleared"){
+dropRefusedLegacy(legacy);return null;}throw e;});});
 })(legacy.slice(i,i+10));}
 return chain;}
 /* One sync page holds 200; the retained window holds more.
@@ -20394,8 +20400,27 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     "error": "entries must be a list of at most "
                              f"{_TRANSCRIPT_IMPORT_MAX}"})
                 return
-            self._send_json(200, {"ok": True,
-                                  **adapter.import_transcript(entries)})
+            epoch = payload.get("epoch")
+            if epoch is not None and (
+                    isinstance(epoch, bool)
+                    or not isinstance(epoch, int) or epoch < 0):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_epoch",
+                    "error": "epoch must be a whole number; "
+                             "nothing was imported"})
+                return
+            result = adapter.import_transcript(entries, epoch)
+            if result.get("refused"):
+                self._send_json(409, {
+                    "ok": False,
+                    "code": "transcript_cleared",
+                    "error": "the conversation was cleared "
+                             "on another device - this "
+                             "device's old history was not "
+                             "imported",
+                    "epoch": result["epoch"]})
+                return
+            self._send_json(200, {"ok": True, **result})
             return
         text = str(payload.get("text", "") or "")
         # Offline-outbox exactly-once: the client mints a
@@ -24863,7 +24888,8 @@ class WebAdapter(ChatAdapter):
         return 200, result
 
     def import_transcript(
-            self, raw_entries: list[Any]) -> dict[str, Any]:
+            self, raw_entries: list[Any],
+            epoch: int | None = None) -> dict[str, Any]:
         """Merge a browser's pre-sync local history, deduped by id.
 
         Every entry is rebuilt through the same validation the
@@ -24873,6 +24899,17 @@ class WebAdapter(ChatAdapter):
         """
         imported = duplicates = skipped = 0
         with self._lock:
+            if epoch is not None and \
+                    epoch != self._transcript_epoch:
+                # Stale device importing pre-clear legacy
+                # history after a clear-everywhere: refuse,
+                # nothing resurrects. Absent epoch (old
+                # cached client) still imports.
+                return {"imported": 0, "duplicates": 0,
+                        "skipped": len(raw_entries),
+                        "refused": "transcript_cleared",
+                        "latest_seq": self._transcript_seq,
+                        "epoch": self._transcript_epoch}
             known = {e["id"] for e in self._transcript}
             by_id = {e["id"]: e for e in self._transcript}
             for raw_entry in raw_entries:
