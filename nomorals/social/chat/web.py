@@ -20434,6 +20434,11 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 return
         else:
             client_id = ""
+        # Epoch at intake: a clear-everywhere landing while
+        # this send resolves its quote / stores attachments
+        # wins at record time (409 transcript_cleared)
+        # instead of the cleared conversation coming back.
+        intake_epoch = adapter.transcript_epoch()
         session_id = str(payload.get("session_id", "") or "")
         if session_id and not _SESSION_ID_RE.match(session_id):
             self._send_json(400, {"ok": False,
@@ -20653,17 +20658,32 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             entry = adapter.record_transcript(
                 "you", entry_text,
                 media=descriptors or None,
-                quote=quote, device=payload.get("device"))
-            # Remember before delivery: the recorded entry
-            # is the delivery claim a retry dedupes
-            # against, and _deliver isolates handler
-            # errors rather than raising here.
-            adapter.remember_delivered(
-                client_id, entry, descriptors, quote)
+                quote=quote, device=payload.get("device"),
+                expected_epoch=intake_epoch)
+            if entry is not None:
+                # Remember before delivery: the recorded
+                # entry is the delivery claim a retry
+                # dedupes against, and _deliver isolates
+                # handler errors rather than raising here.
+                adapter.remember_delivered(
+                    client_id, entry, descriptors, quote)
         finally:
             if claimed:
                 adapter.release_send_claim(client_id)
-        adapter._deliver(adapter._handler, message)
+        if entry is None:
+            for stored in descriptors:
+                adapter._drop_media_entry(stored["id"])
+            self._send_json(409, {
+                "ok": False,
+                "code": "transcript_cleared",
+                "error": "the transcript was cleared on "
+                         "another device while this was "
+                         "sending \u2014 it was not sent; "
+                         "resend it if you still want "
+                         "Devon to see it"})
+            return
+        adapter.deliver_in_epoch(
+            adapter._handler, message, intake_epoch)
         reply: dict[str, Any] = {"ok": True,
                                  "chat": message.chat.key,
                                  "entry_id": entry["id"],
@@ -21050,6 +21070,12 @@ class WebAdapter(ChatAdapter):
         #: landing after the claim refuses in words instead
         #: of answering 200 and delivering anyway.
         self._send_claims: dict[str, threading.Event] = {}
+        #: Epoch of the delivery running on this thread:
+        #: reply parts captured after a clear-everywhere
+        #: bumped the epoch belong to the cleared
+        #: conversation and are dropped, never
+        #: resurrecting cleared words.
+        self._delivery_local = threading.local()
         #: Pending scheduled sends [{id, text, send_at,
         #: created_ts, quote?}] held server-side until due,
         #: persisted beside the transcript so a restart
@@ -21190,6 +21216,8 @@ class WebAdapter(ChatAdapter):
         polling still sees the reply on next sync.
         """
         entry_id, entry_seq, entry_ts = "", 0, 0.0
+        delivery_epoch = getattr(
+            self._delivery_local, "epoch", None)
         if chat.key == self.chat.key:
             if isinstance(part, dict) and part.get("kind") == "media":
                 descriptor = _clean_media_descriptor(
@@ -21202,12 +21230,35 @@ class WebAdapter(ChatAdapter):
                     "devon",
                     (caption + " " if caption else "")
                     + f"[{kind}: {name}]",
-                    media=descriptor)
+                    media=descriptor,
+                    expected_epoch=delivery_epoch)
             else:
-                entry = self.record_transcript("devon", str(part))
+                entry = self.record_transcript(
+                    "devon", str(part),
+                    expected_epoch=delivery_epoch)
+            if entry is None:
+                # Clear-everywhere landed while Devon was
+                # replying: the cleared conversation stays
+                # cleared - no transcript entry, no parts
+                # log copy, no fetchable media bytes.
+                if isinstance(part, dict) and \
+                        part.get("kind") == "media":
+                    media_id = str((part.get("media")
+                                    or {}).get("id") or "")
+                    if media_id:
+                        self._drop_media_entry(media_id)
+                return
             entry_id, entry_seq = entry["id"], int(entry["seq"])
             entry_ts = float(entry["ts"])
         with self._lock:
+            if chat.key == self.chat.key and \
+                    delivery_epoch is not None and \
+                    delivery_epoch != self._transcript_epoch:
+                # Cleared between recording the entry and
+                # logging the part: the clear already
+                # removed the entry; do not resurrect the
+                # part in the log.
+                return
             seq = self._parts_seq.get(chat.key, 0) + 1
             self._parts_seq[chat.key] = seq
             log = self._parts_log.setdefault(chat.key, [])
@@ -21946,6 +21997,31 @@ class WebAdapter(ChatAdapter):
                 return reply
         return None
 
+    def transcript_epoch(self) -> int:
+        """Current clear-everywhere epoch."""
+        with self._lock:
+            return self._transcript_epoch
+
+    def deliver_in_epoch(
+            self, handler: IncomingHandler,
+            message: ChatMessage,
+            epoch: int | None = None) -> None:
+        """Deliver under the epoch the work started in.
+
+        Reply parts captured on this thread after a
+        clear-everywhere bumped the epoch are dropped by
+        ``_append_part`` instead of resurrecting the
+        cleared conversation.
+        """
+        previous = getattr(self._delivery_local, "epoch", None)
+        self._delivery_local.epoch = (
+            self.transcript_epoch() if epoch is None
+            else epoch)
+        try:
+            self._deliver(handler, message)
+        finally:
+            self._delivery_local.epoch = previous
+
     def claim_send(
             self, client_id: str
             ) -> tuple[str, dict[str, Any] | None]:
@@ -22409,12 +22485,15 @@ class WebAdapter(ChatAdapter):
                     reply_to=quote["id"] if quote else "",
                     message_id=f"web-{int(now * 1000)}",
                     meta=meta)
+                fire_epoch = self.transcript_epoch()
                 entry = self.record_transcript(
                     "you", item["text"], quote=quote,
                     device=item.get("device"))
+                assert entry is not None
                 self.remember_delivered(
                     item["id"], entry, [], quote)
-                self._deliver(self._handler, message)
+                self.deliver_in_epoch(
+                    self._handler, message, fire_epoch)
                 with self._lock:
                     self._scheduled = [
                         i for i in self._scheduled
@@ -23005,9 +23084,19 @@ class WebAdapter(ChatAdapter):
             media: dict[str, Any] | list[dict[str, Any]] | None = None,
             entry_id: str = "",
             quote: dict[str, Any] | None = None,
-            device: Any = None) -> dict[str, Any]:
-        """Append one entry with the next seq; returns a copy."""
+            device: Any = None,
+            expected_epoch: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Append one entry with the next seq; returns a copy.
+
+        With ``expected_epoch``, a clear-everywhere that
+        bumped the epoch since intake wins atomically:
+        nothing is recorded and ``None`` answers.
+        """
         with self._lock:
+            if expected_epoch is not None and \
+                    expected_epoch != self._transcript_epoch:
+                return None
             self._transcript_seq += 1
             full_text = str(text)
             entry: dict[str, Any] = {
@@ -24770,7 +24859,7 @@ class WebAdapter(ChatAdapter):
                               str(target.get("role") or "")
                               if target is not None else ""})
         if delivery is not None and self._handler is not None:
-            self._deliver(self._handler, delivery)
+            self.deliver_in_epoch(self._handler, delivery)
         return 200, result
 
     def import_transcript(
