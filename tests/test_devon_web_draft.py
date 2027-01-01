@@ -135,8 +135,11 @@ console.log(JSON.stringify(out));
         # honest storage refusal, status element present.
         for needle in (
                 'var CHAT_DRAFT_KEY = "devon.web.draft.v1";',
+                # Slash autocomplete shares the input listener:
+                # autosave still runs on every keystroke.
                 '$("chat-input").addEventListener("input", '
-                'saveDraft);',
+                'function () {\n    saveDraft();\n'
+                '    slashUpdate();',
                 "restoreDraft();",
                 "clearDraft();",
                 "localStorage.setItem(CHAT_DRAFT_KEY,",
@@ -150,7 +153,8 @@ console.log(JSON.stringify(out));
         for needle in (
                 'var DKEY="devon.console.draft.v1";',
                 'document.getElementById("text")'
-                '.addEventListener("input",saveDraft);',
+                '.addEventListener("input",function(){\n'
+                'saveDraft();slashUpdate();});',
                 "restoreDraft();",
                 "clearDraft();",
                 "localStorage.setItem(DKEY,",

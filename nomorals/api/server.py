@@ -2007,6 +2007,33 @@ class APIServer:
                 path = f"{path}?session_id={session_id}"
             return server._console_call("GET", path)
 
+        @self.route("GET", "/console/commands",
+                    description="Slash-command suggestions from "
+                                "Devon's real command registry "
+                                "(owner only)")
+        def console_commands(body: dict[str, Any],
+                             query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            q = str(query.get("q", "") or "")
+            if not re.match(r"^[A-Za-z0-9_-]{0,40}$", q):
+                return 400, {"ok": False,
+                             "code": "invalid_command_query",
+                             "error": "q must be a command-name "
+                                      "prefix (letters, digits, "
+                                      "_ or -)"}
+            try:
+                limit = int(str(query.get("limit", "8") or "8"))
+            except ValueError:
+                return 400, {"ok": False, "code": "invalid_limit",
+                             "error": "limit must be an integer"}
+            return server._console_call(
+                "GET", "/console/commands?q="
+                       + urllib.parse.quote(q, safe="")
+                       + f"&limit={max(1, min(limit, 25))}")
+
         @self.route("GET", "/console/parts",
                     description="Drain Devon web-console reply parts "
                                 "for one browser session (owner only)")

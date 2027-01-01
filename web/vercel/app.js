@@ -26,6 +26,9 @@
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
  *   GET  /console/typing?session_id=... -> {ok, typing}
+ *   GET  /console/commands?q=&limit= -> slash-command
+ *        suggestions from Devon's real registry (owner only;
+ *        composer autocomplete completes, never sends)
  *   GET  /console/transcript?after=&limit= -> synced owner-seat
  *        transcript (same conversation on every device), merged
  *        here by stable entry id; POST /console/transcript/import
@@ -671,6 +674,85 @@ function timezoneNote(tz) {
       ")";
 }
 /* timestamps:end */
+/* slash:start — pure slash-command autocomplete logic,
+ * node-tested by extraction. Typing / at the start of the
+ * composer offers Devon's real commands (server-provided from
+ * the command registry, bounded, with descriptions); arrows
+ * move, Tab/Enter/click complete into the composer and never
+ * send, Esc dismisses. Once a space follows the command word
+ * the suggestions close — arguments are typed freely, and an
+ * unknown slash still sends exactly as typed. */
+function slashNameOk(name) {
+  if (typeof name !== "string" || !name.length ||
+      name.length > 40) return false;
+  var ok = "abcdefghijklmnopqrstuvwxyz" +
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+  for (var i = 0; i < name.length; i++) {
+    if (ok.indexOf(name[i]) < 0) return false;
+  }
+  return true;
+}
+function slashQuery(text, caret) {
+  if (typeof text !== "string") return null;
+  var at = (typeof caret === "number" && isFinite(caret))
+    ? Math.max(0, Math.min(text.length, Math.floor(caret)))
+    : text.length;
+  var start = 0;
+  while (start < at && (text[start] === " " ||
+      text[start] === "\t" || text[start] === "\n")) start++;
+  if (text[start] !== "/" || at <= start) return null;
+  var end = at;
+  while (end < text.length &&
+      slashNameOk(text.slice(start + 1, end + 1))) end++;
+  var query = text.slice(start + 1, end);
+  if (query && !slashNameOk(query)) return null;
+  return { query: query.toLowerCase(), start: start, end: end };
+}
+function cleanSlashCommands(raw) {
+  var out = [], seen = {};
+  if (!Array.isArray(raw)) return out;
+  for (var i = 0; i < raw.length && out.length < 25; i++) {
+    var item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    var name = typeof item.name === "string"
+      ? item.name.toLowerCase() : "";
+    if (!slashNameOk(name) || seen[name]) continue;
+    seen[name] = true;
+    out.push({
+      name: name,
+      description: typeof item.description === "string"
+        ? item.description.slice(0, 160) : "",
+      usage: typeof item.usage === "string"
+        ? item.usage.slice(0, 140) : "",
+      needs_args: item.needs_args === true
+    });
+  }
+  return out;
+}
+function slashComplete(text, info, name) {
+  if (typeof text !== "string" || !info ||
+      !slashNameOk(name)) return null;
+  var suffix = text.slice(info.end);
+  var sep = (!suffix || (suffix[0] !== " " &&
+    suffix[0] !== "\t" && suffix[0] !== "\n")) ? " " : "";
+  var head = text.slice(0, info.start) + "/" + name + sep;
+  return { text: head + suffix, caret: head.length };
+}
+function slashMove(index, count, delta) {
+  if (!(count > 0)) return -1;
+  if (index < 0) return delta < 0 ? count - 1 : 0;
+  return ((index + delta) % count + count) % count;
+}
+function slashKeyAction(key, open, count) {
+  if (!open) return "";
+  if (key === "Escape") return "dismiss";
+  if (!(count > 0)) return "";
+  if (key === "ArrowDown") return "next";
+  if (key === "ArrowUp") return "prev";
+  if (key === "Tab" || key === "Enter") return "complete";
+  return "";
+}
+/* slash:end */
 /* edit-delete:start — pure edit/delete logic, node-tested by
  * extraction. Only your own synced entries can be edited or
  * deleted; Devon's entries, undelivered local notes and
@@ -4376,12 +4458,129 @@ function lightboxDownloadName(m){
         toast("Could not clear everywhere: " + err.message, "err");
       });
   });
-  $("chat-input").addEventListener("input", saveDraft);
+  var slashState = { open: false, items: [], active: -1,
+    info: null, seq: 0, timer: 0, dismissed: null };
+  function slashHide() {
+    slashState.open = false; slashState.items = [];
+    slashState.active = -1;
+    var box = $("chat-slash");
+    box.hidden = true; box.textContent = "";
+    $("chat-input").setAttribute("aria-expanded", "false");
+  }
+  function slashRender(note) {
+    var box = $("chat-slash");
+    box.textContent = "";
+    slashState.open = true; box.hidden = false;
+    $("chat-input").setAttribute("aria-expanded", "true");
+    if (note) {
+      var n = document.createElement("div");
+      n.className = "chat-slash-note";
+      n.textContent = note;
+      box.appendChild(n);
+      return;
+    }
+    slashState.items.forEach(function (item, i) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "chat-slash-item" +
+        (i === slashState.active ? " active" : "");
+      b.setAttribute("role", "option");
+      b.setAttribute("aria-selected",
+        i === slashState.active ? "true" : "false");
+      var nm = document.createElement("span");
+      nm.className = "chat-slash-name";
+      nm.textContent = "/" + item.name +
+        (item.needs_args ? " …" : "");
+      var ds = document.createElement("span");
+      ds.className = "chat-slash-desc";
+      ds.textContent = item.description || item.usage || "";
+      b.appendChild(nm); b.appendChild(ds);
+      b.addEventListener("mousedown", function (ev) {
+        ev.preventDefault();
+        slashPick(i);
+      });
+      box.appendChild(b);
+    });
+  }
+  function slashPick(i) {
+    var item = slashState.items[i];
+    var input = $("chat-input");
+    if (!item || !slashState.info) return;
+    var done = slashComplete(input.value, slashState.info,
+      item.name);
+    slashHide();
+    if (!done) return;
+    input.value = done.text;
+    input.focus();
+    try { input.setSelectionRange(done.caret, done.caret); }
+    catch (e) { /* caret is best-effort */ }
+    saveDraft();
+  }
+  function slashUpdate() {
+    var input = $("chat-input");
+    var info = slashQuery(input.value,
+      typeof input.selectionStart === "number"
+        ? input.selectionStart : null);
+    if (!info) { slashState.dismissed = null; slashHide(); return; }
+    if (slashState.dismissed === info.query) {
+      slashHide(); return;
+    }
+    slashState.info = info;
+    var seq = ++slashState.seq;
+    clearTimeout(slashState.timer);
+    slashState.timer = setTimeout(function () {
+      api("/console/commands?q=" +
+          encodeURIComponent(info.query) + "&limit=8")
+        .then(function (d) {
+          if (seq !== slashState.seq) return;
+          slashState.items = cleanSlashCommands(d && d.commands);
+          slashState.active = slashState.items.length ? 0 : -1;
+          if (slashState.items.length) slashRender("");
+          else slashRender("No command matches /" + info.query +
+            " — Enter sends it as typed.");
+        })
+        .catch(function () {
+          if (seq !== slashState.seq) return;
+          slashState.items = []; slashState.active = -1;
+          slashRender("Command suggestions unavailable — " +
+            "typing and sending still work.");
+        });
+    }, 120);
+  }
+  $("chat-input").addEventListener("input", function () {
+    saveDraft();
+    slashUpdate();
+  });
   $("chat-input").addEventListener("keydown", function (ev) {
+    var action = slashKeyAction(ev.key, slashState.open,
+      slashState.items.length);
+    if (action === "dismiss") {
+      ev.preventDefault();
+      slashState.dismissed = slashState.info
+        ? slashState.info.query : "";
+      slashHide();
+      return;
+    }
+    if (action === "next" || action === "prev") {
+      ev.preventDefault();
+      slashState.active = slashMove(slashState.active,
+        slashState.items.length, action === "next" ? 1 : -1);
+      slashRender("");
+      return;
+    }
+    if (action === "complete" && !ev.shiftKey) {
+      ev.preventDefault();
+      slashPick(slashState.active);
+      return;
+    }
     if (ev.key === "Enter" && !ev.shiftKey) {
       ev.preventDefault();
+      slashHide();
       $("chat-form").requestSubmit();
     }
+  });
+  $("chat-input").addEventListener("blur", function () {
+    setTimeout(slashHide, 150);
   });
 
   $("status-refresh").addEventListener("click", function () { refreshStatus(); });

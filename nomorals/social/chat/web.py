@@ -140,6 +140,17 @@ its own HTTP in-process). Endpoints, all JSON:
   shape a Telegram group reaction takes. Clear-everywhere
   wipes reactions with the entries; a this-browser clear hides
   reactions at/under its local floor.
+* ``GET /console/commands?q=<prefix>&limit=<n>`` — slash-command
+  suggestions for the composer, from Devon's real command
+  registry (``CONTROL_COMMANDS`` + ``COMMAND_DETAILS`` in
+  ``control.py`` — the same source ``/help`` and ``/menu``
+  render): exact/prefix/substring ranked, bounded (limit
+  clamped to 25), each with a capped description and usage.
+  Owner-seat only (same header auth); an empty ``q`` leads
+  with the front-door commands, then alphabetical. Nothing
+  here is invented client-side — a command the registry does
+  not carry is never suggested, and an unknown slash typed
+  anyway still sends as an ordinary message.
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
@@ -275,6 +286,17 @@ button.mediaopen:focus-visible{outline:2px solid #6ea8fe;outline-offset:2px}
 .lightboxbtn{background:none;color:#e8edf2;border:1px solid #55606c;border-radius:8px;padding:6px 14px;cursor:pointer;text-decoration:none}
 .lightboxbtn:disabled{opacity:.4;cursor:default}
 #lightboxcounter{color:#9fb0c0}
+#slashbox{display:flex;flex-direction:column;gap:2px;margin-top:10px;
+border:1px solid #33404e;border-radius:10px;padding:6px;background:#161e27}
+#slashbox[hidden]{display:none}
+.slashitem{display:flex;gap:10px;align-items:baseline;text-align:left;
+background:none;border:none;color:#e8edf2;padding:6px 8px;border-radius:6px;
+cursor:pointer;width:100%}
+.slashitem.active{background:rgba(110,168,254,.18)}
+.slashname{font-family:ui-monospace,monospace;color:#9fc3ff;white-space:nowrap}
+.slashdesc{color:#9fb0c0;font-size:.9em;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap}
+.slashnote{color:#9fb0c0;font-size:.9em;padding:6px 8px}
 </style></head><body><main>
 <h1>Devon</h1>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
@@ -301,6 +323,7 @@ aria-label="Search transcript" autocomplete="off">
 <span id="notifystatus" role="status"></span>
 <div id="replybar" hidden><span id="replytext"></span>
 <button id="replycancel" type="button">Cancel reply</button></div>
+<div id="slashbox" hidden role="listbox" aria-label="Command suggestions"></div>
 <form id="f"><textarea id="text" placeholder="Say something to Devon… (attach, paste or drop photos, files or voice notes too)" aria-label="Message to Devon"></textarea>
 <label id="attachlabel">Attach<input id="attach" type="file" multiple hidden></label>
 <span id="attachname"></span><span id="attachlist"></span>
@@ -566,6 +589,85 @@ function timezoneNote(tz) {
       ")";
 }
 /* timestamps:end */
+/* slash:start — pure slash-command autocomplete logic,
+ * node-tested by extraction. Typing / at the start of the
+ * composer offers Devon's real commands (server-provided from
+ * the command registry, bounded, with descriptions); arrows
+ * move, Tab/Enter/click complete into the composer and never
+ * send, Esc dismisses. Once a space follows the command word
+ * the suggestions close — arguments are typed freely, and an
+ * unknown slash still sends exactly as typed. */
+function slashNameOk(name) {
+  if (typeof name !== "string" || !name.length ||
+      name.length > 40) return false;
+  var ok = "abcdefghijklmnopqrstuvwxyz" +
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+  for (var i = 0; i < name.length; i++) {
+    if (ok.indexOf(name[i]) < 0) return false;
+  }
+  return true;
+}
+function slashQuery(text, caret) {
+  if (typeof text !== "string") return null;
+  var at = (typeof caret === "number" && isFinite(caret))
+    ? Math.max(0, Math.min(text.length, Math.floor(caret)))
+    : text.length;
+  var start = 0;
+  while (start < at && (text[start] === " " ||
+      text[start] === "\\t" || text[start] === "\\n")) start++;
+  if (text[start] !== "/" || at <= start) return null;
+  var end = at;
+  while (end < text.length &&
+      slashNameOk(text.slice(start + 1, end + 1))) end++;
+  var query = text.slice(start + 1, end);
+  if (query && !slashNameOk(query)) return null;
+  return { query: query.toLowerCase(), start: start, end: end };
+}
+function cleanSlashCommands(raw) {
+  var out = [], seen = {};
+  if (!Array.isArray(raw)) return out;
+  for (var i = 0; i < raw.length && out.length < 25; i++) {
+    var item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    var name = typeof item.name === "string"
+      ? item.name.toLowerCase() : "";
+    if (!slashNameOk(name) || seen[name]) continue;
+    seen[name] = true;
+    out.push({
+      name: name,
+      description: typeof item.description === "string"
+        ? item.description.slice(0, 160) : "",
+      usage: typeof item.usage === "string"
+        ? item.usage.slice(0, 140) : "",
+      needs_args: item.needs_args === true
+    });
+  }
+  return out;
+}
+function slashComplete(text, info, name) {
+  if (typeof text !== "string" || !info ||
+      !slashNameOk(name)) return null;
+  var suffix = text.slice(info.end);
+  var sep = (!suffix || (suffix[0] !== " " &&
+    suffix[0] !== "\\t" && suffix[0] !== "\\n")) ? " " : "";
+  var head = text.slice(0, info.start) + "/" + name + sep;
+  return { text: head + suffix, caret: head.length };
+}
+function slashMove(index, count, delta) {
+  if (!(count > 0)) return -1;
+  if (index < 0) return delta < 0 ? count - 1 : 0;
+  return ((index + delta) % count + count) % count;
+}
+function slashKeyAction(key, open, count) {
+  if (!open) return "";
+  if (key === "Escape") return "dismiss";
+  if (!(count > 0)) return "";
+  if (key === "ArrowDown") return "next";
+  if (key === "ArrowUp") return "prev";
+  if (key === "Tab" || key === "Enter") return "complete";
+  return "";
+}
+/* slash:end */
 /* edit-delete:start — pure edit/delete logic, node-tested by
  * extraction. Only your own synced entries can be edited or
  * deleted; Devon's entries, undelivered local notes and
@@ -2857,10 +2959,76 @@ meta.textContent="Devon is working…";poll();
 if(isRetryableSendError(e))tryQueue(payload,1,e);
 else undelivered(e);});})
 .catch(function(e){undelivered(e);});};
-document.getElementById("text").addEventListener("input",saveDraft);
+var slashState={open:false,items:[],active:-1,info:null,seq:0,
+timer:0,dismissed:null};
+function slashHide(){slashState.open=false;slashState.items=[];
+slashState.active=-1;var box=document.getElementById("slashbox");
+box.hidden=true;box.textContent="";
+document.getElementById("text").setAttribute("aria-expanded","false");}
+function slashRender(note){var box=document.getElementById("slashbox");
+box.textContent="";slashState.open=true;box.hidden=false;
+document.getElementById("text").setAttribute("aria-expanded","true");
+if(note){var n=document.createElement("div");n.className="slashnote";
+n.textContent=note;box.appendChild(n);return;}
+slashState.items.forEach(function(item,i){
+var b=document.createElement("button");b.type="button";
+b.className="slashitem"+(i===slashState.active?" active":"");
+b.setAttribute("role","option");
+b.setAttribute("aria-selected",i===slashState.active?"true":"false");
+var nm=document.createElement("span");nm.className="slashname";
+nm.textContent="/"+item.name+(item.needs_args?" …":"");
+var ds=document.createElement("span");ds.className="slashdesc";
+ds.textContent=item.description||item.usage||"";
+b.appendChild(nm);b.appendChild(ds);
+b.addEventListener("mousedown",function(ev){ev.preventDefault();
+slashPick(i);});
+box.appendChild(b);});}
+function slashPick(i){var item=slashState.items[i];
+var input=document.getElementById("text");
+if(!item||!slashState.info)return;
+var done=slashComplete(input.value,slashState.info,item.name);
+slashHide();if(!done)return;
+input.value=done.text;input.focus();
+try{input.setSelectionRange(done.caret,done.caret);}catch(e){}
+saveDraft();}
+function slashUpdate(){var input=document.getElementById("text");
+var info=slashQuery(input.value,
+typeof input.selectionStart==="number"?input.selectionStart:null);
+if(!info){slashState.dismissed=null;slashHide();return;}
+if(slashState.dismissed===info.query){slashHide();return;}
+slashState.info=info;var seq=++slashState.seq;
+clearTimeout(slashState.timer);
+slashState.timer=setTimeout(function(){
+call("/console/commands?q="+encodeURIComponent(info.query)+
+"&limit=8").then(function(d){
+if(seq!==slashState.seq)return;
+slashState.items=cleanSlashCommands(d&&d.commands);
+slashState.active=slashState.items.length?0:-1;
+if(slashState.items.length)slashRender("");
+else slashRender("No command matches /"+info.query+
+" — Enter sends it as typed.");}).catch(function(){
+if(seq!==slashState.seq)return;
+slashState.items=[];slashState.active=-1;
+slashRender("Command suggestions unavailable — "+
+"typing and sending still work.");});},120);}
+document.getElementById("text").addEventListener("input",function(){
+saveDraft();slashUpdate();});
 document.getElementById("text").addEventListener("keydown",function(ev){
-if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
+var action=slashKeyAction(ev.key,slashState.open,
+slashState.items.length);
+if(action==="dismiss"){ev.preventDefault();
+slashState.dismissed=slashState.info?slashState.info.query:"";
+slashHide();return;}
+if(action==="next"||action==="prev"){ev.preventDefault();
+slashState.active=slashMove(slashState.active,
+slashState.items.length,action==="next"?1:-1);
+slashRender("");return;}
+if(action==="complete"&&!ev.shiftKey){ev.preventDefault();
+slashPick(slashState.active);return;}
+if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();slashHide();
 document.getElementById("f").requestSubmit();}});
+document.getElementById("text").addEventListener("blur",function(){
+setTimeout(slashHide,150);});
 restoreDraft();
 loadOutbox();ensureQueuedEntries();
 if(outbox.length)renderAll();
@@ -3128,6 +3296,63 @@ def _console_timezone_name() -> str:
             continue
         return zone
     return ""
+
+
+_COMMAND_QUERY_RE = re.compile(r"^[A-Za-z0-9_-]{0,40}$")
+#: Front-door commands first on an empty query — presentation
+#: order only; every name must exist in the real registry.
+_COMMAND_FRONT_DOOR = ("menu", "help", "status", "settings",
+                       "list", "ping")
+
+
+def _command_suggestions(query: str, limit: int = 8) -> dict[str, Any]:
+    """Bounded slash suggestions from the real command registry.
+
+    The registry is ``CONTROL_COMMANDS`` (what ``parse_control``
+    actually accepts) described by ``COMMAND_DETAILS`` (what
+    ``/help`` shows) — one source of truth, so a suggestion can
+    never name a command Devon would not run. Ranking is
+    exact, then prefix, then substring; an empty query leads
+    with the front-door commands, then alphabetical. Raises
+    ``ValueError`` for a query outside the command-name
+    alphabet — the handler turns that into an honest 400.
+    """
+    q = str(query or "").strip().lstrip("/").lower()
+    if not _COMMAND_QUERY_RE.match(q):
+        raise ValueError("invalid command query")
+    limit = max(1, min(int(limit), 25))
+    from .control import COMMAND_DETAILS, CONTROL_COMMANDS
+
+    def rank(name: str) -> tuple[int, int, str]:
+        if not q:
+            front = (_COMMAND_FRONT_DOOR.index(name)
+                     if name in _COMMAND_FRONT_DOOR
+                     else len(_COMMAND_FRONT_DOOR))
+            return (0, front, name)
+        if name == q:
+            return (0, 0, name)
+        if name.startswith(q):
+            return (1, 0, name)
+        return (2, 0, name)
+
+    matches = [name for name in CONTROL_COMMANDS if q in name]
+    matches.sort(key=rank)
+    commands = []
+    for name in matches[:limit]:
+        detail = COMMAND_DETAILS.get(name) or {}
+        description = " ".join(
+            str(detail.get("what") or "").split())
+        if len(description) > 140:
+            description = description[:139].rstrip() + "…"
+        usage = " ".join(str(detail.get("usage") or "").split())
+        commands.append({
+            "name": name,
+            "description": description,
+            "usage": usage[:120],
+            "needs_args": CONTROL_COMMANDS[name][0] > 0,
+        })
+    return {"commands": commands, "total": len(matches),
+            "registry_total": len(CONTROL_COMMANDS)}
 
 
 def _media_mime(media: MediaRef) -> str:
@@ -3937,6 +4162,27 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 self._serve_media(handle, total, mime, name, kind)
             finally:
                 handle.close()
+            return
+        if path == "/console/commands":
+            query = urllib.parse.parse_qs(parsed.query)
+            try:
+                limit = int(query.get("limit", ["8"])[0])
+            except ValueError:
+                self._send_json(400, {"ok": False,
+                                      "code": "invalid_limit",
+                                      "error": "limit must be an "
+                                               "integer"})
+                return
+            try:
+                payload = _command_suggestions(
+                    query.get("q", [""])[0], limit)
+            except ValueError:
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_command_query",
+                    "error": "q must be a command-name prefix "
+                             "(letters, digits, _ or -)"})
+                return
+            self._send_json(200, {"ok": True, **payload})
             return
         if path == "/console/transcript":
             query = urllib.parse.parse_qs(parsed.query)
