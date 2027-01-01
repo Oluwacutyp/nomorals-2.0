@@ -2035,6 +2035,16 @@ function cleanReminderItem(raw) {
       raw.attachment_name) {
     base.attachment_name = raw.attachment_name.slice(0, 200);
   }
+  if (["image", "audio", "video", "document", "voice",
+      "file"].indexOf(raw.attachment_kind) >= 0) {
+    base.attachment_kind = raw.attachment_kind;
+  }
+  if ((base.attachment_kind || base.attachment_name) &&
+      typeof raw.attachment_count === "number" &&
+      raw.attachment_count > 0) {
+    base.attachment_count = Math.min(10,
+      Math.floor(raw.attachment_count));
+  }
   return base;
 }
 function cleanReminders(raw) {
@@ -2081,9 +2091,15 @@ function reminderLabel(item, nowMs) {
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
   if (text.length > 120) text = text.slice(0, 120) + "…";
-  if (!text && p.attachment_name) {
-    text = "[" + p.attachment_name + "]";
+  var media = "";
+  if (p.attachment_kind || p.attachment_name) {
+    media = "[" + (p.attachment_kind
+      ? p.attachment_kind + (p.attachment_name
+          ? ": " + p.attachment_name : "")
+      : p.attachment_name) + "]";
   }
+  if (!text) text = media;
+  else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "⏰ " + when + " · " + who + ": " + text +
     (p.edited ? " (edited)" : "");
@@ -2132,6 +2148,125 @@ function visibleReminders(reminders, floor) {
 function reminderToggleLabel(count, open) {
   return "Reminders (" + count + ")" +
     (open ? " — hide" : " — show");
+}
+function snoozeReminderAt(kind, item, nowMs) {
+  var p = cleanReminderItem(item);
+  if (!p || typeof nowMs !== "number" ||
+      !isFinite(nowMs)) return NaN;
+  if (kind === "1h") {
+    return Math.max(p.remind_at * 1000, nowMs) + 3600000;
+  }
+  if (kind === "tomorrow") {
+    return remindPresetAt("tomorrow", nowMs);
+  }
+  return NaN;
+}
+function reminderHasMedia(item) {
+  var p = cleanReminderItem(item);
+  return !!(p && !p.deleted && !p.unavailable &&
+    (p.attachment_name || p.attachment_kind ||
+     p.attachment_count));
+}
+function filterReminders(reminders, floor, query, role,
+    media, retainedIds) {
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var wantRole = role === "user" ? "you" : role;
+  if (wantRole !== "you" && wantRole !== "devon") {
+    wantRole = "all";
+  }
+  var wantMedia = media === true ? "with" : media;
+  if (wantMedia !== "with" && wantMedia !== "without") {
+    wantMedia = "all";
+  }
+  var retained = {};
+  (Array.isArray(retainedIds) ? retainedIds : [])
+    .slice(0, 500).forEach(function (id) {
+      if (typeof id === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        retained[id] = true;
+      }
+    });
+  var shown = visibleReminders(reminders, floor);
+  var retainedTotal = 0, unknown = 0;
+  var items = [];
+  shown.forEach(function (item) {
+    var isRetained = !!retained[item.id];
+    if (isRetained) retainedTotal++;
+    var gone = item.deleted === true ||
+      item.unavailable === true;
+    if (gone) unknown++;
+    if (wantRole !== "all" &&
+        (gone || item.role !== wantRole)) return;
+    if (wantMedia !== "all") {
+      if (gone) return;
+      if (wantMedia === "with" &&
+          !reminderHasMedia(item)) return;
+      if (wantMedia === "without" &&
+          reminderHasMedia(item)) return;
+    }
+    if (q) {
+      var hay = [
+        gone ? reminderLabel(item, 0)
+          : (item.role === "devon" ? "devon" : "you"),
+        gone ? "" : item.text,
+        gone ? "" : (item.attachment_name || ""),
+        gone ? "" : (item.attachment_kind || ""),
+        item.edited === true ? "edited" : "",
+        isRetained ? "retained" : "outside retained",
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return;
+    }
+    var copy = {};
+    Object.keys(item).forEach(function (k) {
+      copy[k] = item[k];
+    });
+    copy.retained = isRetained;
+    items.push(copy);
+  });
+  return { items: items, total: shown.length,
+    matching: items.length, retained: retainedTotal,
+    outside: shown.length - retainedTotal,
+    unknown: unknown, query: q, role: wantRole,
+    media: wantMedia };
+}
+function reminderSearchHeader(panel) {
+  var p = panel || {};
+  var head = "Pending reminders synced from Devon: " +
+    (p.total || 0) + " pending here — " +
+    (p.retained || 0) + " in this browser's retained " +
+    "window, " + (p.outside || 0) + " outside it " +
+    "(still set; jumping to one may need a device " +
+    "that kept it). Snooze +1h pushes the due time an " +
+    "hour later; snooze tomorrow 9am sets that time.";
+  if (!p.total) {
+    return head + " No reminders pending yet — Remind " +
+      "on any message and Devon surfaces it again at " +
+      "the time you pick, on every synced device.";
+  }
+  var filters = [];
+  if (p.query) {
+    filters.push('matching "' + p.query + '"');
+  }
+  if (p.role === "you") filters.push("from you");
+  if (p.role === "devon") filters.push("from Devon");
+  if (p.media === "with") filters.push("with media");
+  if (p.media === "without") filters.push("without media");
+  if (filters.length) {
+    head += " Showing " + (p.matching || 0) + " " +
+      filters.join(", ") + ".";
+    if (!p.matching) {
+      head += " No pending reminder matches those " +
+        "filters.";
+    }
+  }
+  if (p.unknown && (p.role !== "all" ||
+      p.media !== "all")) {
+    head += " Deleted or aged-out reminders have " +
+      "no sender or media details, so sender/media " +
+      "filters hide them.";
+  }
+  return head;
 }
 /* remind:end */
 /* thread:start — pure reply-thread logic, node-tested by
@@ -5406,6 +5541,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
   function renderReminders() {
     var bar = $("chat-remind-bar");
     var toggle = $("chat-remind-toggle");
+    var filters = $("chat-remind-filters");
     var shown = visibleReminders(chatReminders, chatSyncFloor);
     if (toggle) {
       toggle.textContent = reminderToggleLabel(
@@ -5413,27 +5549,58 @@ function searchFilterStatusText(rawQuery, rawFilters,
       toggle.setAttribute("aria-expanded",
         chatRemindersOpen ? "true" : "false");
     }
+    if (filters) filters.hidden = !chatRemindersOpen;
     if (!bar) return;
     bar.innerHTML = "";
     bar.hidden = !chatRemindersOpen;
     if (!chatRemindersOpen) return;
-    if (!shown.length) {
+    var search = $("chat-remind-search");
+    var role = $("chat-remind-role");
+    var media = $("chat-remind-media");
+    var retainedIds = chatTranscript.filter(function (e) {
+      return e && e.id && !(typeof e.seq === "number" &&
+        chatSyncFloor > 0 && e.seq <= chatSyncFloor);
+    }).map(function (e) { return e.id; });
+    var panel = filterReminders(chatReminders,
+      chatSyncFloor, search ? search.value : "",
+      role ? role.value : "all",
+      media ? media.value : "all", retainedIds);
+    var status = $("chat-remind-status");
+    if (status) {
+      status.textContent = reminderSearchHeader(panel);
+    }
+    if (!panel.items.length) {
       var empty = el("div", "chat-remind-empty",
-        "No reminders pending — Remind on any message and " +
-        "Devon will surface it again at the time you pick, " +
-        "on every synced device.");
+        panel.total
+          ? "No pending reminder matches those filters."
+          : "No reminders pending — Remind on any " +
+            "message and Devon will surface it again at " +
+            "the time you pick, on every synced device.");
       bar.appendChild(empty);
       return;
     }
-    shown.forEach(function (item) {
+    panel.items.forEach(function (item) {
       var row = el("div", "chat-remind-item");
       var jump = el("button", "chat-remind-jump",
-        reminderLabel(item, Date.now()));
+        reminderLabel(item, Date.now()) +
+        (item.retained ? ""
+          : " · outside this browser's retained window"));
       jump.type = "button";
       jump.addEventListener("click", function () {
         jumpToReminder(item);
       });
       row.appendChild(jump);
+      [["1h", "Snooze +1h"],
+       ["tomorrow", "Snooze tomorrow 9am"]
+      ].forEach(function (pair) {
+        var sn = el("button",
+          "btn btn-ghost chat-remind-snooze", pair[1]);
+        sn.type = "button";
+        sn.addEventListener("click", function () {
+          snoozeReminder(item, pair[0]);
+        });
+        row.appendChild(sn);
+      });
       var un = el("button",
         "btn btn-ghost chat-remind-cancel",
         "Cancel reminder");
@@ -5443,6 +5610,29 @@ function searchFilterStatusText(rawQuery, rawFilters,
       });
       row.appendChild(un);
       bar.appendChild(row);
+    });
+  }
+  function snoozeReminder(item, kind) {
+    var atMs = snoozeReminderAt(kind, item, Date.now());
+    var check = remindValidate(atMs, Date.now());
+    if (!check.ok) {
+      toast(check.error, "err");
+      return;
+    }
+    api("/console/reminders/snooze", {
+      method: "POST",
+      body: { id: item.reminder_id,
+        remind_at: atMs / 1000 },
+    }).then(function (d) {
+      chatReminders = cleanReminders(d && d.reminders);
+      renderReminders();
+      toast("Reminder snoozed — Devon will surface " +
+        "that message " +
+        reminderWhenText(atMs, Date.now()) +
+        ", on every synced device.");
+    }).catch(function (err) {
+      toast("Could not snooze the reminder: " +
+        err.message, "err");
     });
   }
   function closeRemindChooser() {
@@ -5513,6 +5703,14 @@ function searchFilterStatusText(rawQuery, rawFilters,
     });
     return btn;
   }
+  ["chat-remind-search", "chat-remind-role",
+   "chat-remind-media"].forEach(function (id) {
+    var control = $(id);
+    if (control) {
+      control.addEventListener("input", renderReminders);
+      control.addEventListener("change", renderReminders);
+    }
+  });
   var chatRemindToggle = $("chat-remind-toggle");
   if (chatRemindToggle) {
     chatRemindToggle.addEventListener("click", function () {

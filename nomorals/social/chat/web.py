@@ -148,7 +148,12 @@ its own HTTP in-process). Endpoints, all JSON:
   with an honest cap refusal, forged ids refuse, a deleted
   entry cannot be newly reminded about, past/too-far times
   refuse in words), ``POST /console/reminders/cancel {"id"}``
-  cancels one by reminder id, and ``GET /console/reminders``
+  cancels one by reminder id,
+  ``POST /console/reminders/snooze {"id", "remind_at"}``
+  moves one pending reminder to a new due time (same
+  past/too-far refusals, forged ids refuse, a duplicate
+  entry+time refuses, nothing changes on refusal), and
+  ``GET /console/reminders``
   lists pending ones. Reminders are held server-side as
   entry ids + due times only (persisted beside the
   transcript) and ride every ``GET /console/transcript`` as
@@ -419,6 +424,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="savedfilters" hidden><input id="savedsearch" type="search" placeholder="Search saved messages" aria-label="Search saved messages"><label>From <select id="savedrole" aria-label="Filter saved by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><label>Media <select id="savedmedia" aria-label="Filter saved by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label><span id="savedstatus" role="status"></span></div>
 <div id="savedbar" hidden aria-label="Saved messages"></div>
 <button id="remindtoggle" type="button" aria-expanded="false" aria-controls="remindbar">Reminders (0) — show</button>
+<div id="remindfilters" hidden><input id="remindsearch" type="search" placeholder="Search pending reminders" aria-label="Search pending reminders"><label>From <select id="remindrole" aria-label="Filter reminders by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><label>Media <select id="remindmedia" aria-label="Filter reminders by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label><span id="remindstatus" role="status"></span></div>
 <div id="remindbar" hidden aria-label="Pending reminders"></div>
 <div id="remindchooser" hidden role="group" aria-label="Remind me about this message"><span id="remindchooserlabel"></span><button id="remind1h" type="button">In 1 hour</button><button id="remindtomorrow" type="button">Tomorrow 9am</button><label>Custom <input id="remindcustom" type="datetime-local" aria-label="Custom reminder time"></label><button id="remindcustomset" type="button">Set reminder</button><button id="remindchoosercancel" type="button">Cancel</button></div>
 <div id="threadbar" hidden aria-label="Reply thread"></div>
@@ -2093,6 +2099,16 @@ function cleanReminderItem(raw) {
       raw.attachment_name) {
     base.attachment_name = raw.attachment_name.slice(0, 200);
   }
+  if (["image", "audio", "video", "document", "voice",
+      "file"].indexOf(raw.attachment_kind) >= 0) {
+    base.attachment_kind = raw.attachment_kind;
+  }
+  if ((base.attachment_kind || base.attachment_name) &&
+      typeof raw.attachment_count === "number" &&
+      raw.attachment_count > 0) {
+    base.attachment_count = Math.min(10,
+      Math.floor(raw.attachment_count));
+  }
   return base;
 }
 function cleanReminders(raw) {
@@ -2139,9 +2155,15 @@ function reminderLabel(item, nowMs) {
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
   if (text.length > 120) text = text.slice(0, 120) + "…";
-  if (!text && p.attachment_name) {
-    text = "[" + p.attachment_name + "]";
+  var media = "";
+  if (p.attachment_kind || p.attachment_name) {
+    media = "[" + (p.attachment_kind
+      ? p.attachment_kind + (p.attachment_name
+          ? ": " + p.attachment_name : "")
+      : p.attachment_name) + "]";
   }
+  if (!text) text = media;
+  else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "⏰ " + when + " · " + who + ": " + text +
     (p.edited ? " (edited)" : "");
@@ -2190,6 +2212,125 @@ function visibleReminders(reminders, floor) {
 function reminderToggleLabel(count, open) {
   return "Reminders (" + count + ")" +
     (open ? " — hide" : " — show");
+}
+function snoozeReminderAt(kind, item, nowMs) {
+  var p = cleanReminderItem(item);
+  if (!p || typeof nowMs !== "number" ||
+      !isFinite(nowMs)) return NaN;
+  if (kind === "1h") {
+    return Math.max(p.remind_at * 1000, nowMs) + 3600000;
+  }
+  if (kind === "tomorrow") {
+    return remindPresetAt("tomorrow", nowMs);
+  }
+  return NaN;
+}
+function reminderHasMedia(item) {
+  var p = cleanReminderItem(item);
+  return !!(p && !p.deleted && !p.unavailable &&
+    (p.attachment_name || p.attachment_kind ||
+     p.attachment_count));
+}
+function filterReminders(reminders, floor, query, role,
+    media, retainedIds) {
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var wantRole = role === "user" ? "you" : role;
+  if (wantRole !== "you" && wantRole !== "devon") {
+    wantRole = "all";
+  }
+  var wantMedia = media === true ? "with" : media;
+  if (wantMedia !== "with" && wantMedia !== "without") {
+    wantMedia = "all";
+  }
+  var retained = {};
+  (Array.isArray(retainedIds) ? retainedIds : [])
+    .slice(0, 500).forEach(function (id) {
+      if (typeof id === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        retained[id] = true;
+      }
+    });
+  var shown = visibleReminders(reminders, floor);
+  var retainedTotal = 0, unknown = 0;
+  var items = [];
+  shown.forEach(function (item) {
+    var isRetained = !!retained[item.id];
+    if (isRetained) retainedTotal++;
+    var gone = item.deleted === true ||
+      item.unavailable === true;
+    if (gone) unknown++;
+    if (wantRole !== "all" &&
+        (gone || item.role !== wantRole)) return;
+    if (wantMedia !== "all") {
+      if (gone) return;
+      if (wantMedia === "with" &&
+          !reminderHasMedia(item)) return;
+      if (wantMedia === "without" &&
+          reminderHasMedia(item)) return;
+    }
+    if (q) {
+      var hay = [
+        gone ? reminderLabel(item, 0)
+          : (item.role === "devon" ? "devon" : "you"),
+        gone ? "" : item.text,
+        gone ? "" : (item.attachment_name || ""),
+        gone ? "" : (item.attachment_kind || ""),
+        item.edited === true ? "edited" : "",
+        isRetained ? "retained" : "outside retained",
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return;
+    }
+    var copy = {};
+    Object.keys(item).forEach(function (k) {
+      copy[k] = item[k];
+    });
+    copy.retained = isRetained;
+    items.push(copy);
+  });
+  return { items: items, total: shown.length,
+    matching: items.length, retained: retainedTotal,
+    outside: shown.length - retainedTotal,
+    unknown: unknown, query: q, role: wantRole,
+    media: wantMedia };
+}
+function reminderSearchHeader(panel) {
+  var p = panel || {};
+  var head = "Pending reminders synced from Devon: " +
+    (p.total || 0) + " pending here — " +
+    (p.retained || 0) + " in this browser's retained " +
+    "window, " + (p.outside || 0) + " outside it " +
+    "(still set; jumping to one may need a device " +
+    "that kept it). Snooze +1h pushes the due time an " +
+    "hour later; snooze tomorrow 9am sets that time.";
+  if (!p.total) {
+    return head + " No reminders pending yet — Remind " +
+      "on any message and Devon surfaces it again at " +
+      "the time you pick, on every synced device.";
+  }
+  var filters = [];
+  if (p.query) {
+    filters.push('matching "' + p.query + '"');
+  }
+  if (p.role === "you") filters.push("from you");
+  if (p.role === "devon") filters.push("from Devon");
+  if (p.media === "with") filters.push("with media");
+  if (p.media === "without") filters.push("without media");
+  if (filters.length) {
+    head += " Showing " + (p.matching || 0) + " " +
+      filters.join(", ") + ".";
+    if (!p.matching) {
+      head += " No pending reminder matches those " +
+        "filters.";
+    }
+  }
+  if (p.unknown && (p.role !== "all" ||
+      p.media !== "all")) {
+    head += " Deleted or aged-out reminders have " +
+      "no sender or media details, so sender/media " +
+      "filters hide them.";
+  }
+  return head;
 }
 /* remind:end */
 /* thread:start — pure reply-thread logic, node-tested by
@@ -5260,28 +5401,63 @@ if(e._node.scrollIntoView)
 e._node.scrollIntoView({block:"center",behavior:"smooth"});}
 function renderReminders(){var bar=document.getElementById("remindbar");
 var toggle=document.getElementById("remindtoggle");
+var filters=document.getElementById("remindfilters");
 var shown=visibleReminders(reminderList,syncFloor);
 if(toggle){toggle.textContent=reminderToggleLabel(shown.length,remindersOpen);
 toggle.setAttribute("aria-expanded",remindersOpen?"true":"false");}
+if(filters)filters.hidden=!remindersOpen;
 if(!bar)return;bar.innerHTML="";bar.hidden=!remindersOpen;
 if(!remindersOpen)return;
-if(!shown.length){var empty=document.createElement("div");
+var search=document.getElementById("remindsearch");
+var role=document.getElementById("remindrole");
+var media=document.getElementById("remindmedia");
+var retainedIds=transcript.filter(function(e){return e&&e.id&&
+!(typeof e.seq==="number"&&syncFloor>0&&e.seq<=syncFloor);})
+.map(function(e){return e.id;});
+var panel=filterReminders(reminderList,syncFloor,
+search?search.value:"",role?role.value:"all",
+media?media.value:"all",retainedIds);
+var status=document.getElementById("remindstatus");
+if(status)status.textContent=reminderSearchHeader(panel);
+if(!panel.items.length){var empty=document.createElement("div");
 empty.className="remindempty";
-empty.textContent="No reminders pending — Remind on any "+
-"message and Devon will surface it again at the time "+
-"you pick, on every synced device.";
+empty.textContent=panel.total?
+"No pending reminder matches those filters.":
+"No reminders pending — Remind on any message and Devon "+
+"will surface it again at the time you pick, on every "+
+"synced device.";
 bar.appendChild(empty);return;}
-shown.forEach(function(item){
+panel.items.forEach(function(item){
 var row=document.createElement("div");row.className="reminditem";
 var jump=document.createElement("button");jump.type="button";
 jump.className="remindjump";
-jump.textContent=reminderLabel(item,Date.now());
+jump.textContent=reminderLabel(item,Date.now())+(item.retained?
+"":" · outside this browser's retained window");
 jump.onclick=function(){jumpToReminder(item);};
 row.appendChild(jump);
+[["1h","Snooze +1h"],["tomorrow","Snooze tomorrow 9am"]]
+.forEach(function(pair){
+var sn=document.createElement("button");sn.type="button";
+sn.className="remindcancel";sn.textContent=pair[1];
+sn.onclick=function(){snoozeReminder(item,pair[0]);};
+row.appendChild(sn);});
 var un=document.createElement("button");un.type="button";
 un.className="remindcancel";un.textContent="Cancel reminder";
 un.onclick=function(){cancelReminder(item.reminder_id);};
 row.appendChild(un);bar.appendChild(row);});}
+function snoozeReminder(item,kind){
+var atMs=snoozeReminderAt(kind,item,Date.now());
+var check=remindValidate(atMs,Date.now());
+if(!check.ok){meta.textContent=check.error;return;}
+call("/console/reminders/snooze",{method:"POST",
+body:JSON.stringify({id:item.reminder_id,
+remind_at:atMs/1000})}).then(function(d){
+reminderList=cleanReminders(d.reminders);renderReminders();
+meta.textContent="Reminder snoozed — Devon will surface "+
+"that message "+reminderWhenText(atMs,Date.now())+
+", on every synced device.";}).catch(function(err){
+meta.textContent="Could not snooze the reminder: "+
+err.message;});}
 function closeRemindChooser(){remindTarget=null;
 var box=document.getElementById("remindchooser");
 if(box)box.hidden=true;}
@@ -5321,6 +5497,10 @@ b.className="remindbtn";if(b.setAttribute)b.setAttribute("data-remind-id",e.id);
 b.textContent="Remind";
 b.onclick=function(){openRemindChooser(e);};
 return b;}
+["remindsearch","remindrole","remindmedia"].forEach(function(id){
+var control=document.getElementById(id);
+if(control){control.oninput=function(){renderReminders();};
+control.onchange=function(){renderReminders();};}});
 var remindToggleBtn=document.getElementById("remindtoggle");
 if(remindToggleBtn)remindToggleBtn.onclick=function(){
 remindersOpen=!remindersOpen;renderReminders();};
@@ -7924,7 +8104,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/reminders",
-                        "/console/reminders/cancel"):
+                        "/console/reminders/cancel",
+                        "/console/reminders/snooze"):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
@@ -7978,6 +8159,33 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 return
             status, result = adapter.cancel_reminder(
                 reminder_id)
+            self._send_json(status, result)
+            return
+        if path == "/console/reminders/snooze":
+            # Only the reminder id + new due time cross
+            # into the adapter; claimed words/role are
+            # ignored - the snapshot resolves server-side.
+            reminder_id = payload.get("id")
+            if not isinstance(reminder_id, str) or \
+                    not _ENTRY_ID_RE.match(reminder_id):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_reminder_id",
+                    "error": "id must be a reminder id; "
+                             "nothing was changed"})
+                return
+            remind_at = payload.get("remind_at")
+            if isinstance(remind_at, bool) or \
+                    not isinstance(remind_at, (int, float)):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_remind_at",
+                    "error": "remind_at must be a unix "
+                             "timestamp; nothing was "
+                             "changed"})
+                return
+            status, result = adapter.snooze_reminder(
+                reminder_id, float(remind_at))
             self._send_json(status, result)
             return
         if path == "/console/reminders":
@@ -9760,6 +9968,93 @@ class WebAdapter(ChatAdapter):
                              "or been cancelled); nothing "
                              "was changed"}
             self._reminders = kept
+            self._persist_reminders_locked()
+            return 200, {
+                "ok": True,
+                "reminders":
+                    self._reminder_snapshots_locked()}
+
+    def snooze_reminder(
+            self, reminder_id: str, remind_at: float, *,
+            now: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Move one pending reminder to a new due time.
+
+        The reminder id (and so the exactly-once dedupe
+        identity) is unchanged; only its due time moves.
+        Past/too-far times, a forged id, a reminder that
+        is firing right now, and a new time that would
+        duplicate another pending reminder for the same
+        entry all refuse in words with nothing changed.
+        Snoozing to the time it already has answers the
+        existing reminder. The cap is untouched: snooze
+        never creates a reminder.
+        """
+        now = time.time() if now is None else now
+        if remind_at != remind_at or \
+                remind_at in (float("inf"), float("-inf")):
+            return 400, {"ok": False,
+                         "code": "invalid_remind_at",
+                         "error": "that is not a real time; "
+                                  "nothing was changed"}
+        if remind_at <= now + _SCHEDULED_MIN_LEAD_SECONDS:
+            return 400, {
+                "ok": False,
+                "code": "remind_at_in_past",
+                "error": "that time is in the past "
+                         "(or too close to now) - "
+                         "pick a future time; "
+                         "nothing was changed"}
+        if remind_at > now + _SCHEDULED_MAX_AHEAD_SECONDS:
+            return 400, {
+                "ok": False,
+                "code": "remind_at_too_far",
+                "error": "that is more than a year "
+                         "ahead - pick a time "
+                         "within the next year; "
+                         "nothing was changed"}
+        with self._lock:
+            record = None
+            for item in self._reminders:
+                if item["reminder_id"] == reminder_id:
+                    record = item
+                    break
+            if record is None:
+                return 404, {
+                    "ok": False,
+                    "code": "reminder_unknown",
+                    "error": "that reminder is not pending "
+                             "(it may already have fired "
+                             "or been cancelled); nothing "
+                             "was changed"}
+            if reminder_id in self._reminders_firing:
+                return 409, {
+                    "ok": False,
+                    "code": "reminder_firing",
+                    "error": "that reminder is firing "
+                             "right now; nothing was "
+                             "changed"}
+            if float(record.get("remind_at") or 0) == \
+                    float(remind_at):
+                return 200, {
+                    "ok": True, "already_set": True,
+                    "reminders":
+                        self._reminder_snapshots_locked()}
+            for item in self._reminders:
+                if item is not record and \
+                        item.get("id") == record.get("id") \
+                        and float(item.get("remind_at")
+                                  or 0) == float(remind_at):
+                    return 409, {
+                        "ok": False,
+                        "code": "reminder_already_set",
+                        "error": "another reminder for "
+                                 "that message is already "
+                                 "set for that time; "
+                                 "nothing was changed"}
+            record["remind_at"] = float(remind_at)
+            self._reminders.sort(
+                key=lambda r: r["remind_at"])
             self._persist_reminders_locked()
             return 200, {
                 "ok": True,

@@ -2318,6 +2318,41 @@ class APIServer:
                 "POST", "/console/reminders/cancel",
                 {"id": reminder_id})
 
+        @self.route("POST", "/console/reminders/snooze",
+                    description="Snooze one pending "
+                                "remind-me reminder to a "
+                                "new due time "
+                                "(owner only)")
+        def console_reminders_snooze(body: dict[str, Any],
+                                     query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            reminder_id = body.get("id")
+            if not isinstance(reminder_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(reminder_id):
+                return 400, {"ok": False,
+                             "code": "invalid_reminder_id",
+                             "error": "id must be a "
+                                      "reminder id; nothing "
+                                      "was changed"}
+            remind_at = body.get("remind_at")
+            if isinstance(remind_at, bool) or \
+                    not isinstance(remind_at, (int, float)):
+                return 400, {"ok": False,
+                             "code": "invalid_remind_at",
+                             "error": "remind_at must be a "
+                                      "unix timestamp; "
+                                      "nothing was changed"}
+            # Only the reminder id + new due time cross
+            # the bridge; the adapter re-validates and
+            # resolves the entry server-side.
+            return server._console_call(
+                "POST", "/console/reminders/snooze",
+                {"id": reminder_id,
+                 "remind_at": float(remind_at)})
+
         @self.route("GET", "/console/scheduled",
                     description="Pending scheduled Devon "
                                 "web-console messages "
