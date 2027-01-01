@@ -193,7 +193,8 @@ class ThreadDeepLinkWiringTests(unittest.TestCase):
             # sync composes panels + message + thread
             self.assertIn(
                 "searchDeepLinkHash(panelNavStack,", source)
-            self.assertIn("location.pathname + want",
+            # query dropped via shared history writer
+            self.assertIn("hashHistoryWrite(want,",
                           source)
             self.assertNotIn("location.search", source)
             # open/close mirror the thread in the hash

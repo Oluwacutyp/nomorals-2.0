@@ -359,6 +359,12 @@
   var statusDeepLinkPending = false;
 
   function route() {
+    var wasApplying = hashHistoryApplying;
+    hashHistoryApplying = true;
+    try { routeApply(); }
+    finally { hashHistoryApplying = wasApplying; }
+  }
+  function routeApply() {
     if (typeof stopReadAloud === "function") stopReadAloud();
     if (typeof stopDictation === "function") stopDictation();
     var parsed = viewDeepLinkParse(location.hash || "");
@@ -384,25 +390,19 @@
       hash === "status" ? statusParsed.part : "";
     statusDeepLinkPending = !!statusDeepLinkPart;
     if (!parsed.canonical && hash !== "chat") {
-      try {
-        history.replaceState(null, "",
-          location.pathname +
-            settingsDeepLinkHash(
-              statusDeepLinkHash(
-                pairDeepLinkHash(
-                  browserDeepLinkHash(
-                    viewDeepLinkHash(hash),
-                    browserDeepLinkSession),
-                  pairDeepLinkAccount),
-                statusDeepLinkPart),
-              settingsDeepLinkSection));
-      } catch (e) { /* file:// etc: link just lags */ }
+      hashHistoryWrite(
+        settingsDeepLinkHash(
+          statusDeepLinkHash(
+            pairDeepLinkHash(
+              browserDeepLinkHash(
+                viewDeepLinkHash(hash),
+                browserDeepLinkSession),
+              pairDeepLinkAccount),
+            statusDeepLinkPart),
+          settingsDeepLinkSection), "replace");
     }
     if (parsed.viewDropped) {
-      try {
-        history.replaceState(null, "",
-          location.pathname + "#/chat");
-      } catch (e) { /* file:// etc: link just lags */ }
+      hashHistoryWrite("#/chat", "replace");
       toast(viewDeepLinkInvalidText(), "err");
     } else if (hash !== "chat" && parsed.extra) {
       toast(viewDeepLinkExtraText(), "err");
@@ -433,19 +433,19 @@
     }
     if (browserParsed.browserDropped) {
       toast(browserDeepLinkInvalidText(), "err");
-      settingsDeepLinkSync();
+      settingsDeepLinkSync("replace");
     }
     if (pairParsed.pairDropped) {
       toast(pairDeepLinkInvalidText(), "err");
-      settingsDeepLinkSync();
+      settingsDeepLinkSync("replace");
     }
     if (statusParsed.statusDropped) {
       toast(statusDeepLinkInvalidText(), "err");
-      settingsDeepLinkSync();
+      settingsDeepLinkSync("replace");
     }
     if (settingsParsed.settingsDropped) {
       toast(settingsDeepLinkInvalidText(), "err");
-      settingsDeepLinkSync();
+      settingsDeepLinkSync("replace");
     }
     if (settingsDeepLinkSection) {
       openSettings(settingsDeepLinkSection);
@@ -2820,6 +2820,78 @@ function statusDeepLinkConsoleText() {
     "dropped from the address.";
 }
 /* status-deeplink:end */
+/* hash-history:start — pure hash-history
+ * coherence logic, node-tested by extraction,
+ * identical in both UIs. Discrete navigation
+ * (opening/closing a panel, thread or Settings,
+ * jumping to a message, selecting a browser
+ * session, pairing account or Status section)
+ * pushes a history entry, so Back and Forward
+ * step through it. Transient mirroring (search
+ * typing and filters, tabbing between Settings
+ * fields), junk normalisation, and applying a
+ * Back/Forward/pasted hash only replace the
+ * current entry — applying must never push, or
+ * it would truncate the Forward stack. A hash
+ * that is unchanged, malformed or credential-
+ * shaped is never written, and the query string
+ * is always dropped, so no credential can ride
+ * a history entry or a copied link. */
+function hashHistoryCleanHash(raw) {
+  if (typeof raw !== "string" || !raw ||
+      raw.length > 4000) return "";
+  if (!/^#\/(chat|status|browser|pair)(\/[A-Za-z0-9_,~.%/-]*)?$/
+      .test(raw)) return "";
+  if (raw.indexOf("//") >= 0 ||
+      raw.charAt(raw.length - 1) === "/") return "";
+  if (/(token|password|passwd|secret|api[-_]?key|authorization|bearer|cookie|session)(%3d|%3a)/i
+      .test(raw)) return "";
+  return raw;
+}
+function hashHistoryMode(raw) {
+  return raw === "navigate" ? "navigate" : "replace";
+}
+function hashHistoryAction(current, want, mode,
+    applying) {
+  var cleanWant = hashHistoryCleanHash(want);
+  if (!cleanWant || cleanWant === current) {
+    return "none";
+  }
+  if (applying === true ||
+      hashHistoryMode(mode) !== "navigate" ||
+      !hashHistoryCleanHash(current)) {
+    return "replace";
+  }
+  return "push";
+}
+function hashHistoryUrl(pathname, want) {
+  var cleanWant = hashHistoryCleanHash(want);
+  if (!cleanWant) return "";
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  return path + cleanWant;
+}
+function hashHistoryNoteText() {
+  return "Back and Forward step through views, " +
+    "panels, threads, Settings and selections. " +
+    "Search typing updates the current entry " +
+    "instead of adding one per keystroke.";
+}
+/* hash-history:end */
+var hashHistoryApplying = false;
+function hashHistoryWrite(want, mode) {
+  if (typeof location === "undefined" ||
+      typeof history === "undefined") return "none";
+  var action = hashHistoryAction(location.hash || "",
+    want, mode, hashHistoryApplying);
+  if (action === "none") return action;
+  try {
+    history[action + "State"](null, "",
+      hashHistoryUrl(location.pathname, want));
+  } catch (e) { /* file:// etc: link just lags */ }
+  return action;
+}
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -12132,18 +12204,11 @@ function lightboxDownloadName(m){
       currentView === "status"
         ? statusDeepLinkPart : "");
   }
-  function settingsDeepLinkSync() {
-    if (typeof location === "undefined" ||
-        typeof history === "undefined") return;
+  function settingsDeepLinkSync(mode) {
     var want = settingsDeepLinkHash(
       settingsDeepLinkBaseHash(),
       settingsDeepLinkSection);
-    if (location.hash !== want) {
-      try {
-        history.replaceState(null, "",
-          location.pathname + want);
-      } catch (e) { /* file:// etc: link just lags */ }
-    }
+    hashHistoryWrite(want, mode || "navigate");
   }
   function settingsDeepLinkFocus(section) {
     var id = settingsDeepLinkFocusId(section);
@@ -15189,7 +15254,7 @@ function lightboxDownloadName(m){
     $(pair[0]).addEventListener("focus", function () {
       if ($("settings-modal").hidden) return;
       settingsDeepLinkSection = pair[1];
-      settingsDeepLinkSync();
+      settingsDeepLinkSync("replace");
     });
   });
   document.querySelectorAll('input[name="set-mode"]')
@@ -15197,7 +15262,7 @@ function lightboxDownloadName(m){
       r.addEventListener("focus", function () {
         if ($("settings-modal").hidden) return;
         settingsDeepLinkSection = "mode";
-        settingsDeepLinkSync();
+        settingsDeepLinkSync("replace");
       });
     });
   var settingsLinkBtn = $("settings-link");
@@ -15561,8 +15626,10 @@ function lightboxDownloadName(m){
     }
   });
   /* Panel deep links: the hash mirrors the open stack
-     (#/chat/panel/home,pending) via replaceState — no
-     history entry per toggle, no hashchange loop, and
+     (#/chat/panel/home,pending) — a discrete toggle
+     pushes a history entry so Back/Forward step
+     through panels, search typing only replaces,
+     applying a hash never pushes, and
      the query string is dropped so a credential can
      never ride along in a copied link. Loading or
      pasting such a link opens exactly those panels;
@@ -15580,7 +15647,7 @@ function lightboxDownloadName(m){
     var input = $("chat-search");
     searchDeepLinkQuery = input ? input.value : "";
     searchDeepLinkFilters = currentSearchFilters();
-    panelDeepLinkSync();
+    panelDeepLinkSync("replace");
   }
   function searchDeepLinkApplyControls(parsed) {
     var input = $("chat-search");
@@ -15644,7 +15711,7 @@ function lightboxDownloadName(m){
     msgDeepLinkPaint();
     panelDeepLinkSync();
   }
-  function panelDeepLinkSync() {
+  function panelDeepLinkSync(mode) {
     if (panelDeepLinkApplying) return;
     if (typeof location === "undefined" ||
         typeof history === "undefined") return;
@@ -15657,14 +15724,15 @@ function lightboxDownloadName(m){
     var chatLink = document.querySelector(
       '.nav-link[data-view="chat"]');
     if (chatLink) chatLink.setAttribute("href", want);
-    if (location.hash !== want) {
-      try {
-        history.replaceState(null, "",
-          location.pathname + want);
-      } catch (e) { /* file:// etc: link just lags */ }
-    }
+    hashHistoryWrite(want, mode || "navigate");
   }
   function panelDeepLinkApply() {
+    var wasApplying = hashHistoryApplying;
+    hashHistoryApplying = true;
+    try { panelDeepLinkApplyHash(); }
+    finally { hashHistoryApplying = wasApplying; }
+  }
+  function panelDeepLinkApplyHash() {
     if (typeof location === "undefined") return;
     var parsed = panelDeepLinkParse(location.hash);
     if (parsed.view !== "chat") return;
@@ -15743,7 +15811,7 @@ function lightboxDownloadName(m){
     if (searchParsed.searchDropped) {
       toast(searchDeepLinkInvalidText(), "err");
     }
-    panelDeepLinkSync();
+    panelDeepLinkSync("replace");
   }
   panelNavStack = panelNavSync([], panelNavOpenKeys());
   panelNavSyncButton();

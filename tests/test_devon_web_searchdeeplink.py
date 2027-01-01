@@ -220,7 +220,7 @@ console.log(JSON.stringify(out));
                 "searchDeepLinkUrl(location.origin", source)
             self.assertIn("searchDeepLinkInvalidText()",
                           source)
-            self.assertIn("location.pathname + want", source)
+            self.assertIn("hashHistoryWrite(want,", source)
             self.assertNotIn("location.search", source)
         self.assertIn('id="chat-search-link"', INDEX)
         self.assertIn('id="searchlink"', CONSOLE)

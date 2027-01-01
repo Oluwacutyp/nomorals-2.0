@@ -8,8 +8,10 @@ the whole hash as a view name and fell back).
 
 After: the hash mirrors the open stack as
 #/chat/panel/<key>,<key> in open order (plain
-#/chat when none) via replaceState — no history
-entry per toggle, no hashchange loop, query string
+#/chat when none) — a discrete toggle pushes a
+history entry so Back/Forward step through
+panels (hash-history lane), no hashchange loop,
+query string
 dropped so a credential can never ride in a copied
 link. Loading/pasting a link opens exactly those
 panels (focus into the topmost); unknown,
@@ -130,13 +132,16 @@ console.log(JSON.stringify(out));
 class PanelDeepLinkWiringTests(unittest.TestCase):
     def test_wiring_both_uis(self):
         for source in (CONSOLE, JS):
-            self.assertIn("function panelDeepLinkSync()",
-                          source)
+            self.assertIn(
+                "function panelDeepLinkSync(mode)",
+                source)
             self.assertIn("function panelDeepLinkApply()",
                           source)
-            self.assertIn("history.replaceState", source)
-            # sync drops the query string: pathname + hash
-            self.assertIn("location.pathname + want",
+            self.assertIn("hashHistoryWrite(want,",
+                          source)
+            # sync drops the query string via the
+            # shared history writer (pathname + hash)
+            self.assertIn("hashHistoryUrl(",
                           source)
             # applying guard stops click-reconcile loops
             self.assertIn("panelDeepLinkApplying = true",
