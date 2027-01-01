@@ -178,6 +178,20 @@ its own HTTP in-process). Endpoints, all JSON:
   search words stay in one tab, unstored.
   Clear-everywhere keeps the current place: it
   is a place, not a message.
+* ``POST /console/presence {"device", "ui"}``
+  is one device heartbeat: the random
+  per-browser tag plus a whitelisted UI kind
+  (``web``/``console``) only — no device name,
+  browser, location, address or claimed label
+  is accepted or stored. The registry (cap
+  twelve, least-recently-seen evicted, rows
+  older than thirty days dropped) rides every
+  ``GET /console/transcript`` as ``presence``
+  with server last-seen times, so every
+  device shows which are online (heartbeat
+  inside ninety seconds) and when each was
+  last seen. Clear-everywhere keeps presence:
+  devices are not messages.
 * ``POST /console/emoji-recents {"emoji"}``
   records one recent-emoji pick (most recent
   first, bounded at sixteen, oldest evicted).
@@ -556,6 +570,8 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 #recents[hidden]{display:none}
 #elsewhere{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
 #elsewhere[hidden]{display:none}
+#presence{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
+#presence[hidden]{display:none}
 .recent-title{color:var(--muted);font-weight:600}
 .recent-link{color:var(--muted);text-decoration:none}
 .recent-link:hover,.recent-link:focus-visible{color:var(--text);text-decoration:underline}
@@ -582,6 +598,7 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <nav id="breadcrumbs" aria-label="Breadcrumb" hidden></nav>
 <nav id="recents" aria-label="Recent places" hidden></nav>
 <nav id="elsewhere" aria-label="Current place on another device" hidden></nav>
+<nav id="presence" aria-label="Devices online and last seen" hidden></nav>
 <nav id="favourites" aria-label="Favourite places"></nav>
 <div id="tokenbox" hidden><label>Console token
 <input id="token" type="password" autocomplete="current-password"></label>
@@ -3833,6 +3850,100 @@ function searchVisibilityNoteText() {
     "link shares it only when you choose.";
 }
 /* placevisibility:end */
+/* presence:start — pure multi-device
+ * presence logic, node-tested by extraction,
+ * identical in both UIs. Current place said
+ * where the owner last arrived on ONE device;
+ * nothing said which devices are online now
+ * or when each was last seen, and its age
+ * was arrival, not heartbeat — a device
+ * still open read as hours stale, a closed
+ * one read as current. Presence is a random
+ * per-browser tag (the current-place tag)
+ * plus a whitelisted UI kind and the server
+ * time of its last heartbeat — no device
+ * name, browser, location, address or
+ * claimed label ever rides. Online means a
+ * heartbeat inside the window, last seen
+ * is the honest age past it, and rows older
+ * than the fresh window drop. */
+var PRESENCE_ONLINE_SECONDS = 90;
+var PRESENCE_FRESH_SECONDS = 30 * 24 * 3600;
+var PRESENCE_CAP = 12;
+function cleanPresence(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var device = cleanPlaceDevice(entry.device);
+    if (!device) return;
+    if (entry.ui !== "web" &&
+        entry.ui !== "console") return;
+    var ts = typeof entry.last_seen === "number" &&
+      isFinite(entry.last_seen)
+      ? entry.last_seen : 0;
+    if (ts <= 0) return;
+    var kept = null;
+    out.forEach(function (row) {
+      if (row.device === device) kept = row;
+    });
+    if (kept) {
+      if (ts > kept.last_seen) {
+        kept.last_seen = ts;
+        kept.ui = entry.ui;
+      }
+      return;
+    }
+    out.push({device: device, ui: entry.ui,
+      last_seen: ts});
+  });
+  out.sort(function (a, b) {
+    return b.last_seen - a.last_seen;
+  });
+  return out.slice(0, PRESENCE_CAP);
+}
+function presenceRows(raw, ownDevice, now) {
+  var own = cleanPlaceDevice(ownDevice);
+  return cleanPresence(raw).filter(
+    function (row) {
+      return now - row.last_seen <=
+          PRESENCE_FRESH_SECONDS &&
+        row.last_seen - now <= 300;
+    }).map(function (row) {
+      var online = now - row.last_seen <=
+        PRESENCE_ONLINE_SECONDS;
+      return {device: row.device, ui: row.ui,
+        own: !!own && row.device === own,
+        online: online,
+        age: placeAgeText(row.last_seen, now),
+        last_seen: row.last_seen};
+    });
+}
+function presenceSummaryText(raw, ownDevice,
+    now) {
+  var rows = presenceRows(raw, ownDevice, now);
+  if (!rows.length) return "";
+  var parts = rows.map(function (row) {
+    var name = row.own ? "This device"
+      : row.ui === "web" ? "Web" : "Console";
+    return name + (row.online ? " online"
+      : " last seen " + row.age);
+  });
+  var others = rows.some(function (row) {
+    return !row.own;
+  });
+  return parts.join(" · ") + (others ? ""
+    : " — no other device seen yet");
+}
+function presenceNoteText() {
+  return "Devices shows a random tag per " +
+    "browser, which Devon page it uses and " +
+    "when it last checked in — online means " +
+    "a check-in in the last 90 seconds. No " +
+    "device name, browser, location or " +
+    "address is stored or shown.";
+}
+/* presence:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4501,6 +4612,79 @@ function placeRender() {
     nav.appendChild(err);
   }
   nav.hidden = false;
+}
+var presencePost = null;
+var presenceSynced = undefined;
+var presenceLastBeat = 0;
+var presenceBeating = false;
+var presenceSyncError = "";
+function presenceRender() {
+  if (typeof document === "undefined") return;
+  var nav = document.getElementById("presence");
+  if (!nav) return;
+  var text = presenceSynced === undefined ? ""
+    : presenceSummaryText(presenceSynced,
+        placeDevice(), Date.now() / 1000);
+  nav.textContent = "";
+  if (!text && !presenceSyncError) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Devices";
+  title.title = presenceNoteText();
+  nav.appendChild(title);
+  if (text) {
+    var span = document.createElement("span");
+    span.textContent = text;
+    span.title = presenceNoteText();
+    nav.appendChild(span);
+  }
+  if (presenceSyncError) {
+    var err = document.createElement("span");
+    err.className = "recent-clear";
+    err.textContent = presenceSyncError;
+    nav.appendChild(err);
+  }
+  nav.hidden = false;
+}
+function presenceBeat() {
+  /* Heartbeat piggybacks transcript sync:
+   * at most one check-in per 30s from this
+   * tab, only after a sync reporting
+   * presence (an older Devon keeps us
+   * honestly unseen instead of refusing).
+   * No queue — a missed beat is just an
+   * older last-seen, never a fake online. */
+  if (presenceBeating || !presencePost ||
+      presenceSynced === undefined) return;
+  var now = Date.now() / 1000;
+  if (now - presenceLastBeat < 30) return;
+  presenceLastBeat = now;
+  presenceBeating = true;
+  presencePost({device: placeDevice()})
+    .then(function (d) {
+      if (d && d.presence !== undefined) {
+        presenceSynced = d.presence;
+      }
+      presenceSyncError = "";
+    }).catch(function () {
+      presenceSyncError = "This device not " +
+        "checked in yet — Devon unreachable, " +
+        "so other devices see an older " +
+        "last-seen.";
+      presenceLastBeat = 0;
+    }).then(function () {
+      presenceBeating = false;
+      presenceRender();
+    });
+}
+function presenceNoteSync(raw) {
+  if (raw === undefined) return;
+  presenceSynced = raw;
+  presenceRender();
+  presenceBeat();
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -14827,6 +15011,7 @@ else meta.textContent="That did not reach Devon: "+e.message;}
 favouritesPost=function(op){return call("/console/favourites",{method:"POST",body:JSON.stringify({hash:op.hash,pinned:op.pinned})});};
 recentsPost=function(op){return call("/console/recents",{method:"POST",body:JSON.stringify({hash:op.hash,clear:op.clear})});};
 placePost=function(op){return call("/console/current-place",{method:"POST",body:JSON.stringify({hash:op.hash,device:op.device})});};
+presencePost=function(op){return call("/console/presence",{method:"POST",body:JSON.stringify({device:op.device,ui:"console"})});};
 emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST",body:JSON.stringify({emoji:op.emoji})});};
 preferencesPost=function(op){return call("/console/preferences",{method:"POST",body:JSON.stringify(op)});};
 notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
@@ -14855,7 +15040,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -14914,10 +15099,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined,d2?d2.presence:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -16869,6 +17054,54 @@ def _clean_current_place(
     return {"hash": clean_hash,
             "device": device, "ts": float(ts)}
 
+_PRESENCE_CAP = 12
+_PRESENCE_FRESH_SECONDS = 30 * 24 * 3600
+
+def _clean_presence(
+        raw: Any,
+        now: float | None = None,
+) -> list[dict[str, Any]]:
+    """A synced presence registry, cleaned.
+
+    Random per-browser device tag, a
+    whitelisted UI kind and a bounded server
+    last-seen time only — claimed names,
+    browsers, locations or junk read as
+    absent, never echoed. Deduped by device
+    keeping the freshest beat, most recent
+    first, capped; with ``now``, future and
+    thirty-day-stale rows drop."""
+    if not isinstance(raw, list):
+        return []
+    by_device: dict[str, dict[str, Any]] = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        device = entry.get("device")
+        ui = entry.get("ui")
+        ts = entry.get("last_seen")
+        if not isinstance(device, str) or \
+                not _PLACE_DEVICE_RE.match(device) or \
+                ui not in ("web", "console") or \
+                not isinstance(ts, (int, float)) or \
+                isinstance(ts, bool) or \
+                not (0 < float(ts) < 4102444800):
+            continue
+        if now is not None and (
+                float(ts) - now > 300 or
+                now - float(ts) >
+                _PRESENCE_FRESH_SECONDS):
+            continue
+        kept = by_device.get(device)
+        if kept is None or float(ts) > \
+                kept["last_seen"]:
+            by_device[device] = {
+                "device": device, "ui": ui,
+                "last_seen": float(ts)}
+    rows = sorted(by_device.values(),
+                  key=lambda r: -r["last_seen"])
+    return rows[:_PRESENCE_CAP]
+
 def _console_timezone_name() -> str:
     """Configured chat timezone for web timestamps, or "".
 
@@ -17446,6 +17679,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/favourites",
                         "/console/recents",
                         "/console/current-place",
+                        "/console/presence",
                         "/console/emoji-recents",
                         "/console/preferences",
                         "/console/notify-preference",
@@ -17786,6 +18020,17 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 adapter.set_current_place(
                     payload.get("hash"),
                     payload.get("device"))
+            self._send_json(status, result)
+            return
+        if path == "/console/presence":
+            # Only device tag + UI kind cross
+            # into the adapter; a claimed name,
+            # browser or location is ignored —
+            # presence never carries identity.
+            status, result = \
+                adapter.set_presence(
+                    payload.get("device"),
+                    payload.get("ui"))
             self._send_json(status, result)
             return
         if path == "/console/emoji-recents":
@@ -18412,6 +18657,13 @@ class WebAdapter(ChatAdapter):
         #: device can show it as Elsewhere.
         self._current_place: \
             dict[str, Any] | None = None
+        #: Presence registry [{device, ui,
+        #: last_seen}]: random per-browser tag
+        #: + whitelisted UI kind + server
+        #: heartbeat time only, so every
+        #: device shows online / last seen
+        #: without a name or address riding.
+        self._presence: list[dict[str, Any]] = []
         #: Recent-emoji records [{emoji,
         #: picked_ts}], most recently picked
         #: first, catalog emoji only — names
@@ -18829,6 +19081,7 @@ class WebAdapter(ChatAdapter):
             "favourites": self._favourites,
             "recents": self._recents,
             "current_place": self._current_place,
+            "presence": self._presence,
             "emoji_recents": self._emoji_recents,
             "preferences": self._preferences,
             "notify_want": self._notify_want,
@@ -19030,6 +19283,9 @@ class WebAdapter(ChatAdapter):
         self._current_place = \
             _clean_current_place(
                 parsed.get("current_place"))
+        self._presence = _clean_presence(
+            parsed.get("presence"),
+            now=time.time())
         emoji_recents: list[dict[str, Any]] = []
         raw_emoji = parsed.get("emoji_recents")
         if isinstance(raw_emoji, list):
@@ -20057,6 +20313,8 @@ class WebAdapter(ChatAdapter):
                     self._recent_hashes_locked(),
                 "current_place":
                     self._current_place_locked(),
+                "presence":
+                    self._presence_locked(),
                 "emoji_recents":
                     self._emoji_recent_list_locked(),
                 "preferences":
@@ -20566,6 +20824,64 @@ class WebAdapter(ChatAdapter):
                 "ok": True,
                 "current_place":
                     self._current_place_locked(),
+                **base}
+
+    def _presence_locked(
+            self) -> list[dict[str, Any]]:
+        """Synced presence registry. Lock held."""
+        return [dict(r) for r in _clean_presence(
+            self._presence, now=time.time())]
+
+    def set_presence(
+            self, device: Any,
+            ui: Any) -> tuple[int, dict[str, Any]]:
+        """Record one device heartbeat.
+
+        Random per-browser tag + whitelisted UI
+        kind only, re-validated server-side;
+        junk refuses and is never stored or
+        echoed. Last-seen is server time, so a
+        device cannot claim to be fresher than
+        its beat. The registry rides every
+        transcript sync; online is a beat inside
+        ninety seconds, past that the age is
+        honest last-seen. Persisted at most
+        every five minutes per device (a
+        restart can only make last-seen older,
+        never fresher than the truth)."""
+        if not isinstance(device, str) or \
+                not _PLACE_DEVICE_RE.match(device) or \
+                ui not in ("web", "console"):
+            return 400, {
+                "ok": False,
+                "code": "invalid_presence",
+                "error": "device must be a "
+                         "browser tag and ui "
+                         "web or console; "
+                         "nothing was changed"}
+        with self._lock:
+            base = {"latest_seq":
+                        self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            now = time.time()
+            rows = _clean_presence(
+                self._presence, now=now)
+            previous = next(
+                (r for r in rows
+                 if r["device"] == device), None)
+            rows = [r for r in rows
+                    if r["device"] != device]
+            rows.insert(0, {"device": device,
+                            "ui": ui,
+                            "last_seen": now})
+            self._presence = rows[:_PRESENCE_CAP]
+            if previous is None or \
+                    previous["ui"] != ui or \
+                    now - previous["last_seen"] >= 300:
+                self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                "presence": self._presence_locked(),
                 **base}
 
     def _emoji_recent_list_locked(self) -> list[str]:

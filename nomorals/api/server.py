@@ -2329,6 +2329,42 @@ class APIServer:
                 {"hash": place_hash,
                  "device": device})
 
+        @self.route("POST", "/console/presence",
+                    description="Record one synced "
+                                "Devon web-console "
+                                "device heartbeat "
+                                "(owner only)")
+        def console_presence(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            device = body.get("device")
+            if not isinstance(device, str) or \
+                    not (8 <= len(device) <= 64):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_presence",
+                    "error": "device must be a "
+                             "browser tag; nothing "
+                             "was changed"}
+            ui = body.get("ui")
+            if ui not in ("web", "console"):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_presence",
+                    "error": "ui must be web or "
+                             "console; nothing "
+                             "was changed"}
+            # Only device tag + UI kind cross the
+            # bridge; a claimed name, browser or
+            # location cannot ride along.
+            return server._console_call(
+                "POST", "/console/presence",
+                {"device": device, "ui": ui})
+
         @self.route("POST", "/console/emoji-recents",
                     description="Record one synced "
                                 "Devon web-console "

@@ -3687,6 +3687,100 @@ function searchVisibilityNoteText() {
     "link shares it only when you choose.";
 }
 /* placevisibility:end */
+/* presence:start — pure multi-device
+ * presence logic, node-tested by extraction,
+ * identical in both UIs. Current place said
+ * where the owner last arrived on ONE device;
+ * nothing said which devices are online now
+ * or when each was last seen, and its age
+ * was arrival, not heartbeat — a device
+ * still open read as hours stale, a closed
+ * one read as current. Presence is a random
+ * per-browser tag (the current-place tag)
+ * plus a whitelisted UI kind and the server
+ * time of its last heartbeat — no device
+ * name, browser, location, address or
+ * claimed label ever rides. Online means a
+ * heartbeat inside the window, last seen
+ * is the honest age past it, and rows older
+ * than the fresh window drop. */
+var PRESENCE_ONLINE_SECONDS = 90;
+var PRESENCE_FRESH_SECONDS = 30 * 24 * 3600;
+var PRESENCE_CAP = 12;
+function cleanPresence(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var device = cleanPlaceDevice(entry.device);
+    if (!device) return;
+    if (entry.ui !== "web" &&
+        entry.ui !== "console") return;
+    var ts = typeof entry.last_seen === "number" &&
+      isFinite(entry.last_seen)
+      ? entry.last_seen : 0;
+    if (ts <= 0) return;
+    var kept = null;
+    out.forEach(function (row) {
+      if (row.device === device) kept = row;
+    });
+    if (kept) {
+      if (ts > kept.last_seen) {
+        kept.last_seen = ts;
+        kept.ui = entry.ui;
+      }
+      return;
+    }
+    out.push({device: device, ui: entry.ui,
+      last_seen: ts});
+  });
+  out.sort(function (a, b) {
+    return b.last_seen - a.last_seen;
+  });
+  return out.slice(0, PRESENCE_CAP);
+}
+function presenceRows(raw, ownDevice, now) {
+  var own = cleanPlaceDevice(ownDevice);
+  return cleanPresence(raw).filter(
+    function (row) {
+      return now - row.last_seen <=
+          PRESENCE_FRESH_SECONDS &&
+        row.last_seen - now <= 300;
+    }).map(function (row) {
+      var online = now - row.last_seen <=
+        PRESENCE_ONLINE_SECONDS;
+      return {device: row.device, ui: row.ui,
+        own: !!own && row.device === own,
+        online: online,
+        age: placeAgeText(row.last_seen, now),
+        last_seen: row.last_seen};
+    });
+}
+function presenceSummaryText(raw, ownDevice,
+    now) {
+  var rows = presenceRows(raw, ownDevice, now);
+  if (!rows.length) return "";
+  var parts = rows.map(function (row) {
+    var name = row.own ? "This device"
+      : row.ui === "web" ? "Web" : "Console";
+    return name + (row.online ? " online"
+      : " last seen " + row.age);
+  });
+  var others = rows.some(function (row) {
+    return !row.own;
+  });
+  return parts.join(" · ") + (others ? ""
+    : " — no other device seen yet");
+}
+function presenceNoteText() {
+  return "Devices shows a random tag per " +
+    "browser, which Devon page it uses and " +
+    "when it last checked in — online means " +
+    "a check-in in the last 90 seconds. No " +
+    "device name, browser, location or " +
+    "address is stored or shown.";
+}
+/* presence:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4355,6 +4449,79 @@ function placeRender() {
     nav.appendChild(err);
   }
   nav.hidden = false;
+}
+var presencePost = null;
+var presenceSynced = undefined;
+var presenceLastBeat = 0;
+var presenceBeating = false;
+var presenceSyncError = "";
+function presenceRender() {
+  if (typeof document === "undefined") return;
+  var nav = document.getElementById("presence");
+  if (!nav) return;
+  var text = presenceSynced === undefined ? ""
+    : presenceSummaryText(presenceSynced,
+        placeDevice(), Date.now() / 1000);
+  nav.textContent = "";
+  if (!text && !presenceSyncError) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Devices";
+  title.title = presenceNoteText();
+  nav.appendChild(title);
+  if (text) {
+    var span = document.createElement("span");
+    span.textContent = text;
+    span.title = presenceNoteText();
+    nav.appendChild(span);
+  }
+  if (presenceSyncError) {
+    var err = document.createElement("span");
+    err.className = "recent-clear";
+    err.textContent = presenceSyncError;
+    nav.appendChild(err);
+  }
+  nav.hidden = false;
+}
+function presenceBeat() {
+  /* Heartbeat piggybacks transcript sync:
+   * at most one check-in per 30s from this
+   * tab, only after a sync reporting
+   * presence (an older Devon keeps us
+   * honestly unseen instead of refusing).
+   * No queue — a missed beat is just an
+   * older last-seen, never a fake online. */
+  if (presenceBeating || !presencePost ||
+      presenceSynced === undefined) return;
+  var now = Date.now() / 1000;
+  if (now - presenceLastBeat < 30) return;
+  presenceLastBeat = now;
+  presenceBeating = true;
+  presencePost({device: placeDevice()})
+    .then(function (d) {
+      if (d && d.presence !== undefined) {
+        presenceSynced = d.presence;
+      }
+      presenceSyncError = "";
+    }).catch(function () {
+      presenceSyncError = "This device not " +
+        "checked in yet — Devon unreachable, " +
+        "so other devices see an older " +
+        "last-seen.";
+      presenceLastBeat = 0;
+    }).then(function () {
+      presenceBeating = false;
+      presenceRender();
+    });
+}
+function presenceNoteSync(raw) {
+  if (raw === undefined) return;
+  presenceSynced = raw;
+  presenceRender();
+  presenceBeat();
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -12390,6 +12557,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
       body: { hash: op.hash, device: op.device },
     });
   };
+  presencePost = function (op) {
+    return api("/console/presence", {
+      method: "POST",
+      body: { device: op.device, ui: "web" },
+    });
+  };
   emojiRecentsPost = function (op) {
     return api("/console/emoji-recents", {
       method: "POST",
@@ -13618,7 +13791,8 @@ function lightboxDownloadName(m){
                                  outboxCancelledRaw,
                                  undeliveredRaw,
                                  undeliveredResolvedRaw,
-                                 currentPlaceRaw) {
+                                 currentPlaceRaw,
+                                 presenceRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -13631,6 +13805,7 @@ function lightboxDownloadName(m){
     undeliveredSyncNoteSync(undeliveredRaw,
       undeliveredResolvedRaw);
     placeNoteSync(currentPlaceRaw);
+    presenceNoteSync(presenceRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -13774,7 +13949,8 @@ function lightboxDownloadName(m){
             d2 ? d2.outbox_cancelled : undefined,
             d2 ? d2.undelivered_items : undefined,
             d2 ? d2.undelivered_resolved : undefined,
-            d2 ? d2.current_place : undefined);
+            d2 ? d2.current_place : undefined,
+            d2 ? d2.presence : undefined);
             noteChatCursor(d2);
           });
       }
@@ -13791,7 +13967,8 @@ function lightboxDownloadName(m){
           d ? d.outbox_cancelled : undefined,
           d ? d.undelivered_items : undefined,
           d ? d.undelivered_resolved : undefined,
-          d ? d.current_place : undefined);
+          d ? d.current_place : undefined,
+          d ? d.presence : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
