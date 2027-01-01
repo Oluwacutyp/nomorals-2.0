@@ -192,7 +192,7 @@ class MsgDeepLinkWiringTests(unittest.TestCase):
             # sync composes panels + message + thread,
             # query dropped
             self.assertIn(
-                "threadDeepLinkHash(panelNavStack,", source)
+                "searchDeepLinkHash(panelNavStack,", source)
             self.assertIn("location.pathname + want",
                           source)
             self.assertNotIn("location.search", source)

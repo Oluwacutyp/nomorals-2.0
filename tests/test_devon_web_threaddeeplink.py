@@ -192,7 +192,7 @@ class ThreadDeepLinkWiringTests(unittest.TestCase):
                           source)
             # sync composes panels + message + thread
             self.assertIn(
-                "threadDeepLinkHash(panelNavStack,", source)
+                "searchDeepLinkHash(panelNavStack,", source)
             self.assertIn("location.pathname + want",
                           source)
             self.assertNotIn("location.search", source)

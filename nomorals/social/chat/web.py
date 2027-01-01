@@ -411,6 +411,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="searchprev" type="button">Prev</button>
 <button id="searchnext" type="button">Next</button>
 <button id="searchclear" type="button">Clear search</button>
+<button id="searchlink" type="button">Copy search link</button>
 <label>From <select id="searchrole" aria-label="Filter search by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
 <label><input id="searchmedia" type="checkbox"> With media</label>
 <label><input id="searchsaved" type="checkbox"> Saved only</label>
@@ -1760,7 +1761,8 @@ function panelDeepLinkParse(hash) {
       continue;
     }
     if (parts[i] === "msg" ||
-        parts[i] === "thread") { i++; continue; }
+        parts[i] === "thread" ||
+        parts[i] === "search") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1813,7 +1815,8 @@ function msgDeepLinkParse(hash) {
   var msgDropped = false;
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" ||
-        parts[i] === "thread") { i++; continue; }
+        parts[i] === "thread" ||
+        parts[i] === "search") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1889,7 +1892,8 @@ function threadDeepLinkParse(hash) {
   var dropped = 0;
   var threadDropped = false;
   for (var i = 1; i < parts.length; i++) {
-    if (parts[i] === "panel" || parts[i] === "msg") {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "search") {
       i++;
       continue;
     }
@@ -1934,6 +1938,221 @@ function threadDeepLinkInvalidText() {
     "was dropped from the address.";
 }
 /* thread-deeplink:end */
+/* search-deeplink:start — pure search deep-link
+ * logic, node-tested by extraction, identical in
+ * both UIs. The transcript search lives in the hash
+ * as #/chat/search/<encoded-query> with optional
+ * whitelisted filter tokens after a tilde
+ * (role-you, media, saved, pinned, date-week,
+ * date-custom, from-YYYY-MM-DD, to-YYYY-MM-DD),
+ * composed after any open panels, message and
+ * thread so no deep link clobbers another. The
+ * query is the owner's own search words, encoded;
+ * a credential-shaped query (token=, password:,
+ * secret=, api key=, bearer= and kin) or one with
+ * control characters never enters or leaves the
+ * hash — it is dropped and named, never echoed.
+ * Unknown filter tokens are dropped and counted.
+ * The link only searches the retained transcript
+ * window; it never claims older or cleared
+ * messages. */
+function searchDeepLinkCleanQuery(raw) {
+  if (typeof raw !== "string") return "";
+  var q = raw.trim().slice(0, 200);
+  for (var i = 0; i < q.length; i++) {
+    var c = q.charCodeAt(i);
+    if (c < 32 || c === 127) return "";
+  }
+  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session)\s*[:=]/i
+      .test(q)) return "";
+  return q;
+}
+function searchDeepLinkCleanDay(raw) {
+  if (typeof raw !== "string") return "";
+  var day = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "";
+  var d = new Date(day + "T00:00:00Z");
+  if (isNaN(d.getTime()) ||
+      d.toISOString().slice(0, 10) !== day) return "";
+  return day;
+}
+function searchDeepLinkCleanFilters(raw) {
+  var f = { role: "all", media: false, saved: false,
+    pinned: false, date: "all", from: "", to: "" };
+  if (!raw || typeof raw !== "object") return f;
+  if (raw.role === "you" || raw.role === "devon") {
+    f.role = raw.role;
+  }
+  f.media = raw.media === true;
+  f.saved = raw.saved === true;
+  f.pinned = raw.pinned === true;
+  if (raw.date === "today" || raw.date === "yesterday" ||
+      raw.date === "week" || raw.date === "custom") {
+    f.date = raw.date;
+  }
+  f.from = searchDeepLinkCleanDay(raw.from);
+  f.to = searchDeepLinkCleanDay(raw.to);
+  if (f.from && f.to && f.from > f.to) {
+    var swap = f.from; f.from = f.to; f.to = swap;
+  }
+  if (f.date !== "custom") { f.from = ""; f.to = ""; }
+  return f;
+}
+function searchDeepLinkFiltersActive(raw) {
+  var f = searchDeepLinkCleanFilters(raw);
+  return f.role !== "all" || f.media || f.saved ||
+    f.pinned || (f.date === "custom"
+      ? !!(f.from || f.to) : f.date !== "all");
+}
+function searchDeepLinkActive(query, filters) {
+  return !!searchDeepLinkCleanQuery(query) ||
+    searchDeepLinkFiltersActive(filters);
+}
+function searchDeepLinkTokens(raw) {
+  var f = searchDeepLinkCleanFilters(raw);
+  var out = [];
+  if (f.role !== "all") out.push("role-" + f.role);
+  if (f.media) out.push("media");
+  if (f.saved) out.push("saved");
+  if (f.pinned) out.push("pinned");
+  if (f.date === "custom") {
+    if (f.from || f.to) {
+      out.push("date-custom");
+      if (f.from) out.push("from-" + f.from);
+      if (f.to) out.push("to-" + f.to);
+    }
+  } else if (f.date !== "all") {
+    out.push("date-" + f.date);
+  }
+  return out;
+}
+function searchDeepLinkSegment(query, filters) {
+  var q = searchDeepLinkCleanQuery(query);
+  var tokens = searchDeepLinkTokens(filters);
+  if (!q && !tokens.length) return "";
+  var enc = encodeURIComponent(q)
+    .replace(/~/g, "%7E");
+  return "/search/" + enc +
+    (tokens.length ? "~" + tokens.join(",") : "");
+}
+function searchDeepLinkHash(stack, msgId, threadId,
+    query, filters) {
+  return threadDeepLinkHash(stack, msgId, threadId) +
+    searchDeepLinkSegment(query, filters);
+}
+function searchDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = parts[0] || "chat";
+  var query = "";
+  var filters = searchDeepLinkCleanFilters(null);
+  var seen = false;
+  var dropped = 0;
+  var searchDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "thread") { i++; continue; }
+    if (parts[i] === "search") {
+      var seg = typeof parts[i + 1] === "string"
+        ? parts[i + 1] : "";
+      if (view !== "chat" || seen || !seg) {
+        dropped++;
+        searchDropped = true;
+        i++;
+        continue;
+      }
+      seen = true;
+      var tilde = seg.indexOf("~");
+      var enc = tilde >= 0 ? seg.slice(0, tilde) : seg;
+      var tokenText = tilde >= 0
+        ? seg.slice(tilde + 1) : "";
+      var decoded = "";
+      try {
+        decoded = decodeURIComponent(enc);
+      } catch (e) {
+        dropped++;
+        searchDropped = true;
+      }
+      if (decoded) {
+        query = searchDeepLinkCleanQuery(decoded);
+        if (!query) {
+          dropped++;
+          searchDropped = true;
+        }
+      }
+      var f = { role: "all", media: false,
+        saved: false, pinned: false, date: "all",
+        from: "", to: "" };
+      if (tokenText) {
+        tokenText.split(",").forEach(function (tok) {
+          if (tok === "role-you" ||
+              tok === "role-devon") {
+            f.role = tok.slice(5);
+          } else if (tok === "media" ||
+              tok === "saved" || tok === "pinned") {
+            f[tok] = true;
+          } else if (tok === "date-today" ||
+              tok === "date-yesterday" ||
+              tok === "date-week" ||
+              tok === "date-custom") {
+            f.date = tok.slice(5);
+          } else if (tok.indexOf("from-") === 0 &&
+              searchDeepLinkCleanDay(tok.slice(5))) {
+            f.from = tok.slice(5);
+            f.date = "custom";
+          } else if (tok.indexOf("to-") === 0 &&
+              searchDeepLinkCleanDay(tok.slice(3))) {
+            f.to = tok.slice(3);
+            f.date = "custom";
+          } else if (tok) {
+            dropped++;
+            searchDropped = true;
+          }
+        });
+      }
+      filters = searchDeepLinkCleanFilters(f);
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return { view: view, query: query, filters: filters,
+    active: searchDeepLinkActive(query, filters),
+    dropped: dropped, searchDropped: searchDropped };
+}
+function searchDeepLinkSame(query, filters,
+    otherQuery, otherFilters) {
+  if (searchDeepLinkCleanQuery(query) !==
+      searchDeepLinkCleanQuery(otherQuery)) {
+    return false;
+  }
+  return searchDeepLinkTokens(filters).join(",") ===
+    searchDeepLinkTokens(otherFilters).join(",");
+}
+function searchDeepLinkUrl(origin, pathname, stack,
+    msgId, threadId, query, filters) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path + searchDeepLinkHash(stack,
+    msgId, threadId, query, filters);
+}
+function searchDeepLinkFeedback(ok, excluded) {
+  if (!ok) {
+    return "Copy failed — copy the address bar link";
+  }
+  return excluded
+    ? "Search link copied without the query — " +
+      "credential-shaped searches never ride a link"
+    : "Search link copied";
+}
+function searchDeepLinkInvalidText() {
+  return "Part of that search link was not valid, " +
+    "so it was dropped from the address.";
+}
+/* search-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -7949,6 +8168,8 @@ searchMatches=findFilteredMatches(transcript,q,filters,
 visibleSaved(savedList,syncFloor),
 visiblePins(pins,syncFloor),
 Date.now()/1000,tzName);
+if(typeof searchDeepLinkMirror==="function")
+searchDeepLinkMirror();
 if(!q&&!searchFiltersActive(filters)){
 searchPos=-1;searchStatusLine(q);return;}
 if(searchPos>=searchMatches.length)
@@ -7975,7 +8196,9 @@ if(jumpFirst&&searchMatches.length){searchPos=0;
 markSearchCurrent(true);}
 else if(searchPos>=0&&searchMatches.length)
 markSearchCurrent(false);
-searchStatusLine(q);}
+searchStatusLine(q);
+if(typeof searchDeepLinkMirror==="function")
+searchDeepLinkMirror();}
 function jumpTranscriptSearch(delta){
 if(!searchMatches.length)return;
 searchPos=(searchPos+delta+searchMatches.length)%
@@ -8947,6 +9170,18 @@ jumpTranscriptSearch(1);};
 var searchClearBtn=document.getElementById("searchclear");
 if(searchClearBtn)searchClearBtn.onclick=function(){
 clearTranscriptSearch();};
+var searchLinkBtn=document.getElementById("searchlink");
+if(searchLinkBtn)searchLinkBtn.onclick=function(){
+var input=document.getElementById("search");
+var raw=input?input.value:"";
+var excluded=!!raw.trim()&&
+!searchDeepLinkCleanQuery(raw);
+var url=searchDeepLinkUrl(location.origin,
+location.pathname,panelNavStack,msgDeepLinkId,
+threadDeepLinkId,raw,currentSearchFilters());
+copyTextToClipboard(url,searchLinkBtn,
+function(ok){return searchDeepLinkFeedback(ok,excluded);},
+"Copy search link");};
 ["searchrole","searchmedia","searchsaved","searchpinned",
 "searchdate","searchfrom","searchto"]
 .forEach(function(id){
@@ -11483,6 +11718,37 @@ var msgDeepLinkId = "";
 var msgDeepLinkPending = "";
 var threadDeepLinkId = "";
 var threadDeepLinkPending = "";
+var searchDeepLinkQuery = "";
+var searchDeepLinkFilters = null;
+function searchDeepLinkMirror() {
+  var input = document.getElementById("search");
+  searchDeepLinkQuery = input ? input.value : "";
+  searchDeepLinkFilters = currentSearchFilters();
+  panelDeepLinkSync();
+}
+function searchDeepLinkApplyControls(parsed) {
+  var input = document.getElementById("search");
+  if (input) input.value = parsed.query;
+  var f = parsed.filters;
+  var role = document.getElementById("searchrole");
+  if (role) role.value = f.role;
+  var media = document.getElementById("searchmedia");
+  if (media) media.checked = f.media;
+  var saved = document.getElementById("searchsaved");
+  if (saved) saved.checked = f.saved;
+  var pinned = document.getElementById("searchpinned");
+  if (pinned) pinned.checked = f.pinned;
+  var when = document.getElementById("searchdate");
+  if (when) when.value = f.date;
+  var from = document.getElementById("searchfrom");
+  if (from) from.value = f.from;
+  var to = document.getElementById("searchto");
+  if (to) to.value = f.to;
+  searchDeepLinkQuery = parsed.query;
+  searchDeepLinkFilters = f;
+  searchPos = -1;
+  applyTranscriptSearch(true);
+}
 function threadDeepLinkPaint() {
   if (typeof threadDeepLinkPending !== "string" ||
       !threadDeepLinkPending) return false;
@@ -11524,8 +11790,9 @@ function panelDeepLinkSync() {
   if (panelDeepLinkApplying) return;
   if (typeof location === "undefined" ||
       typeof history === "undefined") return;
-  var want = threadDeepLinkHash(panelNavStack,
-    msgDeepLinkId, threadDeepLinkId);
+  var want = searchDeepLinkHash(panelNavStack,
+    msgDeepLinkId, threadDeepLinkId,
+    searchDeepLinkQuery, searchDeepLinkFilters);
   if (location.hash !== want) {
     try {
       history.replaceState(null, "",
@@ -11540,6 +11807,8 @@ function panelDeepLinkApply() {
   var msgParsed = msgDeepLinkParse(location.hash);
   var threadParsed =
     threadDeepLinkParse(location.hash);
+  var searchParsed =
+    searchDeepLinkParse(location.hash);
   var target = parsed.panels;
   if (!(panelDeepLinkSame(target, panelNavOpenKeys()) &&
       panelDeepLinkSame(target, panelNavStack))) {
@@ -11594,6 +11863,21 @@ function panelDeepLinkApply() {
     if (threadParsed.threadDropped) {
       meta.textContent = threadDeepLinkInvalidText();
     }
+  }
+  var searchInputNow = document.getElementById("search");
+  if (!searchDeepLinkSame(
+      searchInputNow ? searchInputNow.value : "",
+      currentSearchFilters(),
+      searchParsed.query, searchParsed.filters)) {
+    panelDeepLinkApplying = true;
+    try {
+      searchDeepLinkApplyControls(searchParsed);
+    } finally {
+      panelDeepLinkApplying = false;
+    }
+  }
+  if (searchParsed.searchDropped) {
+    meta.textContent = searchDeepLinkInvalidText();
   }
   panelDeepLinkSync();
 }
