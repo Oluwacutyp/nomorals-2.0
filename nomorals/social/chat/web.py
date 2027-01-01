@@ -18532,6 +18532,29 @@ def _clean_read_seq(raw: Any) -> int | None:
     return raw
 
 
+def _clean_persisted_seq(raw: Any) -> int | None:
+    """A persisted record seq, or None: safe-int
+    only, never a bool/fraction/string/huge int
+    (a 4000-digit seq was kept and re-emitted to
+    every browser)."""
+    return _clean_read_seq(raw)
+
+
+def _clean_persisted_ts(raw: Any) -> float:
+    """A persisted timestamp: finite and bounded
+    like entry ts, else 0.0 — Infinity/NaN/huge
+    values were kept and re-persisted as invalid
+    JSON literals."""
+    if isinstance(raw, bool) or \
+            not isinstance(raw, (int, float)):
+        return 0.0
+    try:
+        ts = float(raw)
+    except OverflowError:
+        return 0.0
+    return ts if 0 <= ts < 4102444800 else 0.0
+
+
 def _clean_synced_draft(
         raw: Any) -> dict[str, Any] | None:
     """A synced composer draft, or None.
@@ -21692,9 +21715,13 @@ class WebAdapter(ChatAdapter):
                     or parsed.get("version") != 1
                     or not isinstance(parsed.get("entries"), list)):
                 raise ValueError("bad transcript shape")
-            seq = int(parsed.get("seq") or 0)
-            epoch = int(parsed.get("epoch") or 0)
-        except (ValueError, TypeError):
+            seq = _clean_persisted_seq(
+                parsed.get("seq", 0))
+            epoch = _clean_persisted_seq(
+                parsed.get("epoch", 0))
+            if seq is None or epoch is None:
+                raise ValueError("bad seq/epoch")
+        except (ValueError, TypeError, OverflowError):
             self._transcript_error = "corrupt_transcript"
             _log.warning("web transcript corrupt; quarantining it "
                          "and starting empty")
@@ -21713,18 +21740,13 @@ class WebAdapter(ChatAdapter):
             if entry is None or not entry.get("id") \
                     or entry["id"] in seen_ids:
                 continue
-            try:
-                entry_seq = int(raw_entry.get("seq"))
-                ts = float(raw_entry.get("ts") or 0)
-            except (TypeError, ValueError, AttributeError,
-                        OverflowError):
-                continue
-            if entry_seq <= 0 or \
-                    entry_seq > 9007199254740991:
+            entry_seq = _clean_persisted_seq(
+                raw_entry.get("seq"))
+            if not entry_seq:
                 continue
             entry["seq"] = entry_seq
-            entry["ts"] = (
-                ts if 0 <= ts < 4102444800 else 0.0)
+            entry["ts"] = _clean_persisted_ts(
+                raw_entry.get("ts"))
             seen_ids.add(entry["id"])
             entries.append(entry)
         entries.sort(key=lambda e: int(e["seq"]))
@@ -21735,29 +21757,25 @@ class WebAdapter(ChatAdapter):
             for raw_update in raw_updates:
                 if not isinstance(raw_update, dict):
                     continue
-                kind = str(raw_update.get("kind") or "")
+                kind = _clean_str(raw_update.get("kind"))
                 if kind not in ("edit", "delete"):
                     continue
                 cleaned = _clean_transcript_entry(
                     raw_update.get("entry"), allow_deleted=True)
                 if cleaned is None or not cleaned.get("id"):
                     continue
-                try:
-                    useq = int(raw_update.get("seq"))
-                    entry_seq = int(
-                        raw_update["entry"].get("seq"))
-                    ts = float(
-                        raw_update["entry"].get("ts") or 0)
-                except (TypeError, ValueError, AttributeError,
-                        OverflowError):
-                    continue
-                if useq <= 0 or entry_seq <= 0 or \
-                        useq > 9007199254740991 or \
-                        entry_seq > 9007199254740991:
+                useq = _clean_persisted_seq(
+                    raw_update.get("seq"))
+                entry_seq = _clean_persisted_seq(
+                    raw_update["entry"].get("seq")
+                    if isinstance(
+                        raw_update.get("entry"), dict)
+                    else None)
+                if not useq or not entry_seq:
                     continue
                 cleaned["seq"] = entry_seq
-                cleaned["ts"] = (
-                    ts if 0 <= ts < 4102444800 else 0.0)
+                cleaned["ts"] = _clean_persisted_ts(
+                    raw_update["entry"].get("ts"))
                 updates.append({"seq": useq, "kind": kind,
                                 "entry": cleaned})
         updates.sort(key=lambda u: int(u["seq"]))
@@ -21769,21 +21787,20 @@ class WebAdapter(ChatAdapter):
             for raw_pin in raw_pins:
                 if not isinstance(raw_pin, dict):
                     continue
-                pin_id = str(raw_pin.get("id") or "")
+                pin_id = _clean_str(raw_pin.get("id"))
                 if not _ENTRY_ID_RE.match(pin_id) or \
                         pin_id in seen_pins:
                     continue
-                try:
-                    pin_seq = int(raw_pin.get("seq") or 0)
-                    pinned_ts = float(
-                        raw_pin.get("pinned_ts") or 0)
-                except (TypeError, ValueError, OverflowError):
+                pin_seq = _clean_persisted_seq(
+                    raw_pin.get("seq", 0))
+                if pin_seq is None:
                     continue
                 seen_pins.add(pin_id)
                 pin_record: dict[str, Any] = {
                     "id": pin_id,
-                    "seq": max(0, pin_seq),
-                    "pinned_ts": pinned_ts}
+                    "seq": pin_seq,
+                    "pinned_ts": _clean_persisted_ts(
+                        raw_pin.get("pinned_ts"))}
                 pin_device = raw_pin.get("device")
                 if isinstance(pin_device, str) and \
                         _PLACE_DEVICE_RE.match(pin_device):
@@ -21797,21 +21814,20 @@ class WebAdapter(ChatAdapter):
             for raw_item in raw_saved:
                 if not isinstance(raw_item, dict):
                     continue
-                saved_id = str(raw_item.get("id") or "")
+                saved_id = _clean_str(raw_item.get("id"))
                 if not _ENTRY_ID_RE.match(saved_id) or \
                         saved_id in seen_saved:
                     continue
-                try:
-                    saved_seq = int(raw_item.get("seq") or 0)
-                    saved_ts = float(
-                        raw_item.get("saved_ts") or 0)
-                except (TypeError, ValueError, OverflowError):
+                saved_seq = _clean_persisted_seq(
+                    raw_item.get("seq", 0))
+                if saved_seq is None:
                     continue
                 seen_saved.add(saved_id)
                 saved_record: dict[str, Any] = {
                     "id": saved_id,
-                    "seq": max(0, saved_seq),
-                    "saved_ts": saved_ts}
+                    "seq": saved_seq,
+                    "saved_ts": _clean_persisted_ts(
+                        raw_item.get("saved_ts"))}
                 saved_device = raw_item.get("device")
                 if isinstance(saved_device, str) and \
                         _PLACE_DEVICE_RE.match(saved_device):
@@ -21830,15 +21846,11 @@ class WebAdapter(ChatAdapter):
                 if not fav_hash or \
                         fav_hash in seen_favourites:
                     continue
-                try:
-                    pinned_ts = float(
-                        raw_item.get("pinned_ts") or 0)
-                except (TypeError, ValueError, OverflowError):
-                    continue
                 seen_favourites.add(fav_hash)
                 favourites.append({
                     "hash": fav_hash,
-                    "pinned_ts": pinned_ts})
+                    "pinned_ts": _clean_persisted_ts(
+                        raw_item.get("pinned_ts"))})
         self._favourites = favourites[
             :_MAX_FAVOURITES or 12]
         recents: list[dict[str, Any]] = []
@@ -21853,15 +21865,11 @@ class WebAdapter(ChatAdapter):
                 if not recent_hash or \
                         recent_hash in seen_recents:
                     continue
-                try:
-                    visited_ts = float(
-                        raw_item.get("visited_ts") or 0)
-                except (TypeError, ValueError, OverflowError):
-                    continue
                 seen_recents.add(recent_hash)
                 recents.append({
                     "hash": recent_hash,
-                    "visited_ts": visited_ts})
+                    "visited_ts": _clean_persisted_ts(
+                        raw_item.get("visited_ts"))})
         self._recents = recents[:_MAX_RECENTS or 8]
         self._current_place = \
             _clean_current_place(
@@ -21880,15 +21888,11 @@ class WebAdapter(ChatAdapter):
                     raw_item.get("emoji"))
                 if not emoji or emoji in seen_emoji:
                     continue
-                try:
-                    picked_ts = float(
-                        raw_item.get("picked_ts") or 0)
-                except (TypeError, ValueError, OverflowError):
-                    continue
                 seen_emoji.add(emoji)
                 emoji_recents.append({
                     "emoji": emoji,
-                    "picked_ts": picked_ts})
+                    "picked_ts": _clean_persisted_ts(
+                        raw_item.get("picked_ts"))})
         self._emoji_recents = emoji_recents[
             :_MAX_EMOJI_RECENTS or 16]
         self._preferences = _clean_preferences(
@@ -21920,22 +21924,23 @@ class WebAdapter(ChatAdapter):
             for raw_reaction in raw_reactions:
                 if not isinstance(raw_reaction, dict):
                     continue
-                react_id = str(raw_reaction.get("id") or "")
+                react_id = _clean_str(
+                    raw_reaction.get("id"))
                 emoji = raw_reaction.get("emoji")
                 if not _ENTRY_ID_RE.match(react_id) or \
                         react_id in seen_reactions or \
                         emoji not in _REACTION_EMOJIS:
                     continue
-                try:
-                    react_seq = int(raw_reaction.get("seq") or 0)
-                    reacted_ts = float(
-                        raw_reaction.get("reacted_ts") or 0)
-                except (TypeError, ValueError, OverflowError):
+                react_seq = _clean_persisted_seq(
+                    raw_reaction.get("seq", 0))
+                if react_seq is None:
                     continue
                 seen_reactions.add(react_id)
                 reaction_record: dict[str, Any] = {
-                    "id": react_id, "seq": max(0, react_seq),
-                    "emoji": emoji, "reacted_ts": reacted_ts}
+                    "id": react_id, "seq": react_seq,
+                    "emoji": emoji,
+                    "reacted_ts": _clean_persisted_ts(
+                        raw_reaction.get("reacted_ts"))}
                 react_device = raw_reaction.get("device")
                 if isinstance(react_device, str) and \
                         _PLACE_DEVICE_RE.match(react_device):
@@ -21949,21 +21954,23 @@ class WebAdapter(ChatAdapter):
             for raw_rec in raw_delivered:
                 if not isinstance(raw_rec, dict):
                     continue
-                cid = str(raw_rec.get("client_id") or "")
-                entry_id = str(raw_rec.get("entry_id") or "")
+                cid = _clean_str(raw_rec.get("client_id"))
+                entry_id = _clean_str(
+                    raw_rec.get("entry_id"))
                 if not _ENTRY_ID_RE.match(cid) or \
                         cid in seen_delivered or \
                         not _ENTRY_ID_RE.match(entry_id):
                     continue
-                try:
-                    rec_seq = int(raw_rec.get("seq") or 0)
-                    rec_ts = float(raw_rec.get("ts") or 0)
-                except (TypeError, ValueError, OverflowError):
+                rec_seq = _clean_persisted_seq(
+                    raw_rec.get("seq", 0))
+                if rec_seq is None:
                     continue
                 seen_delivered.add(cid)
                 rec: dict[str, Any] = {
                     "client_id": cid, "entry_id": entry_id,
-                    "seq": max(0, rec_seq), "ts": rec_ts}
+                    "seq": rec_seq,
+                    "ts": _clean_persisted_ts(
+                        raw_rec.get("ts"))}
                 atts = _clean_media_list(
                     raw_rec.get("attachments"))
                 if atts:
@@ -22241,7 +22248,7 @@ class WebAdapter(ChatAdapter):
         for raw_item in parsed["scheduled"]:
             if not isinstance(raw_item, dict):
                 continue
-            sched_id = str(raw_item.get("id") or "")
+            sched_id = _clean_str(raw_item.get("id"))
             text = raw_item.get("text")
             if not _ENTRY_ID_RE.match(sched_id) or \
                     sched_id in seen or \
@@ -22667,28 +22674,27 @@ class WebAdapter(ChatAdapter):
         for raw_item in parsed["reminders"]:
             if not isinstance(raw_item, dict):
                 continue
-            reminder_id = str(
-                raw_item.get("reminder_id") or "")
-            entry_id = str(raw_item.get("id") or "")
+            reminder_id = _clean_str(
+                raw_item.get("reminder_id"))
+            entry_id = _clean_str(raw_item.get("id"))
             if not _ENTRY_ID_RE.match(reminder_id) or \
                     reminder_id in seen or \
                     not _ENTRY_ID_RE.match(entry_id):
                 continue
-            try:
-                remind_at = float(raw_item.get("remind_at"))
-                seq = int(raw_item.get("seq") or 0)
-                created = float(
-                    raw_item.get("created_ts") or 0)
-            except (TypeError, ValueError, OverflowError):
+            seq = _clean_persisted_seq(
+                raw_item.get("seq", 0))
+            if seq is None:
                 continue
-            if not 0 < remind_at < 4102444800:
+            remind_at = _clean_persisted_ts(
+                raw_item.get("remind_at"))
+            if not remind_at:
                 continue
-            if not 0 <= created < 4102444800:
-                created = 0.0
+            created = _clean_persisted_ts(
+                raw_item.get("created_ts"))
             seen.add(reminder_id)
             record: dict[str, Any] = {
                 "reminder_id": reminder_id, "id": entry_id,
-                "seq": max(0, seq), "remind_at": remind_at,
+                "seq": seq, "remind_at": remind_at,
                 "created_ts": created}
             device = raw_item.get("device")
             if isinstance(device, str) and \
