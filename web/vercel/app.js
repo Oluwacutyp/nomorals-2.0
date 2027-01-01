@@ -3594,6 +3594,99 @@ function recentsNoteText() {
     "browser and sync when it answers.";
 }
 /* recents:end */
+/* placevisibility:start — pure current-place
+ * visibility logic, node-tested by extraction,
+ * identical in both UIs. Panels, an open thread,
+ * a message, a view or a Settings section lived
+ * only in one tab's address: another device
+ * could see the place in Recents but never knew
+ * it was where the owner currently is, or how
+ * fresh that was. The current place now syncs
+ * through Devon as the same canonical,
+ * search-free hash recents store, plus a random
+ * per-browser device tag and the time it was
+ * arrived at — labels rebuild per device, so
+ * claimed words never ride. Another device
+ * shows it as Elsewhere with its age and an
+ * Open link; nothing ever navigates by itself.
+ * Your own device, the place you are already
+ * in, junk and stale places show nothing.
+ * Search state deliberately does not sync:
+ * search words stay in this tab and are never
+ * stored; Copy search link shares a search
+ * only when the owner chooses. */
+var PLACE_FRESH_SECONDS = 7 * 24 * 3600;
+function cleanPlaceDevice(raw) {
+  return typeof raw === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : "";
+}
+function cleanCurrentPlace(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var device = cleanPlaceDevice(raw.device);
+  if (!device || typeof raw.hash !== "string") {
+    return null;
+  }
+  var entry = recentEntry(raw.hash);
+  if (entry.hash !== raw.hash) return null;
+  var ts = typeof raw.ts === "number" &&
+    isFinite(raw.ts) ? raw.ts : 0;
+  if (ts <= 0) return null;
+  return {hash: entry.hash, label: entry.label,
+    device: device, ts: ts};
+}
+function placeAgeText(ts, now) {
+  var age = Math.max(0, now - ts);
+  if (age < 60) return "just now";
+  if (age < 3600) {
+    return Math.floor(age / 60) + "m ago";
+  }
+  if (age < 86400) {
+    return Math.floor(age / 3600) + "h ago";
+  }
+  return Math.floor(age / 86400) + "d ago";
+}
+function elsewherePlace(raw, ownDevice, ownHash,
+    now) {
+  var place = cleanCurrentPlace(raw);
+  if (!place) return null;
+  if (place.device ===
+      cleanPlaceDevice(ownDevice)) return null;
+  if (place.hash ===
+      recentEntry(ownHash || "").hash) return null;
+  if (now - place.ts > PLACE_FRESH_SECONDS ||
+      place.ts - now > 300) return null;
+  return {hash: place.hash, label: place.label,
+    age: placeAgeText(place.ts, now)};
+}
+function placeShouldRecord(raw, ownDevice, hash) {
+  /* Merely opening a plain view on this device
+   * must not claim the current place away from
+   * the device actually in a panel or thread.
+   * A plain place records only when nothing is
+   * synced yet or this device is the one that
+   * was elsewhere and has come back up. */
+  var entry = recentEntry(hash || "");
+  if (!/^#\/(chat|status|browser|pair)$/
+      .test(entry.hash)) return true;
+  var place = cleanCurrentPlace(raw);
+  if (!place) return true;
+  return place.device ===
+    cleanPlaceDevice(ownDevice);
+}
+function placeVisibilityNoteText() {
+  return "Elsewhere is where you currently " +
+    "are on another device — panels, thread, " +
+    "message and view included, search words " +
+    "never stored. Open it here only if you " +
+    "choose; this device never jumps by " +
+    "itself.";
+}
+function searchVisibilityNoteText() {
+  return "Search stays in this tab — search " +
+    "words never sync or store. Copy search " +
+    "link shares it only when you choose.";
+}
+/* placevisibility:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4123,6 +4216,9 @@ function recentsRender() {
     nav.appendChild(err);
   }
   nav.hidden = list.length < 2 && !recentsSyncError;
+  if (typeof placeVisibilitySync === "function") {
+    placeVisibilitySync();
+  }
 }
 function recentsClear() {
   var entry = recentEntry(
@@ -4133,6 +4229,132 @@ function recentsClear() {
   recentsSyncError = "";
   recentsRender();
   recentsFlush();
+}
+var PLACE_DEVICE_KEY =
+  "devon.web.place.device.v1";
+var PLACE_OP_KEY = "devon.web.place.op.v1";
+var placeDeviceId = "";
+var placePost = null;
+var placeFlushing = false;
+var placeSynced = undefined;
+var placeRecorded = "";
+var placeSyncError = "";
+function placeDevice() {
+  if (placeDeviceId) return placeDeviceId;
+  var stored = "";
+  try {
+    stored = localStorage.getItem(
+      PLACE_DEVICE_KEY) || "";
+  } catch (e) { /* mint below */ }
+  if (cleanPlaceDevice(stored)) {
+    placeDeviceId = stored;
+    return placeDeviceId;
+  }
+  placeDeviceId = "d" +
+    Date.now().toString(36) +
+    Math.floor(Math.random() * 1e9).toString(36) +
+    Math.floor(Math.random() * 1e9).toString(36);
+  try {
+    localStorage.setItem(PLACE_DEVICE_KEY,
+      placeDeviceId);
+  } catch (e) { /* tag lives for this tab */ }
+  return placeDeviceId;
+}
+function placeFlush() {
+  /* No flush before the first sync reporting
+   * the current place: an older Devon keeps
+   * the op in this browser, honestly unsynced,
+   * instead of refusing it away. Latest op
+   * only — where you are now is the state. */
+  if (placeFlushing || !placePost ||
+      placeSynced === undefined) return;
+  var op = favouritesRead(PLACE_OP_KEY, null);
+  if (!op || typeof op !== "object" ||
+      recentEntry(op.hash || "").hash !==
+        op.hash ||
+      !cleanPlaceDevice(op.device)) return;
+  placeFlushing = true;
+  var ok = false;
+  placePost(op).then(function (d) {
+    ok = true;
+    var kept = favouritesRead(PLACE_OP_KEY, null);
+    if (kept && kept.hash === op.hash &&
+        kept.device === op.device) {
+      try {
+        localStorage.removeItem(PLACE_OP_KEY);
+      } catch (e) { /* repost is idempotent */ }
+    }
+    if (d && d.current_place !== undefined) {
+      placeSynced = d.current_place;
+    }
+    placeSyncError = "";
+  }).catch(function () {
+    placeSyncError = "Current place not " +
+      "synced yet — kept in this browser " +
+      "until Devon is reachable.";
+  }).then(function () {
+    placeFlushing = false;
+    placeRender();
+    if (ok) placeFlush();
+  });
+}
+function placeNoteSync(raw) {
+  if (raw === undefined) return;
+  placeSynced = raw;
+  placeRender();
+  placeFlush();
+}
+function placeVisibilitySync() {
+  if (typeof document === "undefined" ||
+      typeof location === "undefined") return;
+  var entry = recentEntry(location.hash || "");
+  if (placeRecorded !== entry.hash) {
+    placeRecorded = entry.hash;
+    if (placeShouldRecord(placeSynced,
+        placeDevice(), entry.hash)) {
+      favouritesWrite(PLACE_OP_KEY, {
+        hash: entry.hash, device: placeDevice()});
+      placeSyncError = "";
+    }
+  }
+  placeFlush();
+  placeRender();
+}
+function placeRender() {
+  if (typeof document === "undefined" ||
+      typeof location === "undefined") return;
+  var nav = document.getElementById("elsewhere");
+  if (!nav) return;
+  var other = elsewherePlace(placeSynced,
+    placeDevice(), location.hash || "",
+    Date.now() / 1000);
+  nav.textContent = "";
+  if (!other && !placeSyncError) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Elsewhere";
+  title.title = placeVisibilityNoteText();
+  nav.appendChild(title);
+  if (other) {
+    var a = document.createElement("a");
+    a.className = "recent-link";
+    a.href = other.hash;
+    a.textContent = other.label + " · " +
+      other.age;
+    a.title = "Open " + other.label +
+      " here — " + placeVisibilityNoteText();
+    nav.appendChild(a);
+  }
+  if (placeSyncError) {
+    var err = document.createElement("span");
+    err.className = "recent-clear";
+    err.textContent = placeSyncError;
+    nav.appendChild(err);
+  }
+  nav.hidden = false;
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -12162,6 +12384,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
       body: { hash: op.hash, clear: op.clear },
     });
   };
+  placePost = function (op) {
+    return api("/console/current-place", {
+      method: "POST",
+      body: { hash: op.hash, device: op.device },
+    });
+  };
   emojiRecentsPost = function (op) {
     return api("/console/emoji-recents", {
       method: "POST",
@@ -13389,7 +13617,8 @@ function lightboxDownloadName(m){
                                  outboxRaw,
                                  outboxCancelledRaw,
                                  undeliveredRaw,
-                                 undeliveredResolvedRaw) {
+                                 undeliveredResolvedRaw,
+                                 currentPlaceRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -13401,6 +13630,7 @@ function lightboxDownloadName(m){
       outboxCancelledRaw);
     undeliveredSyncNoteSync(undeliveredRaw,
       undeliveredResolvedRaw);
+    placeNoteSync(currentPlaceRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -13543,7 +13773,8 @@ function lightboxDownloadName(m){
             d2 ? d2.outbox_items : undefined,
             d2 ? d2.outbox_cancelled : undefined,
             d2 ? d2.undelivered_items : undefined,
-            d2 ? d2.undelivered_resolved : undefined);
+            d2 ? d2.undelivered_resolved : undefined,
+            d2 ? d2.current_place : undefined);
             noteChatCursor(d2);
           });
       }
@@ -13559,7 +13790,8 @@ function lightboxDownloadName(m){
           d ? d.outbox_items : undefined,
           d ? d.outbox_cancelled : undefined,
           d ? d.undelivered_items : undefined,
-          d ? d.undelivered_resolved : undefined);
+          d ? d.undelivered_resolved : undefined,
+          d ? d.current_place : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the

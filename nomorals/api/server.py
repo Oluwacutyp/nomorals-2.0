@@ -2286,6 +2286,49 @@ class APIServer:
                 "POST", "/console/recents",
                 {"hash": recent_hash, "clear": clear})
 
+        @self.route("POST", "/console/current-place",
+                    description="Record the synced "
+                                "Devon web-console "
+                                "current place "
+                                "(owner only)")
+        def console_current_place(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            place_hash = body.get("hash")
+            if not isinstance(place_hash, str) or \
+                    not place_hash or \
+                    len(place_hash) > 800:
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_current_place",
+                    "error": "hash must be a "
+                             "canonical place "
+                             "link; nothing was "
+                             "changed"}
+            device = body.get("device")
+            if not isinstance(device, str) or \
+                    not (8 <= len(device) <= 64):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_current_place",
+                    "error": "device must be a "
+                             "browser tag; nothing "
+                             "was changed"}
+            # Only hash + device tag cross the
+            # bridge; the adapter re-validates
+            # the canonical grammar, so claimed
+            # labels, search words or
+            # credential-shaped segments cannot
+            # ride along.
+            return server._console_call(
+                "POST", "/console/current-place",
+                {"hash": place_hash,
+                 "device": device})
+
         @self.route("POST", "/console/emoji-recents",
                     description="Record one synced "
                                 "Devon web-console "

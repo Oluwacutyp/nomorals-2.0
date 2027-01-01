@@ -167,6 +167,17 @@ its own HTTP in-process). Endpoints, all JSON:
   hashes, labels rebuilt per device — the same
   recent list on every device. Clear-everywhere
   keeps recents: they are places, not messages.
+* ``POST /console/current-place {"hash",
+  "device"}`` records where the owner currently
+  is (canonical search-free hash + random
+  per-browser device tag + arrival time) and
+  rides every ``GET /console/transcript`` as
+  ``current_place``, so another device can show
+  it as Elsewhere with its age — never an
+  automatic jump. Search state never syncs:
+  search words stay in one tab, unstored.
+  Clear-everywhere keeps the current place: it
+  is a place, not a message.
 * ``POST /console/emoji-recents {"emoji"}``
   records one recent-emoji pick (most recent
   first, bounded at sixteen, oldest evicted).
@@ -543,6 +554,8 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 .breadcrumb-sep{color:var(--muted)}
 #recents{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
 #recents[hidden]{display:none}
+#elsewhere{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
+#elsewhere[hidden]{display:none}
 .recent-title{color:var(--muted);font-weight:600}
 .recent-link{color:var(--muted);text-decoration:none}
 .recent-link:hover,.recent-link:focus-visible{color:var(--text);text-decoration:underline}
@@ -568,6 +581,7 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 Try <code>/menu</code> or <code>/settings</code>.</p>
 <nav id="breadcrumbs" aria-label="Breadcrumb" hidden></nav>
 <nav id="recents" aria-label="Recent places" hidden></nav>
+<nav id="elsewhere" aria-label="Current place on another device" hidden></nav>
 <nav id="favourites" aria-label="Favourite places"></nav>
 <div id="tokenbox" hidden><label>Console token
 <input id="token" type="password" autocomplete="current-password"></label>
@@ -579,6 +593,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="searchnext" type="button">Next</button>
 <button id="searchclear" type="button">Clear search</button>
 <button id="searchlink" type="button">Copy search link</button>
+<span id="searchvisibility">Search stays in this tab — search words never sync or store. Copy search link shares it only when you choose.</span>
 <label>From <select id="searchrole" aria-label="Filter search by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
 <label><input id="searchmedia" type="checkbox"> With media</label>
 <label><input id="searchsaved" type="checkbox"> Saved only</label>
@@ -3725,6 +3740,99 @@ function recentsNoteText() {
     "browser and sync when it answers.";
 }
 /* recents:end */
+/* placevisibility:start — pure current-place
+ * visibility logic, node-tested by extraction,
+ * identical in both UIs. Panels, an open thread,
+ * a message, a view or a Settings section lived
+ * only in one tab's address: another device
+ * could see the place in Recents but never knew
+ * it was where the owner currently is, or how
+ * fresh that was. The current place now syncs
+ * through Devon as the same canonical,
+ * search-free hash recents store, plus a random
+ * per-browser device tag and the time it was
+ * arrived at — labels rebuild per device, so
+ * claimed words never ride. Another device
+ * shows it as Elsewhere with its age and an
+ * Open link; nothing ever navigates by itself.
+ * Your own device, the place you are already
+ * in, junk and stale places show nothing.
+ * Search state deliberately does not sync:
+ * search words stay in this tab and are never
+ * stored; Copy search link shares a search
+ * only when the owner chooses. */
+var PLACE_FRESH_SECONDS = 7 * 24 * 3600;
+function cleanPlaceDevice(raw) {
+  return typeof raw === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : "";
+}
+function cleanCurrentPlace(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var device = cleanPlaceDevice(raw.device);
+  if (!device || typeof raw.hash !== "string") {
+    return null;
+  }
+  var entry = recentEntry(raw.hash);
+  if (entry.hash !== raw.hash) return null;
+  var ts = typeof raw.ts === "number" &&
+    isFinite(raw.ts) ? raw.ts : 0;
+  if (ts <= 0) return null;
+  return {hash: entry.hash, label: entry.label,
+    device: device, ts: ts};
+}
+function placeAgeText(ts, now) {
+  var age = Math.max(0, now - ts);
+  if (age < 60) return "just now";
+  if (age < 3600) {
+    return Math.floor(age / 60) + "m ago";
+  }
+  if (age < 86400) {
+    return Math.floor(age / 3600) + "h ago";
+  }
+  return Math.floor(age / 86400) + "d ago";
+}
+function elsewherePlace(raw, ownDevice, ownHash,
+    now) {
+  var place = cleanCurrentPlace(raw);
+  if (!place) return null;
+  if (place.device ===
+      cleanPlaceDevice(ownDevice)) return null;
+  if (place.hash ===
+      recentEntry(ownHash || "").hash) return null;
+  if (now - place.ts > PLACE_FRESH_SECONDS ||
+      place.ts - now > 300) return null;
+  return {hash: place.hash, label: place.label,
+    age: placeAgeText(place.ts, now)};
+}
+function placeShouldRecord(raw, ownDevice, hash) {
+  /* Merely opening a plain view on this device
+   * must not claim the current place away from
+   * the device actually in a panel or thread.
+   * A plain place records only when nothing is
+   * synced yet or this device is the one that
+   * was elsewhere and has come back up. */
+  var entry = recentEntry(hash || "");
+  if (!/^#\/(chat|status|browser|pair)$/
+      .test(entry.hash)) return true;
+  var place = cleanCurrentPlace(raw);
+  if (!place) return true;
+  return place.device ===
+    cleanPlaceDevice(ownDevice);
+}
+function placeVisibilityNoteText() {
+  return "Elsewhere is where you currently " +
+    "are on another device — panels, thread, " +
+    "message and view included, search words " +
+    "never stored. Open it here only if you " +
+    "choose; this device never jumps by " +
+    "itself.";
+}
+function searchVisibilityNoteText() {
+  return "Search stays in this tab — search " +
+    "words never sync or store. Copy search " +
+    "link shares it only when you choose.";
+}
+/* placevisibility:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4254,6 +4362,9 @@ function recentsRender() {
     nav.appendChild(err);
   }
   nav.hidden = list.length < 2 && !recentsSyncError;
+  if (typeof placeVisibilitySync === "function") {
+    placeVisibilitySync();
+  }
 }
 function recentsClear() {
   var entry = recentEntry(
@@ -4264,6 +4375,132 @@ function recentsClear() {
   recentsSyncError = "";
   recentsRender();
   recentsFlush();
+}
+var PLACE_DEVICE_KEY =
+  "devon.web.place.device.v1";
+var PLACE_OP_KEY = "devon.web.place.op.v1";
+var placeDeviceId = "";
+var placePost = null;
+var placeFlushing = false;
+var placeSynced = undefined;
+var placeRecorded = "";
+var placeSyncError = "";
+function placeDevice() {
+  if (placeDeviceId) return placeDeviceId;
+  var stored = "";
+  try {
+    stored = localStorage.getItem(
+      PLACE_DEVICE_KEY) || "";
+  } catch (e) { /* mint below */ }
+  if (cleanPlaceDevice(stored)) {
+    placeDeviceId = stored;
+    return placeDeviceId;
+  }
+  placeDeviceId = "d" +
+    Date.now().toString(36) +
+    Math.floor(Math.random() * 1e9).toString(36) +
+    Math.floor(Math.random() * 1e9).toString(36);
+  try {
+    localStorage.setItem(PLACE_DEVICE_KEY,
+      placeDeviceId);
+  } catch (e) { /* tag lives for this tab */ }
+  return placeDeviceId;
+}
+function placeFlush() {
+  /* No flush before the first sync reporting
+   * the current place: an older Devon keeps
+   * the op in this browser, honestly unsynced,
+   * instead of refusing it away. Latest op
+   * only — where you are now is the state. */
+  if (placeFlushing || !placePost ||
+      placeSynced === undefined) return;
+  var op = favouritesRead(PLACE_OP_KEY, null);
+  if (!op || typeof op !== "object" ||
+      recentEntry(op.hash || "").hash !==
+        op.hash ||
+      !cleanPlaceDevice(op.device)) return;
+  placeFlushing = true;
+  var ok = false;
+  placePost(op).then(function (d) {
+    ok = true;
+    var kept = favouritesRead(PLACE_OP_KEY, null);
+    if (kept && kept.hash === op.hash &&
+        kept.device === op.device) {
+      try {
+        localStorage.removeItem(PLACE_OP_KEY);
+      } catch (e) { /* repost is idempotent */ }
+    }
+    if (d && d.current_place !== undefined) {
+      placeSynced = d.current_place;
+    }
+    placeSyncError = "";
+  }).catch(function () {
+    placeSyncError = "Current place not " +
+      "synced yet — kept in this browser " +
+      "until Devon is reachable.";
+  }).then(function () {
+    placeFlushing = false;
+    placeRender();
+    if (ok) placeFlush();
+  });
+}
+function placeNoteSync(raw) {
+  if (raw === undefined) return;
+  placeSynced = raw;
+  placeRender();
+  placeFlush();
+}
+function placeVisibilitySync() {
+  if (typeof document === "undefined" ||
+      typeof location === "undefined") return;
+  var entry = recentEntry(location.hash || "");
+  if (placeRecorded !== entry.hash) {
+    placeRecorded = entry.hash;
+    if (placeShouldRecord(placeSynced,
+        placeDevice(), entry.hash)) {
+      favouritesWrite(PLACE_OP_KEY, {
+        hash: entry.hash, device: placeDevice()});
+      placeSyncError = "";
+    }
+  }
+  placeFlush();
+  placeRender();
+}
+function placeRender() {
+  if (typeof document === "undefined" ||
+      typeof location === "undefined") return;
+  var nav = document.getElementById("elsewhere");
+  if (!nav) return;
+  var other = elsewherePlace(placeSynced,
+    placeDevice(), location.hash || "",
+    Date.now() / 1000);
+  nav.textContent = "";
+  if (!other && !placeSyncError) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Elsewhere";
+  title.title = placeVisibilityNoteText();
+  nav.appendChild(title);
+  if (other) {
+    var a = document.createElement("a");
+    a.className = "recent-link";
+    a.href = other.hash;
+    a.textContent = other.label + " · " +
+      other.age;
+    a.title = "Open " + other.label +
+      " here — " + placeVisibilityNoteText();
+    nav.appendChild(a);
+  }
+  if (placeSyncError) {
+    var err = document.createElement("span");
+    err.className = "recent-clear";
+    err.textContent = placeSyncError;
+    nav.appendChild(err);
+  }
+  nav.hidden = false;
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -14589,6 +14826,7 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    floor keeps a this-browser clear from being resurrected. */
 favouritesPost=function(op){return call("/console/favourites",{method:"POST",body:JSON.stringify({hash:op.hash,pinned:op.pinned})});};
 recentsPost=function(op){return call("/console/recents",{method:"POST",body:JSON.stringify({hash:op.hash,clear:op.clear})});};
+placePost=function(op){return call("/console/current-place",{method:"POST",body:JSON.stringify({hash:op.hash,device:op.device})});};
 emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST",body:JSON.stringify({emoji:op.emoji})});};
 preferencesPost=function(op){return call("/console/preferences",{method:"POST",body:JSON.stringify(op)});};
 notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
@@ -14617,7 +14855,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -14676,10 +14914,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -16602,6 +16840,35 @@ def _clean_favourite_hash(raw: Any) -> str:
                 return ""
     return raw
 
+_PLACE_DEVICE_RE = re.compile(
+    r"^[A-Za-z0-9_-]{8,64}$")
+
+def _clean_current_place(
+        raw: Any) -> dict[str, Any] | None:
+    """A synced current-place record, or None.
+
+    Canonical search-free hash (same grammar as
+    favourites/recents), a random per-browser
+    device tag and a bounded arrival time.
+    Anything else — claimed labels, search
+    words, junk devices, impossible times —
+    reads as unset, never echoed."""
+    if not isinstance(raw, dict):
+        return None
+    clean_hash = _clean_favourite_hash(
+        raw.get("hash"))
+    device = raw.get("device")
+    ts = raw.get("ts")
+    if not clean_hash or \
+            not isinstance(device, str) or \
+            not _PLACE_DEVICE_RE.match(device) or \
+            not isinstance(ts, (int, float)) or \
+            isinstance(ts, bool) or \
+            not (0 < float(ts) < 4102444800):
+        return None
+    return {"hash": clean_hash,
+            "device": device, "ts": float(ts)}
+
 def _console_timezone_name() -> str:
     """Configured chat timezone for web timestamps, or "".
 
@@ -17178,6 +17445,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/react",
                         "/console/favourites",
                         "/console/recents",
+                        "/console/current-place",
                         "/console/emoji-recents",
                         "/console/preferences",
                         "/console/notify-preference",
@@ -17507,6 +17775,17 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # device, so forged words cannot ride.
             status, result = adapter.set_recent(
                 recent_hash, clear)
+            self._send_json(status, result)
+            return
+        if path == "/console/current-place":
+            # Only hash + device tag cross into
+            # the adapter; a claimed label or
+            # search words are ignored — labels
+            # rebuild from the hash per device.
+            status, result = \
+                adapter.set_current_place(
+                    payload.get("hash"),
+                    payload.get("device"))
             self._send_json(status, result)
             return
         if path == "/console/emoji-recents":
@@ -18126,6 +18405,13 @@ class WebAdapter(ChatAdapter):
         #: rebuild per device, so no claimed
         #: words sync.
         self._recents: list[dict[str, Any]] = []
+        #: Current-place record {hash, device,
+        #: ts} or None while unset: where the
+        #: owner currently is, canonical
+        #: search-free hash only, so another
+        #: device can show it as Elsewhere.
+        self._current_place: \
+            dict[str, Any] | None = None
         #: Recent-emoji records [{emoji,
         #: picked_ts}], most recently picked
         #: first, catalog emoji only — names
@@ -18542,6 +18828,7 @@ class WebAdapter(ChatAdapter):
             "saved": self._saved,
             "favourites": self._favourites,
             "recents": self._recents,
+            "current_place": self._current_place,
             "emoji_recents": self._emoji_recents,
             "preferences": self._preferences,
             "notify_want": self._notify_want,
@@ -18740,6 +19027,9 @@ class WebAdapter(ChatAdapter):
                     "hash": recent_hash,
                     "visited_ts": visited_ts})
         self._recents = recents[:_MAX_RECENTS or 8]
+        self._current_place = \
+            _clean_current_place(
+                parsed.get("current_place"))
         emoji_recents: list[dict[str, Any]] = []
         raw_emoji = parsed.get("emoji_recents")
         if isinstance(raw_emoji, list):
@@ -19765,6 +20055,8 @@ class WebAdapter(ChatAdapter):
                     self._favourite_hashes_locked(),
                 "recents":
                     self._recent_hashes_locked(),
+                "current_place":
+                    self._current_place_locked(),
                 "emoji_recents":
                     self._emoji_recent_list_locked(),
                 "preferences":
@@ -20213,6 +20505,67 @@ class WebAdapter(ChatAdapter):
                 "ok": True,
                 "recents":
                     self._recent_hashes_locked(),
+                **base}
+
+    def _current_place_locked(
+            self) -> dict[str, Any] | None:
+        """Synced current place, or None while
+        unset. Lock held."""
+        clean = _clean_current_place(
+            self._current_place)
+        return dict(clean) if clean else None
+
+    def set_current_place(
+            self, place_hash: Any,
+            device: Any) -> tuple[int, dict[str, Any]]:
+        """Record where the owner currently is.
+
+        Canonical search-free hash + random
+        per-browser device tag only, re-validated
+        server-side; junk refuses and is never
+        stored or echoed. Re-recording the same
+        place from the same device is idempotent
+        (the arrival time stands, so the age
+        another device shows stays honest). The
+        record rides every transcript sync, so
+        another device can show it as Elsewhere;
+        nothing navigates by itself."""
+        clean_hash = _clean_favourite_hash(
+            place_hash)
+        if not clean_hash or \
+                not isinstance(device, str) or \
+                not _PLACE_DEVICE_RE.match(device):
+            return 400, {
+                "ok": False,
+                "code": "invalid_current_place",
+                "error": "hash must be a canonical "
+                         "place link and device a "
+                         "browser tag; nothing "
+                         "was changed"}
+        with self._lock:
+            base = {"latest_seq":
+                        self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            current = _clean_current_place(
+                self._current_place)
+            if current and \
+                    current["hash"] == clean_hash and \
+                    current["device"] == device:
+                return 200, {
+                    "ok": True,
+                    "already_current": True,
+                    "current_place":
+                        self._current_place_locked(),
+                    **base}
+            self._current_place = {
+                "hash": clean_hash,
+                "device": device,
+                "ts": time.time()}
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                "current_place":
+                    self._current_place_locked(),
                 **base}
 
     def _emoji_recent_list_locked(self) -> list[str]:
