@@ -62,8 +62,9 @@ class El {
 }
 const ids = {};
 ["log", "meta", "tokenbox", "token", "savetoken", "clear",
- "clearall", "f",
+ "clearall", "f", "replybar", "replytext", "replycancel",
  "text", "send"].forEach((id) => { ids[id] = new El("div"); });
+ids.replybar.hidden = true;
 ids.tokenbox.hidden = true;
 global.document = {
   getElementById: (id) => ids[id],

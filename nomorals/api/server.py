@@ -249,6 +249,9 @@ _CONSOLE_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _CONSOLE_MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
+#: Synced-transcript entry id shape (reply_to quoting target).
+_CONSOLE_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
 #: Largest media body the console bridge will relay (matches the
 #: adapter's NM_SOCIAL_CHAT_WEB_MAX_MEDIA_BYTES default). A larger
 #: upstream body is an honest 502, never a truncated "success".
@@ -1856,6 +1859,21 @@ class APIServer:
             if session_id and not _CONSOLE_SESSION_RE.match(session_id):
                 return 400, {"ok": False, "code": "invalid_session_id",
                              "error": "invalid session_id"}
+            # Reply-to quoting: only the transcript entry id crosses
+            # the bridge. The adapter resolves the quoted snapshot
+            # from its own synced transcript; client-claimed quoted
+            # words (quoted_text/quote fields) are dropped here and
+            # never forwarded.
+            reply_to = body.get("reply_to")
+            if reply_to is not None and reply_to != "":
+                if not isinstance(reply_to, str) or \
+                        not _CONSOLE_ENTRY_RE.match(reply_to):
+                    return 400, {
+                        "ok": False, "code": "invalid_reply_to",
+                        "error": "reply_to must be a transcript "
+                                 "entry id; nothing was sent"}
+            else:
+                reply_to = ""
             raw_attachments = body.get("attachments")
             legacy = body.get("attachment")
             if raw_attachments is not None and legacy is not None:
@@ -1937,6 +1955,8 @@ class APIServer:
             forwarded: dict[str, Any] = {"text": text}
             if session_id:
                 forwarded["session_id"] = session_id
+            if reply_to:
+                forwarded["reply_to"] = reply_to
             if forwarded_attachments:
                 forwarded["attachments"] = forwarded_attachments
             return server._console_call(

@@ -6,7 +6,8 @@
  *   GET  /live         tokenless liveness probe -> {"ok": true}
  *   GET  /health       version, schema, uptime, providers, runtime beacon
  *   GET  /ready        {"ok": true} when the database answers, else 503
- *   POST /console/message {text, session_id, attachments?} -> {ok,
+ *   POST /console/message {text, session_id, attachments?,
+ *        reply_to?} -> {ok,
  *        chat, entry_id, seq, media?, attachments?} (owner only;
  *        attachments is up to ten photos/files/voice notes, each
  *        {name, mime, data_b64, voice?}, 20 MB each / 50 MB total,
@@ -17,7 +18,10 @@
  *        same picks with named refusals; voice notes can be
  *        recorded in-browser
  *        (MediaRecorder, preview before send) and ride alongside
- *        picked files flagged voice)
+ *        picked files flagged voice; reply_to is a synced
+ *        transcript entry id quoting that entry — only the id is
+ *        sent, the server resolves the quote snapshot from its
+ *        transcript and refuses an unresolvable id in words)
  *   GET  /console/parts?session_id=... -> {ok, parts:[...], dropped}
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
@@ -427,6 +431,75 @@
    * media descriptor rebuilt (smuggled path/token dropped), id/seq
    * kept only in their valid shapes. Server role "you" maps to
    * this UI's "user". */
+  /* reply-quote:start — pure quote logic, node-tested by
+   * extraction. A quote snapshot is {id, role, text} resolved by
+   * the server from its synced transcript, or {id,
+   * unresolved:true} when the target could not be resolved;
+   * anything else is dropped, never repaired into a plausible
+   * quote. Sending carries only the entry id. */
+  function cleanQuote(raw) {
+    if (!raw || typeof raw !== "object" ||
+        typeof raw.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
+    if (raw.unresolved === true) {
+      return { id: raw.id, unresolved: true };
+    }
+    var role = raw.role === "user" ? "you" : raw.role;
+    if (role !== "you" && role !== "devon") return null;
+    if (typeof raw.text !== "string") return null;
+    return { id: raw.id, role: role, text: raw.text.slice(0, 1000) };
+  }
+  function quoteLabel(quote) {
+    var q = cleanQuote(quote);
+    if (!q) return "";
+    if (q.unresolved) {
+      return "Replying to a message that is no longer in the " +
+        "synced transcript.";
+    }
+    var who = q.role === "devon" ? "Devon" : "you";
+    var text = q.text.length > 140
+      ? q.text.slice(0, 140) + "…" : q.text;
+    return "Replying to " + who + ": " + text;
+  }
+  function canReply(entry) {
+    return !!(entry && typeof entry.id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+      entry.undelivered !== true);
+  }
+  /* reply-quote:end */
+
+  var pendingReply = null;
+  function setReply(entry) {
+    if (!canReply(entry)) return;
+    pendingReply = { id: entry.id,
+      role: entry.role === "user" ? "you" : entry.role,
+      text: entry.text };
+    var bar = $("chat-reply-bar"), label = $("chat-reply-text");
+    if (bar && label) {
+      label.textContent = quoteLabel(pendingReply);
+      bar.hidden = false;
+    }
+    var input = $("chat-input");
+    if (input) input.focus();
+  }
+  function clearReply() {
+    pendingReply = null;
+    var bar = $("chat-reply-bar");
+    if (bar) bar.hidden = true;
+  }
+  function quoteBlock(quote) {
+    var q = cleanQuote(quote);
+    if (!q) return null;
+    return el("div", "chat-quote", quoteLabel(q));
+  }
+  function replyButton(entry) {
+    if (!canReply(entry)) return null;
+    var btn = el("button", "btn btn-ghost chat-reply-btn", "Reply");
+    btn.type = "button";
+    btn.addEventListener("click", function () { setReply(entry); });
+    return btn;
+  }
+
   function cleanChatEntry(r) {
     if (!r || typeof r.text !== "string") return null;
     var role = r.role === "you" ? "user" : r.role;
@@ -462,6 +535,8 @@
     if (typeof r.seq === "number" && r.seq > 0) {
       e.seq = Math.floor(r.seq);
     }
+    var q = cleanQuote(r.quote);
+    if (q && q.id !== e.id) e.quote = q;
     return e;
   }
   function chatMaxSeq() {
@@ -475,12 +550,17 @@
     var list = e.attachments && e.attachments.length
       ? e.attachments : (e.media ? [e.media] : []);
     if (list.length) {
-      list.forEach(function (m) {
-        chatAddMedia(m, false, { role: e.role });
+      list.forEach(function (m, i) {
+        chatAddMedia(m, false, { role: e.role,
+          id: e.id, seq: e.seq,
+          quote: i === 0 ? e.quote : undefined,
+          entry: i === 0 ? e : undefined });
       });
     } else {
       chatAdd(e.role,
-        (e.undelivered ? "Undelivered — " : "") + e.text, false);
+        (e.undelivered ? "Undelivered — " : "") + e.text, false,
+        { id: e.id, seq: e.seq, quote: e.quote,
+          undelivered: e.undelivered, entry: e });
     }
   }
   function renderChatAll() {
@@ -499,7 +579,12 @@
     var row = el("div", "chat-row " + role);
     var who = el("div", "chat-who", role === "user" ? "You" : "Devon");
     var bubble = el("div", "chat-bubble");
-    bubble.textContent = text;
+    var qb = opts && quoteBlock(opts.quote);
+    if (qb) bubble.appendChild(qb);
+    var body = el("div", "", text);
+    bubble.appendChild(body);
+    var rb = opts && replyButton(opts.entry || opts);
+    if (rb) bubble.appendChild(rb);
     row.appendChild(who);
     row.appendChild(bubble);
     log.appendChild(row);
@@ -509,6 +594,13 @@
     if (opts && opts.id) entry.id = opts.id;
     if (opts && opts.seq) entry.seq = opts.seq;
     if (opts && opts.undelivered) entry.undelivered = true;
+    if (opts && opts.quote) {
+      var q = cleanQuote(opts.quote);
+      if (q) entry.quote = q;
+    }
+    Object.defineProperty(entry, "_body", { value: body });
+    Object.defineProperty(entry, "_replyBtn",
+      { value: rb, configurable: true });
     if (persist !== false) {
       chatTranscript.push(entry);
       saveChatState();
@@ -533,9 +625,13 @@
     row.appendChild(el("div", "chat-who",
       role === "user" ? "You" : "Devon"));
     var bubble = el("div", "chat-bubble chat-media");
+    var qb = opts && quoteBlock(opts.quote);
+    if (qb) bubble.appendChild(qb);
     var label = el("div", "chat-media-label",
       (caption ? caption + "\n" : "") + "Loading " + name + "…");
     bubble.appendChild(label);
+    var rb = opts && replyButton(opts.entry || opts);
+    if (rb) bubble.appendChild(rb);
     row.appendChild(bubble);
     log.appendChild(row);
     log.scrollTop = log.scrollHeight;
@@ -557,6 +653,10 @@
       }
       if (opts && opts.id) mediaEntry.id = opts.id;
       if (opts && opts.seq) mediaEntry.seq = opts.seq;
+      if (opts && opts.quote) {
+        var q = cleanQuote(opts.quote);
+        if (q) mediaEntry.quote = q;
+      }
       chatTranscript.push(mediaEntry);
       saveChatState();
     }
@@ -663,7 +763,8 @@
             body: { entries: batch.map(function (e) {
               return { id: e.id, role: e.role, text: e.text,
                        media: e.media,
-                       attachments: e.attachments };
+                       attachments: e.attachments,
+                       quote: e.quote };
             }) },
           });
         });
@@ -914,7 +1015,9 @@
       return "[" + ((it.file.type.split("/")[0]) || "file") +
         ": " + (it.name || it.file.name) + "]";
     }).join(" ");
-    var mine = chatAdd("user", label);
+    var replyTarget = pendingReply;
+    var mine = chatAdd("user", label, true,
+      replyTarget ? { quote: replyTarget } : undefined);
     input.value = "";
     input.disabled = true;
     sendBtn.disabled = true;
@@ -928,6 +1031,7 @@
       });
     })).then(function (attachments) {
       var payload = { text: text, session_id: chatSessionId };
+      if (replyTarget) payload.reply_to = replyTarget.id;
       if (attachments.length) payload.attachments = attachments;
       return payload;
     });
@@ -935,6 +1039,7 @@
       return api("/console/message",
         { method: "POST", body: payload });
     }).then(function (resp) {
+      clearReply();
       pickedFiles = [];
       renderPicked();
       var attach = $("chat-attach");
@@ -962,12 +1067,20 @@
           chatAddMedia(media, i === 0,
             { id: resp.entry_id, seq: resp.seq, role: "user",
               text: text || undefined,
+              quote: i === 0
+                ? (resp.quote || replyTarget) : undefined,
               attachments: i === 0 ? list : undefined });
         });
       } else {
         if (resp && resp.entry_id) mine.id = resp.entry_id;
         if (resp && resp.seq) mine.seq = resp.seq;
+        var sq = cleanQuote(resp && resp.quote);
+        if (sq) mine.quote = sq;
         saveChatState();
+        if (mine._bubble && !mine._replyBtn) {
+          var rb2 = replyButton(mine);
+          if (rb2) mine._bubble.appendChild(rb2);
+        }
       }
       chatWaitingSince = Date.now();
       $("chat-meta").textContent = "Devon is working…";
@@ -980,7 +1093,9 @@
        * Picks stay so a refused file can be removed and resent. */
       mine.undelivered = true;
       saveChatState();
-      if (mine._bubble) {
+      if (mine._body) {
+        mine._body.textContent = "Undelivered — " + mine.text;
+      } else if (mine._bubble) {
         mine._bubble.textContent = "Undelivered — " + mine.text;
       }
       chatAdd("devon", "That did not reach Devon: " + err.message,
@@ -1762,6 +1877,7 @@
       localStorage.setItem(CHAT_FLOOR_KEY, String(chatSyncFloor));
     } catch (e) { /* ignore */ }
     chatTranscript = [];
+    clearReply();
     newChatSession();
     saveChatState();
     $("chat-log").innerHTML = "";
@@ -1771,6 +1887,12 @@
       "messages will appear here. My memory and session are " +
       "untouched.", false);
   });
+  var chatReplyCancel = $("chat-reply-cancel");
+  if (chatReplyCancel) {
+    chatReplyCancel.addEventListener("click", function () {
+      clearReply();
+    });
+  }
   var chatClearAll = $("chat-clear-all");
   if (chatClearAll) chatClearAll.addEventListener("click", function () {
     api("/console/transcript/clear", { method: "POST", body: {} })
@@ -1786,6 +1908,7 @@
         });
         saveChatState();
         renderChatAll();
+        clearReply();
         chatAdd("devon", "Synced transcript cleared everywhere — " +
           "other devices drop their synced copy on next sync. " +
           "Undelivered notes stay on the device that wrote them. " +

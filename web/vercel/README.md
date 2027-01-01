@@ -191,9 +191,16 @@ Pairing actions (`nomorals/social/pairing_web.py:238`): `pair_whatsapp`
 `tgpass` `{id, password}`, `start` / `stop` / `restart` / `remove` / `use`
 `{id}`, `toggle` `{id, name, on}`. Every action returns the fresh state.
 
-Chat flow: `POST /console/message {text, session_id, attachments?}`
-returns `{ok, chat: "web:console", entry_id, seq, media?,
-attachments?}` once the runtime has the turn. The composer attaches
+Chat flow: `POST /console/message {text, session_id, attachments?,
+reply_to?}` returns `{ok, chat: "web:console", entry_id, seq, media?,
+attachments?, reply_to?, quote?}` once the runtime has the turn.
+Every synced entry carries a Reply button: replying quotes that
+entry (pending-reply bar above the composer, cancellable) and sends
+only its id as `reply_to` — the server resolves the quote snapshot
+from its synced transcript, stamps Devon's runtime message with it,
+and records it on the synced entry so other devices render the
+quote; an id that no longer resolves (cleared/aged out) refuses the
+send in words instead of fabricating quoted words. The composer attaches
 up to ten photos/files/voice notes per message (Attach button,
 clipboard paste, or drag-and-drop onto the composer — all three
 feed the same picks, every file attached or refused in words

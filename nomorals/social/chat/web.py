@@ -79,7 +79,20 @@ its own HTTP in-process). Endpoints, all JSON:
   next sync). Clearing one browser stays a local-only act with a
   local floor, so sync does not resurrect what that browser
   cleared. Devon's memory and session are untouched either way.
-* ``GET /health`` — ``{"ok": true, "platform": "web"}``.
+  A message may carry ``reply_to: <transcript entry id>`` to quote
+  an earlier entry: the client sends only the id, never quoted
+  words — the adapter resolves the snapshot (role + capped text)
+  from its own synced transcript, stamps the runtime message the
+  way Telegram/WhatsApp inbound replies are stamped
+  (``ChatMessage.reply_to`` plus ``meta["quoted_text"]`` /
+  ``meta["reply_to_text"]`` / ``meta["reply_to_sender"]``), and
+  records the server-built quote on the synced entry so other
+  devices render it. An id that does not resolve (forged, cleared
+  everywhere, or trimmed from the retained window) refuses the
+  whole message in words — nothing stored, recorded or delivered
+  — instead of fabricating a quote from a client claim.
+  whole message in words — nothing stored, recorded or delivered
+  — instead of fabricating a quote from a client claim. — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
   header from tab storage, never in the URL). Its transcript persists
@@ -143,6 +156,12 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row img,.row video{max-width:100%;border-radius:10px;display:block}
 .row audio{width:100%}.row a{color:#9fc3ff}
 .row.undelivered{outline:1px dashed #e0a458}
+.quote{border-left:3px solid #6ea8fe;padding:2px 8px;margin-bottom:6px;
+color:#c7d5e4;background:rgba(110,168,254,.12);border-radius:6px;font-size:.92em}
+button.reply{background:none;border:1px solid #33404e;color:#9fb0c0;
+padding:2px 10px;margin-top:6px;font-size:.85em}
+#replybar{display:flex;gap:8px;align-items:center;margin-top:10px;color:#c7d5e4}
+#replybar[hidden]{display:none}#replycancel{padding:2px 10px}
 #clear,#clearall{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
 </style></head><body><main>
 <h1>Devon</h1>
@@ -154,6 +173,8 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
+<div id="replybar" hidden><span id="replytext"></span>
+<button id="replycancel" type="button">Cancel reply</button></div>
 <form id="f"><textarea id="text" placeholder="Say something to Devon… (attach, paste or drop photos, files or voice notes too)" aria-label="Message to Devon"></textarea>
 <label id="attachlabel">Attach<input id="attach" type="file" multiple hidden></label>
 <span id="attachname"></span><span id="attachlist"></span>
@@ -190,6 +211,40 @@ mime:String(m.mime||"").slice(0,100)};if(m.voice===true&&d.kind==="audio")d.voic
 function cleanMediaList(raw){if(!Array.isArray(raw))return[];var out=[],seen={};
 raw.slice(0,10).forEach(function(m){var d=cleanMedia(m);
 if(d&&!seen[d.id]){seen[d.id]=true;out.push(d);}});return out;}
+/* reply-quote:start — pure quote logic, node-tested by extraction.
+ * A quote snapshot is {id,role,text} resolved by the server from
+ * its synced transcript, or {id,unresolved:true} when the target
+ * could not be resolved; anything else is dropped, never repaired
+ * into a plausible quote. Sending carries only the entry id. */
+function cleanQuote(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
+  if (raw.unresolved === true) {
+    return { id: raw.id, unresolved: true };
+  }
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  if (typeof raw.text !== "string") return null;
+  return { id: raw.id, role: role, text: raw.text.slice(0, 1000) };
+}
+function quoteLabel(quote) {
+  var q = cleanQuote(quote);
+  if (!q) return "";
+  if (q.unresolved) {
+    return "Replying to a message that is no longer in the " +
+      "synced transcript.";
+  }
+  var who = q.role === "devon" ? "Devon" : "you";
+  var text = q.text.length > 140 ? q.text.slice(0, 140) + "…" : q.text;
+  return "Replying to " + who + ": " + text;
+}
+function canReply(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true);
+}
+/* reply-quote:end */
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
@@ -197,7 +252,8 @@ if(!list.length){var m=cleanMedia(r.media);if(m)list=[m];}
 if(list.length){e.media=list[0];e.attachments=list;}
 if(r.undelivered===true)e.undelivered=true;
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
-if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);return e;}
+if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);
+var q=cleanQuote(r.quote);if(q&&q.id!==e.id)e.quote=q;return e;}
 function saveTranscript(){try{localStorage.setItem(TKEY,
 JSON.stringify(transcript.slice(-100)));}catch(e){}}
 function loadTranscript(){
@@ -207,18 +263,42 @@ if(!transcript.length){try{var old=JSON.parse(sessionStorage.getItem("devon.cons
 if(Array.isArray(old))transcript=old.map(function(r){return Array.isArray(r)?
 cleanEntry({role:r[0],text:String(r[1]||"")}):null;}).filter(Boolean).slice(-100);
 if(transcript.length)saveTranscript();}catch(e){}}}
+var pendingReply=null;
+function setReply(entry){if(!canReply(entry))return;
+pendingReply={id:entry.id,role:entry.role,text:entry.text};
+var bar=document.getElementById("replybar"),
+label=document.getElementById("replytext");
+if(bar&&label){label.textContent=quoteLabel(pendingReply);bar.hidden=false;}
+var box=document.getElementById("text");if(box)box.focus();}
+function clearReply(){pendingReply=null;
+var bar=document.getElementById("replybar");if(bar)bar.hidden=true;}
+function quoteBlock(e){var q=cleanQuote(e&&e.quote);if(!q)return null;
+var d=document.createElement("div");d.className="quote";
+d.textContent=quoteLabel(q);return d;}
+function replyButton(e){if(!canReply(e))return null;
+var b=document.createElement("button");b.type="button";
+b.className="reply";b.textContent="Reply";
+b.onclick=function(){setReply(e);};return b;}
 function renderText(e){var d=document.createElement("div");
 d.className="row "+e.role+(e.undelivered?" undelivered":"");
-d.textContent=(e.undelivered?"Undelivered — ":"")+e.text;log.appendChild(d);
+var q=quoteBlock(e);if(q)d.appendChild(q);
+var body=document.createElement("div");
+body.textContent=(e.undelivered?"Undelivered — ":"")+e.text;
+d.appendChild(body);var rb=replyButton(e);if(rb)d.appendChild(rb);
+Object.defineProperty(e,"_body",{value:body,configurable:true});
+Object.defineProperty(e,"_replyBtn",{value:rb,configurable:true});
+log.appendChild(d);
 window.scrollTo(0,document.body.scrollHeight);return d;}
 function add(who,text,opts){var e={role:who,text:String(text)};
 if(opts&&opts.undelivered)e.undelivered=true;
 if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
+if(opts&&opts.quote){var q=cleanQuote(opts.quote);if(q)e.quote=q;}
 Object.defineProperty(e,"_node",{value:renderText(e)});
 if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}
 return e;}
 function renderEntry(e){var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
-if(list.length)list.forEach(function(m){renderMedia(m,e.role,e.undelivered);});else renderText(e);}
+if(list.length)list.forEach(function(m,i){
+renderMedia(m,e.role,e.undelivered,i===0?e:null);});else renderText(e);}
 function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);}
 function maxSeq(){var m=syncFloor;transcript.forEach(function(e){
 if(e.seq&&e.seq>m)m=e.seq;});return m;}
@@ -283,28 +363,34 @@ label.textContent=m.caption||"";d.appendChild(node);
 window.scrollTo(0,document.body.scrollHeight);})
 .catch(function(e){if(e.message!=="locked")label.textContent=
 (m.caption?m.caption+"\\n":"")+"Media unavailable: "+e.message;});}
-function renderMedia(m,role,undelivered){var d=document.createElement("div");
+function renderMedia(m,role,undelivered,entry){var d=document.createElement("div");
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
-var label=document.createElement("div");d.appendChild(label);log.appendChild(d);
+if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
+var label=document.createElement("div");d.appendChild(label);
+if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);}
+log.appendChild(d);
 fetchMedia(d,label,m);return d;}
 function addMedia(raw,entryId,seq,role){addAttachments([raw],entryId,seq,role);}
-function addAttachments(rawList,entryId,seq,role,text){var list=cleanMediaList(rawList);
+function addAttachments(rawList,entryId,seq,role,text,quote){var list=cleanMediaList(rawList);
 role=role==="you"?"you":"devon";
 if(!list.length){add(role,"Media unavailable: no valid media id was supplied.",
-{id:entryId,seq:seq});return;}
-list.forEach(function(m){renderMedia(m,role);});
+{id:entryId,seq:seq,quote:quote});return;}
 var e={role:role,text:text||list.map(function(m){
 return (m.caption?m.caption+" ":"")+"["+m.kind+": "+m.name+"]";}).join(" "),
 media:list[0],attachments:list};
 if(entryId)e.id=entryId;if(seq)e.seq=seq;
+var q=cleanQuote(quote);if(q)e.quote=q;
+list.forEach(function(m,i){renderMedia(m,role,false,i===0?e:null);});
 transcript.push(e);saveTranscript();}
 loadTranscript();
 transcript.forEach(renderEntry);
+var replyCancelBtn=document.getElementById("replycancel");
+if(replyCancelBtn)replyCancelBtn.onclick=function(){clearReply();};
 document.getElementById("clear").onclick=function(){
 syncFloor=maxSeq();
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
-transcript=[];log.innerHTML="";meta.textContent=
+transcript=[];log.innerHTML="";clearReply();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
 "Devon's memory and session are untouched.";};
@@ -315,7 +401,7 @@ syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
 transcript=transcript.filter(function(e){return e.undelivered;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
-saveTranscript();renderAll();meta.textContent=
+saveTranscript();renderAll();clearReply();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
 "that wrote them. Devon's memory and session are untouched.";
@@ -658,17 +744,20 @@ if(total>MAX_TOTAL_BYTES){meta.textContent=
 "file; nothing was sent.";return;}
 var label=text||items.map(function(it){return "["+
 (it.file.type.split("/")[0]||"file")+": "+(it.name||it.file.name)+"]";}).join(" ");
-var mine=add("you",label);box.value="";
+var replyTarget=pendingReply;
+var mine=add("you",label,replyTarget?{quote:replyTarget}:null);box.value="";
 meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
 var prepare=Promise.all(items.map(function(it){
 return fileB64(it.file).then(function(b64){return{name:it.name||it.file.name,
 mime:it.file.type||"application/octet-stream",data_b64:b64,
 voice:!!it.voice};});})).then(function(attachments){
 var payload={text:text,session_id:sid};
+if(replyTarget)payload.reply_to=replyTarget.id;
 if(attachments.length)payload.attachments=attachments;return payload;});
 prepare.then(function(payload){
 return call("/console/message",{method:"POST",body:JSON.stringify(payload)});})
 .then(function(d){
+clearReply();
 pickedFiles=[];renderPicked();
 if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
@@ -677,13 +766,19 @@ var list=d.attachments&&d.attachments.length?d.attachments:(d.media?[d.media]:[]
 if(list.length){var at=transcript.indexOf(mine);
 if(at>=0)transcript.splice(at,1);
 if(mine._node)mine._node.remove();
-addAttachments(list,d.entry_id,d.seq,"you",text||undefined);}
+addAttachments(list,d.entry_id,d.seq,"you",text||undefined,
+d.quote||replyTarget);}
 else{if(d.entry_id)mine.id=d.entry_id;
-if(d.seq)mine.seq=d.seq;saveTranscript();}
+if(d.seq)mine.seq=d.seq;
+var sq=cleanQuote(d.quote);if(sq)mine.quote=sq;
+saveTranscript();
+if(mine._node&&!mine._replyBtn){var rb2=replyButton(mine);
+if(rb2)mine._node.appendChild(rb2);}}
 meta.textContent="Devon is working…";poll();})
 .catch(function(e){fail(e);mine.undelivered=true;saveTranscript();
 if(mine._node){mine._node.className+=" undelivered";
-mine._node.textContent="Undelivered — "+mine.text;}
+if(mine._body)mine._body.textContent="Undelivered — "+mine.text;
+if(mine._replyBtn&&mine._replyBtn.remove)mine._replyBtn.remove();}
 add("devon","That did not reach Devon: "+e.message,{undelivered:true});});};
 document.getElementById("text").addEventListener("keydown",function(ev){
 if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
@@ -973,6 +1068,46 @@ def _clean_media_list(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+_QUOTE_MAX_TEXT = 1000
+
+
+def _clean_quote(raw: Any) -> dict[str, Any] | None:
+    """One reply-quote snapshot, rebuilt from safe fields only.
+
+    Shape: ``{id, role, text}`` for a resolved quote, or
+    ``{id, unresolved: True}`` when the target could not be
+    resolved server-side (an imported legacy quote whose entry is
+    not in the synced transcript) — the label is honest instead of
+    carrying client-claimed words as if Devon had said them.
+    Anything else (bad id shape, unknown role, non-string text)
+    is dropped, never repaired into a plausible quote.
+    """
+    if not isinstance(raw, dict):
+        return None
+    quote_id = str(raw.get("id") or "")
+    if not _ENTRY_ID_RE.match(quote_id):
+        return None
+    if raw.get("unresolved") is True:
+        return {"id": quote_id, "unresolved": True}
+    role = str(raw.get("role") or "")
+    if role == "user":
+        role = "you"
+    if role not in ("you", "devon"):
+        return None
+    text = raw.get("text")
+    if not isinstance(text, str):
+        return None
+    return {"id": quote_id, "role": role,
+            "text": text[:_QUOTE_MAX_TEXT]}
+
+
+def _quote_snapshot(entry: dict[str, Any]) -> dict[str, Any]:
+    """The server-built quote for one synced transcript entry."""
+    return {"id": str(entry.get("id") or ""),
+            "role": str(entry.get("role") or ""),
+            "text": str(entry.get("text") or "")[:_QUOTE_MAX_TEXT]}
+
+
 def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
     """One synced transcript entry, rebuilt from safe fields only.
 
@@ -1008,6 +1143,9 @@ def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
         if not _ENTRY_ID_RE.match(entry_id):
             return None
         entry["id"] = entry_id
+    quote = _clean_quote(raw.get("quote"))
+    if quote is not None and quote["id"] != entry_id:
+        entry["quote"] = quote
     return entry
 
 
@@ -1278,6 +1416,33 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False,
                                   "error": "invalid session_id"})
             return
+        # Reply-to quoting: the client sends only the transcript
+        # entry id it is answering. Quoted words are never taken
+        # from the client (a smuggled quoted_text/quote field is
+        # ignored); the snapshot is resolved from the adapter's
+        # own synced transcript before anything is stored, so an
+        # unresolvable id refuses the whole message atomically —
+        # attachments included — instead of half-sending.
+        reply_to = payload.get("reply_to")
+        quote: dict[str, Any] | None = None
+        if reply_to is not None and reply_to != "":
+            if not isinstance(reply_to, str) or \
+                    not _ENTRY_ID_RE.match(reply_to):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_reply_to",
+                    "error": "reply_to must be a transcript entry "
+                             "id; nothing was sent"})
+                return
+            quote = adapter.resolve_quote(reply_to)
+            if quote is None:
+                self._send_json(400, {
+                    "ok": False, "code": "reply_target_unknown",
+                    "error": "the message you are replying to is "
+                             "not in the synced transcript (it may "
+                             "have been cleared or aged out) — "
+                             "cancel the reply and resend; "
+                             "nothing was sent"})
+                return
         batch = _decode_attachments(payload)
         if len(batch) == 2:
             self._send_json(batch[0], batch[1])
@@ -1295,6 +1460,23 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         meta: dict[str, Any] = {"surface": "web-console"}
         if session_id:
             meta["web_session_id"] = session_id
+        if quote is not None:
+            # Same inbound shape Telegram/WhatsApp replies take:
+            # ChatMessage.reply_to names the target and the quoted
+            # words ride meta (quoted_text / reply_to_text, phone
+            # numbers redacted as on those platforms) with the
+            # quoted author in reply_to_sender — resolved here
+            # from the server transcript, never client-claimed.
+            from .notification_ledger import redact_phones
+
+            quoted_text = redact_phones(quote["text"])
+            meta["quoted_text"] = quoted_text
+            meta["reply_to_text"] = quoted_text
+            meta["reply_to_sender"] = {
+                "id": quote["role"],
+                "name": "Devon" if quote["role"] == "devon"
+                        else "you",
+            }
         media_refs: list[MediaRef] = []
         descriptors: list[dict[str, Any]] = []
         for position, (body, name, mime, kind, voice) in \
@@ -1335,6 +1517,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             text=text,
             sender="you",
             media=media_refs,
+            reply_to=quote["id"] if quote is not None else "",
             message_id=f"web-{int(time.time() * 1000)}",
             meta=meta,
         )
@@ -1351,7 +1534,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             entry_text = " ".join(
                 f"[{d['kind']}: {d['name']}]" for d in descriptors)
         entry = adapter.record_transcript(
-            "you", entry_text, media=descriptors or None)
+            "you", entry_text, media=descriptors or None,
+            quote=quote)
         adapter._deliver(adapter._handler, message)
         reply: dict[str, Any] = {"ok": True,
                                  "chat": message.chat.key,
@@ -1360,6 +1544,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         if descriptors:
             reply["media"] = descriptors[0]
             reply["attachments"] = descriptors
+        if quote is not None:
+            reply["reply_to"] = quote["id"]
+            reply["quote"] = quote
         self._send_json(200, reply)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
@@ -1955,10 +2142,26 @@ class WebAdapter(ChatAdapter):
         self._transcript_epoch = max(0, epoch)
         self._trim_transcript_locked()
 
+    def resolve_quote(
+            self, entry_id: str) -> dict[str, Any] | None:
+        """Server-built quote snapshot for a transcript entry id.
+
+        None when the id is not in the retained synced transcript
+        (forged, cleared everywhere, or trimmed past the bounded
+        window) — the caller refuses honestly rather than quoting
+        client-claimed words.
+        """
+        with self._lock:
+            for entry in self._transcript:
+                if entry.get("id") == entry_id:
+                    return _quote_snapshot(entry)
+        return None
+
     def record_transcript(
             self, role: str, text: str, *,
             media: dict[str, Any] | list[dict[str, Any]] | None = None,
-            entry_id: str = "") -> dict[str, Any]:
+            entry_id: str = "",
+            quote: dict[str, Any] | None = None) -> dict[str, Any]:
         """Append one entry with the next seq; returns a copy."""
         with self._lock:
             self._transcript_seq += 1
@@ -1975,6 +2178,10 @@ class WebAdapter(ChatAdapter):
             if attachments:
                 entry["media"] = attachments[0]
                 entry["attachments"] = attachments
+            clean_quote = _clean_quote(quote)
+            if clean_quote is not None and \
+                    clean_quote["id"] != entry["id"]:
+                entry["quote"] = clean_quote
             self._transcript.append(entry)
             self._trim_transcript_locked()
             self._persist_transcript_locked()
@@ -2013,6 +2220,7 @@ class WebAdapter(ChatAdapter):
         imported = duplicates = skipped = 0
         with self._lock:
             known = {e["id"] for e in self._transcript}
+            by_id = {e["id"]: e for e in self._transcript}
             for raw_entry in raw_entries:
                 entry = _clean_transcript_entry(raw_entry)
                 if entry is None or not entry.get("id"):
@@ -2021,11 +2229,24 @@ class WebAdapter(ChatAdapter):
                 if entry["id"] in known:
                     duplicates += 1
                     continue
+                if "quote" in entry:
+                    # Imported quotes are client claims until the
+                    # target resolves in the synced transcript
+                    # (already here, or earlier in this batch):
+                    # replace with the server snapshot, else keep
+                    # only the id labelled unresolved — claimed
+                    # words never enter synced history as fact.
+                    target = by_id.get(entry["quote"]["id"])
+                    entry["quote"] = (
+                        _quote_snapshot(target) if target is not None
+                        else {"id": entry["quote"]["id"],
+                              "unresolved": True})
                 self._transcript_seq += 1
                 entry["seq"] = self._transcript_seq
                 entry["ts"] = time.time()
                 self._transcript.append(entry)
                 known.add(entry["id"])
+                by_id[entry["id"]] = entry
                 imported += 1
             if imported:
                 self._trim_transcript_locked()
