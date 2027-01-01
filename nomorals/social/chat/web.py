@@ -427,7 +427,9 @@ aria-label="Search transcript" autocomplete="off">
 <button id="clearall" type="button">Clear everywhere</button>
 <button id="exportmd" type="button">Export Markdown</button>
 <button id="exportjson" type="button">Export JSON</button>
+<button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
+<div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -2743,6 +2745,162 @@ function importPreviewLabel(entry) {
   return head + ": " + (tail || "(no text)");
 }
 /* import-preview:end */
+/* transcript-stats:start — pure stats logic, node-tested by
+ * extraction, identical in both UIs. Counts cover only the
+ * retained transcript window in this browser (synced entries
+ * included); older, cleared or aged-out messages are not
+ * counted and this is not Devon's memory. Words at/under the
+ * clear floor never count from a stale copy; forged roles are
+ * dropped; deleted entries count as deleted only (their media
+ * and words never count); saved/pinned/reminder/reaction marks
+ * count only when their entry is in the window, with marks
+ * outside it named separately. Days use the chat timezone the
+ * server reports, else this browser's, and the panel says
+ * which; entries with no recorded time are named, never
+ * assigned a day. */
+function buildTranscriptStats(entries, pins, reactions, floor,
+    tz, saved, reminders) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var stats = { total: 0, you: 0, devon: 0, deleted: 0,
+    edited: 0, queued: 0, undelivered: 0, replies: 0,
+    characters: 0, attachments: 0, voice: 0,
+    media: { image: 0, audio: 0, video: 0, document: 0 },
+    saved: 0, savedOutside: 0, pinned: 0, pinnedOutside: 0,
+    reminders: 0, remindersOutside: 0, reactions: 0,
+    reactionsOutside: 0, reactionKinds: {},
+    daysActive: 0, firstDay: "", lastDay: "",
+    busiestDay: "", busiestCount: 0, noTime: 0,
+    zone: stampZone(tz), serverZone: !!cleanTimezone(tz) };
+  var ids = {}, days = {};
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    var role = e.role === "user" ? "you" : e.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof e.seq === "number" && e.seq > 0)
+      ? Math.floor(e.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    stats.total += 1;
+    stats[role] += 1;
+    if (typeof e.id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) ids[e.id] = true;
+    var parts = stampParts(e.ts, tz);
+    if (parts) {
+      days[parts.day] = (days[parts.day] || 0) + 1;
+      if (!stats.firstDay || parts.day < stats.firstDay) {
+        stats.firstDay = parts.day;
+      }
+      if (parts.day > stats.lastDay) stats.lastDay = parts.day;
+    } else {
+      stats.noTime += 1;
+    }
+    if (e.deleted === true) { stats.deleted += 1; return; }
+    if (e.edited === true) stats.edited += 1;
+    if (e.queued === true) stats.queued += 1;
+    if (e.undelivered === true) stats.undelivered += 1;
+    var quote = cleanQuote(e.quote);
+    if (quote && quote.id !== e.id) stats.replies += 1;
+    if (typeof e.text === "string") {
+      stats.characters += Math.min(e.text.length, 20000);
+    }
+    var list = [], seen = {};
+    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
+      : []).forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
+      });
+    if (!list.length) {
+      var single = exportAttachment(e.media);
+      if (single) list = [single];
+    }
+    list.forEach(function (d) {
+      stats.attachments += 1;
+      stats.media[d.kind] += 1;
+      if (d.voice === true) stats.voice += 1;
+    });
+  });
+  Object.keys(days).sort().forEach(function (day) {
+    stats.daysActive += 1;
+    if (days[day] > stats.busiestCount) {
+      stats.busiestDay = day;
+      stats.busiestCount = days[day];
+    }
+  });
+  visibleSaved(saved, fl).forEach(function (p) {
+    if (ids[p.id]) stats.saved += 1;
+    else stats.savedOutside += 1;
+  });
+  visiblePins(pins, fl).forEach(function (p) {
+    if (ids[p.id]) stats.pinned += 1;
+    else stats.pinnedOutside += 1;
+  });
+  visibleReminders(reminders, fl).forEach(function (r) {
+    if (ids[r.id]) stats.reminders += 1;
+    else stats.remindersOutside += 1;
+  });
+  visibleReactions(reactions, fl).forEach(function (r) {
+    if (ids[r.id]) {
+      stats.reactions += 1;
+      stats.reactionKinds[r.emoji] =
+        (stats.reactionKinds[r.emoji] || 0) + 1;
+    } else {
+      stats.reactionsOutside += 1;
+    }
+  });
+  return stats;
+}
+function statsOutside(n) {
+  return n ? " (" + n + " more outside the retained window)"
+    : "";
+}
+function transcriptStatsLines(stats) {
+  var s = stats || {};
+  var lines = ["Retained window only: " + (s.total || 0) +
+    " message(s) kept in this browser (synced entries " +
+    "included). Older, cleared or aged-out messages are " +
+    "not counted, and this is not Devon's memory."];
+  if (!s.total) {
+    lines.push("Nothing to count yet — send Devon a message " +
+      "and the stats will fill in.");
+    return lines;
+  }
+  lines.push("You: " + s.you + " · Devon: " + s.devon +
+    " · " + s.characters + " character(s) of text");
+  lines.push("Attachments: " + s.attachments + " (images " +
+    s.media.image + ", audio " + s.media.audio + " incl. " +
+    s.voice + " voice, video " + s.media.video +
+    ", documents " + s.media.document + ")");
+  lines.push("Saved: " + s.saved + statsOutside(s.savedOutside) +
+    " · Pinned: " + s.pinned +
+    statsOutside(s.pinnedOutside) +
+    " · Reminders pending: " + s.reminders +
+    statsOutside(s.remindersOutside));
+  var kinds = Object.keys(s.reactionKinds || {}).sort()
+    .map(function (k) {
+      return k + " ×" + s.reactionKinds[k];
+    }).join(", ");
+  lines.push("Reactions: " + s.reactions +
+    (kinds ? " (" + kinds + ")" : "") +
+    statsOutside(s.reactionsOutside));
+  lines.push("Replies: " + s.replies + " · Edited: " +
+    s.edited + " · Deleted: " + s.deleted +
+    " · Queued: " + s.queued + " · Undelivered: " +
+    s.undelivered);
+  if (s.daysActive) {
+    lines.push("Days active: " + s.daysActive + " (" +
+      s.firstDay + " to " + s.lastDay + ") · Busiest day: " +
+      s.busiestDay + " with " + s.busiestCount +
+      " message(s), in " + (s.serverZone
+        ? "the chat timezone (" + s.zone + ")"
+        : "this browser's timezone (" + s.zone + ")"));
+  }
+  if (s.noTime) {
+    lines.push(s.noTime + " message(s) have no recorded " +
+      "time, so they count toward totals but no day.");
+  }
+  return lines;
+}
+/* transcript-stats:end */
 /* unread-awareness:start — pure unread logic, node-tested by
  * extraction, identical in both UIs. Read state is a per-browser
  * last-read seq: Devon entries past it (and past any clear floor)
@@ -4454,6 +4612,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
+renderStats();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -4857,6 +5016,27 @@ var exportJsonBtn=document.getElementById("exportjson");
 if(exportJsonBtn)exportJsonBtn.onclick=function(){
 downloadTranscriptExport("json");};
 
+var statsOpen=false;
+function renderStats(){
+var bar=document.getElementById("statsbar");if(!bar)return;
+bar.hidden=!statsOpen;
+var toggle=document.getElementById("statstoggle");
+if(toggle)toggle.setAttribute("aria-expanded",
+statsOpen?"true":"false");
+if(!statsOpen)return;
+var list=document.getElementById("statslist");
+list.textContent="";
+transcriptStatsLines(buildTranscriptStats(transcript,pins,
+reactions,syncFloor,tzName,savedList,reminderList))
+.forEach(function(line){
+var row=document.createElement("div");
+row.textContent=line;list.appendChild(row);});}
+var statsToggle=document.getElementById("statstoggle");
+if(statsToggle)statsToggle.onclick=function(){
+statsOpen=!statsOpen;renderStats();};
+var statsClose=document.getElementById("statsclose");
+if(statsClose)statsClose.onclick=function(){
+statsOpen=false;renderStats();};
 var importPreview=null;
 function renderImportPreview(){
 var bar=document.getElementById("importbar");if(!bar)return;
