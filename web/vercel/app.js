@@ -2119,6 +2119,114 @@ function visibleReactions(reactions, floor) {
   });
 }
 /* reactions:end */
+/* reactions-panel:start — pure reactions-panel logic,
+ * node-tested by extraction, identical in both UIs. Every
+ * reacted entry in the retained window in this browser
+ * (synced entries included), grouped by emoji. Reactions
+ * whose entry is not in this window (aged out, cleared,
+ * deleted or forged) are counted honestly as outside and
+ * their words never show. Words at/under the clear floor
+ * never list from a stale copy. */
+function reactionPreview(entry) {
+  var text = typeof entry.text === "string" ? entry.text : "";
+  if (!text.trim()) {
+    var list = Array.isArray(entry.attachments) &&
+      entry.attachments.length ? entry.attachments
+      : (entry.media ? [entry.media] : []);
+    var first = list[0];
+    if (first && typeof first.caption === "string" &&
+        first.caption.trim()) {
+      text = first.caption;
+    } else if (first) {
+      var kind = ["image", "audio", "video", "document"]
+        .indexOf(first.kind) >= 0 ? first.kind : "file";
+      var name = String(first.name || "file").slice(0, 80);
+      text = "[" + kind + ": " + name + "]";
+    }
+  }
+  var flat = text.slice(0, 2000).replace(/\s+/g, " ").trim();
+  return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
+}
+function buildReactionsPanel(entries, reactions, floor,
+    query, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var byId = {};
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    var role = e.role === "user" ? "you" : e.role;
+    if (role !== "you" && role !== "devon") return;
+    if (typeof e.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(e.id)) return;
+    var seq = (typeof e.seq === "number" && e.seq > 0)
+      ? Math.floor(e.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    if (e.deleted === true || e.undelivered === true ||
+        e.queued === true) return;
+    if (!byId[e.id]) byId[e.id] = { entry: e, role: role };
+  });
+  var groups = {}, total = 0, outside = 0, matching = 0;
+  visibleReactions(reactions, fl).forEach(function (r) {
+    var hit = byId[r.id];
+    if (!hit) { outside += 1; return; }
+    total += 1;
+    var p = stampParts(hit.entry.ts, tz);
+    var item = { emoji: r.emoji, entryId: r.id,
+      role: hit.role, preview: reactionPreview(hit.entry),
+      when: p ? p.day + " " + p.time + " (" + p.zone + ")"
+        : "Time not recorded" };
+    if (q && (r.emoji + " " + item.preview + " " +
+        (hit.role === "you" ? "you" : "devon"))
+        .toLowerCase().indexOf(q) === -1) return;
+    matching += 1;
+    if (!groups[r.emoji]) groups[r.emoji] = [];
+    groups[r.emoji].push(item);
+  });
+  var ordered = [];
+  REACTION_EMOJIS.forEach(function (emoji) {
+    if (groups[emoji] && groups[emoji].length) {
+      ordered.push({ emoji: emoji,
+        count: groups[emoji].length, items: groups[emoji] });
+    }
+  });
+  return { groups: ordered, total: total, outside: outside,
+    matching: matching, query: q };
+}
+function reactionsHeader(panel) {
+  var p = panel || {};
+  var head = "Reactions in the retained window only: " +
+    (p.total || 0) + " reacted message(s) kept in this " +
+    "browser (synced entries included). Older, cleared or " +
+    "aged-out messages are not listed.";
+  if (p.outside) {
+    head += " " + p.outside + " reaction(s) point at " +
+      "messages outside this window; they still show on " +
+      "devices that kept those messages.";
+  }
+  if (!p.total && !p.outside) {
+    return head + " Nothing here yet — react to a message " +
+      "and it will show up here.";
+  }
+  if (p.query) {
+    head += " Showing " + (p.matching || 0) +
+      " matching \"" + p.query + "\".";
+    if (!p.matching) {
+      head += " No reacted message in this window matches " +
+        "that search.";
+    }
+  }
+  return head;
+}
+function reactionItemLabel(item) {
+  var c = item || {};
+  var who = c.role === "you" ? "You" : "Devon";
+  return (c.emoji || "") + " · from " + who + " · " +
+    (c.when || "Time not recorded") +
+    (c.preview ? " · " + c.preview : "");
+}
+/* reactions-panel:end */
 /* outbox:start — pure offline-outbox logic, node-tested by
  * extraction. A send that cannot reach Devon (network failure,
  * 408/429, or a 5xx) queues in this browser instead of dying
@@ -5053,6 +5161,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
               on ? "true" : "false");
           });
       });
+    renderReactionsPanel();
   }
   function setReaction(id, emoji) {
     return api("/console/transcript/react", {
@@ -5249,6 +5358,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderGallery();
     renderLinks();
     renderCode();
+    renderReactionsPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -7626,6 +7736,84 @@ function lightboxDownloadName(m){
   var chatCodeSearch = $("chat-code-search");
   if (chatCodeSearch) {
     chatCodeSearch.addEventListener("input", renderCode);
+  }
+
+  var chatReactionsOpen = false;
+  function renderReactionsPanel() {
+    var bar = $("chat-reactions-bar");
+    if (!bar) return;
+    bar.hidden = !chatReactionsOpen;
+    var toggle = $("chat-reactions-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-expanded",
+        chatReactionsOpen ? "true" : "false");
+    }
+    if (!chatReactionsOpen) return;
+    var search = $("chat-reactions-search");
+    var panel = buildReactionsPanel(chatTranscript,
+      chatReactions, chatSyncFloor,
+      search ? search.value : "", chatTimezone);
+    $("chat-reactions-head").textContent =
+      reactionsHeader(panel);
+    var list = $("chat-reactions-list");
+    list.textContent = "";
+    panel.groups.forEach(function (group) {
+      var head = document.createElement("div");
+      head.textContent = group.emoji + " ×" + group.count;
+      list.appendChild(head);
+      group.items.forEach(function (item) {
+        var row = document.createElement("div");
+        var label = document.createElement("div");
+        label.textContent = reactionItemLabel(item);
+        row.appendChild(label);
+        REACTION_EMOJIS.forEach(function (emoji) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = emoji;
+          btn.setAttribute("aria-label",
+            "React " + emoji + " (same again removes it)");
+          btn.setAttribute("aria-pressed",
+            emoji === item.emoji ? "true" : "false");
+          (function (it, em) {
+            btn.addEventListener("click", function () {
+              setReaction(it.entryId,
+                nextReaction(it.emoji, em))
+                .then(renderReactionsPanel);
+            });
+          })(item, emoji);
+          row.appendChild(btn);
+        });
+        var jump = document.createElement("button");
+        jump.type = "button";
+        jump.textContent = "Jump to message";
+        (function (it) {
+          jump.addEventListener("click", function () {
+            jumpToGalleryItem(it);
+          });
+        })(item);
+        row.appendChild(jump);
+        list.appendChild(row);
+      });
+    });
+  }
+  var chatReactionsToggle = $("chat-reactions-toggle");
+  if (chatReactionsToggle) {
+    chatReactionsToggle.addEventListener("click", function () {
+      chatReactionsOpen = !chatReactionsOpen;
+      renderReactionsPanel();
+    });
+  }
+  var chatReactionsClose = $("chat-reactions-close");
+  if (chatReactionsClose) {
+    chatReactionsClose.addEventListener("click", function () {
+      chatReactionsOpen = false;
+      renderReactionsPanel();
+    });
+  }
+  var chatReactionsSearch = $("chat-reactions-search");
+  if (chatReactionsSearch) {
+    chatReactionsSearch.addEventListener("input",
+      renderReactionsPanel);
   }
 
   var chatStatsOpen = false;

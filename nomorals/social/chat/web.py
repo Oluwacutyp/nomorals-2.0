@@ -430,11 +430,13 @@ aria-label="Search transcript" autocomplete="off">
 <button id="gallerytoggle" type="button" aria-expanded="false" aria-controls="gallerybar">Gallery</button>
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
+<button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
 <div id="linksbar" hidden aria-label="Links panel"><div id="linkshead" role="status"></div><input id="linkssearch" type="search" placeholder="Search links in this window" aria-label="Search links"><div id="linkslist"></div><button id="linksclose" type="button">Close links</button></div>
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
+<div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -2171,6 +2173,114 @@ function visibleReactions(reactions, floor) {
   });
 }
 /* reactions:end */
+/* reactions-panel:start — pure reactions-panel logic,
+ * node-tested by extraction, identical in both UIs. Every
+ * reacted entry in the retained window in this browser
+ * (synced entries included), grouped by emoji. Reactions
+ * whose entry is not in this window (aged out, cleared,
+ * deleted or forged) are counted honestly as outside and
+ * their words never show. Words at/under the clear floor
+ * never list from a stale copy. */
+function reactionPreview(entry) {
+  var text = typeof entry.text === "string" ? entry.text : "";
+  if (!text.trim()) {
+    var list = Array.isArray(entry.attachments) &&
+      entry.attachments.length ? entry.attachments
+      : (entry.media ? [entry.media] : []);
+    var first = list[0];
+    if (first && typeof first.caption === "string" &&
+        first.caption.trim()) {
+      text = first.caption;
+    } else if (first) {
+      var kind = ["image", "audio", "video", "document"]
+        .indexOf(first.kind) >= 0 ? first.kind : "file";
+      var name = String(first.name || "file").slice(0, 80);
+      text = "[" + kind + ": " + name + "]";
+    }
+  }
+  var flat = text.slice(0, 2000).replace(/\\s+/g, " ").trim();
+  return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
+}
+function buildReactionsPanel(entries, reactions, floor,
+    query, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var byId = {};
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    var role = e.role === "user" ? "you" : e.role;
+    if (role !== "you" && role !== "devon") return;
+    if (typeof e.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(e.id)) return;
+    var seq = (typeof e.seq === "number" && e.seq > 0)
+      ? Math.floor(e.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    if (e.deleted === true || e.undelivered === true ||
+        e.queued === true) return;
+    if (!byId[e.id]) byId[e.id] = { entry: e, role: role };
+  });
+  var groups = {}, total = 0, outside = 0, matching = 0;
+  visibleReactions(reactions, fl).forEach(function (r) {
+    var hit = byId[r.id];
+    if (!hit) { outside += 1; return; }
+    total += 1;
+    var p = stampParts(hit.entry.ts, tz);
+    var item = { emoji: r.emoji, entryId: r.id,
+      role: hit.role, preview: reactionPreview(hit.entry),
+      when: p ? p.day + " " + p.time + " (" + p.zone + ")"
+        : "Time not recorded" };
+    if (q && (r.emoji + " " + item.preview + " " +
+        (hit.role === "you" ? "you" : "devon"))
+        .toLowerCase().indexOf(q) === -1) return;
+    matching += 1;
+    if (!groups[r.emoji]) groups[r.emoji] = [];
+    groups[r.emoji].push(item);
+  });
+  var ordered = [];
+  REACTION_EMOJIS.forEach(function (emoji) {
+    if (groups[emoji] && groups[emoji].length) {
+      ordered.push({ emoji: emoji,
+        count: groups[emoji].length, items: groups[emoji] });
+    }
+  });
+  return { groups: ordered, total: total, outside: outside,
+    matching: matching, query: q };
+}
+function reactionsHeader(panel) {
+  var p = panel || {};
+  var head = "Reactions in the retained window only: " +
+    (p.total || 0) + " reacted message(s) kept in this " +
+    "browser (synced entries included). Older, cleared or " +
+    "aged-out messages are not listed.";
+  if (p.outside) {
+    head += " " + p.outside + " reaction(s) point at " +
+      "messages outside this window; they still show on " +
+      "devices that kept those messages.";
+  }
+  if (!p.total && !p.outside) {
+    return head + " Nothing here yet — react to a message " +
+      "and it will show up here.";
+  }
+  if (p.query) {
+    head += " Showing " + (p.matching || 0) +
+      " matching \\"" + p.query + "\\".";
+    if (!p.matching) {
+      head += " No reacted message in this window matches " +
+        "that search.";
+    }
+  }
+  return head;
+}
+function reactionItemLabel(item) {
+  var c = item || {};
+  var who = c.role === "you" ? "You" : "Devon";
+  return (c.emoji || "") + " · from " + who + " · " +
+    (c.when || "Time not recorded") +
+    (c.preview ? " · " + c.preview : "");
+}
+/* reactions-panel:end */
 /* outbox:start — pure offline-outbox logic, node-tested by
  * extraction. A send that cannot reach Devon (network failure,
  * 408/429, or a 5xx) queues in this browser instead of dying
@@ -4829,7 +4939,7 @@ var cur=reactionFor(shown,bar.getAttribute("data-react-id"));
 bar.querySelectorAll("button.reactbtn").forEach(function(b){
 var on=b.getAttribute("data-emoji")===cur;
 b.className="reactbtn"+(on?" on":"");
-b.setAttribute("aria-pressed",on?"true":"false");});});}
+b.setAttribute("aria-pressed",on?"true":"false");});});renderReactionsPanel();}
 function setReaction(id,emoji){
 return call("/console/transcript/react",{method:"POST",
 body:JSON.stringify({id:id,emoji:emoji})}).then(function(d){
@@ -4934,7 +5044,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -5488,6 +5598,55 @@ if(codeClose)codeClose.onclick=function(){
 codeOpen=false;renderCode();};
 var codeSearch=document.getElementById("codesearch");
 if(codeSearch)codeSearch.oninput=function(){renderCode();};
+var reactionsOpen=false;
+function renderReactionsPanel(){
+var bar=document.getElementById("reactionsbar");if(!bar)return;
+bar.hidden=!reactionsOpen;
+var toggle=document.getElementById("reactionstoggle");
+if(toggle)toggle.setAttribute("aria-expanded",
+reactionsOpen?"true":"false");
+if(!reactionsOpen)return;
+var search=document.getElementById("reactionssearch");
+var panel=buildReactionsPanel(transcript,reactions,syncFloor,
+search?search.value:"",tzName);
+document.getElementById("reactionshead").textContent=
+reactionsHeader(panel);
+var list=document.getElementById("reactionslist");
+list.textContent="";
+panel.groups.forEach(function(group){
+var head=document.createElement("div");
+head.textContent=group.emoji+" ×"+group.count;
+list.appendChild(head);
+group.items.forEach(function(item){
+var row=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=reactionItemLabel(item);
+row.appendChild(label);
+REACTION_EMOJIS.forEach(function(emoji){
+var btn=document.createElement("button");
+btn.type="button";btn.textContent=emoji;
+if(btn.setAttribute){btn.setAttribute("aria-label",
+"React "+emoji+" (same again removes it)");
+btn.setAttribute("aria-pressed",
+emoji===item.emoji?"true":"false");}
+(function(it,em){btn.onclick=function(){
+setReaction(it.entryId,nextReaction(it.emoji,em))
+.then(renderReactionsPanel);};})(item,emoji);
+row.appendChild(btn);});
+var jump=document.createElement("button");
+jump.type="button";jump.textContent="Jump to message";
+(function(it){jump.onclick=function(){
+jumpToGalleryItem(it);};})(item);
+row.appendChild(jump);list.appendChild(row);});});}
+var reactionsToggle=document.getElementById("reactionstoggle");
+if(reactionsToggle)reactionsToggle.onclick=function(){
+reactionsOpen=!reactionsOpen;renderReactionsPanel();};
+var reactionsClose=document.getElementById("reactionsclose");
+if(reactionsClose)reactionsClose.onclick=function(){
+reactionsOpen=false;renderReactionsPanel();};
+var reactionsSearch=document.getElementById("reactionssearch");
+if(reactionsSearch)reactionsSearch.oninput=function(){
+renderReactionsPanel();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;
