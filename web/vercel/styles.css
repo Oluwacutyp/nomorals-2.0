@@ -141,6 +141,15 @@ code {
 .recent-current { color: var(--text); font-weight: 600; }
 .recent-clear { color: var(--muted); background: none; border: none; cursor: pointer; font: inherit; padding: 0; }
 .recent-clear:hover, .recent-clear:focus-visible { color: var(--text); text-decoration: underline; }
+.favourites { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 16px 8px; font-size: .9em; }
+.favourite-title { color: var(--muted); font-weight: 600; }
+.favourite-link { color: var(--muted); text-decoration: none; }
+.favourite-link:hover, .favourite-link:focus-visible { color: var(--text); text-decoration: underline; }
+.favourite-current { color: var(--text); font-weight: 600; }
+.favourite-toggle, .favourite-drop { color: var(--muted); background: none; border: none; cursor: pointer; font: inherit; padding: 0; }
+.favourite-toggle:hover, .favourite-toggle:focus-visible, .favourite-drop:hover, .favourite-drop:focus-visible { color: var(--text); text-decoration: underline; }
+.favourite-toggle:disabled { cursor: default; opacity: .6; text-decoration: none; }
+.favourite-full { color: var(--muted); }
 .conn-bar {
   display: flex;
   align-items: center;

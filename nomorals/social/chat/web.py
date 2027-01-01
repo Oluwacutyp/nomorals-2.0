@@ -408,6 +408,15 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 .recent-current{color:var(--text);font-weight:600}
 .recent-clear{color:var(--muted);background:none;border:none;cursor:pointer;font:inherit;padding:0}
 .recent-clear:hover,.recent-clear:focus-visible{color:var(--text);text-decoration:underline}
+#favourites{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
+.favourite-title{color:var(--muted);font-weight:600}
+.favourite-link{color:var(--muted);text-decoration:none}
+.favourite-link:hover,.favourite-link:focus-visible{color:var(--text);text-decoration:underline}
+.favourite-current{color:var(--text);font-weight:600}
+.favourite-toggle,.favourite-drop{color:var(--muted);background:none;border:none;cursor:pointer;font:inherit;padding:0}
+.favourite-toggle:hover,.favourite-toggle:focus-visible,.favourite-drop:hover,.favourite-drop:focus-visible{color:var(--text);text-decoration:underline}
+.favourite-toggle:disabled{cursor:default;opacity:.6;text-decoration:none}
+.favourite-full{color:var(--muted)}
 </style></head><body><main>
 <h1>Devon</h1>
 <button id="themebtn" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
@@ -418,6 +427,7 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 Try <code>/menu</code> or <code>/settings</code>.</p>
 <nav id="breadcrumbs" aria-label="Breadcrumb" hidden></nav>
 <nav id="recents" aria-label="Recent places" hidden></nav>
+<nav id="favourites" aria-label="Favourite places"></nav>
 <div id="tokenbox" hidden><label>Console token
 <input id="token" type="password" autocomplete="current-password"></label>
 <button id="savetoken" type="button">Save for this tab</button></div>
@@ -3049,6 +3059,156 @@ function recentsNoteText() {
     "starts the list again.";
 }
 /* recents:end */
+/* favourites:start — pure pinned-places
+ * coherence logic, node-tested by extraction,
+ * identical in both UIs. Recents list where
+ * you have been lately, but they evict past
+ * eight and Clear forgets them, so a place
+ * you return to daily could not be kept.
+ * A favourite is the same canonical place
+ * recents store — rebuilt from the breadcrumb
+ * trail, never the raw address, search words
+ * never persisted — pinned until unpinned.
+ * Pinning past the cap is refused in words,
+ * never by silently evicting a pinned place.
+ * Stored entries are revalidated against the
+ * same rebuild; forged, junk or
+ * search-carrying entries are dropped, never
+ * echoed. Most recently pinned first. */
+var FAVOURITES_CAP = 12;
+function cleanFavourites(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object" ||
+        typeof entry.label !== "string" ||
+        typeof entry.hash !== "string") return;
+    var rebuilt = recentEntry(entry.hash);
+    if (rebuilt.hash !== entry.hash ||
+        rebuilt.label !== entry.label) return;
+    if (out.some(function (kept) {
+      return kept.hash === entry.hash;
+    })) return;
+    out.push({label: entry.label, hash: entry.hash});
+  });
+  return out.slice(0, FAVOURITES_CAP);
+}
+function isFavourite(favourites, hash) {
+  var entry = recentEntry(hash);
+  return cleanFavourites(favourites).some(
+    function (kept) {
+      return kept.hash === entry.hash;
+    });
+}
+function toggleFavourite(favourites, hash) {
+  var entry = recentEntry(hash);
+  var list = cleanFavourites(favourites);
+  if (list.some(function (kept) {
+    return kept.hash === entry.hash;
+  })) {
+    return {pinned: false, full: false,
+      list: list.filter(function (kept) {
+        return kept.hash !== entry.hash;
+      })};
+  }
+  if (list.length >= FAVOURITES_CAP) {
+    return {pinned: false, full: true, list: list};
+  }
+  return {pinned: true, full: false,
+    list: [entry].concat(list)};
+}
+function favouritesNoteText() {
+  return "Pinned places in this browser — " +
+    "kept until you unpin them, search words " +
+    "are never stored. At most " +
+    FAVOURITES_CAP + "; a full list refuses " +
+    "new pins instead of dropping one.";
+}
+/* favourites:end */
+var FAVOURITES_KEY = "devon.web.favourites.v1";
+function favouritesStored() {
+  try {
+    return cleanFavourites(JSON.parse(
+      localStorage.getItem(FAVOURITES_KEY) ||
+      "[]"));
+  } catch (e) { return []; }
+}
+function favouritesSave(list) {
+  try {
+    localStorage.setItem(FAVOURITES_KEY,
+      JSON.stringify(list));
+  } catch (e) { /* favourites are best-effort */ }
+}
+function favouritesRender() {
+  if (typeof document === "undefined" ||
+      typeof location === "undefined") return;
+  var nav = document.getElementById("favourites");
+  if (!nav) return;
+  var list = favouritesStored();
+  var current = recentEntry(location.hash || "");
+  var pinned = list.some(function (entry) {
+    return entry.hash === current.hash;
+  });
+  var full = !pinned &&
+    list.length >= FAVOURITES_CAP;
+  nav.textContent = "";
+  var title = document.createElement("span");
+  title.className = "favourite-title";
+  title.textContent = "Favourites";
+  title.title = favouritesNoteText();
+  nav.appendChild(title);
+  list.forEach(function (entry) {
+    if (entry.hash === current.hash) {
+      var cur = document.createElement("span");
+      cur.className = "favourite-current";
+      cur.setAttribute("aria-current", "page");
+      cur.textContent = entry.label;
+      nav.appendChild(cur);
+    } else {
+      var a = document.createElement("a");
+      a.className = "favourite-link";
+      a.href = entry.hash;
+      a.textContent = entry.label;
+      a.title = "Go to " + entry.label;
+      nav.appendChild(a);
+    }
+    var drop = document.createElement("button");
+    drop.className = "favourite-drop";
+    drop.type = "button";
+    drop.textContent = "×";
+    drop.title = "Unpin " + entry.label;
+    drop.setAttribute("aria-label",
+      "Unpin " + entry.label);
+    drop.addEventListener("click", function () {
+      favouritesSave(toggleFavourite(
+        favouritesStored(), entry.hash).list);
+      favouritesRender();
+    });
+    nav.appendChild(drop);
+  });
+  var toggle = document.createElement("button");
+  toggle.className = "favourite-toggle";
+  toggle.type = "button";
+  toggle.textContent = pinned ?
+    "Unpin this place" : "Pin this place";
+  toggle.title = favouritesNoteText();
+  toggle.disabled = full;
+  toggle.addEventListener("click", function () {
+    favouritesSave(toggleFavourite(
+      favouritesStored(),
+      location.hash || "").list);
+    favouritesRender();
+  });
+  nav.appendChild(toggle);
+  if (full) {
+    var note = document.createElement("span");
+    note.className = "favourite-full";
+    note.textContent = "Full (" +
+      FAVOURITES_CAP + ") — unpin one first.";
+    nav.appendChild(note);
+  }
+  nav.hidden = false;
+}
 var RECENTS_KEY = "devon.web.recents.v1";
 function recentsRender() {
   if (typeof document === "undefined" ||
@@ -3135,6 +3295,7 @@ function breadcrumbRender() {
   });
   nav.hidden = trail.length < 2;
   recentsRender();
+  favouritesRender();
 }
 var hashHistoryApplying = false;
 function hashHistoryWrite(want, mode) {
