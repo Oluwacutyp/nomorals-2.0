@@ -2566,7 +2566,14 @@ function recordDiscardConfirmText(action, ms, bytes) {
  * listening dictation, and words with a chosen
  * schedule time (not scheduled yet) all stay -- that
  * survival is named first too, not left to guess
- * beside a confirmation about scheduled messages. */
+ * beside a confirmation about scheduled messages.
+ * A reply quote pointing at a queued, undelivered
+ * or still-sending message survives with that kept
+ * entry; a quote pointing at a cleared message is
+ * removed, and that fate is named first too, so
+ * words left in the box do not send unquoted by
+ * surprise. Picked files stay attached and
+ * read-aloud listening stops -- both named first. */
 function clearConfirmCount(n) {
   if (typeof n !== "number" || !isFinite(n) || n <= 0)
     return 0;
@@ -2632,6 +2639,50 @@ function clearLiveComposerLine(capture) {
       "them to send.");
   return parts.join(" ");
 }
+function clearQuoteFate(quoteId, entries) {
+  if (typeof quoteId !== "string" || !quoteId) return "";
+  var entry = null;
+  (Array.isArray(entries) ? entries : [])
+    .forEach(function (e) {
+      if (e && e.id === quoteId) entry = e;
+    });
+  if (!entry || entry.deleted === true) return "cleared";
+  return (entry.queued === true ||
+      entry.undelivered === true ||
+      entry.sending === true) ? "kept" : "cleared";
+}
+function clearQuoteKept(quoteId, entries) {
+  if (typeof quoteId !== "string" || !quoteId)
+    return false;
+  var kept = false;
+  (Array.isArray(entries) ? entries : [])
+    .forEach(function (e) {
+      if (e && e.id === quoteId &&
+          e.deleted !== true) kept = true;
+    });
+  return kept;
+}
+function clearComposerAttachLine(attach) {
+  if (!attach || typeof attach !== "object") return "";
+  var parts = [];
+  if (attach.quote === "cleared")
+    parts.push("The reply quote in the message box " +
+      "will be removed — your words stay, but sending " +
+      "afterwards will not quote that message.");
+  else if (attach.quote === "kept")
+    parts.push("The reply quote points at a message " +
+      "that stays, so the quote stays too and sending " +
+      "afterwards will still quote it.");
+  var picks = clearConfirmCount(attach.picks);
+  if (picks)
+    parts.push(picks + " picked file(s) stay " +
+      "attached in this browser — clearing does not " +
+      "detach them.");
+  if (attach.listening === true)
+    parts.push("A message is being read aloud — " +
+      "clearing stops the listening.");
+  return parts.join(" ");
+}
 function clearEditRestoreLine(editCount) {
   var n = clearConfirmCount(editCount);
   if (!n) return "";
@@ -2641,7 +2692,7 @@ function clearEditRestoreLine(editCount) {
     "unsent, after anything already written there.";
 }
 function clearEverywhereConfirmText(scheduledCount,
-    reminderCount, editCount, chooser, capture) {
+    reminderCount, editCount, chooser, capture, attach) {
   var s = clearConfirmCount(scheduledCount);
   var r = clearConfirmCount(reminderCount);
   var lines = [
@@ -2662,6 +2713,8 @@ function clearEverywhereConfirmText(scheduledCount,
       "it lands or fails in view. Devon's memory and " +
       "session are untouched."
   ];
+  var attachLine = clearComposerAttachLine(attach);
+  if (attachLine) lines.splice(3, 0, attachLine);
   var editLine = clearEditRestoreLine(editCount);
   if (editLine) lines.splice(3, 0, editLine);
   var chooserLine = clearRemindChooserLine(chooser);
@@ -2671,7 +2724,7 @@ function clearEverywhereConfirmText(scheduledCount,
   return lines.join("\\n\\n");
 }
 function clearLocalConfirmText(messageCount,
-    editCount, chooser, capture) {
+    editCount, chooser, capture, attach) {
   var m = clearConfirmCount(messageCount);
   var lines = [
     "Clear " + (m ? m + " message(s) " : "the history ") +
@@ -2687,6 +2740,8 @@ function clearLocalConfirmText(messageCount,
       "cancelled — they will still send at their time.",
     "Devon's memory is untouched."
   ];
+  var attachLine = clearComposerAttachLine(attach);
+  if (attachLine) lines.splice(3, 0, attachLine);
   var editLine = clearEditRestoreLine(editCount);
   if (editLine) lines.splice(3, 0, editLine);
   var chooserLine = clearRemindChooserLine(chooser);
@@ -19135,16 +19190,21 @@ return {recording:!!(typeof recorder!=="undefined"&&recorder&&recorder.state==="
 recorded:!!(typeof recordedFile!=="undefined"&&recordedFile),
 dictating:!!(typeof dictationState!=="undefined"&&dictationState&&dictationState.listening),
 scheduleWords:!!(box&&box.value&&box.value.trim()&&when&&when.value)};}
+function clearComposerAttachState(){
+return {quote:clearQuoteFate(pendingReply?pendingReply.id:null,transcript),
+picks:(typeof pickedFiles!=="undefined"&&pickedFiles?pickedFiles.length:0),
+listening:!!(typeof readAloudState!=="undefined"&&readAloudState&&readAloudState.btn)};}
 document.getElementById("clear").onclick=function(){
 if(!confirm(clearLocalConfirmText(
-transcript.filter(function(e){return !clearLocalKeep(e);}).length,clearUnsavedEditBoxes(),clearRemindChooserState(),clearLiveComposerState())))return;
+transcript.filter(function(e){return !clearLocalKeep(e);}).length,clearUnsavedEditBoxes(),clearRemindChooserState(),clearLiveComposerState(),clearComposerAttachState())))return;
 syncFloor=maxSeq();syncCursor=syncFloor;
 unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
 transcript=transcript.filter(function(e){return clearLocalKeep(e);});
-saveTranscript();renderAll();clearReply();
+saveTranscript();renderAll();
+if(!clearQuoteKept(pendingReply?pendingReply.id:null,transcript))clearReply();
 clearTranscriptSearch();renderPins();renderSaved();renderReminders();refreshReactions();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
@@ -19153,7 +19213,7 @@ var clearAllBtn=document.getElementById("clearall");
 if(clearAllBtn)clearAllBtn.onclick=function(){
 var begin=clearFlightBeginPlan(clearFlightInFlight);
 if(!begin.send){meta.textContent=begin.note;return;}
-if(!confirm(clearEverywhereConfirmText(schedItems.length,reminderList.length,clearUnsavedEditBoxes(),clearRemindChooserState(),clearLiveComposerState())))return;
+if(!confirm(clearEverywhereConfirmText(schedItems.length,reminderList.length,clearUnsavedEditBoxes(),clearRemindChooserState(),clearLiveComposerState(),clearComposerAttachState())))return;
 var capturedReplyId=pendingReply?pendingReply.id:null;
 var capturedChooserId=remindTarget?remindTarget.id:null;
 var capturedSearch=clearFlightSearchSnapshot();
@@ -19175,7 +19235,7 @@ saveTranscript();renderAll();
 var donePlan=clearFlightDonePlan(capturedReplyId,
 pendingReply?pendingReply.id:null,capturedSearch,
 clearFlightSearchSnapshot());
-if(donePlan.clearReply)clearReply();
+if(donePlan.clearReply&&!clearQuoteKept(pendingReply?pendingReply.id:null,transcript))clearReply();
 if(donePlan.clearSearch)clearTranscriptSearch();
 renderPins();renderSaved();renderReminders();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
