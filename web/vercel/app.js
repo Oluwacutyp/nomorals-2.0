@@ -1697,6 +1697,10 @@ function scheduledValidate(text, sendAtMs, nowMs, attachCount) {
   if (!text || !String(text).trim()) return { ok: false,
     error: "Write the message first, then schedule it. " +
     "Nothing was scheduled." };
+  if (String(text).length > 20000) return { ok: false,
+    error: "That message is over 20000 characters - " +
+    "shorten it or send it now in parts. Nothing was " +
+    "scheduled." };
   if (typeof sendAtMs !== "number" || !isFinite(sendAtMs))
     return { ok: false, error:
       "Pick a date and time for the scheduled send. " +
@@ -13791,6 +13795,11 @@ function searchFilterStatusText(rawQuery, rawFilters,
       if (!box.value.trim()) {
         toast("Edited text cannot be empty — delete the " +
           "message instead.", "err");
+        return;
+      }
+      if (box.value.length > 20000) {
+        toast("Edited text is over 20000 characters — " +
+          "shorten it; nothing was changed.", "err");
         return;
       }
       api("/console/transcript/edit", {

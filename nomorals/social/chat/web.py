@@ -1920,6 +1920,10 @@ function scheduledValidate(text, sendAtMs, nowMs, attachCount) {
   if (!text || !String(text).trim()) return { ok: false,
     error: "Write the message first, then schedule it. " +
     "Nothing was scheduled." };
+  if (String(text).length > 20000) return { ok: false,
+    error: "That message is over 20000 characters - " +
+    "shorten it or send it now in parts. Nothing was " +
+    "scheduled." };
   if (typeof sendAtMs !== "number" || !isFinite(sendAtMs))
     return { ok: false, error:
       "Pick a date and time for the scheduled send. " +
@@ -13890,6 +13894,9 @@ save.onclick=function(){var text=box.value;
 if(!text.trim()){meta.textContent=
 "Edited text cannot be empty — delete the message instead.";
 return;}
+if(text.length>20000){meta.textContent=
+"Edited text is over 20000 characters — shorten it; "+
+"nothing was changed.";return;}
 call("/console/transcript/edit",{method:"POST",
 body:JSON.stringify({id:e.id,text:text,
 device:placeDevice()})}).then(function(d){
@@ -21466,6 +21473,15 @@ class WebAdapter(ChatAdapter):
                          "error": "write the message first, "
                                   "then schedule it; nothing "
                                   "was scheduled"}
+        if len(text) > _TRANSCRIPT_MAX_TEXT:
+            # Never hold a silently truncated message: it
+            # would fire to Devon with its tail missing.
+            return 400, {"ok": False, "code": "text_too_long",
+                         "error": "that message is over "
+                                  f"{_TRANSCRIPT_MAX_TEXT} "
+                                  "characters - shorten it "
+                                  "or send it now in parts; "
+                                  "nothing was scheduled"}
         if send_at != send_at or \
                 send_at in (float("inf"), float("-inf")):
             return 400, {"ok": False,
@@ -22313,7 +22329,17 @@ class WebAdapter(ChatAdapter):
                     "error": "that message was deleted; it "
                              "cannot be edited"}
             if kind == "edit":
-                target["text"] = text[:_TRANSCRIPT_MAX_TEXT]
+                if len(text) > _TRANSCRIPT_MAX_TEXT:
+                    # Never silently truncate an edit: the
+                    # tail would vanish on every device
+                    # while success was reported.
+                    return 400, {
+                        "ok": False, "code": "text_too_long",
+                        "error": "edited text is over "
+                                 f"{_TRANSCRIPT_MAX_TEXT} "
+                                 "characters - shorten it; "
+                                 "nothing was changed"}
+                target["text"] = text
                 target["edited"] = True
                 target["edited_ts"] = time.time()
                 # Only the random origin-device tag is
