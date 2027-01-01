@@ -4414,6 +4414,251 @@ function activityRowLabel(row) {
   return parts.join(" · ");
 }
 /* activity-overview:end */
+/* pending-overview:start — pure pending overview
+ * logic, identical in both UIs, node-tested by
+ * extraction. One view over everything still
+ * pending: scheduled messages and reminders held
+ * by Devon (synced to every device), plus queued
+ * and undelivered sends that live in this browser
+ * only and have not reached Devon. Before this,
+ * each kind lived in its own panel with its own
+ * count, so nothing answered "what is still
+ * pending, what is due next, and what never left
+ * this browser" in one place. Rows are rebuilt
+ * only through the existing cleaners
+ * (scheduledCleanList, visibleReminders,
+ * buildOutboxPanel, buildUndeliveredPanel), so
+ * forged items, payload bytes and smuggled fields
+ * never list; deleted or aged-out reminders stay
+ * wordless; reminders hidden by a this-browser
+ * clear floor stay hidden here too. Timed rows
+ * sort by due time, then queued in send order,
+ * then undelivered by attempt time. No server
+ * change; actions stay in the kind panels. */
+function pendingKindFilter(raw) {
+  return ["scheduled", "reminder", "queued",
+    "undelivered"].indexOf(raw) >= 0 ? raw : "all";
+}
+function pendingPreview(text) {
+  var words = String(text || "")
+    .replace(/\s+/g, " ").trim();
+  if (words.length > 140) {
+    words = words.slice(0, 139) + "…";
+  }
+  return words;
+}
+function buildPendingOverview(scheduled, reminders,
+    floor, outboxItems, entries, nowMs, query, kind,
+    busy) {
+  var now = (typeof nowMs === "number" &&
+    isFinite(nowMs)) ? nowMs : Date.now();
+  var q = String(query || "").trim().toLowerCase()
+    .slice(0, 200);
+  var kf = pendingKindFilter(kind);
+  var list = Array.isArray(entries) ? entries : [];
+  var retained = {};
+  list.forEach(function (entry) {
+    if (!entry || typeof entry.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(entry.id)) return;
+    if (entry.queued === true ||
+        entry.undelivered === true ||
+        entry.deleted === true) return;
+    var seq = (typeof entry.seq === "number" &&
+      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+    if (seq && floor > 0 && seq <= floor) return;
+    retained[entry.id] = true;
+  });
+  var rows = [];
+  scheduledCleanList(scheduled).forEach(function (item) {
+    rows.push({ kind: "scheduled", id: item.id,
+      due: item.send_at, scope: "synced",
+      preview: pendingPreview(item.text),
+      quote: !!item.quote_text,
+      when: scheduledWhenText(item.send_at * 1000, now) });
+  });
+  visibleReminders(reminders, floor)
+    .forEach(function (item) {
+      var preview;
+      if (item.deleted) {
+        preview = "message was deleted";
+      } else if (item.unavailable) {
+        preview = "message is no longer in the " +
+          "synced transcript";
+      } else {
+        preview = pendingPreview(item.text);
+        if (item.attachment_kind ||
+            item.attachment_name) {
+          var media = "[" + (item.attachment_kind
+            ? item.attachment_kind +
+              (item.attachment_name
+                ? ": " + item.attachment_name : "")
+            : item.attachment_name) + "]";
+          preview = preview ? preview + " " + media
+            : media;
+        }
+        if (!preview) preview = "(no text)";
+        if (item.role === "devon") {
+          preview = "Devon: " + preview;
+        } else {
+          preview = "you: " + preview;
+        }
+        if (item.edited) preview += " (edited)";
+      }
+      rows.push({ kind: "reminder",
+        id: item.reminder_id, entryId: item.id,
+        due: item.remind_at, scope: "synced",
+        preview: pendingPreview(preview),
+        retained: !!retained[item.id],
+        gone: item.deleted === true ||
+          item.unavailable === true,
+        when: reminderWhenText(
+          item.remind_at * 1000, now) });
+    });
+  buildOutboxPanel(outboxItems, "", busy).items
+    .forEach(function (row) {
+      rows.push({ kind: "queued",
+        id: row.client_id, due: 0, scope: "browser",
+        preview: row.preview,
+        position: row.position, head: row.head,
+        attempts: row.attempts, reply: row.reply,
+        sending: row.sending,
+        attachments: row.attachments,
+        when: row.sending ? "sending now"
+          : row.head ? "next to send when Devon " +
+              "is reachable"
+          : "waiting behind earlier queued messages" });
+    });
+  buildUndeliveredPanel(list, "").items
+    .forEach(function (row) {
+      rows.push({ kind: "undelivered", id: "",
+        index: row.index, due: 0, scope: "browser",
+        preview: row.preview, ts: row.ts,
+        reply: row.reply,
+        attachments: row.attachments,
+        resendable: row.resendable,
+        when: row.ts ? "attempted " +
+            new Date(row.ts * 1000).toLocaleString()
+          : "attempt time not recorded" });
+    });
+  var counts = { scheduled: 0, reminder: 0,
+    queued: 0, undelivered: 0 };
+  var overdue = 0, next = null;
+  rows.forEach(function (row) {
+    counts[row.kind] += 1;
+    if (row.due) {
+      if (row.due * 1000 <= now) overdue += 1;
+      if (!next || row.due < next.due) next = row;
+    }
+  });
+  var order = { scheduled: 0, reminder: 0,
+    queued: 1, undelivered: 2 };
+  var items = rows.filter(function (row) {
+    if (kf !== "all" && row.kind !== kf) return false;
+    if (!q) return true;
+    var hay = (row.kind + " " + row.scope + " " +
+      row.when + " " + row.preview).toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  items.sort(function (a, b) {
+    if (order[a.kind] !== order[b.kind]) {
+      return order[a.kind] - order[b.kind];
+    }
+    if (a.due && b.due) return a.due - b.due;
+    if (a.kind === "queued") {
+      return a.position - b.position;
+    }
+    if (a.kind === "undelivered") {
+      return (a.ts || Infinity) - (b.ts || Infinity);
+    }
+    return 0;
+  });
+  return { total: rows.length, counts: counts,
+    synced: counts.scheduled + counts.reminder,
+    browser: counts.queued + counts.undelivered,
+    overdue: overdue, next: next, items: items,
+    query: q, kind: kf, now: now };
+}
+function pendingOverviewLines(ov) {
+  var o = ov || {};
+  var c = o.counts || {};
+  var scope = "Scheduled messages and reminders " +
+    "are held by Devon and synced to every device; " +
+    "queued and undelivered sends live in this " +
+    "browser only and have not reached Devon. " +
+    "Cancel, reschedule, snooze, retry, resend and " +
+    "dismiss stay in each kind's own panel.";
+  if (!o.total) {
+    return ["Pending — nothing pending. " + scope];
+  }
+  var lines = ["Pending — " + o.total + " item(s): " +
+    (c.scheduled || 0) + " scheduled, " +
+    (c.reminder || 0) + " reminder(s), " +
+    (c.queued || 0) + " queued, " +
+    (c.undelivered || 0) + " undelivered. " +
+    (o.synced || 0) + " held by Devon (synced), " +
+    (o.browser || 0) + " in this browser only. " +
+    scope];
+  if (o.overdue) {
+    lines.push(o.overdue + " timed item(s) are due " +
+      "or overdue — Devon fires or surfaces them " +
+      "as soon as it is running.");
+  }
+  if (o.next) {
+    lines.push("Next due: " +
+      (o.next.kind === "scheduled"
+        ? "scheduled message" : "reminder") +
+      " " + o.next.when + " — " + o.next.preview);
+  }
+  if ((o.query || o.kind !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No pending item matches that search " +
+        "or filter.");
+  }
+  return lines;
+}
+function pendingRowLabel(row) {
+  var names = { scheduled: "Scheduled",
+    reminder: "Reminder", queued: "Queued",
+    undelivered: "Undelivered" };
+  var parts = [(names[row.kind] || row.kind) +
+    " · " + row.when];
+  if (row.kind === "queued") {
+    parts.push("#" + row.position + " " + row.preview);
+    if (row.attachments && row.attachments.length) {
+      parts.push(row.attachments.map(function (a) {
+        return "[" + a.kind + ": " + a.name + "]";
+      }).join(" "));
+    }
+    parts.push(row.attempts
+      ? row.attempts + (row.attempts === 1
+          ? " attempt" : " attempts")
+      : "not tried yet");
+  } else {
+    parts.push(row.preview);
+  }
+  if (row.quote) parts.push("(replying to a message)");
+  if (row.reply) parts.push("(reply)");
+  if (row.kind === "reminder" && !row.retained &&
+      !row.gone) {
+    parts.push("outside this browser's retained " +
+      "window");
+  }
+  if (row.kind === "undelivered" &&
+      row.attachments && row.attachments.length) {
+    parts.push(row.attachments.map(function (n) {
+      return "[" + n + "]";
+    }).join(" "));
+    if (!row.resendable) {
+      parts.push("attachment bytes were not kept");
+    }
+  }
+  parts.push(row.scope === "synced"
+    ? "held by Devon (synced)"
+    : "this browser only");
+  return parts.join(" · ");
+}
+/* pending-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -7046,6 +7291,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     }
   }
   function renderReminders() {
+    renderPendingOverview();
     var bar = $("chat-remind-bar");
     var toggle = $("chat-remind-toggle");
     var filters = $("chat-remind-filters");
@@ -7557,6 +7803,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderVideoPanel();
     renderAttachmentsOverview();
     renderActivityOverview();
+    renderPendingOverview();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -9029,6 +9276,7 @@ function lightboxDownloadName(m){
   var schedItems = [];
   function renderScheduled(items) {
     if (items !== undefined) schedItems = items;
+    renderPendingOverview();
     var box = $("chat-sched-list");
     if (!box) return;
     var search = $("chat-sched-search");
@@ -10149,6 +10397,7 @@ function lightboxDownloadName(m){
 
   var chatOutboxOpen = false;
   function renderOutboxPanel() {
+    renderPendingOverview();
     var toggle = $("chat-outbox-toggle");
     if (toggle) {
       toggle.textContent = outbox.length
@@ -10303,6 +10552,7 @@ function lightboxDownloadName(m){
       }).then(done);
   }
   function renderUndeliveredPanel() {
+    renderPendingOverview();
     var total = buildUndeliveredPanel(
       chatTranscript, "").total;
     var toggle = $("chat-undelivered-toggle");
@@ -11504,6 +11754,158 @@ function lightboxDownloadName(m){
   if (chatActivitySender) {
     chatActivitySender.addEventListener("change",
       renderActivityOverview);
+  }
+
+  var chatPendingOpen = false;
+  function pendingJumpToEntry(entry) {
+    if (!entry || !entry._node) {
+      toast("That message is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function pendingRowAction(row) {
+    if (row.kind === "undelivered") {
+      var entry = chatTranscript[row.index];
+      if (entry && isUndeliveredOwn(entry)) {
+        pendingJumpToEntry(entry);
+      } else {
+        toast("That undelivered message is no " +
+          "longer in this browser.", "err");
+      }
+      return;
+    }
+    if (row.kind === "reminder" && row.retained) {
+      var found = null;
+      chatTranscript.forEach(function (e) {
+        if (!found && e && e.id === row.entryId &&
+            e.queued !== true &&
+            e.undelivered !== true &&
+            e.deleted !== true) found = e;
+      });
+      pendingJumpToEntry(found);
+      return;
+    }
+    if (row.kind === "reminder") {
+      chatRemindersOpen = true;
+      renderReminders();
+      var bar = $("chat-remind-bar");
+      if (bar && bar.scrollIntoView) {
+        bar.scrollIntoView({ block: "center",
+          behavior: "smooth" });
+      }
+      return;
+    }
+    if (row.kind === "queued") {
+      chatOutboxOpen = true;
+      renderOutboxPanel();
+      var obar = $("chat-outbox-bar");
+      if (obar && obar.scrollIntoView) {
+        obar.scrollIntoView({ block: "center",
+          behavior: "smooth" });
+      }
+      return;
+    }
+    var list = $("chat-sched-list");
+    if (list && list.scrollIntoView) {
+      list.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function pendingActionLabel(row) {
+    if (row.kind === "undelivered" ||
+        (row.kind === "reminder" && row.retained)) {
+      return "Jump to message";
+    }
+    if (row.kind === "reminder") {
+      return "Open reminders";
+    }
+    if (row.kind === "queued") return "Open outbox";
+    return "Open scheduled list";
+  }
+  function renderPendingOverview() {
+    var ov0 = buildPendingOverview(schedItems,
+      chatReminders, chatSyncFloor, outbox,
+      chatTranscript, Date.now(), "", "all",
+      outboxBusy);
+    var toggle = $("chat-pending-toggle");
+    if (toggle) {
+      toggle.textContent = ov0.total
+        ? "Pending (" + ov0.total + ")" : "Pending";
+      toggle.setAttribute("aria-expanded",
+        chatPendingOpen ? "true" : "false");
+    }
+    var bar = $("chat-pending-bar");
+    if (!bar) return;
+    bar.hidden = !chatPendingOpen;
+    if (!chatPendingOpen) return;
+    var search = $("chat-pending-search");
+    var kind = $("chat-pending-kind");
+    var ov = buildPendingOverview(schedItems,
+      chatReminders, chatSyncFloor, outbox,
+      chatTranscript, Date.now(),
+      search ? search.value : "",
+      kind ? kind.value : "all", outboxBusy);
+    var head = $("chat-pending-head");
+    head.textContent = "";
+    pendingOverviewLines(ov).forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      head.appendChild(div);
+    });
+    var list = $("chat-pending-list");
+    list.textContent = "";
+    ov.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = pendingRowLabel(row);
+      div.appendChild(label);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = pendingActionLabel(row);
+      (function (r) {
+        btn.addEventListener("click", function () {
+          pendingRowAction(r);
+        });
+      })(row);
+      div.appendChild(btn);
+      list.appendChild(div);
+    });
+  }
+  var chatPendingToggle = $("chat-pending-toggle");
+  if (chatPendingToggle) {
+    chatPendingToggle.addEventListener("click",
+      function () {
+        chatPendingOpen = !chatPendingOpen;
+        renderPendingOverview();
+      });
+  }
+  var chatPendingClose = $("chat-pending-close");
+  if (chatPendingClose) {
+    chatPendingClose.addEventListener("click",
+      function () {
+        chatPendingOpen = false;
+        renderPendingOverview();
+      });
+  }
+  var chatPendingSearch = $("chat-pending-search");
+  if (chatPendingSearch) {
+    chatPendingSearch.addEventListener("input",
+      renderPendingOverview);
+  }
+  var chatPendingKind = $("chat-pending-kind");
+  if (chatPendingKind) {
+    chatPendingKind.addEventListener("change",
+      renderPendingOverview);
   }
 
   var chatStatsOpen = false;

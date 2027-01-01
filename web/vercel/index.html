@@ -159,6 +159,7 @@
         <button id="chat-video-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-video-bar">Video</button>
         <button id="chat-attachments-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-attachments-bar">Attachments</button>
         <button id="chat-activity-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-activity-bar">Activity</button>
+        <button id="chat-pending-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-pending-bar">Pending</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -267,6 +268,13 @@
         <label>From <select id="chat-activity-sender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-activity-list"></div>
         <button id="chat-activity-close" class="btn btn-ghost" type="button">Close activity</button>
+      </div>
+      <div id="chat-pending-bar" hidden aria-label="Pending overview">
+        <div id="chat-pending-head" role="status"></div>
+        <input id="chat-pending-search" type="search" placeholder="Search everything pending" aria-label="Search pending">
+        <label>Kind <select id="chat-pending-kind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label>
+        <div id="chat-pending-list"></div>
+        <button id="chat-pending-close" class="btn btn-ghost" type="button">Close pending</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
