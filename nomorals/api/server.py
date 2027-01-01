@@ -2215,6 +2215,99 @@ class APIServer:
                 "POST", "/console/transcript/react",
                 {"id": entry_id, "emoji": emoji})
 
+        @self.route("GET", "/console/scheduled",
+                    description="Pending scheduled Devon "
+                                "web-console messages "
+                                "(owner only)")
+        def console_scheduled_list(body: dict[str, Any],
+                                   query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            return server._console_call(
+                "GET", "/console/scheduled")
+
+        @self.route("POST", "/console/scheduled",
+                    description="Schedule one Devon web-console "
+                                "message for a future time "
+                                "(owner only, text-only)")
+        def console_scheduled_create(body: dict[str, Any],
+                                     query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            if body.get("attachments") or \
+                    body.get("attachment"):
+                return 400, {"ok": False,
+                             "code": "scheduled_text_only",
+                             "error": "scheduled send is "
+                                      "text-only for now - "
+                                      "remove the attachments "
+                                      "and schedule the words, "
+                                      "or Send now with them "
+                                      "attached; nothing was "
+                                      "scheduled"}
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return 400, {"ok": False,
+                             "code": "text_required",
+                             "error": "write the message "
+                                      "first, then schedule "
+                                      "it; nothing was "
+                                      "scheduled"}
+            send_at = body.get("send_at")
+            if isinstance(send_at, bool) or \
+                    not isinstance(send_at, (int, float)):
+                return 400, {"ok": False,
+                             "code": "invalid_send_at",
+                             "error": "send_at must be a "
+                                      "unix timestamp; "
+                                      "nothing was scheduled"}
+            forwarded: dict[str, Any] = {
+                "text": text[:20000],
+                "send_at": float(send_at)}
+            reply_to = body.get("reply_to")
+            if reply_to is not None and reply_to != "":
+                if not isinstance(reply_to, str) or \
+                        not _CONSOLE_ENTRY_RE.match(reply_to):
+                    return 400, {"ok": False,
+                                 "code": "invalid_reply_to",
+                                 "error": "reply_to must be "
+                                          "a transcript entry "
+                                          "id; nothing was "
+                                          "scheduled"}
+                forwarded["reply_to"] = reply_to
+            # Only text + send_at + reply_to cross the
+            # bridge; the adapter re-validates the time,
+            # resolves any quote server-side, and holds
+            # the message until due.
+            return server._console_call(
+                "POST", "/console/scheduled", forwarded)
+
+        @self.route("POST", "/console/scheduled/cancel",
+                    description="Cancel one pending scheduled "
+                                "Devon web-console message "
+                                "(owner only)")
+        def console_scheduled_cancel(body: dict[str, Any],
+                                     query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            sched_id = body.get("id")
+            if not isinstance(sched_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(sched_id):
+                return 400, {"ok": False,
+                             "code": "invalid_scheduled_id",
+                             "error": "id must be a scheduled "
+                                      "message id; nothing "
+                                      "was changed"}
+            return server._console_call(
+                "POST", "/console/scheduled/cancel",
+                {"id": sched_id})
+
         @self.route("POST", "/console/transcript/clear",
                     description="Clear the synced web-console "
                                 "transcript everywhere (owner only)")

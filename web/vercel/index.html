@@ -90,6 +90,13 @@
         </span>
         <button class="btn btn-primary" type="submit" id="chat-send">Send</button>
         <span id="chat-draft-status" class="field-hint" role="status"></span>
+        <div id="chat-sched-box">
+          <label class="field-hint">Send later
+            <input id="chat-sched-when" type="datetime-local"></label>
+          <button id="chat-sched-btn" class="btn btn-ghost" type="button">Schedule</button>
+          <span id="chat-sched-state" class="field-hint" role="status"></span>
+          <div id="chat-sched-list" aria-label="Scheduled messages"></div>
+        </div>
       </form>
       <div class="chat-controls">
         <span class="field-hint">Replies arrive as Devon sends them; typing

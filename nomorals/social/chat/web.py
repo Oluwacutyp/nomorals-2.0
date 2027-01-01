@@ -380,7 +380,12 @@ aria-label="Search transcript" autocomplete="off">
 <button id="recdiscard" type="button">Discard</button>
 <button id="recagain" type="button">Re-record</button></span>
 <button id="send" type="submit">Send</button>
-<span id="draftstatus" role="status"></span></form>
+<span id="draftstatus" role="status"></span>
+<div id="schedbox"><label>Send later
+<input id="schedwhen" type="datetime-local"></label>
+<button id="schedbtn" type="button">Schedule</button>
+<span id="schedstate" role="status"></span>
+<div id="schedlist" aria-label="Scheduled messages"></div></div></form>
 <div id="shortcutsmodal" hidden>
 <div class="shortcutscard" role="dialog" aria-modal="true" aria-labelledby="shortcutstitle">
 <h2 id="shortcutstitle">Keyboard shortcuts</h2>
@@ -1304,6 +1309,75 @@ function dictationErrorNote(error) {
   return "Dictation failed in this browser - type instead.";
 }
 /* dictation:end */
+/* scheduled:start — pure scheduled-send logic, node-tested by
+ * extraction; identical in both UIs. Validation and labels
+ * only: the server store is the truth, this never sends. */
+var SCHEDULED_MAX_AHEAD_MS = 366 * 24 * 3600 * 1000;
+function scheduledValidate(text, sendAtMs, nowMs, attachCount) {
+  if (attachCount > 0) return { ok: false, error:
+    "Scheduled send is text-only for now - remove the " +
+    "attachments (or the voice recording) and schedule the " +
+    "words, or Send now with them attached. Nothing was " +
+    "scheduled." };
+  if (!text || !String(text).trim()) return { ok: false,
+    error: "Write the message first, then schedule it. " +
+    "Nothing was scheduled." };
+  if (typeof sendAtMs !== "number" || !isFinite(sendAtMs))
+    return { ok: false, error:
+      "Pick a date and time for the scheduled send. " +
+      "Nothing was scheduled." };
+  if (sendAtMs <= nowMs + 4000) return { ok: false, error:
+    "That time is in the past (or too close to now) - " +
+    "pick a future time, or just Send. Nothing was " +
+    "scheduled." };
+  if (sendAtMs > nowMs + SCHEDULED_MAX_AHEAD_MS)
+    return { ok: false, error:
+      "That is more than a year ahead - pick a time " +
+      "within the next year. Nothing was scheduled." };
+  return { ok: true, error: "" };
+}
+function scheduledWhenText(sendAtMs, nowMs) {
+  var diff = sendAtMs - nowMs;
+  if (diff <= 0) return "overdue - sends as soon as " +
+    "Devon is running";
+  if (diff < 60000) return "in under a minute";
+  var mins = Math.round(diff / 60000);
+  if (mins < 60) return "in " + mins + (mins === 1 ?
+    " minute" : " minutes");
+  var hours = Math.round(diff / 3600000);
+  if (hours < 24) return "in " + hours + (hours === 1 ?
+    " hour" : " hours");
+  var days = Math.round(diff / 86400000);
+  return "in " + days + (days === 1 ? " day" : " days");
+}
+function scheduledCleanList(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  for (var i = 0; i < raw.length && out.length < 50; i++) {
+    var item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    if (typeof item.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(item.id) ||
+        seen[item.id]) continue;
+    if (typeof item.text !== "string" || !item.text.trim())
+      continue;
+    if (typeof item.send_at !== "number" ||
+        !isFinite(item.send_at)) continue;
+    seen[item.id] = true;
+    out.push({ id: item.id,
+      text: item.text.slice(0, 20000),
+      send_at: item.send_at });
+  }
+  out.sort(function (a, b) { return a.send_at - b.send_at; });
+  return out;
+}
+function scheduledLabel(item, nowMs) {
+  var words = String(item.text || "").replace(/\s+/g, " ");
+  if (words.length > 80) words = words.slice(0, 80) + "...";
+  return scheduledWhenText(item.send_at * 1000, nowMs) +
+    " - " + words;
+}
+/* scheduled:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -4009,6 +4083,67 @@ if(dictateBtn)dictateBtn.onclick=toggleDictation;
 syncDictateButton();
 window.addEventListener("pagehide",function(){
 stopDictation();});
+
+/* Scheduled send: composer text held server-side until the
+ * chosen time, then fired through the same runtime intake.
+ * Text-only (media TTL would expire first) - attachments
+ * refuse in words. List/cancel ride the same owner header. */
+function setSchedState(note){
+var e=document.getElementById("schedstate");
+if(e)e.textContent=note||"";}
+function renderScheduled(items){
+var box=document.getElementById("schedlist");if(!box)return;
+box.textContent="";
+scheduledCleanList(items).forEach(function(item){
+var row=document.createElement("div");
+var label=document.createElement("span");
+label.textContent="Scheduled: "+
+scheduledLabel(item,Date.now())+" ";
+var btn=document.createElement("button");
+btn.type="button";btn.textContent="Cancel";
+btn.onclick=function(){
+call("/console/scheduled/cancel",{method:"POST",
+body:JSON.stringify({id:item.id})}).then(function(){
+setSchedState("Scheduled message cancelled - it "+
+"will not be sent.");refreshScheduled();
+}).catch(function(e){setSchedState(
+"Could not cancel: "+e.message);});};
+row.appendChild(label);row.appendChild(btn);
+box.appendChild(row);});}
+function refreshScheduled(){
+return call("/console/scheduled",{method:"GET"})
+.then(function(d){renderScheduled(d.scheduled||[]);})
+.catch(function(){});}
+var schedBtn=document.getElementById("schedbtn");
+if(schedBtn)schedBtn.onclick=function(){
+var box=document.getElementById("text");
+var when=document.getElementById("schedwhen");
+var text=box?box.value:"";
+var sendAtMs=when&&when.value?
+new Date(when.value).getTime():NaN;
+var attachCount=(typeof pickedFiles!=="undefined"&&
+pickedFiles?pickedFiles.length:0)+
+(typeof recordedFile!=="undefined"&&recordedFile?1:0);
+var check=scheduledValidate(text,sendAtMs,Date.now(),
+attachCount);
+if(!check.ok){setSchedState(check.error);return;}
+var payload={text:text,send_at:sendAtMs/1000};
+if(pendingReply&&pendingReply.id)
+payload.reply_to=pendingReply.id;
+schedBtn.disabled=true;
+call("/console/scheduled",{method:"POST",
+body:JSON.stringify(payload)}).then(function(d){
+schedBtn.disabled=false;
+if(box)box.value="";clearReply();clearDraft();
+setSchedState("Scheduled - Devon will get it "+
+scheduledWhenText(sendAtMs,Date.now())+
+". Cancel it below any time before then.");
+renderScheduled(d.scheduled||[]);
+}).catch(function(e){schedBtn.disabled=false;
+setSchedState("Not scheduled: "+e.message+
+" Your words are still in the box.");});};
+refreshScheduled();
+setInterval(refreshScheduled,30000);
 document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
 stopDictation();
 var box=document.getElementById("text"),text=box.value.trim();
@@ -4513,6 +4648,25 @@ _MAX_DEDUPE_IDS = register_cap(
          "exactly-once outbox retries",
     protective=True,
 )
+
+#: Scheduled-send bound: pending owner messages held
+#: server-side for a chosen future time. Over the cap,
+#: scheduling refuses naming the bound - never a silent
+#: drop of an already-scheduled message.
+_MAX_SCHEDULED = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_SCHEDULED",
+    50,
+    area="social",
+    what="pending scheduled web-console messages retained",
+    protective=True,
+)
+
+#: A scheduled send may be at most this far ahead; further
+#: refuses in words. A time already past at fire moment
+#: (bot was down) fires late on the next tick, labelled
+#: with its lateness - never silently dropped.
+_SCHEDULED_MAX_AHEAD_SECONDS = 366 * 24 * 3600
+_SCHEDULED_MIN_LEAD_SECONDS = 4
 
 _TRANSCRIPT_MAX_TEXT = 20_000
 _TRANSCRIPT_IMPORT_MAX = 100
@@ -5055,7 +5209,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/edit",
                         "/console/transcript/delete",
                         "/console/transcript/pin",
-                        "/console/transcript/react"):
+                        "/console/transcript/react",
+                        "/console/scheduled",
+                        "/console/scheduled/cancel"):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
@@ -5097,6 +5253,83 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
             return
         adapter = self.adapter
+        if path == "/console/scheduled/cancel":
+            sched_id = payload.get("id")
+            if not isinstance(sched_id, str) or \
+                    not _ENTRY_ID_RE.match(sched_id):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_scheduled_id",
+                    "error": "id must be a scheduled message "
+                             "id; nothing was changed"})
+                return
+            status, result = adapter.cancel_scheduled(sched_id)
+            self._send_json(status, result)
+            return
+        if path == "/console/scheduled":
+            # Only text + send_at + reply_to cross into the
+            # adapter; claimed identity/words-to-quote are
+            # ignored - the quote resolves server-side like
+            # a normal send, attachments are refused in
+            # words (media TTL would expire before firing).
+            if payload.get("attachments") or \
+                    payload.get("attachment"):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "scheduled_text_only",
+                    "error": "scheduled send is text-only "
+                             "for now - remove the "
+                             "attachments and schedule the "
+                             "words, or Send now with them "
+                             "attached; nothing was "
+                             "scheduled"})
+                return
+            sched_text = payload.get("text")
+            if not isinstance(sched_text, str) or \
+                    not sched_text.strip():
+                self._send_json(400, {
+                    "ok": False, "code": "text_required",
+                    "error": "write the message first, "
+                             "then schedule it; nothing "
+                             "was scheduled"})
+                return
+            send_at = payload.get("send_at")
+            if isinstance(send_at, bool) or \
+                    not isinstance(send_at, (int, float)):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_send_at",
+                    "error": "send_at must be a unix "
+                             "timestamp; nothing was "
+                             "scheduled"})
+                return
+            reply_to = payload.get("reply_to")
+            quote = None
+            if reply_to is not None and reply_to != "":
+                if not isinstance(reply_to, str) or \
+                        not _ENTRY_ID_RE.match(reply_to):
+                    self._send_json(400, {
+                        "ok": False,
+                        "code": "invalid_reply_to",
+                        "error": "reply_to must be a "
+                                 "transcript entry id; "
+                                 "nothing was scheduled"})
+                    return
+                quote = adapter.resolve_quote(reply_to)
+                if quote is None or \
+                        quote.get("deleted") is True:
+                    self._send_json(400, {
+                        "ok": False,
+                        "code": "reply_target_unknown",
+                        "error": "the message you are "
+                                 "replying to is not in the "
+                                 "synced transcript - cancel "
+                                 "the reply and schedule "
+                                 "again; nothing was "
+                                 "scheduled"})
+                    return
+            status, result = adapter.schedule_message(
+                sched_text, float(send_at), quote=quote)
+            self._send_json(status, result)
+            return
         if path == "/console/transcript/clear":
             self._send_json(200, {"ok": True,
                                   **adapter.clear_transcript()})
@@ -5447,6 +5680,11 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, {"ok": True, **payload})
             return
+        if path == "/console/scheduled":
+            self._send_json(200, {"ok": True,
+                                  "scheduled":
+                                  adapter.list_scheduled()})
+            return
         if path == "/console/transcript":
             query = urllib.parse.parse_qs(parsed.query)
             try:
@@ -5625,6 +5863,14 @@ class WebAdapter(ChatAdapter):
         #: offline-outbox retries; bounded, persisted with the
         #: transcript, descriptors only (never bytes/paths).
         self._delivered: list[dict[str, Any]] = []
+        #: Pending scheduled sends [{id, text, send_at,
+        #: created_ts, quote?}] held server-side until due,
+        #: persisted beside the transcript so a restart
+        #: neither loses nor duplicates them.
+        self._scheduled: list[dict[str, Any]] = []
+        self._scheduled_firing: set[str] = set()
+        self._scheduled_stop = threading.Event()
+        self._scheduled_error = ""
         self._transcript_seq = 0
         self._transcript_epoch = 0
         self._media_store_error = ""
@@ -5649,6 +5895,7 @@ class WebAdapter(ChatAdapter):
         if self.transcript_dir:
             with self._lock:
                 self._load_transcript_locked()
+                self._load_scheduled_locked()
         if self.media_dir:
             with self._lock:
                 self._load_media_store_locked(sweep_orphans=True)
@@ -5677,9 +5924,18 @@ class WebAdapter(ChatAdapter):
                 "requests resolve to localhost only — set "
                 "chat.web_console_token to require one", self.host, self.port)
         _log.info("web console adapter listening on %s:%d", self.host, self.port)
+        # Scheduled sends fire from this thread through the
+        # same intake as a typed message; overdue items
+        # (bot was down at their time) fire late on the
+        # first tick, labelled with their lateness.
+        self._scheduled_stop.clear()
+        threading.Thread(target=self._scheduled_loop,
+                         daemon=True,
+                         name="web-scheduled-send").start()
         self._server.serve_forever(poll_interval=0.5)
 
     def stop(self) -> None:
+        self._scheduled_stop.set()
         super().stop()
         server, self._server = self._server, None
         if server is None:
@@ -6184,6 +6440,274 @@ class WebAdapter(ChatAdapter):
             if len(self._delivered) > cap:
                 del self._delivered[:len(self._delivered) - cap]
             self._persist_transcript_locked()
+
+    # ── scheduled send ──────────────────────────────────────
+    # Owner text held server-side until a chosen time, then
+    # fired through the same runtime intake as a typed
+    # message (record + dedupe-claim + _deliver). Persisted
+    # as scheduled.json beside the transcript (0o700/0o600,
+    # no credential/path inside; a quote is the server-built
+    # snapshot only). Exactly-once across restart: the
+    # scheduled id doubles as the delivered client_id, so a
+    # crash after delivery but before removal answers the
+    # dedupe record on the next tick instead of delivering
+    # twice. Overdue items fire late, labelled - never
+    # silently dropped. Text-only: attachment bytes live
+    # under a 1h media TTL and would expire before firing,
+    # so the routes refuse them in words.
+
+    def _scheduled_path(self) -> str:
+        return os.path.join(self.transcript_dir,
+                            "scheduled.json")
+
+    def _persist_scheduled_locked(self) -> None:
+        """Write pending scheduled sends atomically. Lock held."""
+        if not self.transcript_dir:
+            return
+        payload = json.dumps({
+            "version": 1, "scheduled": self._scheduled,
+        }, sort_keys=True).encode()
+        try:
+            os.makedirs(self.transcript_dir, mode=0o700,
+                        exist_ok=True)
+            try:
+                os.chmod(self.transcript_dir, 0o700)
+            except OSError:
+                pass
+            self._atomic_write(self._scheduled_path(), payload)
+            self._scheduled_error = ""
+        except OSError as exc:
+            self._scheduled_error = type(exc).__name__
+            _log.warning("web scheduled write failed (%s); "
+                         "pending sends stay in-process only",
+                         type(exc).__name__)
+
+    def _load_scheduled_locked(self) -> None:
+        """Load + re-validate pending scheduled sends. Lock held."""
+        if not self.transcript_dir:
+            return
+        try:
+            with open(self._scheduled_path(), "rb") as handle:
+                raw = handle.read(2_000_001)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self._scheduled_error = type(exc).__name__
+            _log.warning("web scheduled unreadable (%s); "
+                         "starting empty", type(exc).__name__)
+            return
+        try:
+            parsed = json.loads(raw)
+            if (not isinstance(parsed, dict)
+                    or parsed.get("version") != 1
+                    or not isinstance(
+                        parsed.get("scheduled"), list)):
+                raise ValueError("bad scheduled shape")
+        except (ValueError, TypeError):
+            self._scheduled_error = "corrupt_scheduled"
+            _log.warning("web scheduled corrupt; quarantining "
+                         "it and starting empty")
+            try:
+                os.replace(self._scheduled_path(),
+                           f"{self._scheduled_path()}.corrupt-"
+                           f"{int(time.time())}")
+            except OSError:
+                pass
+            return
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_item in parsed["scheduled"]:
+            if not isinstance(raw_item, dict):
+                continue
+            sched_id = str(raw_item.get("id") or "")
+            text = raw_item.get("text")
+            if not _ENTRY_ID_RE.match(sched_id) or \
+                    sched_id in seen or \
+                    not isinstance(text, str) or \
+                    not text.strip():
+                continue
+            try:
+                send_at = float(raw_item.get("send_at"))
+                created = float(
+                    raw_item.get("created_ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if send_at != send_at or \
+                    send_at in (float("inf"), float("-inf")):
+                continue
+            seen.add(sched_id)
+            item: dict[str, Any] = {
+                "id": sched_id,
+                "text": text[:_TRANSCRIPT_MAX_TEXT],
+                "send_at": send_at, "created_ts": created}
+            quote = _clean_quote(raw_item.get("quote"))
+            if quote is not None:
+                item["quote"] = quote
+            items.append(item)
+        items.sort(key=lambda i: i["send_at"])
+        self._scheduled = items[:_MAX_SCHEDULED or 50]
+
+    def list_scheduled(self) -> list[dict[str, Any]]:
+        """Pending scheduled sends, soonest first (copies)."""
+        with self._lock:
+            return [dict(i) for i in sorted(
+                self._scheduled,
+                key=lambda i: i["send_at"])]
+
+    def schedule_message(
+            self, text: str, send_at: float, *,
+            quote: dict[str, Any] | None = None,
+            now: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Hold one owner message until ``send_at`` (unix)."""
+        now = time.time() if now is None else now
+        if not isinstance(text, str) or not text.strip():
+            return 400, {"ok": False, "code": "text_required",
+                         "error": "write the message first, "
+                                  "then schedule it; nothing "
+                                  "was scheduled"}
+        if send_at != send_at or \
+                send_at in (float("inf"), float("-inf")):
+            return 400, {"ok": False,
+                         "code": "invalid_send_at",
+                         "error": "that is not a real time; "
+                                  "nothing was scheduled"}
+        if send_at <= now + _SCHEDULED_MIN_LEAD_SECONDS:
+            return 400, {"ok": False,
+                         "code": "send_at_in_past",
+                         "error": "that time is in the past "
+                                  "(or too close to now) - "
+                                  "pick a future time, or "
+                                  "just Send; nothing was "
+                                  "scheduled"}
+        if send_at > now + _SCHEDULED_MAX_AHEAD_SECONDS:
+            return 400, {"ok": False,
+                         "code": "send_at_too_far",
+                         "error": "that is more than a year "
+                                  "ahead - pick a time "
+                                  "within the next year; "
+                                  "nothing was scheduled"}
+        with self._lock:
+            cap = _MAX_SCHEDULED or 50
+            if len(self._scheduled) >= cap:
+                return 409, {
+                    "ok": False, "code": "scheduled_limit",
+                    "error": f"at most {cap} messages can "
+                             "be scheduled at once - cancel "
+                             "one below first; nothing was "
+                             "scheduled"}
+            item: dict[str, Any] = {
+                "id": "sched-" + secrets.token_hex(8),
+                "text": text[:_TRANSCRIPT_MAX_TEXT],
+                "send_at": float(send_at),
+                "created_ts": now}
+            clean_quote = _clean_quote(quote)
+            if clean_quote is not None:
+                item["quote"] = clean_quote
+            self._scheduled.append(item)
+            self._scheduled.sort(key=lambda i: i["send_at"])
+            self._persist_scheduled_locked()
+            return 200, {"ok": True, "scheduled_item": dict(item),
+                         "scheduled": [dict(i) for i in
+                                       self._scheduled]}
+
+    def cancel_scheduled(
+            self, sched_id: str) -> tuple[int, dict[str, Any]]:
+        """Cancel one pending scheduled send by id."""
+        with self._lock:
+            kept = [i for i in self._scheduled
+                    if i["id"] != sched_id]
+            if len(kept) == len(self._scheduled):
+                return 404, {
+                    "ok": False,
+                    "code": "scheduled_unknown",
+                    "error": "that scheduled message is "
+                             "not pending (it may already "
+                             "have been sent or cancelled); "
+                             "nothing was changed"}
+            self._scheduled = kept
+            self._persist_scheduled_locked()
+            return 200, {"ok": True,
+                         "scheduled": [dict(i) for i in kept]}
+
+    def fire_due_scheduled(
+            self, now: float | None = None) -> int:
+        """Deliver every due scheduled send exactly once.
+
+        Returns how many fired. With no runtime handler yet
+        (adapter not running) items stay pending - they fire
+        on the first tick after run(), late and labelled.
+        """
+        now = time.time() if now is None else now
+        if self._handler is None:
+            return 0
+        with self._lock:
+            due = [dict(i) for i in self._scheduled
+                   if i["send_at"] <= now
+                   and i["id"] not in self._scheduled_firing]
+            for item in due:
+                self._scheduled_firing.add(item["id"])
+        fired = 0
+        for item in due:
+            try:
+                if self.delivered_reply(item["id"]) is not None:
+                    # Delivered before a crash that lost the
+                    # removal: dedupe record is the proof,
+                    # never deliver twice.
+                    with self._lock:
+                        self._scheduled = [
+                            i for i in self._scheduled
+                            if i["id"] != item["id"]]
+                        self._persist_scheduled_locked()
+                    continue
+                quote = _clean_quote(item.get("quote"))
+                meta: dict[str, Any] = {
+                    "surface": "web-console",
+                    "web_client_id": item["id"],
+                    "scheduled_send_at": item["send_at"],
+                    "scheduled_late_seconds": max(
+                        0.0, now - item["send_at"]),
+                }
+                if quote is not None:
+                    from .notification_ledger import (
+                        redact_phones)
+                    quoted_text = redact_phones(quote["text"])
+                    meta["quoted_text"] = quoted_text
+                    meta["reply_to_text"] = quoted_text
+                    meta["reply_to_sender"] = {
+                        "id": quote["role"],
+                        "name": "Devon" if
+                        quote["role"] == "devon" else "you",
+                    }
+                message = ChatMessage(
+                    chat=self.chat, incoming=True,
+                    text=item["text"], sender="you",
+                    media=[],
+                    reply_to=quote["id"] if quote else "",
+                    message_id=f"web-{int(now * 1000)}",
+                    meta=meta)
+                entry = self.record_transcript(
+                    "you", item["text"], quote=quote)
+                self.remember_delivered(
+                    item["id"], entry, [], quote)
+                self._deliver(self._handler, message)
+                with self._lock:
+                    self._scheduled = [
+                        i for i in self._scheduled
+                        if i["id"] != item["id"]]
+                    self._persist_scheduled_locked()
+                fired += 1
+            finally:
+                with self._lock:
+                    self._scheduled_firing.discard(item["id"])
+        return fired
+
+    def _scheduled_loop(self) -> None:
+        while not self._scheduled_stop.wait(2.0):
+            try:
+                self.fire_due_scheduled()
+            except Exception:  # noqa: BLE001 - keep ticking
+                _log.exception("scheduled send tick failed")
 
     def resolve_quote(
             self, entry_id: str) -> dict[str, Any] | None:

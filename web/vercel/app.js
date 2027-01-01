@@ -1337,6 +1337,75 @@ function dictationErrorNote(error) {
   return "Dictation failed in this browser - type instead.";
 }
 /* dictation:end */
+/* scheduled:start — pure scheduled-send logic, node-tested by
+ * extraction; identical in both UIs. Validation and labels
+ * only: the server store is the truth, this never sends. */
+var SCHEDULED_MAX_AHEAD_MS = 366 * 24 * 3600 * 1000;
+function scheduledValidate(text, sendAtMs, nowMs, attachCount) {
+  if (attachCount > 0) return { ok: false, error:
+    "Scheduled send is text-only for now - remove the " +
+    "attachments (or the voice recording) and schedule the " +
+    "words, or Send now with them attached. Nothing was " +
+    "scheduled." };
+  if (!text || !String(text).trim()) return { ok: false,
+    error: "Write the message first, then schedule it. " +
+    "Nothing was scheduled." };
+  if (typeof sendAtMs !== "number" || !isFinite(sendAtMs))
+    return { ok: false, error:
+      "Pick a date and time for the scheduled send. " +
+      "Nothing was scheduled." };
+  if (sendAtMs <= nowMs + 4000) return { ok: false, error:
+    "That time is in the past (or too close to now) - " +
+    "pick a future time, or just Send. Nothing was " +
+    "scheduled." };
+  if (sendAtMs > nowMs + SCHEDULED_MAX_AHEAD_MS)
+    return { ok: false, error:
+      "That is more than a year ahead - pick a time " +
+      "within the next year. Nothing was scheduled." };
+  return { ok: true, error: "" };
+}
+function scheduledWhenText(sendAtMs, nowMs) {
+  var diff = sendAtMs - nowMs;
+  if (diff <= 0) return "overdue - sends as soon as " +
+    "Devon is running";
+  if (diff < 60000) return "in under a minute";
+  var mins = Math.round(diff / 60000);
+  if (mins < 60) return "in " + mins + (mins === 1 ?
+    " minute" : " minutes");
+  var hours = Math.round(diff / 3600000);
+  if (hours < 24) return "in " + hours + (hours === 1 ?
+    " hour" : " hours");
+  var days = Math.round(diff / 86400000);
+  return "in " + days + (days === 1 ? " day" : " days");
+}
+function scheduledCleanList(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  for (var i = 0; i < raw.length && out.length < 50; i++) {
+    var item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    if (typeof item.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(item.id) ||
+        seen[item.id]) continue;
+    if (typeof item.text !== "string" || !item.text.trim())
+      continue;
+    if (typeof item.send_at !== "number" ||
+        !isFinite(item.send_at)) continue;
+    seen[item.id] = true;
+    out.push({ id: item.id,
+      text: item.text.slice(0, 20000),
+      send_at: item.send_at });
+  }
+  out.sort(function (a, b) { return a.send_at - b.send_at; });
+  return out;
+}
+function scheduledLabel(item, nowMs) {
+  var words = String(item.text || "").replace(/\s+/g, " ");
+  if (words.length > 80) words = words.slice(0, 80) + "...";
+  return scheduledWhenText(item.send_at * 1000, nowMs) +
+    " - " + words;
+}
+/* scheduled:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -4807,6 +4876,89 @@ function lightboxDownloadName(m){
   window.addEventListener("pagehide", function () {
     stopDictation();
   });
+
+
+  /* Scheduled send: composer text held server-side until the
+   * chosen time, then fired through the same runtime intake.
+   * Text-only (media TTL would expire first) - attachments
+   * refuse in words. List/cancel ride the owner header. */
+  function setSchedState(note) {
+    var elx = $("chat-sched-state");
+    if (elx) elx.textContent = note || "";
+  }
+  function renderScheduled(items) {
+    var box = $("chat-sched-list");
+    if (!box) return;
+    box.textContent = "";
+    scheduledCleanList(items).forEach(function (item) {
+      var row = document.createElement("div");
+      var label = document.createElement("span");
+      label.textContent = "Scheduled: " +
+        scheduledLabel(item, Date.now()) + " ";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost";
+      btn.textContent = "Cancel";
+      btn.addEventListener("click", function () {
+        api("/console/scheduled/cancel", { method: "POST",
+          body: { id: item.id } }).then(function () {
+          setSchedState("Scheduled message cancelled - " +
+            "it will not be sent.");
+          refreshScheduled();
+        }).catch(function (e) {
+          setSchedState("Could not cancel: " + e.message);
+        });
+      });
+      row.appendChild(label);
+      row.appendChild(btn);
+      box.appendChild(row);
+    });
+  }
+  function refreshScheduled() {
+    return api("/console/scheduled", { method: "GET" })
+      .then(function (d) {
+        renderScheduled((d && d.scheduled) || []);
+      }).catch(function () {});
+  }
+  var schedBtn = $("chat-sched-btn");
+  if (schedBtn) schedBtn.addEventListener("click",
+    function () {
+      var box = $("chat-input");
+      var when = $("chat-sched-when");
+      var text = box ? box.value : "";
+      var sendAtMs = when && when.value ?
+        new Date(when.value).getTime() : NaN;
+      var attachCount =
+        (typeof pickedFiles !== "undefined" && pickedFiles ?
+          pickedFiles.length : 0) +
+        (typeof recordedFile !== "undefined" && recordedFile ?
+          1 : 0);
+      var check = scheduledValidate(text, sendAtMs,
+        Date.now(), attachCount);
+      if (!check.ok) { setSchedState(check.error); return; }
+      var payload = { text: text, send_at: sendAtMs / 1000 };
+      if (typeof pendingReply !== "undefined" &&
+          pendingReply && pendingReply.id)
+        payload.reply_to = pendingReply.id;
+      schedBtn.disabled = true;
+      api("/console/scheduled", { method: "POST",
+        body: payload }).then(function (d) {
+        schedBtn.disabled = false;
+        if (box) box.value = "";
+        if (typeof clearReply === "function") clearReply();
+        clearDraft();
+        setSchedState("Scheduled - Devon will get it " +
+          scheduledWhenText(sendAtMs, Date.now()) +
+          ". Cancel it below any time before then.");
+        renderScheduled((d && d.scheduled) || []);
+      }).catch(function (e) {
+        schedBtn.disabled = false;
+        setSchedState("Not scheduled: " + e.message +
+          " Your words are still in the box.");
+      });
+    });
+  refreshScheduled();
+  setInterval(refreshScheduled, 30000);
 
   /* ── status ───────────────────────────────────────────────── */
 
