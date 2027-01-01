@@ -804,6 +804,10 @@ function cleanQuote(raw) {
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
     text: raw.text.slice(0, 1000) };
+  if (raw.text.length > 1000 ||
+      raw.text_truncated === true) {
+    out.text_truncated = true;
+  }
   if (raw.edited === true) out.edited = true;
   /* Only the random sending-device tag rides a quote of
    * an owner entry; claimed names never ride, junk
@@ -831,7 +835,8 @@ function quoteLabel(quote, presenceRaw) {
   var text = q.text.length > 140 ? q.text.slice(0, 140) + "…" : q.text;
   return "Replying to " + who +
     (deviceName ? " (sent on " + deviceName + ")" : "") +
-    ": " + text + (q.edited ? " (edited)" : "");
+    ": " + text + (q.edited ? " (edited)" : "") +
+    (q.text_truncated ? " (first 1000 characters kept)" : "");
 }
 function canReply(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6753,6 +6758,10 @@ function cleanPin(raw) {
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
     text: raw.text.slice(0, 1000) };
+  if (raw.text.length > 1000 ||
+      raw.text_truncated === true) {
+    out.text_truncated = true;
+  }
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
   if (device) out.device = device;
@@ -6813,7 +6822,8 @@ function pinLabel(pin, presenceRaw) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Pinned · " + who + ": " + text +
-    (p.edited ? " (edited)" : "") + origin;
+    (p.edited ? " (edited)" : "") +
+    (p.text_truncated ? " (first 1000 characters kept)" : "") + origin;
 }
 function canPinEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6984,6 +6994,10 @@ function cleanSavedItem(raw) {
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
     text: raw.text.slice(0, 1000) };
+  if (raw.text.length > 1000 ||
+      raw.text_truncated === true) {
+    out.text_truncated = true;
+  }
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
   if (savedTs) out.saved_ts = savedTs;
@@ -7046,7 +7060,8 @@ function savedLabel(item, presenceRaw) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Saved · " + who + ": " + text +
-    (p.edited ? " (edited)" : "") + origin;
+    (p.edited ? " (edited)" : "") +
+    (p.text_truncated ? " (first 1000 characters kept)" : "") + origin;
 }
 function canSaveEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -7222,6 +7237,10 @@ function cleanReminderItem(raw) {
   if (typeof raw.text !== "string") return null;
   base.role = role;
   base.text = raw.text.slice(0, 1000);
+  if (raw.text.length > 1000 ||
+      raw.text_truncated === true) {
+    base.text_truncated = true;
+  }
   if (raw.edited === true) base.edited = true;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
@@ -7299,7 +7318,8 @@ function reminderLabel(item, nowMs, presenceRaw) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "⏰ " + when + " · " + who + ": " + text +
-    (p.edited ? " (edited)" : "") + setOn;
+    (p.edited ? " (edited)" : "") +
+    (p.text_truncated ? " (first 1000 characters kept)" : "") + setOn;
 }
 function remindValidate(remindAtMs, nowMs) {
   if (typeof remindAtMs !== "number" ||
@@ -7504,6 +7524,11 @@ function threadSnapshot(entry, relation, depth,
   item.role = (role === "devon") ? "devon" : "you";
   item.text = (typeof entry.text === "string")
     ? entry.text.slice(0, 1000) : "";
+  if ((typeof entry.text === "string" &&
+       entry.text.length > 1000) ||
+      entry.text_truncated === true) {
+    item.text_truncated = true;
+  }
   if (entry.edited === true) item.edited = true;
   if (item.role === "you" &&
       typeof deviceLabelFor === "function") {
@@ -7638,7 +7663,9 @@ function threadLabel(item) {
     ? item.deviceName : "";
   return indent + (item.relation === "focus" ? "● " : "") +
     who + (sentName ? " (sent on " + sentName + ")" : "") +
-    ": " + text + (item.edited ? " (edited)" : "");
+    ": " + text + (item.edited ? " (edited)" : "") +
+    (item.text_truncated
+      ? " (first 1000 characters kept)" : "");
 }
 function threadTitle(thread) {
   if (!thread || !Array.isArray(thread.items)) return "";
@@ -11448,6 +11475,9 @@ function buildTranscriptExport(entries, pins, reactions, floor,
       else {
         exportedQuote.role = quote.role;
         exportedQuote.text = quote.text;
+        if (quote.text_truncated) {
+          exportedQuote.text_truncated = true;
+        }
         if (quote.edited) exportedQuote.edited = true;
         if (quote.role === "you") {
           var quoteSentOn = exportDeviceName(
@@ -11574,7 +11604,8 @@ function transcriptExportMarkdown(exp) {
           ? cleanExportDeviceName(q.sent_on) : "";
         lines.push("> — " + qwho +
           (qSentOn ? " (sent on " + qSentOn + ")" : "") +
-          (q.edited ? " (edited)" : ""), "");
+          (q.edited ? " (edited)" : "") +
+          (q.text_truncated ? " (first 1000 characters kept)" : ""), "");
       }
     }
     if (e.text) lines.push(e.text, "");
@@ -18271,6 +18302,9 @@ def _clean_synced_draft(
                 return None
             quote = {"id": quote_id, "role": role,
                      "text": quote_text[:1000]}
+            if len(quote_text) > 1000 or \
+                    raw_quote.get("text_truncated") is True:
+                quote["text_truncated"] = True
             if raw_quote.get("edited") is True:
                 quote["edited"] = True
             device = raw_quote.get("device")
@@ -19096,6 +19130,13 @@ def _clean_quote(raw: Any) -> dict[str, Any] | None:
         return None
     out = {"id": quote_id, "role": role,
            "text": text[:_QUOTE_MAX_TEXT]}
+    # Snapshot-truncation honesty: derived from actual
+    # length; a server flag at exactly the cap survives
+    # persisted reload (import re-resolves quotes, so a
+    # claimed flag never enters synced history as fact).
+    if len(text) > _QUOTE_MAX_TEXT or \
+            raw.get("text_truncated") is True:
+        out["text_truncated"] = True
     if raw.get("edited") is True:
         out["edited"] = True
     device = raw.get("device")
@@ -19115,9 +19156,15 @@ def _quote_snapshot(entry: dict[str, Any]) -> dict[str, Any]:
     """
     if entry.get("deleted") is True:
         return {"id": str(entry.get("id") or ""), "deleted": True}
+    full = str(entry.get("text") or "")
     out = {"id": str(entry.get("id") or ""),
            "role": str(entry.get("role") or ""),
-           "text": str(entry.get("text") or "")[:_QUOTE_MAX_TEXT]}
+           "text": full[:_QUOTE_MAX_TEXT]}
+    if len(full) > _QUOTE_MAX_TEXT or \
+            entry.get("text_truncated") is True:
+        # Never present the first bound as the whole
+        # quoted/pinned/saved/reminded message.
+        out["text_truncated"] = True
     if entry.get("edited") is True:
         out["edited"] = True
     device = entry.get("sent_device")
@@ -20195,6 +20242,10 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             from .notification_ledger import redact_phones
 
             quoted_text = redact_phones(quote["text"])
+            if quote.get("text_truncated") is True:
+                # Devon sees the cut, not a silent tail loss.
+                quoted_text += "…"
+                meta["quoted_text_truncated"] = True
             meta["quoted_text"] = quoted_text
             meta["reply_to_text"] = quoted_text
             meta["reply_to_sender"] = {
@@ -21706,6 +21757,9 @@ class WebAdapter(ChatAdapter):
                     from .notification_ledger import (
                         redact_phones)
                     quoted_text = redact_phones(quote["text"])
+                    if quote.get("text_truncated") is True:
+                        quoted_text += "…"
+                        meta["quoted_text_truncated"] = True
                     meta["quoted_text"] = quoted_text
                     meta["reply_to_text"] = quoted_text
                     meta["reply_to_sender"] = {

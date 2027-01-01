@@ -577,6 +577,10 @@
     if (typeof raw.text !== "string") return null;
     var out = { id: raw.id, role: role,
       text: raw.text.slice(0, 1000) };
+    if (raw.text.length > 1000 ||
+        raw.text_truncated === true) {
+      out.text_truncated = true;
+    }
     if (raw.edited === true) out.edited = true;
     /* Only the random sending-device tag rides a quote
      * of an owner entry; claimed names never ride, junk
@@ -607,7 +611,8 @@
     return "Replying to " + who +
       (deviceName
         ? " (sent on " + deviceName + ")" : "") +
-      ": " + text + (q.edited ? " (edited)" : "");
+      ": " + text + (q.edited ? " (edited)" : "") +
+      (q.text_truncated ? " (first 1000 characters kept)" : "");
   }
   function canReply(entry) {
     return !!(entry && typeof entry.id === "string" &&
@@ -6530,6 +6535,10 @@ function cleanPin(raw) {
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
     text: raw.text.slice(0, 1000) };
+  if (raw.text.length > 1000 ||
+      raw.text_truncated === true) {
+    out.text_truncated = true;
+  }
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
   if (device) out.device = device;
@@ -6590,7 +6599,8 @@ function pinLabel(pin, presenceRaw) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Pinned · " + who + ": " + text +
-    (p.edited ? " (edited)" : "") + origin;
+    (p.edited ? " (edited)" : "") +
+    (p.text_truncated ? " (first 1000 characters kept)" : "") + origin;
 }
 function canPinEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6761,6 +6771,10 @@ function cleanSavedItem(raw) {
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
     text: raw.text.slice(0, 1000) };
+  if (raw.text.length > 1000 ||
+      raw.text_truncated === true) {
+    out.text_truncated = true;
+  }
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
   if (savedTs) out.saved_ts = savedTs;
@@ -6823,7 +6837,8 @@ function savedLabel(item, presenceRaw) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Saved · " + who + ": " + text +
-    (p.edited ? " (edited)" : "") + origin;
+    (p.edited ? " (edited)" : "") +
+    (p.text_truncated ? " (first 1000 characters kept)" : "") + origin;
 }
 function canSaveEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6999,6 +7014,10 @@ function cleanReminderItem(raw) {
   if (typeof raw.text !== "string") return null;
   base.role = role;
   base.text = raw.text.slice(0, 1000);
+  if (raw.text.length > 1000 ||
+      raw.text_truncated === true) {
+    base.text_truncated = true;
+  }
   if (raw.edited === true) base.edited = true;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
@@ -7076,7 +7095,8 @@ function reminderLabel(item, nowMs, presenceRaw) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "⏰ " + when + " · " + who + ": " + text +
-    (p.edited ? " (edited)" : "") + setOn;
+    (p.edited ? " (edited)" : "") +
+    (p.text_truncated ? " (first 1000 characters kept)" : "") + setOn;
 }
 function remindValidate(remindAtMs, nowMs) {
   if (typeof remindAtMs !== "number" ||
@@ -7281,6 +7301,11 @@ function threadSnapshot(entry, relation, depth,
   item.role = (role === "devon") ? "devon" : "you";
   item.text = (typeof entry.text === "string")
     ? entry.text.slice(0, 1000) : "";
+  if ((typeof entry.text === "string" &&
+       entry.text.length > 1000) ||
+      entry.text_truncated === true) {
+    item.text_truncated = true;
+  }
   if (entry.edited === true) item.edited = true;
   if (item.role === "you" &&
       typeof deviceLabelFor === "function") {
@@ -7415,7 +7440,9 @@ function threadLabel(item) {
     ? item.deviceName : "";
   return indent + (item.relation === "focus" ? "● " : "") +
     who + (sentName ? " (sent on " + sentName + ")" : "") +
-    ": " + text + (item.edited ? " (edited)" : "");
+    ": " + text + (item.edited ? " (edited)" : "") +
+    (item.text_truncated
+      ? " (first 1000 characters kept)" : "");
 }
 function threadTitle(thread) {
   if (!thread || !Array.isArray(thread.items)) return "";
@@ -11225,6 +11252,9 @@ function buildTranscriptExport(entries, pins, reactions, floor,
       else {
         exportedQuote.role = quote.role;
         exportedQuote.text = quote.text;
+        if (quote.text_truncated) {
+          exportedQuote.text_truncated = true;
+        }
         if (quote.edited) exportedQuote.edited = true;
         if (quote.role === "you") {
           var quoteSentOn = exportDeviceName(
@@ -11351,7 +11381,8 @@ function transcriptExportMarkdown(exp) {
           ? cleanExportDeviceName(q.sent_on) : "";
         lines.push("> — " + qwho +
           (qSentOn ? " (sent on " + qSentOn + ")" : "") +
-          (q.edited ? " (edited)" : ""), "");
+          (q.edited ? " (edited)" : "") +
+          (q.text_truncated ? " (first 1000 characters kept)" : ""), "");
       }
     }
     if (e.text) lines.push(e.text, "");
