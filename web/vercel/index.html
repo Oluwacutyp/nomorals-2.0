@@ -329,20 +329,32 @@
     <div class="panel">
       <div class="panel-head">
         <h1>Status</h1>
-        <p class="panel-note">What Devon is doing right now, from her own API.</p>
+        <p class="panel-note">What Devon is doing right now, from her own API.
+        <strong>Copy status link</strong> on a section reopens Status
+        there — the link carries only the section name, never any
+        status detail or token.</p>
         <button id="status-refresh" class="btn btn-small" type="button">Refresh</button>
       </div>
       <div id="status-cards" class="status-cards"></div>
-      <h2>Recent activity</h2>
-      <div id="events-list" class="events-list"></div>
-      <h2>What this connection can do</h2>
-      <p class="panel-note">Tools the saved token is allowed to call.</p>
-      <div id="tools-list" class="tools-list"></div>
-      <h2>Devon's public pages</h2>
-      <p class="panel-note">Served by her API on the same address — they open in a new tab.</p>
-      <div class="row">
-        <a id="link-devon" class="btn" href="#" target="_blank" rel="noopener">Open her page</a>
-        <a id="link-rules" class="btn" href="#" target="_blank" rel="noopener">Open group rules</a>
+      <div class="status-part" data-status-part="activity">
+        <h2>Recent activity</h2>
+        <button class="btn btn-small" type="button" data-status-copy="activity" title="Copies a link that reopens Status on this section. It carries only the section name — never any status detail or token.">Copy status link</button>
+        <div id="events-list" class="events-list"></div>
+      </div>
+      <div class="status-part" data-status-part="tools">
+        <h2>What this connection can do</h2>
+        <p class="panel-note">Tools the saved token is allowed to call.</p>
+        <button class="btn btn-small" type="button" data-status-copy="tools" title="Copies a link that reopens Status on this section. It carries only the section name — never any status detail or token.">Copy status link</button>
+        <div id="tools-list" class="tools-list"></div>
+      </div>
+      <div class="status-part" data-status-part="pages">
+        <h2>Devon's public pages</h2>
+        <p class="panel-note">Served by her API on the same address — they open in a new tab.</p>
+        <button class="btn btn-small" type="button" data-status-copy="pages" title="Copies a link that reopens Status on this section. It carries only the section name — never any status detail or token.">Copy status link</button>
+        <div class="row">
+          <a id="link-devon" class="btn" href="#" target="_blank" rel="noopener">Open her page</a>
+          <a id="link-rules" class="btn" href="#" target="_blank" rel="noopener">Open group rules</a>
+        </div>
       </div>
     </div>
   </section>

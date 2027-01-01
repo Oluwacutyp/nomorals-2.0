@@ -1765,7 +1765,8 @@ function panelDeepLinkParse(hash) {
         parts[i] === "search" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1822,7 +1823,8 @@ function msgDeepLinkParse(hash) {
         parts[i] === "search" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1902,7 +1904,8 @@ function threadDeepLinkParse(hash) {
         parts[i] === "search" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") {
+        parts[i] === "account" ||
+        parts[i] === "part") {
       i++;
       continue;
     }
@@ -2063,7 +2066,8 @@ function searchDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i] === "search") {
       var seg = typeof parts[i + 1] === "string"
         ? parts[i + 1] : "";
@@ -2213,6 +2217,10 @@ function viewDeepLinkParse(hash) {
         view === "pair" && !viewDropped) {
       i++; continue;
     }
+    if (parts[i] === "part" &&
+        view === "status" && !viewDropped) {
+      i++; continue;
+    }
     if (view === "chat" && !viewDropped &&
         (parts[i] === "panel" || parts[i] === "msg" ||
          parts[i] === "thread" ||
@@ -2296,7 +2304,8 @@ function settingsDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i] === "settings") {
       var clean = settingsDeepLinkClean(parts[i + 1]);
       if (clean && !section) {
@@ -2432,6 +2441,7 @@ function browserDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "account" ||
+        parts[i] === "part" ||
         parts[i] === "settings") { i++; continue; }
     if (parts[i] === "session") {
       var clean = browserDeepLinkDecode(parts[i + 1]);
@@ -2597,6 +2607,7 @@ function pairDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "session" ||
+        parts[i] === "part" ||
         parts[i] === "settings") { i++; continue; }
     if (parts[i] === "account") {
       var clean = pairDeepLinkDecode(parts[i + 1]);
@@ -2671,6 +2682,110 @@ function pairDeepLinkConsoleText() {
     "dropped from the address. Try /pair.";
 }
 /* pair-deeplink:end */
+/* status-deeplink:start — pure status-section
+ * deep-link logic, node-tested by extraction,
+ * identical in both UIs. A Status section lives
+ * in the hash as #/status/part/<section>,
+ * composed before any settings segment, so a
+ * copied or bookmarked link reopens Status on
+ * the same section (health, database, activity,
+ * tools or pages). Only the fixed section name
+ * ever rides the link — never a version, process
+ * id, provider, event, tool name, page address
+ * or any credential. Junk, duplicate or
+ * credential-shaped segments are dropped and
+ * named, never echoed. The console UI has no
+ * Status view, so a status link there is named
+ * and dropped, preserving the chat state. */
+var STATUS_DEEP_LINK_PARTS =
+  ["health", "database", "activity", "tools",
+   "pages"];
+function statusDeepLinkClean(raw) {
+  if (typeof raw !== "string") return "";
+  var part = raw.trim().toLowerCase();
+  return STATUS_DEEP_LINK_PARTS.indexOf(part) >= 0
+    ? part : "";
+}
+function statusDeepLinkDecode(raw) {
+  if (typeof raw !== "string" || !raw ||
+      raw.length > 80) return "";
+  try {
+    return statusDeepLinkClean(
+      decodeURIComponent(raw));
+  } catch (e) { return ""; }
+}
+function statusDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = (parts[0] || "chat").toLowerCase();
+  var part = "";
+  var dropped = 0;
+  var statusDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "thread" ||
+        parts[i] === "search" ||
+        parts[i] === "session" ||
+        parts[i] === "account" ||
+        parts[i] === "settings") { i++; continue; }
+    if (parts[i] === "part") {
+      var clean = statusDeepLinkDecode(parts[i + 1]);
+      if (view === "status" && clean && !part) {
+        part = clean;
+      } else {
+        dropped++;
+        statusDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, part: part,
+    dropped: dropped, statusDropped: statusDropped};
+}
+function statusDeepLinkSegment(raw) {
+  var clean = statusDeepLinkClean(raw);
+  return clean ? "/part/" + clean : "";
+}
+function statusDeepLinkHash(baseHash, raw) {
+  var base = typeof baseHash === "string" &&
+    /^#\/(chat|status|browser|pair)(\/[A-Za-z0-9_,~.%/-]*)?$/
+      .test(baseHash) ? baseHash : "#/status";
+  base = base.replace(/\/part\/[^/]*/g, "");
+  var segment = statusDeepLinkSegment(raw);
+  if (!segment || base.indexOf("#/status") !== 0) {
+    return base;
+  }
+  var at = base.indexOf("/settings/");
+  return at >= 0
+    ? base.slice(0, at) + segment + base.slice(at)
+    : base + segment;
+}
+function statusDeepLinkUrl(origin, pathname,
+    baseHash, raw) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path +
+    statusDeepLinkHash(baseHash, raw);
+}
+function statusDeepLinkFeedback(ok) {
+  return ok ? "Status link copied" :
+    "Copy failed — copy the address bar link";
+}
+function statusDeepLinkInvalidText() {
+  return "That status link was not valid, so it " +
+    "was dropped from the address.";
+}
+function statusDeepLinkConsoleText() {
+  return "Status is not in this console — it " +
+    "only has Chat, so the status link was " +
+    "dropped from the address.";
+}
+/* status-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -12325,15 +12440,19 @@ function panelDeepLinkApply() {
     browserDeepLinkParse(location.hash);
   var pairParsed =
     pairDeepLinkParse(location.hash);
+  var statusParsed =
+    statusDeepLinkParse(location.hash);
   if (viewParsed.view !== "chat" ||
       viewParsed.viewDropped) {
     meta.textContent =
-      (pairParsed.account || pairParsed.pairDropped)
-        ? pairDeepLinkConsoleText()
-        : (browserParsed.session ||
-            browserParsed.browserDropped)
-          ? browserDeepLinkConsoleText()
-          : viewDeepLinkConsoleText();
+      (statusParsed.part || statusParsed.statusDropped)
+        ? statusDeepLinkConsoleText()
+        : (pairParsed.account || pairParsed.pairDropped)
+          ? pairDeepLinkConsoleText()
+          : (browserParsed.session ||
+              browserParsed.browserDropped)
+            ? browserDeepLinkConsoleText()
+            : viewDeepLinkConsoleText();
     panelDeepLinkSync();
     return;
   }
@@ -12426,6 +12545,9 @@ function panelDeepLinkApply() {
   }
   if (pairParsed.account || pairParsed.pairDropped) {
     meta.textContent = pairDeepLinkConsoleText();
+  }
+  if (statusParsed.part || statusParsed.statusDropped) {
+    meta.textContent = statusDeepLinkConsoleText();
   }
   panelDeepLinkSync();
 }

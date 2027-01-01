@@ -355,6 +355,8 @@
   var browserDeepLinkPending = false;
   var pairDeepLinkAccount = "";
   var pairDeepLinkPending = false;
+  var statusDeepLinkPart = "";
+  var statusDeepLinkPending = false;
 
   function route() {
     if (typeof stopReadAloud === "function") stopReadAloud();
@@ -366,6 +368,8 @@
       browserDeepLinkParse(location.hash || "");
     var pairParsed =
       pairDeepLinkParse(location.hash || "");
+    var statusParsed =
+      statusDeepLinkParse(location.hash || "");
     var hash = parsed.view;
     currentView = hash;
     settingsDeepLinkSection = settingsParsed.section;
@@ -376,16 +380,21 @@
     pairDeepLinkAccount =
       hash === "pair" ? pairParsed.account : "";
     pairDeepLinkPending = !!pairDeepLinkAccount;
+    statusDeepLinkPart =
+      hash === "status" ? statusParsed.part : "";
+    statusDeepLinkPending = !!statusDeepLinkPart;
     if (!parsed.canonical && hash !== "chat") {
       try {
         history.replaceState(null, "",
           location.pathname +
             settingsDeepLinkHash(
-              pairDeepLinkHash(
-                browserDeepLinkHash(
-                  viewDeepLinkHash(hash),
-                  browserDeepLinkSession),
-                pairDeepLinkAccount),
+              statusDeepLinkHash(
+                pairDeepLinkHash(
+                  browserDeepLinkHash(
+                    viewDeepLinkHash(hash),
+                    browserDeepLinkSession),
+                  pairDeepLinkAccount),
+                statusDeepLinkPart),
               settingsDeepLinkSection));
       } catch (e) { /* file:// etc: link just lags */ }
     }
@@ -428,6 +437,10 @@
     }
     if (pairParsed.pairDropped) {
       toast(pairDeepLinkInvalidText(), "err");
+      settingsDeepLinkSync();
+    }
+    if (statusParsed.statusDropped) {
+      toast(statusDeepLinkInvalidText(), "err");
       settingsDeepLinkSync();
     }
     if (settingsParsed.settingsDropped) {
@@ -1786,7 +1799,8 @@ function panelDeepLinkParse(hash) {
         parts[i] === "search" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1843,7 +1857,8 @@ function msgDeepLinkParse(hash) {
         parts[i] === "search" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1923,7 +1938,8 @@ function threadDeepLinkParse(hash) {
         parts[i] === "search" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") {
+        parts[i] === "account" ||
+        parts[i] === "part") {
       i++;
       continue;
     }
@@ -2084,7 +2100,8 @@ function searchDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "settings" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i] === "search") {
       var seg = typeof parts[i + 1] === "string"
         ? parts[i + 1] : "";
@@ -2234,6 +2251,10 @@ function viewDeepLinkParse(hash) {
         view === "pair" && !viewDropped) {
       i++; continue;
     }
+    if (parts[i] === "part" &&
+        view === "status" && !viewDropped) {
+      i++; continue;
+    }
     if (view === "chat" && !viewDropped &&
         (parts[i] === "panel" || parts[i] === "msg" ||
          parts[i] === "thread" ||
@@ -2317,7 +2338,8 @@ function settingsDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "session" ||
-        parts[i] === "account") { i++; continue; }
+        parts[i] === "account" ||
+        parts[i] === "part") { i++; continue; }
     if (parts[i] === "settings") {
       var clean = settingsDeepLinkClean(parts[i + 1]);
       if (clean && !section) {
@@ -2453,6 +2475,7 @@ function browserDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "account" ||
+        parts[i] === "part" ||
         parts[i] === "settings") { i++; continue; }
     if (parts[i] === "session") {
       var clean = browserDeepLinkDecode(parts[i + 1]);
@@ -2618,6 +2641,7 @@ function pairDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "session" ||
+        parts[i] === "part" ||
         parts[i] === "settings") { i++; continue; }
     if (parts[i] === "account") {
       var clean = pairDeepLinkDecode(parts[i + 1]);
@@ -2692,6 +2716,110 @@ function pairDeepLinkConsoleText() {
     "dropped from the address. Try /pair.";
 }
 /* pair-deeplink:end */
+/* status-deeplink:start — pure status-section
+ * deep-link logic, node-tested by extraction,
+ * identical in both UIs. A Status section lives
+ * in the hash as #/status/part/<section>,
+ * composed before any settings segment, so a
+ * copied or bookmarked link reopens Status on
+ * the same section (health, database, activity,
+ * tools or pages). Only the fixed section name
+ * ever rides the link — never a version, process
+ * id, provider, event, tool name, page address
+ * or any credential. Junk, duplicate or
+ * credential-shaped segments are dropped and
+ * named, never echoed. The console UI has no
+ * Status view, so a status link there is named
+ * and dropped, preserving the chat state. */
+var STATUS_DEEP_LINK_PARTS =
+  ["health", "database", "activity", "tools",
+   "pages"];
+function statusDeepLinkClean(raw) {
+  if (typeof raw !== "string") return "";
+  var part = raw.trim().toLowerCase();
+  return STATUS_DEEP_LINK_PARTS.indexOf(part) >= 0
+    ? part : "";
+}
+function statusDeepLinkDecode(raw) {
+  if (typeof raw !== "string" || !raw ||
+      raw.length > 80) return "";
+  try {
+    return statusDeepLinkClean(
+      decodeURIComponent(raw));
+  } catch (e) { return ""; }
+}
+function statusDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = (parts[0] || "chat").toLowerCase();
+  var part = "";
+  var dropped = 0;
+  var statusDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "thread" ||
+        parts[i] === "search" ||
+        parts[i] === "session" ||
+        parts[i] === "account" ||
+        parts[i] === "settings") { i++; continue; }
+    if (parts[i] === "part") {
+      var clean = statusDeepLinkDecode(parts[i + 1]);
+      if (view === "status" && clean && !part) {
+        part = clean;
+      } else {
+        dropped++;
+        statusDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, part: part,
+    dropped: dropped, statusDropped: statusDropped};
+}
+function statusDeepLinkSegment(raw) {
+  var clean = statusDeepLinkClean(raw);
+  return clean ? "/part/" + clean : "";
+}
+function statusDeepLinkHash(baseHash, raw) {
+  var base = typeof baseHash === "string" &&
+    /^#\/(chat|status|browser|pair)(\/[A-Za-z0-9_,~.%/-]*)?$/
+      .test(baseHash) ? baseHash : "#/status";
+  base = base.replace(/\/part\/[^/]*/g, "");
+  var segment = statusDeepLinkSegment(raw);
+  if (!segment || base.indexOf("#/status") !== 0) {
+    return base;
+  }
+  var at = base.indexOf("/settings/");
+  return at >= 0
+    ? base.slice(0, at) + segment + base.slice(at)
+    : base + segment;
+}
+function statusDeepLinkUrl(origin, pathname,
+    baseHash, raw) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path +
+    statusDeepLinkHash(baseHash, raw);
+}
+function statusDeepLinkFeedback(ok) {
+  return ok ? "Status link copied" :
+    "Copy failed — copy the address bar link";
+}
+function statusDeepLinkInvalidText() {
+  return "That status link was not valid, so it " +
+    "was dropped from the address.";
+}
+function statusDeepLinkConsoleText() {
+  return "Status is not in this console — it " +
+    "only has Chat, so the status link was " +
+    "dropped from the address.";
+}
+/* status-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -11396,6 +11524,57 @@ function lightboxDownloadName(m){
 
   var statusTimer = null;
 
+  function statusDeepLinkButton(part) {
+    var btn = el("button", "btn btn-small",
+      "Copy status link");
+    btn.type = "button";
+    btn.title = "Copies a link that reopens " +
+      "Status on this section. It carries only " +
+      "the section name — never any status " +
+      "detail or token.";
+    btn.addEventListener("click", function () {
+      statusDeepLinkPart = part;
+      statusDeepLinkPending = false;
+      settingsDeepLinkSync();
+      applyStatusDeepLink();
+      var url = statusDeepLinkUrl(
+        location.origin, location.pathname,
+        settingsDeepLinkHash(
+          "#/status", settingsDeepLinkSection),
+        part);
+      copyTextToClipboard(url, btn,
+        statusDeepLinkFeedback,
+        "Copy status link");
+    });
+    return btn;
+  }
+
+  function applyStatusDeepLink() {
+    var nodes = document.querySelectorAll(
+      "[data-status-part]");
+    var found = null;
+    nodes.forEach(function (node) {
+      var on = !!statusDeepLinkPart &&
+        node.getAttribute("data-status-part") ===
+          statusDeepLinkPart;
+      node.classList.toggle("linked", on);
+      if (on) {
+        node.setAttribute("aria-current", "true");
+        found = node;
+      } else {
+        node.removeAttribute("aria-current");
+      }
+    });
+    if (found && statusDeepLinkPending) {
+      statusDeepLinkPending = false;
+      found.tabIndex = -1;
+      if (found.scrollIntoView) {
+        found.scrollIntoView({block: "center"});
+      }
+      found.focus();
+    }
+  }
+
   function refreshStatus() {
     var cards = $("status-cards");
     var eventsEl = $("events-list");
@@ -11413,15 +11592,44 @@ function lightboxDownloadName(m){
     cards.innerHTML = "";
     eventsEl.innerHTML = "";
     toolsEl.innerHTML = "";
-    var card = function (title, body, tone) {
+    document.querySelectorAll(
+      "[data-status-copy]").forEach(function (btn) {
+      if (btn.getAttribute("data-wired")) return;
+      btn.setAttribute("data-wired", "1");
+      btn.addEventListener("click", function () {
+        var part = btn.getAttribute(
+          "data-status-copy");
+        statusDeepLinkPart = part;
+        statusDeepLinkPending = false;
+        settingsDeepLinkSync();
+        applyStatusDeepLink();
+        var url = statusDeepLinkUrl(
+          location.origin, location.pathname,
+          settingsDeepLinkHash(
+            "#/status", settingsDeepLinkSection),
+          part);
+        copyTextToClipboard(url, btn,
+          statusDeepLinkFeedback,
+          "Copy status link");
+      });
+    });
+    applyStatusDeepLink();
+    var card = function (title, body, tone, part) {
       var c = el("div", "status-card" + (tone ? " " + tone : ""));
+      if (part) c.setAttribute("data-status-part", part);
       c.appendChild(el("h3", "", title));
       if (typeof body === "string") {
         c.appendChild(el("p", "", body));
       } else {
         c.appendChild(body);
       }
+      if (part) {
+        var linkRow = el("p", "");
+        linkRow.appendChild(statusDeepLinkButton(part));
+        c.appendChild(linkRow);
+      }
       cards.appendChild(c);
+      if (part) applyStatusDeepLink();
       return c;
     };
     var kv = function (obj) {
@@ -11450,15 +11658,15 @@ function lightboxDownloadName(m){
         "Runtime uptime": fmtSecs(rt.uptime_s),
         "Beacon age": rt.beacon_age_s !== undefined ? rt.beacon_age_s + "s" : "—",
         "Last error": rt.last_error || "—",
-      }), tone);
+      }), tone, "health");
     }).catch(function (err) {
       busy.remove();
-      card("Health", "Could not read health: " + err.message, "err");
+      card("Health", "Could not read health: " + err.message, "err", "health");
     }));
     jobs.push(api("/ready").then(function () {
-      card("Database", "Ready — the database answers.", "ok");
+      card("Database", "Ready — the database answers.", "ok", "database");
     }).catch(function (err) {
-      card("Database", "Not ready: " + err.message, "err");
+      card("Database", "Not ready: " + err.message, "err", "database");
     }));
     jobs.push(api("/events").then(function (r) {
       var evs = (r && r.events) || [];
@@ -11913,13 +12121,16 @@ function lightboxDownloadName(m){
           msgDeepLinkId, threadDeepLinkId,
           searchDeepLinkQuery, searchDeepLinkFilters);
     }
-    return pairDeepLinkHash(
-      browserDeepLinkHash(
-        viewDeepLinkHash(currentView),
-        currentView === "browser"
-          ? browserDeepLinkSession : ""),
-      currentView === "pair"
-        ? pairDeepLinkAccount : "");
+    return statusDeepLinkHash(
+      pairDeepLinkHash(
+        browserDeepLinkHash(
+          viewDeepLinkHash(currentView),
+          currentView === "browser"
+            ? browserDeepLinkSession : ""),
+        currentView === "pair"
+          ? pairDeepLinkAccount : ""),
+      currentView === "status"
+        ? statusDeepLinkPart : "");
   }
   function settingsDeepLinkSync() {
     if (typeof location === "undefined" ||

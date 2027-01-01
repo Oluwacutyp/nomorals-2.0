@@ -395,6 +395,11 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
   flex-direction: column;
   gap: 10px;
 }
+.status-part.linked {
+  border-radius: 8px;
+  outline: 2px solid var(--accent, var(--ok));
+  outline-offset: 4px;
+}
 .account-card.linked {
   border-color: var(--accent, var(--ok));
   outline: 2px solid var(--accent, var(--ok));
