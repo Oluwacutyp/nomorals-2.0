@@ -13987,13 +13987,27 @@ function searchFilterStatusText(rawQuery, rawFilters,
     });
     bubble.appendChild(db);
   }
-  function startEdit(entry, bubble) {
+  var openEditBoxes = {};
+  var editBoxStash = [];
+  function startEdit(entry, bubble, restored) {
     if (bubble.querySelector(".chat-edit-box")) return;
     var box = el("textarea", "chat-edit-box");
-    box.value = entry.text;
+    box.value = restored ? restored.text : entry.text;
     box.setAttribute("aria-label", "Edit message");
+    box.setAttribute("data-edit-id", entry.id);
+    openEditBoxes[entry.id] = {
+      base: restored ? restored.base : entry.text,
+      warned: !!(restored && restored.warned) };
     bubble.appendChild(box);
-    box.focus();
+    if (!restored || restored.focus) box.focus();
+    if (restored && restored.focus &&
+        typeof restored.selStart === "number" &&
+        box.setSelectionRange) {
+      try {
+        box.setSelectionRange(restored.selStart,
+          restored.selEnd);
+      } catch (e) { /* caret just lands at the start */ }
+    }
     var save = el("button", "btn btn-ghost chat-edit-btn",
       "Save edit");
     save.type = "button";
@@ -14001,6 +14015,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
       "Cancel");
     cancel.type = "button";
     function done() {
+      delete openEditBoxes[entry.id];
       [box, save, cancel].forEach(function (n) {
         if (n.parentNode) n.parentNode.removeChild(n);
       });
@@ -14032,6 +14047,79 @@ function searchFilterStatusText(rawQuery, rawFilters,
     });
     bubble.appendChild(save);
     bubble.appendChild(cancel);
+  }
+
+  /* An open edit box must survive a transcript rebuild:
+   * any sync change used to clear the log and silently
+   * destroy the unsaved words being typed. Stash every
+   * open box before the clear, reopen the survivors
+   * after with focus/caret, and name any discard. */
+  function stashEditBoxes() {
+    editBoxStash = [];
+    var log = $("chat-log");
+    if (!log || !log.querySelectorAll) return;
+    var saved = [];
+    Array.prototype.forEach.call(
+      log.querySelectorAll(".chat-edit-box[data-edit-id]"),
+      function (box) {
+        var id = box.getAttribute("data-edit-id");
+        var state = openEditBoxes[id] || {};
+        saved.push({ id: id, text: box.value,
+          base: state.base, warned: state.warned,
+          focus: document.activeElement === box,
+          selStart: box.selectionStart,
+          selEnd: box.selectionEnd });
+      });
+    if (!saved.length) return;
+    var plan = editBoxPlan(saved, chatTranscript);
+    var byId = {};
+    saved.forEach(function (s) { byId[s.id] = s; });
+    plan.keep.forEach(function (k) {
+      var s = byId[k.id];
+      k.focus = !!(s && s.focus);
+      k.selStart = s ? s.selStart : null;
+      k.selEnd = s ? s.selEnd : null;
+      if (k.changed && k.text === k.base) {
+        /* Nothing typed yet: follow the newer text
+         * instead of offering the stale words back. */
+        k.text = k.current;
+        k.base = k.current;
+        k.changed = false;
+      }
+      if (k.changed && !k.warned &&
+          k.text !== k.current) {
+        k.warned = true;
+        toast("That message changed on another device " +
+          "while you were editing — your unsaved words " +
+          "are kept here; saving will replace the " +
+          "newer text.", "err");
+      }
+      editBoxStash.push(k);
+    });
+    plan.drop.forEach(function (d) {
+      delete openEditBoxes[d.id];
+      if (d.text !== d.base) {
+        toast(d.reason === "deleted"
+          ? "The message you were editing was deleted " +
+            "— your unsaved edit was discarded."
+          : "The message you were editing is no longer " +
+            "in this transcript — your unsaved edit " +
+            "was discarded.", "err");
+      }
+    });
+  }
+  function restoreEditBoxes() {
+    var stash = editBoxStash;
+    editBoxStash = [];
+    stash.forEach(function (k) {
+      var entry = null;
+      chatTranscript.forEach(function (e) {
+        if (e.id === k.id) entry = e;
+      });
+      if (entry && entry._bubble) {
+        startEdit(entry, entry._bubble, k);
+      }
+    });
   }
 
   function refreshPinButtons() {
@@ -15065,11 +15153,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var wasNear = unreadNear();
     var prevTop = log ? log.scrollTop : 0;
     stashInlinePlayers();
+    stashEditBoxes();
     log.innerHTML = "";
     lastStampDay = "";
     readAloudState.adopted = false;
     chatTranscript.forEach(renderChatEntry);
     dropInlinePlayers();
+    restoreEditBoxes();
     if (readAloudState.btn && !readAloudState.adopted) {
       stopReadAloud();
     }
@@ -15359,6 +15449,33 @@ function inlinePlayerAdoptPlan(savedKeys,entries){
       if(live[key])keep.push(key);else drop.push(key);});
   return {keep:keep,drop:drop};}
 /* inlineplayer:end */
+
+/* editbox:start — pure logic, identical in both UIs */
+function editBoxPlan(saved,entries){
+  var byId={};
+  (Array.isArray(entries)?entries:[]).forEach(function(e){
+    if(e&&typeof e.id==="string"&&
+        /^[A-Za-z0-9_-]{1,128}$/.test(e.id)&&!byId[e.id])
+      byId[e.id]=e;});
+  var keep=[],drop=[],seen={};
+  (Array.isArray(saved)?saved:[]).forEach(function(s){
+    if(!s||typeof s.id!=="string"||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(s.id)||
+        typeof s.text!=="string"||seen[s.id])return;
+    seen[s.id]=true;
+    var e=byId[s.id];
+    var base=typeof s.base==="string"?s.base:
+      (e&&typeof e.text==="string"?e.text:"");
+    if(e&&(e.role==="you"||e.role==="user")&&
+        e.deleted!==true&&e.undelivered!==true)
+      keep.push({id:s.id,text:s.text,base:base,
+        current:typeof e.text==="string"?e.text:"",
+        changed:typeof e.text==="string"&&e.text!==base,
+        warned:s.warned===true});
+    else drop.push({id:s.id,text:s.text,base:base,
+      reason:e&&e.deleted===true?"deleted":"gone"});});
+  return {keep:keep,drop:drop};}
+/* editbox:end */
 
 
 
