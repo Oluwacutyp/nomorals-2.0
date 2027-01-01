@@ -7556,6 +7556,91 @@ function reminderSearchHeader(panel) {
   return head;
 }
 /* remind:end */
+/* remindchooser:start — pure remind-chooser refresh,
+ * identical in both UIs. The open chooser follows sync,
+ * not the tap-time snapshot: edited words follow in a
+ * label that names the message, a deleted target or one
+ * at/under this browser's clear floor closes the chooser
+ * with the discard named, and a target merely absent
+ * from the retained window changes nothing -- it may
+ * still resolve in the server's wider window. */
+function remindChooserTarget(entry) {
+  if (!entry || typeof entry.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(entry.id) ||
+      entry.undelivered === true ||
+      entry.deleted === true || entry.queued === true)
+    return null;
+  var role = entry.role === "devon" ? "devon" : "user";
+  var target = { id: entry.id, role: role,
+    text: typeof entry.text === "string"
+      ? entry.text.slice(0, 1000) : "" };
+  if (typeof entry.seq === "number" && entry.seq > 0 &&
+      isFinite(entry.seq) &&
+      entry.seq <= 9007199254740991)
+    target.seq = Math.floor(entry.seq);
+  if (entry.edited === true) target.edited = true;
+  return target;
+}
+function remindChooserPlan(target, entries, floor) {
+  if (!target) return { action: "none" };
+  if (typeof target.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(target.id))
+    return { action: "close", reason: "gone" };
+  var fl = (typeof floor === "number" && floor > 0 &&
+    isFinite(floor) && floor <= 9007199254740991)
+    ? Math.floor(floor) : 0;
+  var entry = null;
+  if (Array.isArray(entries)) {
+    entries.forEach(function (e) {
+      if (e && e.id === target.id) entry = e;
+    });
+  }
+  if (!entry) {
+    if (fl && typeof target.seq === "number" &&
+        target.seq > 0 && target.seq <= fl)
+      return { action: "close", reason: "cleared" };
+    return { action: "keep", target: target,
+      changed: false };
+  }
+  if (entry.deleted === true)
+    return { action: "close", reason: "deleted" };
+  if (entry.queued === true ||
+      entry.undelivered === true)
+    return { action: "close", reason: "gone" };
+  var seq = (typeof entry.seq === "number" &&
+    entry.seq > 0) ? entry.seq : target.seq;
+  if (fl && typeof seq === "number" && seq > 0 &&
+      seq <= fl)
+    return { action: "close", reason: "cleared" };
+  var fresh = remindChooserTarget(entry);
+  if (!fresh) return { action: "close", reason: "gone" };
+  return { action: "keep", target: fresh,
+    changed: JSON.stringify(fresh) !==
+      JSON.stringify(target) };
+}
+function remindChooserLabel(target) {
+  if (!target) return "Remind me about this message:";
+  var who = target.role === "devon" ? "Devon" : "you";
+  var text = (typeof target.text === "string"
+    ? target.text : "")
+    .split(String.fromCharCode(10)).join(" ").trim();
+  if (text.length > 120) text = text.slice(0, 120) + "…";
+  if (!text) text = "(no text)";
+  return "Remind me about this message: " + who + ": " +
+    text + (target.edited ? " (edited)" : "");
+}
+function remindChooserCloseText(reason) {
+  if (reason === "deleted")
+    return "Reminder chooser closed — that message " +
+      "was deleted, so no reminder was set.";
+  if (reason === "cleared")
+    return "Reminder chooser closed — that message " +
+      "was cleared from this browser, so no reminder " +
+      "was set here.";
+  return "Reminder chooser closed — that message is " +
+    "no longer available, so no reminder was set.";
+}
+/* remindchooser:end */
 /* thread:start — pure reply-thread logic, node-tested by
  * extraction; identical in both UIs. A thread is the reply
  * chain around one entry, built only from entries already
@@ -14612,13 +14697,29 @@ function closeRemindChooser(){remindTarget=null;
 var box=document.getElementById("remindchooser");
 if(box)box.hidden=true;}
 function openRemindChooser(entry){
-if(!canRemindEntry(entry))return;
-remindTarget={id:entry.id,role:entry.role,text:entry.text};
+var target=remindChooserTarget(entry);
+if(!target)return;
+remindTarget=target;
 var box=document.getElementById("remindchooser");
 var label=document.getElementById("remindchooserlabel");
-if(label)label.textContent="Remind me about this message:";
+if(label)label.textContent=remindChooserLabel(remindTarget);
 if(box){box.hidden=false;
 if(box.scrollIntoView)box.scrollIntoView({block:"center"});}}
+/* The open chooser follows every rebuild: edited words
+ * follow, a deleted or cleared target closes it with
+ * the discard named instead of leaving a dead target
+ * retryable against a server refusal. */
+function refreshRemindChooser(){
+if(!remindTarget)return;
+var plan=remindChooserPlan(remindTarget,
+transcript,syncFloor);
+if(plan.action==="close"){closeRemindChooser();
+meta.textContent=remindChooserCloseText(plan.reason);
+return;}
+if(plan.action==="keep"){remindTarget=plan.target;
+var label=document.getElementById("remindchooserlabel");
+if(label)label.textContent=
+remindChooserLabel(remindTarget);}}
 function setReminder(atMs){
 if(!remindTarget)return;
 var check=remindValidate(atMs,Date.now());
@@ -14631,7 +14732,11 @@ closeRemindChooser();
 meta.textContent="Reminder set — Devon will surface that "+
 "message "+reminderWhenText(atMs,Date.now())+
 ", on every synced device.";
-}).catch(function(err){meta.textContent=
+}).catch(function(err){
+var code=err&&err.data&&err.data.code;
+if(code==="entry_deleted"||code==="entry_unknown")
+closeRemindChooser();
+meta.textContent=
 "Could not set the reminder: "+err.message;});}
 function cancelReminder(reminderId){
 call("/console/reminders/cancel",{method:"POST",
@@ -14917,6 +15022,7 @@ stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
 renderStats();prunePanelCaches();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();renderMarksOverview();renderConversationOverview();renderContentOverview();renderHomeOverview();
 refreshOpenThread();refreshReplyBar();
+refreshRemindChooser();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -17466,7 +17572,7 @@ if(!firstSync){transcript=transcript.filter(function(e){
 return e.undelivered||!e.seq;});
 /* Cleared everywhere: the parent is gone server-side,
  * so its words leave the reply bar and saved draft. */
-clearReply();syncFloor=0;
+clearReply();closeRemindChooser();syncFloor=0;
 unreadReadSeq=0;saveUnreadRead();
 try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
