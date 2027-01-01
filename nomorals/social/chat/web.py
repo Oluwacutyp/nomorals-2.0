@@ -1176,12 +1176,17 @@ function entryStamp(entry, tz, deviceName) {
     ? deviceName : "";
   var state = e.queued ? "Queued"
     : (e.undelivered ? "Undelivered" : "");
+  var trunc = e.text_truncated === true &&
+    !e.queued && !e.undelivered && !e.deleted;
   var p = stampParts(e.ts, tz);
   if (!p) {
     return { text: (state ? state + " \\u00b7 " : "") +
-        "Time not recorded",
+        "Time not recorded" +
+        (trunc ? " \\u00b7 first 20000 characters kept" : ""),
       title: "No time was recorded for this message, " +
-        "so none is shown." };
+        "so none is shown." +
+        (trunc ? " Only the first 20000 characters are " +
+          "kept in this transcript record." : "") };
   }
   var title = (state === "Queued" ? "Queued at "
       : state === "Undelivered" ? "Last tried at " : "Sent ") +
@@ -1196,8 +1201,13 @@ function entryStamp(entry, tz, deviceName) {
       "recorded.";
   }
   if (sentName) title += " Sent on " + sentName + ".";
+  if (trunc) {
+    title += " Only the first 20000 characters are kept " +
+      "in this transcript record.";
+  }
   return { text: (state ? state + " \\u00b7 " : "") + p.time +
-      (sentName ? " \\u00b7 sent on " + sentName : ""),
+      (sentName ? " \\u00b7 sent on " + sentName : "") +
+      (trunc ? " \\u00b7 first 20000 characters kept" : ""),
     title: title };
 }
 function timezoneNote(tz) {
@@ -11418,6 +11428,11 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     item.text = typeof e.text === "string"
       ? e.text.slice(0, 20000) : "";
     if (e.edited === true) item.edited = true;
+    if (e.text_truncated === true &&
+        e.queued !== true &&
+        e.undelivered !== true) {
+      item.text_truncated = true;
+    }
     if (e.undelivered === true) item.undelivered = true;
     if (e.queued === true) item.queued = true;
     if (role === "you" && e.queued !== true &&
@@ -11522,6 +11537,10 @@ function transcriptExportMarkdown(exp) {
     });
     if (e.reaction) marks.push("reaction " + e.reaction);
     if (e.edited) marks.push("edited");
+    if (e.text_truncated === true && !e.deleted &&
+        !e.queued && !e.undelivered) {
+      marks.push("first 20000 characters kept");
+    }
     if (e.undelivered) marks.push("undelivered");
     if (e.queued) marks.push("queued");
     var sentOn = (e.role !== "devon" && !e.deleted &&
@@ -11659,6 +11678,13 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
     item.text = typeof raw.text === "string"
       ? raw.text.slice(0, 20000) : "";
     if (raw.edited === true) item.edited = true;
+    if ((raw.text_truncated === true ||
+        (typeof raw.text === "string" &&
+         raw.text.length > 20000)) &&
+        raw.queued !== true &&
+        raw.undelivered !== true) {
+      item.text_truncated = true;
+    }
     if (raw.undelivered === true) item.undelivered = true;
     if (raw.queued === true) item.queued = true;
     if (role === "you" && raw.queued !== true &&
@@ -13613,6 +13639,8 @@ typeof r.client_id==="string"&&
 /^[A-Za-z0-9_-]{1,128}$/.test(r.client_id)){
 if(r.queued===true)e.queued=true;
 e.client_id=r.client_id;}
+if(!e.queued&&!e.undelivered&&(r.text_truncated===true||
+r.text.length>20000))e.text_truncated=true;
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);
 if(exportTs(r.ts))e.ts=exportTs(r.ts);
@@ -19240,6 +19268,14 @@ def _clean_transcript_entry(
         return tombstone
     entry: dict[str, Any] = {
         "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
+    # Truncation honesty: derived from the actual length on
+    # import; a claimed flag at/under the cap only survives
+    # from this adapter's own persisted store, so a browser
+    # cannot forge a cut that never happened.
+    if len(text) > _TRANSCRIPT_MAX_TEXT or (
+            allow_deleted
+            and raw.get("text_truncated") is True):
+        entry["text_truncated"] = True
     # The sending-device tag only ever comes from this
     # adapter's own persisted store (allow_deleted) on an
     # owner entry; an import claiming one is stripped, so
@@ -22189,13 +22225,19 @@ class WebAdapter(ChatAdapter):
         """Append one entry with the next seq; returns a copy."""
         with self._lock:
             self._transcript_seq += 1
+            full_text = str(text)
             entry: dict[str, Any] = {
                 "id": entry_id or f"t-{self._transcript_seq}",
                 "seq": self._transcript_seq,
                 "role": role,
-                "text": str(text)[:_TRANSCRIPT_MAX_TEXT],
+                "text": full_text[:_TRANSCRIPT_MAX_TEXT],
                 "ts": time.time(),
             }
+            if len(full_text) > _TRANSCRIPT_MAX_TEXT:
+                # Devon got the whole message; this retained
+                # record keeps only the first bound - named,
+                # never presented as the whole text.
+                entry["text_truncated"] = True
             attachments = _clean_media_list(
                 media if isinstance(media, list)
                 else [media] if media is not None else [])
@@ -22340,6 +22382,7 @@ class WebAdapter(ChatAdapter):
                                  "characters - shorten it; "
                                  "nothing was changed"}
                 target["text"] = text
+                target.pop("text_truncated", None)
                 target["edited"] = True
                 target["edited_ts"] = time.time()
                 # Only the random origin-device tag is
@@ -22358,6 +22401,7 @@ class WebAdapter(ChatAdapter):
                               "quote", "edited", "edited_ts",
                               "edited_device",
                               "deleted_device",
+                              "text_truncated",
                               "sent_device"):
                     target.pop(field, None)
                 target["text"] = ""

@@ -952,12 +952,17 @@ function entryStamp(entry, tz, deviceName) {
     ? deviceName : "";
   var state = e.queued ? "Queued"
     : (e.undelivered ? "Undelivered" : "");
+  var trunc = e.text_truncated === true &&
+    !e.queued && !e.undelivered && !e.deleted;
   var p = stampParts(e.ts, tz);
   if (!p) {
     return { text: (state ? state + " \u00b7 " : "") +
-        "Time not recorded",
+        "Time not recorded" +
+        (trunc ? " \u00b7 first 20000 characters kept" : ""),
       title: "No time was recorded for this message, " +
-        "so none is shown." };
+        "so none is shown." +
+        (trunc ? " Only the first 20000 characters are " +
+          "kept in this transcript record." : "") };
   }
   var title = (state === "Queued" ? "Queued at "
       : state === "Undelivered" ? "Last tried at " : "Sent ") +
@@ -972,8 +977,13 @@ function entryStamp(entry, tz, deviceName) {
       "recorded.";
   }
   if (sentName) title += " Sent on " + sentName + ".";
+  if (trunc) {
+    title += " Only the first 20000 characters are kept " +
+      "in this transcript record.";
+  }
   return { text: (state ? state + " \u00b7 " : "") + p.time +
-      (sentName ? " \u00b7 sent on " + sentName : ""),
+      (sentName ? " \u00b7 sent on " + sentName : "") +
+      (trunc ? " \u00b7 first 20000 characters kept" : ""),
     title: title };
 }
 function timezoneNote(tz) {
@@ -11195,6 +11205,11 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     item.text = typeof e.text === "string"
       ? e.text.slice(0, 20000) : "";
     if (e.edited === true) item.edited = true;
+    if (e.text_truncated === true &&
+        e.queued !== true &&
+        e.undelivered !== true) {
+      item.text_truncated = true;
+    }
     if (e.undelivered === true) item.undelivered = true;
     if (e.queued === true) item.queued = true;
     if (role === "you" && e.queued !== true &&
@@ -11299,6 +11314,10 @@ function transcriptExportMarkdown(exp) {
     });
     if (e.reaction) marks.push("reaction " + e.reaction);
     if (e.edited) marks.push("edited");
+    if (e.text_truncated === true && !e.deleted &&
+        !e.queued && !e.undelivered) {
+      marks.push("first 20000 characters kept");
+    }
     if (e.undelivered) marks.push("undelivered");
     if (e.queued) marks.push("queued");
     var sentOn = (e.role !== "devon" && !e.deleted &&
@@ -11436,6 +11455,13 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
     item.text = typeof raw.text === "string"
       ? raw.text.slice(0, 20000) : "";
     if (raw.edited === true) item.edited = true;
+    if ((raw.text_truncated === true ||
+        (typeof raw.text === "string" &&
+         raw.text.length > 20000)) &&
+        raw.queued !== true &&
+        raw.undelivered !== true) {
+      item.text_truncated = true;
+    }
     if (raw.undelivered === true) item.undelivered = true;
     if (raw.queued === true) item.queued = true;
     if (role === "you" && raw.queued !== true &&
@@ -14694,6 +14720,11 @@ function searchFilterStatusText(rawQuery, rawFilters,
       if (r.queued === true) e.queued = true;
       e.client_id = r.client_id;
     }
+    if (!e.queued && !e.undelivered &&
+        (r.text_truncated === true ||
+         r.text.length > 20000)) {
+      e.text_truncated = true;
+    }
     if (typeof r.id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(r.id)) e.id = r.id;
     if (typeof r.seq === "number" && r.seq > 0) {
@@ -14746,6 +14777,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
       undelivered: !!(opts && opts.undelivered) ||
         !!entry.undelivered,
       edited: !!entry.edited,
+      text_truncated: entry.text_truncated === true,
       deleted: !!(opts && opts.deleted) || !!entry.deleted };
   }
   function appendStampDivider(log, like) {
