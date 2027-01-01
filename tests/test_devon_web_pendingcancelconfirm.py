@@ -84,7 +84,7 @@ console.log("ok");
         j = JS.index("function cancelQueued")
         self.assertIn(
             'confirm(pendingCancelConfirmText("queued", mine))',
-            JS[j:j + 700])
+            JS[j:j + 2600])
         j = JS.index("function dismissUndelivered")
         self.assertIn(
             'confirm(pendingCancelConfirmText(\n'
@@ -101,7 +101,7 @@ console.log("ok");
         k = con.index("function cancelQueued")
         self.assertIn(
             'confirm(pendingCancelConfirmText("queued",mine))',
-            con[k:k + 500])
+            con[k:k + 2000])
         k = con.index("function dismissUndelivered")
         self.assertIn(
             'confirm(pendingCancelConfirmText('

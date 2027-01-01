@@ -85,7 +85,7 @@ console.log("ok");
     def test_wiring_restores_at_own_doors(self):
         # Vercel: queued, undelivered, scheduled restore.
         j = JS.index("function cancelQueued")
-        self.assertIn("restorePendingWords(", JS[j:j + 1400])
+        self.assertIn("restorePendingWords(", JS[j:j + 3400])
         j = JS.index("function dismissUndelivered")
         self.assertIn("restorePendingWords(", JS[j:j + 900])
         j = JS.index('api("/console/scheduled/cancel"')
@@ -95,7 +95,7 @@ console.log("ok");
         # Console: same three doors.
         con = web_mod._CONSOLE_PAGE
         k = con.index("function cancelQueued")
-        self.assertIn("restorePendingWords(", con[k:k + 900])
+        self.assertIn("restorePendingWords(", con[k:k + 2400])
         k = con.index("function dismissUndelivered")
         self.assertIn("restorePendingWords(", con[k:k + 700])
         k = con.index('call("/console/scheduled/cancel"')

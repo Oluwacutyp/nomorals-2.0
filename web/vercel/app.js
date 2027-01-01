@@ -9230,6 +9230,79 @@ function sendCancelIsAbort(name, cancelled) {
   return cancelled === true && name === "AbortError";
 }
 /* sendcancel:end */
+/* flushcancel:start — pure outbox-flush cancel
+ * logic, identical in both UIs, node-tested by
+ * extraction. Cancelling the queued message whose
+ * flush was already dispatched used to take the
+ * ordinary queued-cancel path: the confirm said it
+ * had not been sent and would not be sent, the entry
+ * went, the words came back to the composer -- but
+ * the fetch was on the wire, so a success settle
+ * meant Devon had it while the user was told the
+ * opposite, and resending the restored words minted
+ * a fresh client_id and delivered it twice. A
+ * retryable settle re-registered the cancelled
+ * preview. Now cancelling the flushing item is
+ * honest like a dispatched stop: abort is not
+ * unsend, the entry stays undelivered/unconfirmed
+ * under its original client_id so a resend dedupes,
+ * and the words are not restored. A success settle
+ * names that it had already reached Devon; an
+ * abort/retryable settle never requeues it; a
+ * server outbox_cancelled settle is truly not sent
+ * and restores the words. Any other queued item
+ * cancels exactly as before. */
+function flushCancelPlan(flushingId, clientId,
+    hasAttachments) {
+  if (typeof flushingId === "string" && flushingId &&
+      typeof clientId === "string" &&
+      flushingId === clientId) {
+    return { action: "unconfirmed",
+      confirm: "Stop this queued message? It is " +
+        "already sending and may already have " +
+        "reached Devon — stopping here does not " +
+        "unsend it. It will stay in the transcript " +
+        "as undelivered/unconfirmed; resending " +
+        "reuses the same identity, so Devon cannot " +
+        "get it twice" +
+        (hasAttachments
+          ? ", but its attachments must be " +
+            "attached again before resending"
+          : "") + ".",
+      note: "Stopped waiting — this queued message " +
+        "may already have reached Devon, so it is " +
+        "kept as undelivered/unconfirmed, not as " +
+        "never sent. Resending reuses the same " +
+        "identity, so Devon cannot get it twice" +
+        (hasAttachments
+          ? "; its attachments must be attached " +
+            "again before resending"
+          : "") + "." };
+  }
+  return { action: "queued", confirm: "", note: "" };
+}
+function flushCancelSettlePlan(cancelled, outcome) {
+  if (cancelled !== true)
+    return { action: "normal", note: "" };
+  if (outcome === "success")
+    return { action: "delivered",
+      note: "That queued message had already " +
+        "reached Devon before the stop landed — " +
+        "it was sent exactly once." };
+  if (outcome === "outbox_cancelled")
+    return { action: "notsent",
+      note: "Queued message cancelled — it was " +
+        "not sent." };
+  if (outcome === "fatal")
+    return { action: "fatal", note: "" };
+  return { action: "unconfirmed",
+    note: "Stopped waiting — this queued message " +
+      "may already have reached Devon, so it stays " +
+      "undelivered/unconfirmed, not as never sent. " +
+      "Resending reuses the same identity, so " +
+      "Devon cannot get it twice." };
+}
+/* flushcancel:end */
 /* outbox-panel:start — pure outbox-panel logic, identical
  * in both UIs, node-tested by extraction with the outbox
  * block. The panel lists this browser's queued sends in
@@ -18403,6 +18476,8 @@ function pickRemoveConfirmText(item) {
    * response delivers exactly once. */
   var CHAT_OUTBOX_KEY = "devon.web.outbox.v1";
   var outbox = [], outboxTimer = null, outboxBusy = false;
+  var outboxFlushId = null, outboxFlushController = null,
+    outboxFlushCancelled = false;
   function loadOutbox() {
     try {
       outbox = cleanOutbox(JSON.parse(
@@ -18452,6 +18527,45 @@ function pickRemoveConfirmText(item) {
     var mine = outbox.some(function (q) {
       return q.client_id === clientId;
     });
+    var heldItem = outbox.filter(function (q) {
+      return q.client_id === clientId;
+    })[0];
+    var flushPlan = flushCancelPlan(outboxFlushId,
+      clientId, !!(heldItem && heldItem.payload &&
+        heldItem.payload.attachments &&
+        heldItem.payload.attachments.length));
+    if (flushPlan.action === "unconfirmed") {
+      if (!confirm(flushPlan.confirm)) return;
+      outboxFlushCancelled = true;
+      if (outboxFlushController)
+        outboxFlushController.abort();
+      outbox = outbox.filter(function (q) {
+        return q.client_id !== clientId;
+      });
+      saveOutbox();
+      outboxSyncRecord("remove", clientId);
+      var entry = heldItem ? queuedEntry(heldItem) : null;
+      if (entry) {
+        delete entry.queued;
+        entry.undelivered = true;
+        if (heldItem.payload.attachments &&
+            heldItem.payload.attachments.length) {
+          entry.lost_files =
+            heldItem.payload.attachments.map(
+              function (a) {
+                return { name: a.name, mime: a.mime,
+                  voice: !!a.voice };
+              });
+        }
+        if (!entry.ts) entry.ts = Date.now() / 1000;
+        saveChatState();
+        renderChatAll();
+        undeliveredSyncRecord("register", entry);
+      }
+      renderOutboxPanel();
+      $("chat-meta").textContent = flushPlan.note;
+      return;
+    }
     if (!confirm(pendingCancelConfirmText("queued", mine)))
       return;
     if (!mine) {
@@ -18579,6 +18693,7 @@ function pickRemoveConfirmText(item) {
   function applySendSuccess(mine, resp, text, replyTarget) {
     delete mine.queued;
     delete mine.sending;
+    delete mine.undelivered;
     delete mine.lost_files;
     delete mine.client_id;
     if (resp && resp.entry_id && chatTranscript.some(
@@ -18632,6 +18747,11 @@ function pickRemoveConfirmText(item) {
     ensureQueuedEntries();
     var item = outbox[0];
     outboxBusy = true;
+    outboxFlushId = item.client_id;
+    outboxFlushCancelled = false;
+    outboxFlushController =
+      typeof AbortController !== "undefined"
+        ? new AbortController() : null;
     renderOutboxPanel();
     var payload = { text: item.payload.text,
       session_id: chatSessionId, client_id: item.client_id,
@@ -18644,7 +18764,12 @@ function pickRemoveConfirmText(item) {
     }
     var proceed = false;
     api("/console/message",
-      { method: "POST", body: payload }).then(function (resp) {
+      { method: "POST", body: payload,
+        signal: outboxFlushController
+          ? outboxFlushController.signal : undefined
+      }).then(function (resp) {
+      var settle = flushCancelSettlePlan(
+        outboxFlushCancelled, "success");
       outbox = removeOutboxItem(outbox, item.client_id);
       saveOutbox();
       outboxSyncRecord("remove", item.client_id);
@@ -18654,12 +18779,30 @@ function pickRemoveConfirmText(item) {
         applySendSuccess(mine, resp, item.payload.text,
           item.quote);
       }
+      if (settle.action === "delivered")
+        undeliveredSyncRecord("resolve", item.client_id);
       chatWaitingSince = Date.now();
-      $("chat-meta").textContent = "Devon is working…";
+      $("chat-meta").textContent =
+        settle.action === "delivered" ? settle.note
+          : "Devon is working…";
       scheduleConsolePoll();
       return pollConsole();
     }).catch(function (err) {
-      if (err && err.code === "outbox_cancelled") {
+      var outcome = err && err.code === "outbox_cancelled"
+        ? "outbox_cancelled"
+        : sendCancelIsAbort(err && err.name,
+            outboxFlushCancelled) ? "abort"
+        : isRetryableSendError(err) ? "retryable"
+        : "fatal";
+      var settle = flushCancelSettlePlan(
+        outboxFlushCancelled, outcome);
+      if (settle.action === "unconfirmed") {
+        outbox = removeOutboxItem(outbox,
+          item.client_id);
+        saveOutbox();
+        proceed = true;
+        $("chat-meta").textContent = settle.note;
+      } else if (err && err.code === "outbox_cancelled") {
         outbox = removeOutboxItem(outbox,
           item.client_id);
         saveOutbox();
@@ -18671,9 +18814,19 @@ function pickRemoveConfirmText(item) {
           });
         saveChatState();
         renderChatAll();
-        $("chat-meta").textContent =
-          "Queued message cancelled on your " +
-          "other device — it was not sent.";
+        if (settle.action === "notsent") {
+          undeliveredSyncRecord("resolve",
+            item.client_id);
+          $("chat-meta").textContent = settle.note +
+            (restorePendingWords(item.payload.text)
+              ? " Its words are back in the " +
+                "message box."
+              : "");
+        } else {
+          $("chat-meta").textContent =
+            "Queued message cancelled on your " +
+            "other device — it was not sent.";
+        }
       } else if (isRetryableSendError(err)) {
         item.attempts = (item.attempts || 0) + 1;
         saveOutbox();
@@ -18703,6 +18856,11 @@ function pickRemoveConfirmText(item) {
       }
     }).then(function () {
       outboxBusy = false;
+      if (outboxFlushId === item.client_id) {
+        outboxFlushId = null;
+        outboxFlushController = null;
+        outboxFlushCancelled = false;
+      }
       renderOutboxPanel();
       if (proceed && outbox.length) flushOutbox();
     });

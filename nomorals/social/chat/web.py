@@ -9447,6 +9447,79 @@ function sendCancelIsAbort(name, cancelled) {
   return cancelled === true && name === "AbortError";
 }
 /* sendcancel:end */
+/* flushcancel:start — pure outbox-flush cancel
+ * logic, identical in both UIs, node-tested by
+ * extraction. Cancelling the queued message whose
+ * flush was already dispatched used to take the
+ * ordinary queued-cancel path: the confirm said it
+ * had not been sent and would not be sent, the entry
+ * went, the words came back to the composer -- but
+ * the fetch was on the wire, so a success settle
+ * meant Devon had it while the user was told the
+ * opposite, and resending the restored words minted
+ * a fresh client_id and delivered it twice. A
+ * retryable settle re-registered the cancelled
+ * preview. Now cancelling the flushing item is
+ * honest like a dispatched stop: abort is not
+ * unsend, the entry stays undelivered/unconfirmed
+ * under its original client_id so a resend dedupes,
+ * and the words are not restored. A success settle
+ * names that it had already reached Devon; an
+ * abort/retryable settle never requeues it; a
+ * server outbox_cancelled settle is truly not sent
+ * and restores the words. Any other queued item
+ * cancels exactly as before. */
+function flushCancelPlan(flushingId, clientId,
+    hasAttachments) {
+  if (typeof flushingId === "string" && flushingId &&
+      typeof clientId === "string" &&
+      flushingId === clientId) {
+    return { action: "unconfirmed",
+      confirm: "Stop this queued message? It is " +
+        "already sending and may already have " +
+        "reached Devon — stopping here does not " +
+        "unsend it. It will stay in the transcript " +
+        "as undelivered/unconfirmed; resending " +
+        "reuses the same identity, so Devon cannot " +
+        "get it twice" +
+        (hasAttachments
+          ? ", but its attachments must be " +
+            "attached again before resending"
+          : "") + ".",
+      note: "Stopped waiting — this queued message " +
+        "may already have reached Devon, so it is " +
+        "kept as undelivered/unconfirmed, not as " +
+        "never sent. Resending reuses the same " +
+        "identity, so Devon cannot get it twice" +
+        (hasAttachments
+          ? "; its attachments must be attached " +
+            "again before resending"
+          : "") + "." };
+  }
+  return { action: "queued", confirm: "", note: "" };
+}
+function flushCancelSettlePlan(cancelled, outcome) {
+  if (cancelled !== true)
+    return { action: "normal", note: "" };
+  if (outcome === "success")
+    return { action: "delivered",
+      note: "That queued message had already " +
+        "reached Devon before the stop landed — " +
+        "it was sent exactly once." };
+  if (outcome === "outbox_cancelled")
+    return { action: "notsent",
+      note: "Queued message cancelled — it was " +
+        "not sent." };
+  if (outcome === "fatal")
+    return { action: "fatal", note: "" };
+  return { action: "unconfirmed",
+    note: "Stopped waiting — this queued message " +
+      "may already have reached Devon, so it stays " +
+      "undelivered/unconfirmed, not as never sent. " +
+      "Resending reuses the same identity, so " +
+      "Devon cannot get it twice." };
+}
+/* flushcancel:end */
 /* outbox-panel:start — pure outbox-panel logic, identical
  * in both UIs, node-tested by extraction with the outbox
  * block. The panel lists this browser's queued sends in
@@ -16337,7 +16410,8 @@ refreshUnread(true);msgDeepLinkPaint();threadDeepLinkPaint();}
  * The server dedupes client_id, so a retry after a lost
  * response delivers exactly once. */
 var OKEY="devon.console.outbox.v1",outbox=[],outboxTimer=null,
-outboxBusy=false;
+outboxBusy=false,outboxFlushId=null,
+outboxFlushController=null,outboxFlushCancelled=false;
 function loadOutbox(){try{outbox=cleanOutbox(
 JSON.parse(localStorage.getItem(OKEY)||"[]"));}
 catch(e){outbox=[];}}
@@ -16364,6 +16438,30 @@ saveDraft();if(box.focus)box.focus();return true;}
 function cancelQueued(clientId){
 var mine=outbox.some(function(q){
 return q.client_id===clientId;});
+var heldItem=outbox.filter(function(q){
+return q.client_id===clientId;})[0];
+var flushPlan=flushCancelPlan(outboxFlushId,clientId,
+!!(heldItem&&heldItem.payload&&
+heldItem.payload.attachments&&
+heldItem.payload.attachments.length));
+if(flushPlan.action==="unconfirmed"){
+if(!confirm(flushPlan.confirm))return;
+outboxFlushCancelled=true;
+if(outboxFlushController)outboxFlushController.abort();
+outbox=outbox.filter(function(q){
+return q.client_id!==clientId;});
+saveOutbox();outboxSyncRecord("remove",clientId);
+var entry=heldItem?queuedEntry(heldItem):null;
+if(entry){delete entry.queued;entry.undelivered=true;
+if(heldItem.payload.attachments&&
+heldItem.payload.attachments.length){
+entry.lost_files=heldItem.payload.attachments.map(
+function(a){return{name:a.name,mime:a.mime,
+voice:!!a.voice};});}
+if(!entry.ts)entry.ts=Date.now()/1000;
+saveTranscript();renderAll();
+undeliveredSyncRecord("register",entry);}
+renderOutboxPanel();meta.textContent=flushPlan.note;return;}
 if(!confirm(pendingCancelConfirmText("queued",mine)))return;
 if(!mine){outboxSyncRecord("cancel",clientId);
 meta.textContent="Cancelling that queued message on your other device — it will not be sent.";
@@ -16443,6 +16541,7 @@ meta.textContent="Recovered "+recovered+
 return recovered;}
 function applySendSuccess(mine,d,text,replyTarget){
 delete mine.queued;delete mine.sending;
+delete mine.undelivered;
 delete mine.lost_files;delete mine.client_id;
 if(d.entry_id&&transcript.some(function(e){
 return e!==mine&&e.id===d.entry_id;})){
@@ -16463,7 +16562,12 @@ saveTranscript();renderAll();}}
 function flushOutbox(){
 if(outboxBusy||!outbox.length)return;
 ensureQueuedEntries();
-var item=outbox[0];outboxBusy=true;renderOutboxPanel();
+var item=outbox[0];outboxBusy=true;
+outboxFlushId=item.client_id;outboxFlushCancelled=false;
+outboxFlushController=
+typeof AbortController!=="undefined"
+?new AbortController():null;
+renderOutboxPanel();
 var payload={text:item.payload.text,session_id:sid,
 device:item.payload.device||placeDevice(),
 client_id:item.client_id};
@@ -16473,21 +16577,44 @@ if(item.payload.attachments)
 payload.attachments=item.payload.attachments;
 var proceed=false;
 call("/console/message",{method:"POST",
-body:JSON.stringify(payload)}).then(function(d){
+body:JSON.stringify(payload),
+signal:outboxFlushController
+?outboxFlushController.signal:undefined}).then(function(d){
+var settle=flushCancelSettlePlan(
+outboxFlushCancelled,"success");
 outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
 outboxSyncRecord("remove",item.client_id);proceed=true;
 var mine=queuedEntry(item);
 if(mine)applySendSuccess(mine,d,item.payload.text,
 item.quote);
-meta.textContent="Devon is working…";poll();
+if(settle.action==="delivered")
+undeliveredSyncRecord("resolve",item.client_id);
+meta.textContent=settle.action==="delivered"
+?settle.note:"Devon is working…";poll();
 }).catch(function(e){
+var outcome=e&&e.data&&e.data.code==="outbox_cancelled"
+?"outbox_cancelled"
+:sendCancelIsAbort(e&&e.name,outboxFlushCancelled)
+?"abort":isRetryableSendError(e)?"retryable":"fatal";
+var settle=flushCancelSettlePlan(
+outboxFlushCancelled,outcome);
+if(settle.action==="unconfirmed"){
+outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
+proceed=true;meta.textContent=settle.note;
+}else
 if(e&&e.data&&e.data.code==="outbox_cancelled"){
 outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
 outboxSyncRecord("ack",item.client_id);proceed=true;
 transcript=transcript.filter(function(en){
 return en.client_id!==item.client_id;});
 saveTranscript();renderAll();
-meta.textContent="Queued message cancelled on your other device — it was not sent.";
+if(settle.action==="notsent"){
+undeliveredSyncRecord("resolve",item.client_id);
+meta.textContent=settle.note+
+(restorePendingWords(item.payload.text)
+?" Its words are back in the message box.":"");
+}else{
+meta.textContent="Queued message cancelled on your other device — it was not sent.";}
 }else if(isRetryableSendError(e)){
 item.attempts=(item.attempts||0)+1;saveOutbox();
 outboxSyncRecord("register",item);
@@ -16507,7 +16634,11 @@ saveTranscript();renderAll();
 undeliveredSyncRecord("register",mine);}
 add("devon","That queued message did not reach Devon: "+
 e.message,{undelivered:true,ts:Date.now()/1000});}
-}).then(function(){outboxBusy=false;renderOutboxPanel();
+}).then(function(){outboxBusy=false;
+if(outboxFlushId===item.client_id){
+outboxFlushId=null;outboxFlushController=null;
+outboxFlushCancelled=false;}
+renderOutboxPanel();
 if(proceed&&outbox.length)flushOutbox();});}
 window.addEventListener("online",function(){
 scheduleOutbox(0);});
