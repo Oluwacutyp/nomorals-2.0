@@ -1234,6 +1234,48 @@ function textSizeLabel(choice) {
     Math.round(e[2] * 100) + "%)";
 }
 /* textsize:end */
+/* audiospeed:start — pure audio playback-speed logic,
+ * node-tested by extraction, identical in both UIs. One
+ * shared speed (0.75/1/1.25/1.5/2x) applies to every audio
+ * and voice player, current and future; anything stored
+ * that is not a known speed reads as 1x, never a guessed
+ * rate, and pitch is preserved where the browser supports
+ * it. */
+var AUDIO_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+function audioSpeedChoice(raw) {
+  var n = typeof raw === "number" ? raw : parseFloat(raw);
+  for (var i = 0; i < AUDIO_SPEEDS.length; i++) {
+    if (AUDIO_SPEEDS[i] === n) return n;
+  }
+  return 1;
+}
+function audioSpeedNext(raw) {
+  var c = audioSpeedChoice(raw);
+  var idx = AUDIO_SPEEDS.indexOf(c);
+  return AUDIO_SPEEDS[(idx + 1) % AUDIO_SPEEDS.length];
+}
+function audioSpeedLabel(raw) {
+  var c = audioSpeedChoice(raw);
+  return "Speed: " + c + "\u00d7" +
+    (c === 1 ? " (normal)" : "");
+}
+function applyAudioSpeed(node, raw) {
+  if (!node) return false;
+  var c = audioSpeedChoice(raw);
+  try {
+    node.playbackRate = c;
+    node.defaultPlaybackRate = c;
+    if ("preservesPitch" in node) node.preservesPitch = true;
+    if ("mozPreservesPitch" in node) {
+      node.mozPreservesPitch = true;
+    }
+    if ("webkitPreservesPitch" in node) {
+      node.webkitPreservesPitch = true;
+    }
+  } catch (e) { return false; }
+  return true;
+}
+/* audiospeed:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -3363,6 +3405,7 @@ function lightboxDownloadName(m){
         var url = blob && blob.streamUrl
           ? blob.streamUrl : URL.createObjectURL(blob);
         var node;
+        var speedBtn = null;
         if (kind === "image") {
           node = el("button", "chat-media-open");
           node.type = "button";
@@ -3380,6 +3423,7 @@ function lightboxDownloadName(m){
           node = el("audio", "chat-media-audio");
           node.controls = true;
           node.preload = "metadata";
+          speedBtn = wireAudioPlayer(node);
         } else if (kind === "video") {
           node = el("video", "chat-media-video");
           node.controls = true;
@@ -3393,6 +3437,7 @@ function lightboxDownloadName(m){
         if (node.tagName === "A") node.href = url;
         label.textContent = caption;
         bubble.appendChild(node);
+        if (speedBtn) bubble.appendChild(speedBtn);
         if (unreadNear()) log.scrollTop = log.scrollHeight;
       })
       .catch(function (err) {
@@ -5346,6 +5391,81 @@ function lightboxDownloadName(m){
     try { return textSizeChoice(localStorage.getItem(TEXTSIZE_KEY)); }
     catch (e) { return "default"; }
   }
+
+  /* Audio speed DOM: one persisted speed for every audio /
+   * voice player. The header button and the button beside
+   * each player cycle the same shared value; changing it
+   * re-rates players already on screen, and players created
+   * later (or whose metadata loads later) pick it up. */
+  var AUDIO_SPEED_KEY = "devon.audiospeed.v1";
+  function storedAudioSpeed() {
+    try {
+      return audioSpeedChoice(
+        localStorage.getItem(AUDIO_SPEED_KEY));
+    } catch (e) { return 1; }
+  }
+  var audioSpeed = storedAudioSpeed();
+  function refreshAudioSpeed() {
+    if (typeof document.querySelectorAll !== "function") return;
+    document.querySelectorAll("audio").forEach(function (node) {
+      applyAudioSpeed(node, audioSpeed);
+    });
+    document.querySelectorAll("[data-audio-speed]")
+      .forEach(function (btn) {
+        btn.textContent = audioSpeedLabel(audioSpeed);
+        btn.setAttribute("aria-label", audioSpeedLabel(audioSpeed) +
+          ". Activate to change audio playback speed");
+        btn.title = "Audio playback speed \u2014 activate to change";
+      });
+  }
+  function setAudioSpeed(next) {
+    audioSpeed = audioSpeedChoice(next);
+    try {
+      localStorage.setItem(AUDIO_SPEED_KEY, String(audioSpeed));
+    } catch (e) { /* applies for this tab; label stays honest */ }
+    refreshAudioSpeed();
+  }
+  function cycleAudioSpeed() {
+    setAudioSpeed(audioSpeedNext(audioSpeed));
+  }
+  function audioSpeedButton() {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "audiospeedbtn";
+    btn.setAttribute("data-audio-speed", "1");
+    btn.textContent = audioSpeedLabel(audioSpeed);
+    btn.setAttribute("aria-label", audioSpeedLabel(audioSpeed) +
+      ". Activate to change audio playback speed");
+    btn.title = "Audio playback speed \u2014 activate to change";
+    btn.addEventListener("click", cycleAudioSpeed);
+    return btn;
+  }
+  function wireAudioPlayer(node) {
+    if (!node) return null;
+    applyAudioSpeed(node, audioSpeed);
+    if (typeof node.addEventListener === "function") {
+      ["loadedmetadata", "play"].forEach(function (ev) {
+        node.addEventListener(ev, function () {
+          applyAudioSpeed(node, audioSpeed);
+        });
+      });
+    }
+    return audioSpeedButton();
+  }
+  function wireAudioSpeed() {
+    var btn = $("audiospeed-btn");
+    if (btn) btn.addEventListener("click", cycleAudioSpeed);
+    var rec = $("chat-record-audio");
+    if (rec) wireAudioPlayer(rec);
+    refreshAudioSpeed();
+    window.addEventListener("storage", function (ev) {
+      if (ev.key === AUDIO_SPEED_KEY) {
+        audioSpeed = audioSpeedChoice(ev.newValue);
+        refreshAudioSpeed();
+      }
+    });
+  }
+
   function wireTextSize() {
     var down = $("textsize-down"), up = $("textsize-up"),
       reset = $("textsize-reset");
@@ -5492,6 +5612,7 @@ function lightboxDownloadName(m){
 
   wireTheme();
   wireTextSize();
+  wireAudioSpeed();
   wireShortcuts();
   loadChatState();
   restoreDraft();

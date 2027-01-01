@@ -250,6 +250,7 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
   max-width: 100%; border-radius: 10px; display: block; margin-top: 6px;
 }
 .chat-media-audio { width: 100%; margin-top: 6px; }
+.audiospeedbtn { background: none; border: 1px solid var(--line, #33404e); color: var(--muted, #9fb0c0); border-radius: 8px; padding: 2px 10px; margin-top: 6px; font-size: .85em; cursor: pointer; }
 .chat-media-download { display: inline-block; margin-top: 6px; }
 .chat-media-label { white-space: pre-wrap; }
 .chat-quote { border-left: 3px solid var(--accent, #6ea8fe);

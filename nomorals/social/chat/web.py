@@ -320,6 +320,9 @@ font-size:1.35em;line-height:1.2;padding:6px 0;border-radius:8px}
 button.emojiitem:hover,button.emojiitem:focus-visible{
 background:var(--accent-soft);outline:none}
 #emojinote{color:var(--muted);font-size:.9em}
+#audiospeedbtn{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;margin-bottom:8px}
+button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--muted);padding:2px 10px;margin-top:6px;font-size:.85em}
+.audiowrap{display:block}
 #shortcutsbtn{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;margin-bottom:8px}
 #shortcutsmodal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:60}
 #shortcutsmodal[hidden]{display:none}
@@ -332,6 +335,7 @@ background:var(--accent-soft);outline:none}
 <h1>Devon</h1>
 <button id="themebtn" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
 <span class="textsize" role="group" aria-label="Text size"><button id="textsizedown" type="button" aria-label="Smaller text" title="Smaller text">A−</button><button id="textsizereset" type="button" aria-label="Text: Default (100%). Activate to reset text size" title="Reset text size">Text: Default</button><button id="textsizeup" type="button" aria-label="Larger text" title="Larger text">A+</button></span>
+<button id="audiospeedbtn" type="button" data-audio-speed="1" aria-label="Speed: 1× (normal). Activate to change audio playback speed" title="Audio playback speed — activate to change">Speed: 1× (normal)</button>
 <button id="shortcutsbtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcutsmodal" title="Keyboard shortcuts (Ctrl/Cmd + /)">Shortcuts</button>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
 Try <code>/menu</code> or <code>/settings</code>.</p>
@@ -1197,6 +1201,48 @@ function textSizeLabel(choice) {
     Math.round(e[2] * 100) + "%)";
 }
 /* textsize:end */
+/* audiospeed:start — pure audio playback-speed logic,
+ * node-tested by extraction, identical in both UIs. One
+ * shared speed (0.75/1/1.25/1.5/2x) applies to every audio
+ * and voice player, current and future; anything stored
+ * that is not a known speed reads as 1x, never a guessed
+ * rate, and pitch is preserved where the browser supports
+ * it. */
+var AUDIO_SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+function audioSpeedChoice(raw) {
+  var n = typeof raw === "number" ? raw : parseFloat(raw);
+  for (var i = 0; i < AUDIO_SPEEDS.length; i++) {
+    if (AUDIO_SPEEDS[i] === n) return n;
+  }
+  return 1;
+}
+function audioSpeedNext(raw) {
+  var c = audioSpeedChoice(raw);
+  var idx = AUDIO_SPEEDS.indexOf(c);
+  return AUDIO_SPEEDS[(idx + 1) % AUDIO_SPEEDS.length];
+}
+function audioSpeedLabel(raw) {
+  var c = audioSpeedChoice(raw);
+  return "Speed: " + c + "\\u00d7" +
+    (c === 1 ? " (normal)" : "");
+}
+function applyAudioSpeed(node, raw) {
+  if (!node) return false;
+  var c = audioSpeedChoice(raw);
+  try {
+    node.playbackRate = c;
+    node.defaultPlaybackRate = c;
+    if ("preservesPitch" in node) node.preservesPitch = true;
+    if ("mozPreservesPitch" in node) {
+      node.mozPreservesPitch = true;
+    }
+    if ("webkitPreservesPitch" in node) {
+      node.webkitPreservesPitch = true;
+    }
+  } catch (e) { return false; }
+  return true;
+}
+/* audiospeed:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -2229,6 +2275,63 @@ if(ev.key===TEXTSIZEKEY){
 choice=textSizeChoice(ev.newValue);
 applyTextSize(choice);}});
 })();
+
+/* Audio speed DOM: one persisted speed for every audio /
+   voice player, shared with the web UI under the same key.
+   The header button and the button beside each player cycle
+   the same value; changing it re-rates players already on
+   screen, and players created later pick it up. */
+var AUDIOSPEEDKEY="devon.audiospeed.v1";
+function storedAudioSpeed(){try{
+return audioSpeedChoice(localStorage.getItem(AUDIOSPEEDKEY));
+}catch(e){return 1;}}
+var audioSpeed=storedAudioSpeed();
+function refreshAudioSpeed(){
+if(typeof document.querySelectorAll!=="function")return;
+document.querySelectorAll("audio").forEach(function(node){
+applyAudioSpeed(node,audioSpeed);});
+document.querySelectorAll("[data-audio-speed]")
+.forEach(function(btn){
+btn.textContent=audioSpeedLabel(audioSpeed);
+btn.setAttribute("aria-label",audioSpeedLabel(audioSpeed)+
+". Activate to change audio playback speed");
+btn.title="Audio playback speed \u2014 activate to change";});}
+function setAudioSpeed(next){
+audioSpeed=audioSpeedChoice(next);
+try{localStorage.setItem(AUDIOSPEEDKEY,String(audioSpeed));}
+catch(e){}
+refreshAudioSpeed();}
+function cycleAudioSpeed(){
+setAudioSpeed(audioSpeedNext(audioSpeed));}
+function audioSpeedButton(){
+var btn=document.createElement("button");
+btn.type="button";btn.className="audiospeedbtn";
+btn.setAttribute("data-audio-speed","1");
+btn.textContent=audioSpeedLabel(audioSpeed);
+btn.setAttribute("aria-label",audioSpeedLabel(audioSpeed)+
+". Activate to change audio playback speed");
+btn.title="Audio playback speed \u2014 activate to change";
+btn.addEventListener("click",cycleAudioSpeed);
+return btn;}
+function wireAudioPlayer(node){
+if(!node)return null;
+applyAudioSpeed(node,audioSpeed);
+if(typeof node.addEventListener==="function"){
+["loadedmetadata","play"].forEach(function(ev){
+node.addEventListener(ev,function(){
+applyAudioSpeed(node,audioSpeed);});});}
+return audioSpeedButton();}
+(function wireAudioSpeed(){
+var btn=document.getElementById("audiospeedbtn");
+if(btn)btn.addEventListener("click",cycleAudioSpeed);
+var rec=document.getElementById("recaudio");
+if(rec)wireAudioPlayer(rec);
+refreshAudioSpeed();
+window.addEventListener("storage",function(ev){
+if(ev.key===AUDIOSPEEDKEY){
+audioSpeed=audioSpeedChoice(ev.newValue);
+refreshAudioSpeed();}});
+})();
 /* Unread awareness DOM: per-browser read seq + opt-in notify
    toggle in localStorage. Permission requested only from the
    explicit toggle, never unasked. */
@@ -2997,14 +3100,19 @@ thumb.alt=m.caption||m.name||"image from Devon";thumb.src=url;
 node.appendChild(thumb);
 (function(btn,mid){btn.onclick=function(){
 openLightbox(mid,btn);};})(node,m.id);}
-else if(m.kind==="audio"){node=document.createElement("audio");
-node.controls=true;node.preload="metadata";}
+else if(m.kind==="audio"){var player=document.createElement("audio");
+player.controls=true;player.preload="metadata";
+var speedBtn=wireAudioPlayer(player);
+node=document.createElement("span");node.className="audiowrap";
+node.appendChild(player);node.appendChild(speedBtn);
+node._player=player;}
 else if(m.kind==="video"){node=document.createElement("video");
 node.controls=true;node.preload="metadata";}
 else{node=document.createElement("a");
 node.textContent="Download "+(m.name||"file");
 node.download=m.name||"download";}
-if(node.tagName!=="BUTTON")node.src=url;
+if(node._player)node._player.src=url;
+else if(node.tagName!=="BUTTON")node.src=url;
 if(node.tagName==="A")node.href=url;return node;}
 var mediaCache={};
 function fetchMedia(d,label,m){
