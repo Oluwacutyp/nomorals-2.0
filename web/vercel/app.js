@@ -13557,6 +13557,40 @@ function searchFilterStatusText(rawQuery, rawFilters,
 }
 /* search-filters:end */
 
+/* searchcurrent:start — pure logic, identical in both UIs.
+ * The current search match follows its entry id across a
+ * transcript rebuild, so a match inserted or removed before
+ * it never silently moves the outline to a different
+ * message. If the current match is gone, the nearest
+ * surviving neighbour (next, else previous) becomes
+ * current; id-less legacy matches keep a clamped index. */
+function searchCurrentPlan(oldMatches,oldPos,newMatches){
+  var next=Array.isArray(newMatches)?newMatches:[];
+  if(!next.length)return -1;
+  var pos=(typeof oldPos==="number"&&isFinite(oldPos))?
+    Math.floor(oldPos):-1;
+  if(pos<0)return -1;
+  var prev=Array.isArray(oldMatches)?oldMatches:[];
+  if(pos>=prev.length)return Math.min(pos,next.length-1);
+  var byId={},i,id;
+  for(i=0;i<next.length;i++){
+    id=next[i]&&typeof next[i].id==="string"?
+      next[i].id:null;
+    if(id&&!(id in byId))byId[id]=i;}
+  function lookup(m){
+    return (m&&typeof m.id==="string"&&m.id in byId)?
+      byId[m.id]:-1;}
+  if(!prev[pos]||typeof prev[pos].id!=="string")
+    return Math.min(pos,next.length-1);
+  var hit=lookup(prev[pos]);
+  if(hit>=0)return hit;
+  for(i=pos+1;i<prev.length;i++){
+    hit=lookup(prev[i]);if(hit>=0)return hit;}
+  for(i=Math.min(pos,prev.length)-1;i>=0;i--){
+    hit=lookup(prev[i]);if(hit>=0)return hit;}
+  return Math.min(pos,next.length-1);}
+/* searchcurrent:end */
+
 
   /* Transcript search DOM: highlights are <mark> elements built
    * from textContent/text nodes only — message text and the
@@ -13637,6 +13671,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var q = searchQuery(input ? input.value : "");
     clearSearchPaint();
     var filters = currentSearchFilters();
+    var prevMatches = searchMatches, prevPos = searchPos;
     searchMatches = findFilteredMatches(chatTranscript, q,
       filters, visibleSaved(chatSaved, chatSyncFloor),
       visiblePins(chatPins, chatSyncFloor),
@@ -13647,9 +13682,10 @@ function searchFilterStatusText(rawQuery, rawFilters,
     if (!q && !searchFiltersActive(filters)) {
       searchPos = -1; searchStatusLine(q); return;
     }
-    if (searchPos >= searchMatches.length) {
-      searchPos = searchMatches.length - 1;
-    }
+    searchPos = jumpFirst
+      ? (searchMatches.length ? 0 : -1)
+      : searchCurrentPlan(prevMatches, prevPos,
+          searchMatches);
     searchMatches.forEach(function (m) {
       var e = chatTranscript[m.index];
       if (!e) return;
@@ -13678,11 +13714,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
         searchPainted.push({ entry: e, line: line });
       }
     });
-    if (jumpFirst && searchMatches.length) {
-      searchPos = 0;
-      markSearchCurrent(true);
-    } else if (searchPos >= 0 && searchMatches.length) {
-      markSearchCurrent(false);
+    if (searchPos >= 0 && searchMatches.length) {
+      markSearchCurrent(jumpFirst);
     }
     searchStatusLine(q);
     if (typeof searchDeepLinkMirror === "function") {
