@@ -7493,6 +7493,15 @@ function threadTitle(thread) {
     (n === 1 ? " message" : " messages") +
     " in this browser's retained window";
 }
+function threadRefreshSignature(thread) {
+  if (!thread || !Array.isArray(thread.items)) return "";
+  return JSON.stringify([threadTitle(thread),
+    thread.items.map(function (item) {
+      return [item && item.id || "",
+        item && item.relation || "",
+        threadLabel(item)];
+    })]);
+}
 /* thread:end */
 /* threads-panel:start — pure threads-panel logic,
  * node-tested by extraction, identical in both UIs. Every
@@ -14638,8 +14647,10 @@ function searchFilterStatusText(rawQuery, rawFilters,
         behavior: "smooth" });
     }
   }
+  var threadBarSignature = null;
   function closeThread() {
     var bar = $("chat-thread-bar");
+    threadBarSignature = null;
     if (bar) { bar.innerHTML = ""; bar.hidden = true; }
     if (typeof threadDeepLinkId === "string" &&
         threadDeepLinkId) {
@@ -14658,6 +14669,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     }
     var thread = buildThread(chatTranscript, entry.id,
       presenceSynced);
+    threadBarSignature = threadRefreshSignature(thread);
     bar.innerHTML = "";
     if (!thread) {
       bar.hidden = false;
@@ -14713,6 +14725,25 @@ function searchFilterStatusText(rawQuery, rawFilters,
       bar.scrollIntoView({ block: "center" });
     }
     panelDeepLinkSync();
+  }
+  /* The open thread bar must follow sync: an edit, delete,
+   * clear or new reply on another device changes what it
+   * shows, so rebuild it whenever its signature moved -
+   * and only then, so unchanged syncs keep focus/scroll. */
+  function refreshOpenThread() {
+    var bar = $("chat-thread-bar");
+    if (!bar || bar.hidden ||
+        typeof threadDeepLinkId !== "string" ||
+        !threadDeepLinkId) return;
+    var thread = buildThread(chatTranscript,
+      threadDeepLinkId, presenceSynced);
+    if (threadRefreshSignature(thread) ===
+        threadBarSignature) return;
+    var entry = null;
+    chatTranscript.forEach(function (e) {
+      if (e.id === threadDeepLinkId) entry = e;
+    });
+    openThread(entry || { id: threadDeepLinkId }, true);
   }
   function threadButton(entry) {
     if (!hasThread(chatTranscript, entry)) return null;
@@ -14935,16 +14966,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     if (chatTranscript.length) renderChatAll();
     if (typeof refreshLightboxCaption === "function")
       refreshLightboxCaption();
-    var tb = $("chat-thread-bar");
-    if (tb && !tb.hidden &&
-        typeof threadDeepLinkId === "string" &&
-        threadDeepLinkId) {
-      var te = null;
-      chatTranscript.forEach(function (e) {
-        if (e.id === threadDeepLinkId) te = e;
-      });
-      openThread(te || { id: threadDeepLinkId }, true);
-    }
+    refreshOpenThread();
   }
   function stampNode(like) {
     var stamp = entryStamp(like, chatTimezone,
@@ -15020,6 +15042,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderConversationOverview();
     renderContentOverview();
     renderHomeOverview();
+    refreshOpenThread();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {

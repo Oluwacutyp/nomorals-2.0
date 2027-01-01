@@ -175,17 +175,13 @@ process.stdout.write(JSON.stringify(out));
         self.assertIn(
             'search?search.value:"",tzName,'
             "presenceSynced)", CONSOLE)
-        self.assertIn(
-            "openThread(te||{id:threadDeepLinkId},true)",
-            CONSOLE)
+        self.assertIn("refreshOpenThread();", CONSOLE)
         self.assertIn(
             "buildThread(chatTranscript, entry.id,",
             JS)
         self.assertIn("chatTimezone, presenceSynced)",
                       JS)
-        self.assertIn(
-            "openThread(te || { id: threadDeepLinkId },"
-            " true)", JS)
+        self.assertIn("refreshOpenThread();", JS)
 
 
 if __name__ == "__main__":

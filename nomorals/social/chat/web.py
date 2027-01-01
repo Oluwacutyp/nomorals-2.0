@@ -7721,6 +7721,15 @@ function threadTitle(thread) {
     (n === 1 ? " message" : " messages") +
     " in this browser's retained window";
 }
+function threadRefreshSignature(thread) {
+  if (!thread || !Array.isArray(thread.items)) return "";
+  return JSON.stringify([threadTitle(thread),
+    thread.items.map(function (item) {
+      return [item && item.id || "",
+        item && item.relation || "",
+        threadLabel(item)];
+    })]);
+}
 /* thread:end */
 /* threads-panel:start — pure threads-panel logic,
  * node-tested by extraction, identical in both UIs. Every
@@ -14361,8 +14370,10 @@ if(x._node)x._node.classList.remove("savedcurrent");});
 e._node.classList.add("savedcurrent");
 if(e._node.scrollIntoView)
 e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+var threadBarSignature=null;
 function closeThread(){
 var bar=document.getElementById("threadbar");
+threadBarSignature=null;
 if(bar){bar.innerHTML="";bar.hidden=true;}
 if(typeof threadDeepLinkId==="string"&&threadDeepLinkId){
 threadDeepLinkId="";threadDeepLinkPending="";
@@ -14375,6 +14386,7 @@ threadDeepLinkCleanId(entry.id);
 if(threadDeepLinkPending!==threadDeepLinkId)
 threadDeepLinkPending="";
 var thread=buildThread(transcript,entry.id,presenceSynced);
+threadBarSignature=threadRefreshSignature(thread);
 bar.innerHTML="";
 if(!thread){bar.hidden=false;
 var empty=document.createElement("div");
@@ -14424,6 +14436,18 @@ bar.appendChild(row);});
 bar.hidden=false;
 if(bar.scrollIntoView&&!keepScroll)bar.scrollIntoView({block:"center"});
 panelDeepLinkSync();}
+function refreshOpenThread(){
+var bar=document.getElementById("threadbar");
+if(!bar||bar.hidden||typeof threadDeepLinkId!=="string"||
+!threadDeepLinkId)return;
+var thread=buildThread(transcript,threadDeepLinkId,
+presenceSynced);
+if(threadRefreshSignature(thread)===threadBarSignature)
+return;
+var entry=null;
+transcript.forEach(function(e){
+if(e.id===threadDeepLinkId)entry=e;});
+openThread(entry||{id:threadDeepLinkId},true);}
 function threadButton(e){
 if(!hasThread(transcript,e))return null;
 var b=document.createElement("button");b.type="button";
@@ -14490,11 +14514,7 @@ if(sig===sentNameSig)return;sentNameSig=sig;
 if(transcript.length)renderAll();
 if(typeof refreshLightboxCaption==="function")
 refreshLightboxCaption();
-var tb=document.getElementById("threadbar");
-if(tb&&!tb.hidden&&typeof threadDeepLinkId==="string"&&threadDeepLinkId){
-var te=null;transcript.forEach(function(e){
-if(e.id===threadDeepLinkId)te=e;});
-openThread(te||{id:threadDeepLinkId},true);}}
+refreshOpenThread();}
 function stampNode(like){
 var stamp=entryStamp(like,tzName,
 like&&like.sent_device&&typeof deviceLabelFor==="function"?
@@ -14574,6 +14594,7 @@ if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
 renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();renderMarksOverview();renderConversationOverview();renderContentOverview();renderHomeOverview();
+refreshOpenThread();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
