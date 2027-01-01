@@ -33,8 +33,12 @@ its own HTTP in-process). Endpoints, all JSON:
   display name, size, caption — never the server path); the browser
   fetches the bytes with its token in a header (never the URL) and
   renders image/audio/video inline or a download link for documents.
-  The registry is bounded (items, bytes, TTL); expired or vanished
-  media answers an honest 410, never a silent blank.
+  The registry is bounded (items, bytes, TTL) and, when a media
+  store directory is configured, persisted there (bytes copied under
+  the opaque id, atomic index, no original path or credential on
+  disk) so a bot restart inside the TTL does not kill transcript
+  media; expired or vanished media answers an honest 410, never a
+  silent blank.
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
@@ -225,6 +229,17 @@ _MEDIA_TTL_SECONDS = register_cap(
     3600,
     area="social",
     what="seconds a web-console media reply stays fetchable",
+    protective=True,
+)
+
+#: Total bytes the persisted media store may hold. Per-item and item
+#: caps alone would let 128 x 25 MB of copies accumulate on disk;
+#: the store evicts oldest-first past this bound instead.
+_MEDIA_STORE_MAX_BYTES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MEDIA_STORE_MAX_BYTES",
+    256_000_000,
+    area="social",
+    what="total bytes retained in the persisted web-console media store",
     protective=True,
 )
 
@@ -532,6 +547,7 @@ class WebAdapter(ChatAdapter):
         host: str = "127.0.0.1",
         port: int = 8791,
         token: str = "",
+        media_dir: str = "",
     ) -> None:
         super().__init__()
         # chat_id "console" matters: PartnerRuntime._is_operator() treats
@@ -541,6 +557,12 @@ class WebAdapter(ChatAdapter):
         self.host = host
         self.port = port
         self.token = token
+        #: Directory for the persisted media store (bytes + index).
+        #: Empty = in-memory registry only (direct construction,
+        #: tests); the adapter factory wires Devon's data home so
+        #: media ids survive a bot restart inside their TTL.
+        self.media_dir = str(media_dir or "")
+        self._media_store_error = ""
         self._server: ThreadingHTTPServer | None = None
         self._handler: IncomingHandler | None = None
         #: Bounded reply log per chat key: (sequence, text) oldest
@@ -556,6 +578,9 @@ class WebAdapter(ChatAdapter):
         #: cursor for clients that send none.
         self._sessions: dict[tuple[str, str], dict[str, float]] = {}
         self._lock = threading.Lock()
+        if self.media_dir:
+            with self._lock:
+                self._load_media_store_locked(sweep_orphans=True)
         self._last_send: dict[str, float] = {}
         #: Typing indicator state per chat key: unix timestamp until which
         #: "she is typing…" should render. The browser poll loop reads it
@@ -756,6 +781,238 @@ class WebAdapter(ChatAdapter):
             until = self._typing_until.get(key, 0.0)
         return now < until
 
+    # ── persisted media store ───────────────────────────────────────────────
+    #
+    # Layout inside ``media_dir``: ``<opaque-id>.bin`` byte copies and
+    # one ``index.json`` (id -> mime/kind/name/size/expires/seen). The
+    # original server path and the console credential never touch
+    # disk. Writes are tmp-file + os.replace (atomic on the same
+    # filesystem); a corrupt or hostile index degrades to an empty
+    # registry with a log line, never a crash and never a guess.
+
+    def _media_store_paths(self, media_id: str) -> tuple[str, str]:
+        return (os.path.join(self.media_dir, "index.json"),
+                os.path.join(self.media_dir, media_id + ".bin"))
+
+    def _ensure_media_dir(self) -> None:
+        os.makedirs(self.media_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(self.media_dir, 0o700)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _atomic_write(path: str, body: bytes) -> None:
+        tmp = f"{path}.tmp-{os.getpid()}-{secrets.token_hex(6)}"
+        try:
+            with open(tmp, "wb") as handle:
+                handle.write(body)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _persist_media_index_locked(self) -> None:
+        """Write the stored-entries index atomically. Lock held.
+
+        Failure degrades to memory-only for new entries (logged,
+        surfaced in health); it never breaks a send already captured.
+        """
+        if not self.media_dir:
+            return
+        items = {
+            media_id: {key: entry[key] for key in
+                       ("mime", "kind", "name", "size", "expires",
+                        "seen")}
+            for media_id, entry in self._media.items()
+            if entry.get("stored")
+        }
+        payload = json.dumps(
+            {"version": 1, "items": items},
+            sort_keys=True).encode()
+        try:
+            self._ensure_media_dir()
+            index_path, _bin = self._media_store_paths("")
+            self._atomic_write(index_path, payload)
+            self._media_store_error = ""
+        except OSError as exc:
+            self._media_store_error = type(exc).__name__
+            _log.warning("web media store index write failed (%s); "
+                         "media stays fetchable in-process only",
+                         type(exc).__name__)
+
+    def _drop_media_locked(self, media_id: str) -> bool:
+        """Remove one entry (+ its stored bytes). Lock held.
+
+        Returns True when a stored entry was removed, so the caller
+        knows the on-disk index needs rewriting.
+        """
+        entry = self._media.pop(media_id, None)
+        if entry is None or not entry.get("stored"):
+            return False
+        _index, bin_path = self._media_store_paths(media_id)
+        try:
+            os.unlink(bin_path)
+        except OSError:
+            pass
+        return True
+
+    def _sweep_media_locked(self, now: float,
+                            keep_id: str = "") -> bool:
+        """Expire/evict past TTL, item and store-byte caps. Lock held."""
+        changed = False
+        if _MEDIA_TTL_SECONDS:
+            for media_id in [k for k, v in self._media.items()
+                             if now > v["expires"] and k != keep_id]:
+                changed = self._drop_media_locked(media_id) or changed
+        oldest_first = sorted(self._media.items(),
+                              key=lambda kv: kv[1]["seen"])
+        if _MAX_MEDIA_ITEMS and len(self._media) > _MAX_MEDIA_ITEMS:
+            for media_id, _entry in oldest_first[
+                    :len(self._media) - _MAX_MEDIA_ITEMS]:
+                if media_id != keep_id:
+                    changed = (self._drop_media_locked(media_id)
+                               or changed)
+        if self.media_dir and _MEDIA_STORE_MAX_BYTES:
+            total = sum(int(v["size"]) for v in self._media.values()
+                        if v.get("stored"))
+            for media_id, entry in oldest_first:
+                if total <= _MEDIA_STORE_MAX_BYTES:
+                    break
+                if media_id == keep_id or not entry.get("stored"):
+                    continue
+                if media_id in self._media:
+                    total -= int(entry["size"])
+                    changed = (self._drop_media_locked(media_id)
+                               or changed)
+        return changed
+
+    def _load_media_store_locked(self, *,
+                                 sweep_orphans: bool = False) -> None:
+        """Merge the on-disk index into the registry. Lock held.
+
+        Every field is re-validated (id shape, mime allowlist, kind,
+        sanitized name, size within cap and matching the stored
+        bytes, numeric expiry); anything else is dropped, expired
+        entries are swept with their bytes, and orphan byte files
+        are removed at startup. Corrupt JSON quarantines the index
+        and starts empty — honest 410s, never a crash.
+        """
+        if not self.media_dir:
+            return
+        now = time.time()
+        index_path, _bin = self._media_store_paths("")
+        try:
+            with open(index_path, "rb") as handle:
+                raw = handle.read(4_000_001)
+        except FileNotFoundError:
+            raw = b""
+        except OSError as exc:
+            self._media_store_error = type(exc).__name__
+            _log.warning("web media store index unreadable (%s); "
+                         "starting with an empty registry",
+                         type(exc).__name__)
+            return
+        items: dict[str, Any] = {}
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if (not isinstance(parsed, dict)
+                        or parsed.get("version") != 1
+                        or not isinstance(parsed.get("items"), dict)):
+                    raise ValueError("bad index shape")
+                items = parsed["items"]
+            except ValueError:
+                self._media_store_error = "corrupt_index"
+                _log.warning("web media store index corrupt; "
+                             "quarantining it and starting empty")
+                try:
+                    os.replace(
+                        index_path,
+                        f"{index_path}.corrupt-{int(now)}")
+                except OSError:
+                    pass
+                items = {}
+        changed = False
+        for media_id, entry in items.items():
+            if media_id in self._media:
+                continue
+            if (not isinstance(media_id, str)
+                    or not _MEDIA_ID_RE.match(media_id)
+                    or not isinstance(entry, dict)):
+                changed = True
+                continue
+            mime = str(entry.get("mime") or "").lower()
+            if mime not in _MEDIA_MIME_ALLOW:
+                mime = "application/octet-stream"
+            kind = str(entry.get("kind") or "")
+            if kind not in ("image", "audio", "video", "document"):
+                kind = "document"
+            try:
+                size = int(entry.get("size"))
+                expires = float(entry.get("expires"))
+                seen = float(entry.get("seen"))
+            except (TypeError, ValueError):
+                changed = True
+                continue
+            _index, bin_path = self._media_store_paths(media_id)
+            if (_MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES) \
+                    or size < 0 or now > expires:
+                changed = True
+                try:
+                    os.unlink(bin_path)
+                except OSError:
+                    pass
+                continue
+            try:
+                if os.path.getsize(bin_path) != size:
+                    changed = True
+                    try:
+                        os.unlink(bin_path)
+                    except OSError:
+                        pass
+                    continue
+            except OSError:
+                changed = True
+                continue
+            name = "".join(
+                c for c in os.path.basename(str(entry.get("name")
+                                                 or ""))
+                if c.isprintable() and c not in '"\\/').strip(" .")
+            self._media[media_id] = {
+                "path": bin_path, "mime": mime, "kind": kind,
+                "name": name[:120] or "media", "size": size,
+                "expires": expires, "seen": seen, "stored": True,
+            }
+        if sweep_orphans:
+            try:
+                names = os.listdir(self.media_dir)
+            except OSError:
+                names = []
+            for name in names:
+                stem, dot, ext = name.rpartition(".")
+                orphan = (
+                    (ext == "bin" and _MEDIA_ID_RE.match(stem)
+                     and stem not in self._media)
+                    or ".tmp-" in name)
+                if orphan:
+                    try:
+                        os.unlink(os.path.join(self.media_dir, name))
+                    except OSError:
+                        pass
+        changed = self._sweep_media_locked(now) or changed
+        if changed:
+            self._persist_media_index_locked()
+
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "", reply_to: str = "") -> SendResult:
         """Capture a media reply the browser can actually render.
@@ -797,25 +1054,53 @@ class WebAdapter(ChatAdapter):
         name = _media_name(media, mime)
         media_id = secrets.token_urlsafe(24)
         now = time.time()
+        stored_path = ""
+        if self.media_dir:
+            # Copy the bytes under the opaque id so the part stays
+            # fetchable across a bot restart (and after the original
+            # file is cleaned up). A source that vanished or grew
+            # past the cap since the stat is an honest unavailable
+            # note; a store that cannot be written degrades to the
+            # in-process registry, logged and shown in health.
+            try:
+                with open(str(media.path), "rb") as handle:
+                    body = handle.read(
+                        (_MAX_MEDIA_BYTES or size) + 1)
+            except OSError:
+                body = None
+            if body is None or (_MAX_MEDIA_BYTES
+                                and len(body) > _MAX_MEDIA_BYTES):
+                reason = ("the media file is no longer available"
+                          if body is None else
+                          f"the media is too large for the web "
+                          f"console (limit {_MAX_MEDIA_BYTES})")
+                text = f"[media unavailable: {reason}]"
+                if caption:
+                    text += f" — {caption}"
+                return self.send(chat, text, reply_to=reply_to)
+            size = len(body)
+            _index, bin_path = self._media_store_paths(media_id)
+            try:
+                self._ensure_media_dir()
+                self._atomic_write(bin_path, body)
+                stored_path = bin_path
+            except OSError as exc:
+                self._media_store_error = type(exc).__name__
+                _log.warning(
+                    "web media store write failed (%s); media "
+                    "stays fetchable in-process only",
+                    type(exc).__name__)
         with self._lock:
-            if _MEDIA_TTL_SECONDS:
-                stale = [k for k, v in self._media.items()
-                         if now > v["expires"]]
-                for k in stale:
-                    del self._media[k]
             self._media[media_id] = {
-                "path": str(media.path), "mime": mime, "kind": kind,
+                "path": stored_path or str(media.path),
+                "mime": mime, "kind": kind,
                 "name": name, "size": size,
                 "expires": now + (_MEDIA_TTL_SECONDS or 3600),
-                "seen": now,
+                "seen": now, "stored": bool(stored_path),
             }
-            if _MAX_MEDIA_ITEMS and len(self._media) > _MAX_MEDIA_ITEMS:
-                oldest = sorted(self._media.items(),
-                                key=lambda kv: kv[1]["seen"])
-                for k, _v in oldest[:len(self._media)
-                                     - _MAX_MEDIA_ITEMS]:
-                    if k != media_id:
-                        del self._media[k]
+            swept = self._sweep_media_locked(now, keep_id=media_id)
+            if stored_path or swept:
+                self._persist_media_index_locked()
         part = {"kind": "media", "media": {
             "id": media_id, "media_kind": kind, "kind": kind,
             "mime": mime, "name": name, "size": size,
@@ -838,22 +1123,46 @@ class WebAdapter(ChatAdapter):
         now = time.time()
         with self._lock:
             entry = self._media.get(media_id)
-            if entry is None or now > entry["expires"]:
-                self._media.pop(media_id, None)
+            if entry is None and self.media_dir:
+                # A store written after this adapter started (the
+                # previous process, a sibling instance) is picked
+                # up on miss instead of answering a false 410.
+                self._load_media_store_locked()
+                entry = self._media.get(media_id)
+            if entry is None:
+                return None
+            if now > entry["expires"]:
+                if self._drop_media_locked(media_id):
+                    self._persist_media_index_locked()
+                else:
+                    self._media.pop(media_id, None)
                 return None
             entry = dict(entry)
         try:
             if not os.path.isfile(entry["path"]):
-                return None
-            size = os.path.getsize(entry["path"])
-            if _MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES:
-                return None
-            with open(entry["path"], "rb") as handle:
-                body = handle.read(
-                    (_MAX_MEDIA_BYTES or size) + 1)
+                body = None
+            else:
+                size = os.path.getsize(entry["path"])
+                if _MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES:
+                    body = None
+                else:
+                    with open(entry["path"], "rb") as handle:
+                        body = handle.read(
+                            (_MAX_MEDIA_BYTES or size) + 1)
         except OSError:
-            return None
-        if _MAX_MEDIA_BYTES and len(body) > _MAX_MEDIA_BYTES:
+            body = None
+        if body is None or (_MAX_MEDIA_BYTES
+                            and len(body) > _MAX_MEDIA_BYTES) \
+                or (entry.get("stored")
+                    and len(body) != int(entry["size"])):
+            # Vanished, grown or corrupt stored bytes: drop the
+            # entry (and its index row) so later fetches answer the
+            # same honest 410 without re-reading a broken store.
+            with self._lock:
+                if self._drop_media_locked(media_id):
+                    self._persist_media_index_locked()
+                else:
+                    self._media.pop(media_id, None)
             return None
         return body, entry["mime"], entry["name"], entry["kind"]
 
@@ -865,4 +1174,11 @@ class WebAdapter(ChatAdapter):
         info = {**super().health(),
                 "note": "web console adapter: replies captured in-process"}
         info["listening"] = f"{self.host}:{self.port}" if self._server else ""
+        # Store state by name only — never the directory path.
+        info["media_store"] = (
+            "memory-only" if not self.media_dir
+            else "degraded" if self._media_store_error
+            else "persisted")
+        with self._lock:
+            info["media_items"] = len(self._media)
         return info
