@@ -20824,8 +20824,122 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        # Private JSON (transcript/parts/reminders)
+        # gets the page/media law: a shared cache
+        # must never store and re-serve it -- the
+        # token rides a custom header caches do not
+        # key on, so absence here was cacheable.
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
+
+    @staticmethod
+    def _loopback_name(name: str) -> bool:
+        name = name.strip().lower().rstrip(".")
+        if name in ("localhost", "::1") or \
+                name.endswith(".localhost"):
+            return True
+        parts = name.split(".")
+        return 2 <= len(parts) <= 4 and \
+            parts[0] == "127" and all(
+                part.isdigit() and len(part) <= 3
+                and int(part) <= 255
+                for part in parts)
+
+    def _host_refusal(self) -> dict[str, Any] | None:
+        """Refusal when a loopback-bound console is
+        addressed by a non-loopback Host name.
+
+        The console defaults to 127.0.0.1 with no
+        token on the theory that only local
+        requests resolve there -- DNS rebinding
+        breaks that: evil.example re-resolving to
+        127.0.0.1 makes the owner's browser
+        same-origin with the console. A loopback
+        bind therefore only answers loopback Host
+        names. An operator who binds a LAN/public
+        address chose that exposure and keeps
+        their Host names (Origin/fetch-metadata
+        checks below still apply). Header-less
+        HTTP/1.0 local clients send no Host and
+        pass; browsers always send one.
+        """
+        if not self._loopback_name(
+                str(getattr(self.adapter, "host", ""))):
+            return None
+        host = self.headers.get("Host", "").strip()
+        if not host:
+            return None
+        if host.startswith("["):
+            name, _, rest = host[1:].partition("]")
+            port = rest[1:] if rest.startswith(":") \
+                else rest
+        else:
+            name, _, port = host.partition(":")
+        if "@" in host or " " in host or \
+                (port and not port.isdigit()) or \
+                not self._loopback_name(name):
+            return {"ok": False, "code": "bad_host",
+                    "error": "this console is bound to "
+                             "localhost and only answers "
+                             "localhost Host names"}
+        return None
+
+    def _cross_site_refusal(self) -> dict[str, Any] | None:
+        """Refusal for browser cross-site API calls.
+
+        No door checked Origin or fetch metadata,
+        so any website the owner visited could
+        drive a no-token console: a text/plain
+        simple POST needs no preflight and
+        injected messages / cleared transcripts,
+        and a cross-site GET (img shape) drained
+        /console/parts so the owner's poll saw
+        nothing. The page is same-origin and
+        header-less local clients send neither
+        header, so both pass unchanged.
+        """
+        site = self.headers.get(
+            "Sec-Fetch-Site", "").strip().lower()
+        if site in ("cross-site", "same-site"):
+            return {"ok": False,
+                    "code": "cross_site",
+                    "error": "cross-site console "
+                             "requests are refused"}
+        origin = self.headers.get("Origin", "").strip()
+        if not origin:
+            return None
+        parsed = urllib.parse.urlparse(origin)
+        host = self.headers.get("Host", "").strip()
+        origin_host = parsed.hostname or ""
+        try:
+            origin_port = parsed.port
+        except ValueError:
+            origin_port = -1
+        if host.startswith("["):
+            host_name, _, rest = \
+                host[1:].partition("]")
+            host_port = rest[1:] if \
+                rest.startswith(":") else ""
+        else:
+            host_name, _, host_port = \
+                host.partition(":")
+        default = 443 if parsed.scheme == "https" \
+            else 80
+        if parsed.scheme not in ("http", "https") \
+                or not origin_host \
+                or origin_host.lower() != \
+                host_name.lower() \
+                or (origin_port or default) != \
+                (int(host_port) if host_port.isdigit()
+                 else default):
+            return {"ok": False,
+                    "code": "cross_site",
+                    "error": "cross-site console "
+                             "requests are refused"}
+        return None
 
     def _query_token_refusal(self) -> dict[str, Any] | None:
         """Refusal payload when a credential rides the URL, else None.
@@ -20860,6 +20974,11 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             adapter.token.encode("utf-8", "surrogatepass"))
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
+        refusal = self._host_refusal() or \
+            self._cross_site_refusal()
+        if refusal is not None:
+            self._send_json(403, refusal)
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
         if path not in ("/console/message",
@@ -21786,6 +21905,14 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
+        refusal = self._host_refusal()
+        if refusal is None and path not in (
+                "", "/console", "/health",
+                "/console/media-sw.js"):
+            refusal = self._cross_site_refusal()
+        if refusal is not None:
+            self._send_json(403, refusal)
+            return
         refusal = self._query_token_refusal()
         if refusal is not None:
             self._send_json(403, refusal)

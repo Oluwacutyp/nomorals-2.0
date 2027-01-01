@@ -117,7 +117,7 @@ class HttpDoorTests(unittest.TestCase):
         self.assertEqual(body, b"")
         out = self._raw(
             adapter,
-            b"GET /health HTTP/1.1\r\nHost: x\r\n"
+            b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n"
             b"Connection: close\r\n\r\n")
         head, _, body = out.partition(b"\r\n\r\n")
         self.assertIn(b"200", head.split(b"\r\n")[0])
@@ -128,7 +128,7 @@ class HttpDoorTests(unittest.TestCase):
         out = self._raw(
             adapter,
             b"POST /console/message HTTP/1.1\r\n"
-            b"Host: x\r\nContent-Length: %d\r\n"
+            b"Host: 127.0.0.1\r\nContent-Length: %d\r\n"
             b"Connection: close\r\n\r\n" % len(msg)
             + msg)
         self.assertIn(b"200", out.split(b"\r\n")[0])
