@@ -24719,8 +24719,11 @@ class WebAdapter(ChatAdapter):
         if dropped_stored:
             self._persist_media_index_locked()
 
-    def _trim_transcript_locked(self) -> None:
-        """Enforce entry/byte bounds, oldest first. Lock held."""
+    def _trim_transcript_locked(self) -> bool:
+        """Enforce entry/byte bounds, oldest first. Lock held.
+
+        Returns True when entries were trimmed, so the load
+        path can rewrite its store clean."""
         trimmed_media: list[str] = []
         trimmed_ids: list[str] = []
         if _TRANSCRIPT_MAX_ENTRIES and \
@@ -24762,6 +24765,17 @@ class WebAdapter(ChatAdapter):
         # tab must not drain aged-out words the retained
         # window no longer holds (counted dropped honestly).
         self._purge_parts_locked(trimmed_ids)
+        # Pending quotes of trimmed entries go unresolved
+        # too: edit/delete/clear rebuilt the scheduled/draft
+        # copies, but trim never did, so the persisted
+        # stores kept aged-out words and reschedule /
+        # schedule-add answers carried them raw when no
+        # transcript sync had intervened. A retained
+        # entry's own reply-quote history is untouched.
+        if trimmed_ids and \
+                self._rebuild_pending_quotes_locked():
+            self._persist_scheduled_locked()
+        return bool(trimmed_ids)
 
     def _persist_transcript_locked(self) -> None:
         """Write the transcript atomically. Lock held.
@@ -25099,7 +25113,17 @@ class WebAdapter(ChatAdapter):
             seq, entries[-1]["seq"] if entries else 0,
             updates[-1]["seq"] if updates else 0)
         self._transcript_epoch = max(0, epoch)
-        self._trim_transcript_locked()
+        draft_before = json.dumps(
+            self._composer_draft, sort_keys=True)
+        trimmed = self._trim_transcript_locked()
+        if self._rebuild_pending_quotes_locked():
+            self._persist_scheduled_locked()
+        # A load-time trim (or a draft quote whose target
+        # is no longer retained) must not leave the stale
+        # words in the store until the next persist.
+        if trimmed or draft_before != json.dumps(
+                self._composer_draft, sort_keys=True):
+            self._persist_transcript_locked()
 
     def _rebuild_delivered_locked(self) -> bool:
         """Rewrite dedupe copies from the current entries.
@@ -25362,6 +25386,7 @@ class WebAdapter(ChatAdapter):
             return
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
+        quote_cleaned = False
         for raw_item in parsed["scheduled"]:
             if not isinstance(raw_item, dict):
                 continue
@@ -25391,6 +25416,8 @@ class WebAdapter(ChatAdapter):
                 raw_item.get("quote"))
             if quote is not None:
                 item["quote"] = quote
+                if quote != raw_item.get("quote"):
+                    quote_cleaned = True
             device = raw_item.get("device")
             if isinstance(device, str) and \
                     _PLACE_DEVICE_RE.match(device):
@@ -25398,6 +25425,10 @@ class WebAdapter(ChatAdapter):
             items.append(item)
         items.sort(key=lambda i: i["send_at"])
         self._scheduled = items[:_MAX_SCHEDULED or 50]
+        if quote_cleaned:
+            # The store must not keep edited-out, deleted
+            # or aged-out quote words past this load.
+            self._persist_scheduled_locked()
 
     def list_scheduled(self) -> list[dict[str, Any]]:
         """Pending scheduled sends, soonest first (copies).
