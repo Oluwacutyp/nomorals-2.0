@@ -1091,6 +1091,230 @@ function copyFeedbackText(ok) {
     : "Copy failed — select the code and copy it manually";
 }
 /* code-render:end */
+/* rich-render:start — pure rich-text parsing, node-tested by
+ * extraction, identical in both UIs. Links, bold/italic, lists,
+ * headings and blockquotes are split out of the raw reply text
+ * (code segments are handled before this and never reach it);
+ * the raw text itself is never mutated, so search, export and
+ * quotes still see exactly what Devon sent. Only http/https
+ * links become links — javascript:, data: and friends stay
+ * literal words. Rendering builds nodes with textContent only,
+ * so reply words are never parsed as HTML. */
+function safeRichHref(raw) {
+  var s = String(raw === undefined || raw === null ? "" : raw).trim();
+  if (!/^https?:\/\/[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9](?::[0-9]{1,5})?(?:[/?#][^\s<>"'\\]*)?$/i
+      .test(s) &&
+      !/^https?:\/\/[A-Za-z0-9](?::[0-9]{1,5})?(?:[/?#][^\s<>"'\\]*)?$/i
+      .test(s)) return "";
+  if (s.indexOf("..") !== -1 &&
+      s.split("/")[2].indexOf("..") !== -1) return "";
+  return s;
+}
+function richInlineTokens(text, allowLinks) {
+  var s = String(text === undefined || text === null ? "" : text);
+  var out = [], buf = "";
+  function flush() {
+    if (buf) { out.push({ type: "text", text: buf }); buf = ""; }
+  }
+  var i = 0;
+  while (i < s.length) {
+    var rest = s.slice(i), m = null;
+    if (rest[0] === "\\" && rest.length > 1 &&
+        "*_`[]\\".indexOf(rest[1]) !== -1) {
+      buf += rest[1]; i += 2; continue;
+    }
+    if ((m = rest.match(/^`([^`\n]+)`/))) {
+      flush();
+      out.push({ type: "code", text: m[1] });
+      i += m[0].length; continue;
+    }
+    if (allowLinks &&
+        (m = rest.match(/^\[([^\]\n]+)\]\(([^\s()]+)\)/))) {
+      var href = safeRichHref(m[2]);
+      if (href) {
+        flush();
+        out.push({ type: "link", href: href,
+          children: richInlineTokens(m[1], false) });
+        i += m[0].length; continue;
+      }
+    }
+    if (allowLinks &&
+        (m = rest.match(/^https?:\/\/[^\s<>"']+/i))) {
+      var url = m[0];
+      while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1) {
+        url = url.slice(0, -1);
+      }
+      while (url && url[url.length - 1] === ")" &&
+          url.split("(").length <= url.split(")").length - 1) {
+        url = url.slice(0, -1);
+      }
+      while (url && "]}\u201d".indexOf(url[url.length - 1]) !== -1) {
+        url = url.slice(0, -1);
+      }
+      var bare = safeRichHref(url);
+      if (bare) {
+        flush();
+        out.push({ type: "link", href: bare,
+          children: [{ type: "text", text: bare }] });
+        i += bare.length; continue;
+      }
+    }
+    if ((m = rest.match(/^(\*\*|__)(?=\S)([\s\S]*?\S)\1/)) &&
+        m[2].indexOf("\n\n") === -1) {
+      flush();
+      out.push({ type: "strong",
+        children: richInlineTokens(m[2], allowLinks) });
+      i += m[0].length; continue;
+    }
+    if ((m = rest.match(/^\*(?=\S)([^*\n]*?\S)\*/))) {
+      flush();
+      out.push({ type: "em",
+        children: richInlineTokens(m[1], allowLinks) });
+      i += m[0].length; continue;
+    }
+    if (rest[0] === "_" &&
+        (i === 0 || /[\s(\u201c]/.test(s[i - 1])) &&
+        (m = rest.match(/^_(?=\S)([^_\n]*?\S)_(?=$|[\s).,;:!?])/))) {
+      flush();
+      out.push({ type: "em",
+        children: richInlineTokens(m[1], allowLinks) });
+      i += m[0].length; continue;
+    }
+    buf += rest[0]; i++;
+  }
+  flush();
+  return out.length ? out : [{ type: "text", text: "" }];
+}
+function parseRichInline(text) {
+  return richInlineTokens(text, true);
+}
+function parseRichBlocks(text) {
+  var s = String(text === undefined || text === null ? "" : text);
+  var lines = s.split("\n"), out = [], i = 0;
+  function isBlockStart(line) {
+    return /^\s{0,3}#{1,6}\s+\S/.test(line) ||
+      /^\s{0,3}>\s?/.test(line) ||
+      /^\s{0,6}[-*+]\s+\S/.test(line) ||
+      /^\s{0,6}[0-9]{1,9}[.)]\s+\S/.test(line) ||
+      /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line);
+  }
+  while (i < lines.length) {
+    var line = lines[i], m = null;
+    if (!line.trim()) { i++; continue; }
+    if ((m = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/))) {
+      out.push({ type: "heading", level: m[1].length,
+        text: m[2] });
+      i++; continue;
+    }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      out.push({ type: "rule" }); i++; continue;
+    }
+    if (/^\s{0,3}>/.test(line)) {
+      var quote = [];
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
+        quote.push(lines[i].replace(/^\s{0,3}>\s?/, ""));
+        i++;
+      }
+      out.push({ type: "quote", text: quote.join("\n") });
+      continue;
+    }
+    var ordered = /^\s{0,6}[0-9]{1,9}[.)]\s+\S/.test(line);
+    if (ordered || /^\s{0,6}[-*+]\s+\S/.test(line)) {
+      var items = [], start = 1;
+      while (i < lines.length) {
+        var cur = lines[i];
+        var im = ordered
+          ? cur.match(/^(\s{0,6})([0-9]{1,9})[.)]\s+(.*)$/)
+          : cur.match(/^(\s{0,6})[-*+]\s+(.*)$/);
+        if (im) {
+          if (ordered && !items.length) start = parseInt(im[2], 10);
+          items.push({
+            level: Math.min(3, Math.floor(im[1].length / 2)),
+            text: ordered ? im[3] : im[2] });
+          i++; continue;
+        }
+        if (items.length && /^\s{2,}\S/.test(cur) &&
+            !isBlockStart(cur.trimStart())) {
+          items[items.length - 1].text += "\n" + cur.trim();
+          i++; continue;
+        }
+        break;
+      }
+      out.push({ type: "list", ordered: ordered,
+        start: start, items: items });
+      continue;
+    }
+    var para = [line]; i++;
+    while (i < lines.length && lines[i].trim() &&
+        !isBlockStart(lines[i])) {
+      para.push(lines[i]); i++;
+    }
+    out.push({ type: "paragraph", text: para.join("\n") });
+  }
+  return out;
+}
+/* rich-render:end */
+
+/* Rich-text DOM: headings, quotes, lists, links, bold/italic
+ * built from textContent / text nodes only — markup in a reply
+ * stays inert words and only http/https hrefs (safeRichHref)
+ * ever reach an anchor, always rel="noopener noreferrer". */
+function appendRichInline(parent, tokens, prefix, codeClass) {
+  tokens.forEach(function (t) {
+    if (t.type === "code") {
+      var c = document.createElement("code");
+      c.className = codeClass; c.textContent = t.text;
+      parent.appendChild(c);
+    } else if (t.type === "link") {
+      var a = document.createElement("a");
+      a.className = prefix + "link";
+      a.href = t.href; a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      appendRichInline(a, t.children, prefix, codeClass);
+      parent.appendChild(a);
+    } else if (t.type === "strong" || t.type === "em") {
+      var n = document.createElement(t.type);
+      appendRichInline(n, t.children, prefix, codeClass);
+      parent.appendChild(n);
+    } else if (t.text) {
+      parent.appendChild(document.createTextNode(t.text));
+    }
+  });
+}
+function appendRichBlocks(parent, text, prefix, codeClass) {
+  parseRichBlocks(text).forEach(function (b) {
+    if (b.type === "rule") {
+      var hr = document.createElement("hr");
+      hr.className = prefix + "rule";
+      parent.appendChild(hr);
+    } else if (b.type === "list") {
+      var list = document.createElement(b.ordered ? "ol" : "ul");
+      list.className = prefix + "list";
+      if (b.ordered && b.start !== 1) list.start = b.start;
+      b.items.forEach(function (item) {
+        var li = document.createElement("li");
+        li.className = prefix + "li" +
+          (item.level ? " " + prefix + "li-" + item.level : "");
+        appendRichInline(li, parseRichInline(item.text),
+          prefix, codeClass);
+        list.appendChild(li);
+      });
+      parent.appendChild(list);
+    } else {
+      var tag = b.type === "heading" ? "h" + b.level
+        : b.type === "quote" ? "blockquote" : "p";
+      var node = document.createElement(tag);
+      node.className = prefix + b.type;
+      if (b.type === "quote") {
+        appendRichBlocks(node, b.text, prefix, codeClass);
+      } else {
+        appendRichInline(node, parseRichInline(b.text),
+          prefix, codeClass);
+      }
+      parent.appendChild(node);
+    }
+  });
+}
 
   /* Code rendering DOM: fenced blocks become a labelled,
    * horizontally scrolling <pre> with a Copy button; inline
@@ -1147,14 +1371,8 @@ function copyFeedbackText(ok) {
         wrap.appendChild(pre);
         body.appendChild(wrap);
       } else {
-        parseInlineCode(seg.text).forEach(function (p) {
-          if (p.code) {
-            body.appendChild(el("code", "chat-inline-code",
-              p.text));
-          } else if (p.text) {
-            body.appendChild(document.createTextNode(p.text));
-          }
-        });
+        appendRichBlocks(body, seg.text, "chat-rich-",
+          "chat-inline-code");
       }
     });
   }
