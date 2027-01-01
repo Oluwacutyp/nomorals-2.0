@@ -25918,108 +25918,115 @@ class WebAdapter(ChatAdapter):
                             != record["reminder_id"]]
                         self._persist_reminders_locked()
                     continue
-                with self._lock:
-                    target = None
-                    for entry in self._transcript:
-                        if entry.get("id") == record["id"]:
-                            target = dict(entry)
-                            break
-                late = now - record["remind_at"] > 120
-                late_note = (
-                    " (This reminder fired late — Devon "
-                    "was not running at the set time.)"
-                    if late else "")
-                if target is None:
-                    quote: dict[str, Any] = {
-                        "id": record["id"],
-                        "unresolved": True}
-                    text = (
-                        "⏰ Reminder: the message you "
-                        "asked about is no longer in the "
-                        "synced transcript, so there is "
-                        "nothing to show." + late_note)
-                elif target.get("deleted") is True:
-                    quote = {"id": record["id"],
-                             "deleted": True}
-                    text = (
-                        "⏰ Reminder: the message you "
-                        "asked about was deleted, so "
-                        "there is nothing to show."
-                        + late_note)
-                else:
-                    quote = _quote_snapshot(target)
-                    words = str(
-                        target.get("text") or "").strip()
-                    if not words:
-                        attachments = target.get(
-                            "attachments") or []
-                        name = ""
-                        if attachments and isinstance(
-                                attachments[0], dict):
-                            name = str(attachments[0].get(
-                                "name") or "")[:200]
-                        words = (f"[{name}]" if name
-                                 else "(no text)")
-                    if len(words) > 500:
-                        words = words[:500] + "…"
-                    who = ("Devon" if target.get("role")
-                           == "devon" else "you")
-                    edited_note = (
-                        " (edited since you set the "
-                        "reminder)"
-                        if target.get("edited") is True
-                        else "")
-                    text = (
-                        f"⏰ Reminder about this message "
-                        f"from {who}: “{words}”"
-                        + edited_note + late_note)
-                entry = self.record_transcript(
-                    "devon", text,
-                    entry_id=record["reminder_id"],
-                    quote=quote,
-                    expected_epoch=fire_epoch)
-                if entry is None:
-                    # Clear-everywhere landed mid-fire
-                    # and wiped this reminder with the
-                    # transcript: it never surfaces
-                    # with the cleared words.
-                    continue
-                self.remember_delivered(
-                    record["reminder_id"], entry, [], quote)
-                with self._lock:
-                    if fire_epoch != \
-                            self._transcript_epoch:
-                        # Cleared between record and
-                        # the parts append: the entry
-                        # is already purged, and the
-                        # part must not resurrect it
-                        # for a lagging tab.
+                # Target snapshot + record + parts are
+                # serialised against clear/edit/delete
+                # and deliveries: none can land in the
+                # snapshot-to-surface gap and leave the
+                # reminder quoting cleared, edited-out
+                # or deleted words.
+                with self._reaction_delivery_lock:
+                    with self._lock:
+                        target = None
+                        for entry in self._transcript:
+                            if entry.get("id") == record["id"]:
+                                target = dict(entry)
+                                break
+                    late = now - record["remind_at"] > 120
+                    late_note = (
+                        " (This reminder fired late — Devon "
+                        "was not running at the set time.)"
+                        if late else "")
+                    if target is None:
+                        quote: dict[str, Any] = {
+                            "id": record["id"],
+                            "unresolved": True}
+                        text = (
+                            "⏰ Reminder: the message you "
+                            "asked about is no longer in the "
+                            "synced transcript, so there is "
+                            "nothing to show." + late_note)
+                    elif target.get("deleted") is True:
+                        quote = {"id": record["id"],
+                                 "deleted": True}
+                        text = (
+                            "⏰ Reminder: the message you "
+                            "asked about was deleted, so "
+                            "there is nothing to show."
+                            + late_note)
+                    else:
+                        quote = _quote_snapshot(target)
+                        words = str(
+                            target.get("text") or "").strip()
+                        if not words:
+                            attachments = target.get(
+                                "attachments") or []
+                            name = ""
+                            if attachments and isinstance(
+                                    attachments[0], dict):
+                                name = str(attachments[0].get(
+                                    "name") or "")[:200]
+                            words = (f"[{name}]" if name
+                                     else "(no text)")
+                        if len(words) > 500:
+                            words = words[:500] + "…"
+                        who = ("Devon" if target.get("role")
+                               == "devon" else "you")
+                        edited_note = (
+                            " (edited since you set the "
+                            "reminder)"
+                            if target.get("edited") is True
+                            else "")
+                        text = (
+                            f"⏰ Reminder about this message "
+                            f"from {who}: “{words}”"
+                            + edited_note + late_note)
+                    entry = self.record_transcript(
+                        "devon", text,
+                        entry_id=record["reminder_id"],
+                        quote=quote,
+                        expected_epoch=fire_epoch)
+                    if entry is None:
+                        # Clear-everywhere landed mid-fire
+                        # and wiped this reminder with the
+                        # transcript: it never surfaces
+                        # with the cleared words.
+                        continue
+                    self.remember_delivered(
+                        record["reminder_id"], entry, [], quote)
+                    with self._lock:
+                        if fire_epoch != \
+                                self._transcript_epoch:
+                            # Cleared between record and
+                            # the parts append: the entry
+                            # is already purged, and the
+                            # part must not resurrect it
+                            # for a lagging tab.
+                            self._reminders = [
+                                r for r in self._reminders
+                                if r["reminder_id"]
+                                != record["reminder_id"]]
+                            self._persist_reminders_locked()
+                            continue
+                        seq = self._parts_seq.get(
+                            self.chat.key, 0) + 1
+                        self._parts_seq[self.chat.key] = seq
+                        log = self._parts_log.setdefault(
+                            self.chat.key, [])
+                        log.append((seq, text, entry["id"],
+                                    int(entry["seq"]),
+                                    float(entry["ts"])))
+                        if _MAX_PARTS_RETAINED and \
+                                len(log) > _MAX_PARTS_RETAINED:
+                            del log[:len(log)
+                                    - _MAX_PARTS_RETAINED]
+                        self._last_send[self.chat.key] = \
+                            time.time()
                         self._reminders = [
                             r for r in self._reminders
                             if r["reminder_id"]
                             != record["reminder_id"]]
                         self._persist_reminders_locked()
-                        continue
-                    seq = self._parts_seq.get(
-                        self.chat.key, 0) + 1
-                    self._parts_seq[self.chat.key] = seq
-                    log = self._parts_log.setdefault(
-                        self.chat.key, [])
-                    log.append((seq, text, entry["id"],
-                                int(entry["seq"]),
-                                float(entry["ts"])))
-                    if _MAX_PARTS_RETAINED and \
-                            len(log) > _MAX_PARTS_RETAINED:
-                        del log[:len(log)
-                                - _MAX_PARTS_RETAINED]
-                    self._last_send[self.chat.key] = \
-                        time.time()
-                    self._reminders = [
-                        r for r in self._reminders
-                        if r["reminder_id"]
-                        != record["reminder_id"]]
-                    self._persist_reminders_locked()
-                fired += 1
+                    fired += 1
             finally:
                 with self._lock:
                     self._reminders_firing.discard(
