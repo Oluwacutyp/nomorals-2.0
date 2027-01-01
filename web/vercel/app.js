@@ -2236,6 +2236,170 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     return entry;
   }
 
+/* lightbox:start — pure logic, identical in both UIs */
+function lightboxImages(entries){
+  var out=[];var seen={};
+  (Array.isArray(entries)?entries:[]).forEach(function(e){
+    if(!e||e.deleted===true)return;
+    var list=Array.isArray(e.attachments)&&e.attachments.length?
+      e.attachments:(e.media?[e.media]:[]);
+    list.forEach(function(m){
+      if(!m||m.kind!=="image"||!m.id)return;
+      var id=String(m.id);if(seen[id])return;seen[id]=true;
+      out.push({id:id,kind:"image",
+        name:String(m.name||"image").slice(0,200),
+        caption:String(m.caption||"").slice(0,2000),
+        mime:String(m.mime||"").slice(0,100)});});});
+  return out;}
+function lightboxStep(index,delta,count){
+  if(!count||count<1)return -1;
+  var n=((index+delta)%count+count)%count;return n;}
+function lightboxCaption(m){
+  if(!m)return "";
+  return String(m.caption||"")||String(m.name||"")||"Image";}
+function lightboxDownloadName(m){
+  var name=String((m&&m.name)||"image")
+    .replace(/[\\/\u0000-\u001f\u007f]+/g,"-")
+    .replace(/^\.+$/,"image").slice(0,200);
+  return name||"image";}
+/* lightbox:end */
+
+
+  /* Image lightbox: tapping a transcript image opens a full-screen
+   * viewer over every image in the retained transcript (deleted
+   * entries excluded). Bytes are re-fetched with the owner header
+   * (apiBlob) into a blob object URL — no credential in any URL —
+   * so an expired image says so honestly instead of showing a
+   * broken frame, and Download saves those same bytes. */
+  var lightboxState = { list: [], index: -1, urls: {},
+    returnFocus: null, seq: 0 };
+  function lightboxEl() { return $("chat-lightbox"); }
+  function ensureLightbox() {
+    var box = lightboxEl();
+    if (box) return box;
+    box = el("div", "chat-lightbox");
+    box.id = "chat-lightbox";
+    box.hidden = true;
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-label", "Image viewer");
+    var img = el("img", "chat-lightbox-img");
+    img.id = "chat-lightbox-img";
+    var status = el("div", "chat-lightbox-status");
+    status.id = "chat-lightbox-status";
+    var bar = el("div", "chat-lightbox-bar");
+    function btn(id, text, label) {
+      var b = el("button", "chat-lightbox-btn", text);
+      b.type = "button"; b.id = id;
+      b.setAttribute("aria-label", label);
+      bar.appendChild(b); return b;
+    }
+    btn("chat-lightbox-prev", "‹ Prev", "Previous image")
+      .addEventListener("click", function () {
+        lightboxShow(lightboxStep(lightboxState.index, -1,
+          lightboxState.list.length)); });
+    var counter = el("span", "chat-lightbox-counter");
+    counter.id = "chat-lightbox-counter";
+    bar.appendChild(counter);
+    btn("chat-lightbox-next", "Next ›", "Next image")
+      .addEventListener("click", function () {
+        lightboxShow(lightboxStep(lightboxState.index, 1,
+          lightboxState.list.length)); });
+    var dl = el("a", "chat-lightbox-btn", "Download");
+    dl.id = "chat-lightbox-download";
+    dl.setAttribute("aria-label", "Download this image");
+    bar.appendChild(dl);
+    btn("chat-lightbox-close", "Close ✕", "Close image viewer")
+      .addEventListener("click", closeLightbox);
+    var caption = el("div", "chat-lightbox-caption");
+    caption.id = "chat-lightbox-caption";
+    box.appendChild(img); box.appendChild(status);
+    box.appendChild(caption); box.appendChild(bar);
+    box.addEventListener("click", function (ev) {
+      if (ev.target === box) closeLightbox(); });
+    box.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { ev.preventDefault(); closeLightbox(); }
+      else if (ev.key === "ArrowLeft") { ev.preventDefault();
+        lightboxShow(lightboxStep(lightboxState.index, -1,
+          lightboxState.list.length)); }
+      else if (ev.key === "ArrowRight") { ev.preventDefault();
+        lightboxShow(lightboxStep(lightboxState.index, 1,
+          lightboxState.list.length)); }
+      else if (ev.key === "Tab") {
+        var focusables = box.querySelectorAll(
+          "button, a[href]");
+        if (!focusables.length) return;
+        var first = focusables[0];
+        var last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault(); last.focus();
+        } else if (!ev.shiftKey &&
+                   document.activeElement === last) {
+          ev.preventDefault(); first.focus(); } } });
+    document.body.appendChild(box);
+    return box;
+  }
+  function lightboxShow(index) {
+    var list = lightboxState.list;
+    if (index < 0 || index >= list.length) return;
+    lightboxState.index = index;
+    var m = list[index];
+    var seq = ++lightboxState.seq;
+    var img = $("chat-lightbox-img");
+    var status = $("chat-lightbox-status");
+    var dl = $("chat-lightbox-download");
+    $("chat-lightbox-caption").textContent = lightboxCaption(m);
+    $("chat-lightbox-counter").textContent =
+      (index + 1) + " / " + list.length;
+    $("chat-lightbox-prev").disabled = list.length < 2;
+    $("chat-lightbox-next").disabled = list.length < 2;
+    img.alt = lightboxCaption(m);
+    dl.removeAttribute("href");
+    dl.download = lightboxDownloadName(m);
+    var cached = lightboxState.urls[m.id];
+    if (cached) {
+      img.src = cached; img.hidden = false;
+      status.textContent = ""; dl.href = cached; return;
+    }
+    img.hidden = true; img.removeAttribute("src");
+    status.textContent = "Loading " + m.name + "…";
+    apiBlob("/console/media?id=" + encodeURIComponent(m.id))
+      .then(function (blob) {
+        if (seq !== lightboxState.seq) return;
+        var url = URL.createObjectURL(blob);
+        lightboxState.urls[m.id] = url;
+        img.src = url; img.hidden = false;
+        status.textContent = ""; dl.href = url;
+      })
+      .catch(function (err) {
+        if (seq !== lightboxState.seq) return;
+        img.hidden = true;
+        status.textContent = "Image unavailable: " + err.message;
+      });
+  }
+  function openLightbox(mediaId, opener) {
+    var list = lightboxImages(chatTranscript);
+    var index = -1;
+    list.forEach(function (m, i) {
+      if (m.id === String(mediaId)) index = i; });
+    if (index < 0) return;
+    lightboxState.list = list;
+    lightboxState.returnFocus = opener || document.activeElement;
+    var box = ensureLightbox();
+    box.hidden = false;
+    lightboxShow(index);
+    $("chat-lightbox-close").focus();
+  }
+  function closeLightbox() {
+    var box = lightboxEl();
+    if (!box || box.hidden) return;
+    box.hidden = true;
+    lightboxState.seq += 1;
+    var back = lightboxState.returnFocus;
+    lightboxState.returnFocus = null;
+    if (back && back.focus) back.focus();
+  }
+
   /* A media reply part: fetch the bytes with the owner header and
    * render by kind — image inline, audio/video playable, anything
    * else a download link. Expired/unavailable media says so in the
@@ -2333,8 +2497,18 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
           ? blob.streamUrl : URL.createObjectURL(blob);
         var node;
         if (kind === "image") {
-          node = el("img", "chat-media-img");
-          node.alt = caption || name;
+          node = el("button", "chat-media-open");
+          node.type = "button";
+          node.setAttribute("aria-label",
+            "View image full screen: " + (caption || name));
+          var thumb = el("img", "chat-media-img");
+          thumb.alt = caption || name;
+          thumb.src = url;
+          node.appendChild(thumb);
+          (function (btn, mid) {
+            btn.addEventListener("click", function () {
+              openLightbox(mid, btn); });
+          })(node, media.id);
         } else if (kind === "audio") {
           node = el("audio", "chat-media-audio");
           node.controls = true;
@@ -2348,7 +2522,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
             "Download " + name);
           node.download = name;
         }
-        node.src = url;
+        if (node.tagName !== "BUTTON") node.src = url;
         if (node.tagName === "A") node.href = url;
         label.textContent = caption;
         bubble.appendChild(node);

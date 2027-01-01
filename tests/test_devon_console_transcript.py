@@ -57,6 +57,10 @@ class El {
   }
   set innerHTML(v) { if (v === "") { this.children = []; this._text = ""; } }
   appendChild(c) { this.children.push(c); return c; }
+  setAttribute(k, v) { (this._attrs = this._attrs || {})[k] = String(v); }
+  removeAttribute(k) { if (this._attrs) delete this._attrs[k]; }
+  querySelectorAll() { return []; }
+  focus() {}
   addEventListener() {}
   requestSubmit() {}
 }

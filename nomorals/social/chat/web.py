@@ -257,6 +257,17 @@ button.reactbtn.on{border-color:#e0a458;background:rgba(224,164,88,.18);color:#e
 #jumpnew{position:sticky;bottom:12px;margin-top:10px;background:#2456a6;color:#e8edf2;border:none;padding:8px 16px}
 #jumpnew[hidden]{display:none}
 #notifystatus{color:#9fb0c0;font-size:.9em}
+button.mediaopen{background:none;border:none;padding:0;cursor:zoom-in;display:block;max-width:100%}
+button.mediaopen:focus-visible{outline:2px solid #6ea8fe;outline-offset:2px}
+#lightbox{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;box-sizing:border-box}
+#lightbox[hidden]{display:none}
+#lightboximg{max-width:100%;max-height:78vh;object-fit:contain;border-radius:8px}
+#lightboxstatus{color:#e8edf2}
+#lightboxcaption{color:#e8edf2;text-align:center;white-space:pre-wrap;word-break:break-word;max-width:90vw}
+#lightboxbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+.lightboxbtn{background:none;color:#e8edf2;border:1px solid #55606c;border-radius:8px;padding:6px 14px;cursor:pointer;text-decoration:none}
+.lightboxbtn:disabled{opacity:.4;cursor:default}
+#lightboxcounter{color:#9fb0c0}
 </style></head><body><main>
 <h1>Devon</h1>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
@@ -1899,9 +1910,127 @@ function(){postMediaToken();finish(true);});
 setTimeout(function(){finish(!!navigator.serviceWorker.controller);},1500);
 });}).catch(function(){return false;});
 return mediaWorkerReady;}
+/* lightbox:start — pure logic, identical in both UIs */
+function lightboxImages(entries){
+  var out=[];var seen={};
+  (Array.isArray(entries)?entries:[]).forEach(function(e){
+    if(!e||e.deleted===true)return;
+    var list=Array.isArray(e.attachments)&&e.attachments.length?
+      e.attachments:(e.media?[e.media]:[]);
+    list.forEach(function(m){
+      if(!m||m.kind!=="image"||!m.id)return;
+      var id=String(m.id);if(seen[id])return;seen[id]=true;
+      out.push({id:id,kind:"image",
+        name:String(m.name||"image").slice(0,200),
+        caption:String(m.caption||"").slice(0,2000),
+        mime:String(m.mime||"").slice(0,100)});});});
+  return out;}
+function lightboxStep(index,delta,count){
+  if(!count||count<1)return -1;
+  var n=((index+delta)%count+count)%count;return n;}
+function lightboxCaption(m){
+  if(!m)return "";
+  return String(m.caption||"")||String(m.name||"")||"Image";}
+function lightboxDownloadName(m){
+  var name=String((m&&m.name)||"image")
+    .replace(/[\\\\/\\u0000-\\u001f\\u007f]+/g,"-")
+    .replace(/^\\.+$/,"image").slice(0,200);
+  return name||"image";}
+/* lightbox:end */
+var lightboxState={list:[],index:-1,urls:{},returnFocus:null,seq:0};
+function ensureLightbox(){var box=document.getElementById("lightbox");
+if(box)return box;
+box=document.createElement("div");box.id="lightbox";box.hidden=true;
+box.setAttribute("role","dialog");box.setAttribute("aria-modal","true");
+box.setAttribute("aria-label","Image viewer");
+var img=document.createElement("img");img.id="lightboximg";
+var status=document.createElement("div");status.id="lightboxstatus";
+var caption=document.createElement("div");caption.id="lightboxcaption";
+var bar=document.createElement("div");bar.id="lightboxbar";
+function btn(id,text,label){var b=document.createElement("button");
+b.type="button";b.id=id;b.className="lightboxbtn";b.textContent=text;
+b.setAttribute("aria-label",label);bar.appendChild(b);return b;}
+btn("lightboxprev","‹ Prev","Previous image").onclick=function(){
+lightboxShow(lightboxStep(lightboxState.index,-1,lightboxState.list.length));};
+var counter=document.createElement("span");counter.id="lightboxcounter";
+bar.appendChild(counter);
+btn("lightboxnext","Next ›","Next image").onclick=function(){
+lightboxShow(lightboxStep(lightboxState.index,1,lightboxState.list.length));};
+var dl=document.createElement("a");dl.id="lightboxdownload";
+dl.className="lightboxbtn";dl.textContent="Download";
+dl.setAttribute("aria-label","Download this image");bar.appendChild(dl);
+btn("lightboxclose","Close ✕","Close image viewer").onclick=closeLightbox;
+box.appendChild(img);box.appendChild(status);
+box.appendChild(caption);box.appendChild(bar);
+box.addEventListener("click",function(ev){
+if(ev.target===box)closeLightbox();});
+box.addEventListener("keydown",function(ev){
+if(ev.key==="Escape"){ev.preventDefault();closeLightbox();}
+else if(ev.key==="ArrowLeft"){ev.preventDefault();
+lightboxShow(lightboxStep(lightboxState.index,-1,lightboxState.list.length));}
+else if(ev.key==="ArrowRight"){ev.preventDefault();
+lightboxShow(lightboxStep(lightboxState.index,1,lightboxState.list.length));}
+else if(ev.key==="Tab"){var f=box.querySelectorAll("button,a[href]");
+if(!f.length)return;var first=f[0],last=f[f.length-1];
+if(ev.shiftKey&&document.activeElement===first){
+ev.preventDefault();last.focus();}
+else if(!ev.shiftKey&&document.activeElement===last){
+ev.preventDefault();first.focus();}}});
+document.body.appendChild(box);return box;}
+function lightboxShow(index){var list=lightboxState.list;
+if(index<0||index>=list.length)return;
+lightboxState.index=index;var m=list[index];
+var seq=++lightboxState.seq;
+var img=document.getElementById("lightboximg");
+var status=document.getElementById("lightboxstatus");
+var dl=document.getElementById("lightboxdownload");
+document.getElementById("lightboxcaption").textContent=lightboxCaption(m);
+document.getElementById("lightboxcounter").textContent=
+(index+1)+" / "+list.length;
+document.getElementById("lightboxprev").disabled=list.length<2;
+document.getElementById("lightboxnext").disabled=list.length<2;
+img.alt=lightboxCaption(m);dl.removeAttribute("href");
+dl.download=lightboxDownloadName(m);
+var cached=lightboxState.urls[m.id];
+if(cached){img.src=cached;img.hidden=false;
+status.textContent="";dl.href=cached;return;}
+img.hidden=true;img.removeAttribute("src");
+status.textContent="Loading "+m.name+"…";
+var headers={};if(tok())headers["X-Console-Token"]=tok();
+fetch("/console/media?id="+encodeURIComponent(m.id),{headers:headers})
+.then(function(r){if(r.status===403){
+document.getElementById("tokenbox").hidden=false;
+throw new Error("locked: enter the console token and try again");}
+if(!r.ok)throw new Error(r.status===410?
+"this media expired or is no longer available":
+"console answered "+r.status);return r.blob();})
+.then(function(b){if(seq!==lightboxState.seq)return;
+var url=URL.createObjectURL(b);lightboxState.urls[m.id]=url;
+img.src=url;img.hidden=false;status.textContent="";dl.href=url;})
+.catch(function(e){if(seq!==lightboxState.seq)return;
+img.hidden=true;
+status.textContent="Image unavailable: "+e.message;});}
+function openLightbox(mediaId,opener){
+var list=lightboxImages(transcript);var index=-1;
+list.forEach(function(m,i){if(m.id===String(mediaId))index=i;});
+if(index<0)return;lightboxState.list=list;
+lightboxState.returnFocus=opener||document.activeElement;
+var box=ensureLightbox();box.hidden=false;lightboxShow(index);
+document.getElementById("lightboxclose").focus();}
+function closeLightbox(){var box=document.getElementById("lightbox");
+if(!box||box.hidden)return;box.hidden=true;lightboxState.seq+=1;
+var back=lightboxState.returnFocus;lightboxState.returnFocus=null;
+if(back&&back.focus)back.focus();}
 function mediaNode(m,url){var node;
-if(m.kind==="image"){node=document.createElement("img");
-node.alt=m.caption||m.name||"image from Devon";}
+if(m.kind==="image"){node=document.createElement("button");
+node.type="button";node.className="mediaopen";
+node.setAttribute("aria-label","View image full screen: "+
+(m.caption||m.name||"image from Devon"));
+var thumb=document.createElement("img");
+thumb.alt=m.caption||m.name||"image from Devon";thumb.src=url;
+node.appendChild(thumb);
+(function(btn,mid){btn.onclick=function(){
+openLightbox(mid,btn);};})(node,m.id);}
 else if(m.kind==="audio"){node=document.createElement("audio");
 node.controls=true;node.preload="metadata";}
 else if(m.kind==="video"){node=document.createElement("video");
@@ -1909,7 +2038,8 @@ node.controls=true;node.preload="metadata";}
 else{node=document.createElement("a");
 node.textContent="Download "+(m.name||"file");
 node.download=m.name||"download";}
-node.src=url;if(node.tagName==="A")node.href=url;return node;}
+if(node.tagName!=="BUTTON")node.src=url;
+if(node.tagName==="A")node.href=url;return node;}
 var mediaCache={};
 function fetchMedia(d,label,m){
 var cached=mediaCache[m.id];

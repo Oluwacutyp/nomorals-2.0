@@ -275,3 +275,9 @@ The chat view also searches the transcript kept in this browser (synced entries 
 - The token is stored in the browser. That is the standard approach for a
   personal dashboard, but it means anyone with access to that browser
   profile holds the owner token. Use a private profile and do not share it.
+
+Tapping a transcript image opens a full-screen lightbox over every
+image in the retained transcript (caption, counter, prev/next,
+download, Esc/backdrop close, arrow keys). Bytes are re-fetched with
+the owner header into a blob URL — no credential in any URL — and an
+expired image says so in the viewer instead of showing a broken frame.
