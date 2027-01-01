@@ -362,6 +362,7 @@
     if (hash === "status") refreshStatus();
     if (hash === "browser") refreshBrowser();
     if (hash === "pair") refreshPair();
+    if (hash === "chat") refreshUnread(false);
   }
 
   /* ── chat (real Devon via the web console bridge) ────────── */
@@ -961,6 +962,208 @@ function transcriptExportFilename(ext, exportedAt) {
     (ext === "json" ? "json" : "md");
 }
 /* transcript-export:end */
+/* unread-awareness:start — pure unread logic, node-tested by
+ * extraction, identical in both UIs. Read state is a per-browser
+ * last-read seq: Devon entries past it (and past any clear floor)
+ * are unread. Deleted entries never count, your own entries never
+ * count, and seq-less local notes never count — no fake badges. */
+function unreadSeq(v) {
+  return (typeof v === "number" && isFinite(v) && v > 0)
+    ? Math.floor(v) : 0;
+}
+function unreadCount(entries, readSeq, floor) {
+  var base = Math.max(unreadSeq(readSeq), unreadSeq(floor));
+  var n = 0;
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (e && e.role === "devon" && e.deleted !== true &&
+        unreadSeq(e.seq) > base) n++;
+  });
+  return n;
+}
+function unreadMaxSeq(entries, floor) {
+  var m = unreadSeq(floor);
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (e && unreadSeq(e.seq) > m) m = unreadSeq(e.seq);
+  });
+  return m;
+}
+function unreadNearBottom(top, height, total) {
+  var t = unreadSeq(top), h = unreadSeq(height),
+      s = unreadSeq(total);
+  if (!s || s <= h) return true;
+  return t + h >= s - 80;
+}
+function unreadViewing(hidden, nearBottom) {
+  return !hidden && !!nearBottom;
+}
+function unreadTitle(base, count) {
+  var b = String(base || "Devon");
+  var n = unreadSeq(count);
+  return n > 0 ? "(" + (n > 99 ? "99+" : n) + ") " + b : b;
+}
+function unreadJumpLabel(count) {
+  var n = unreadSeq(count);
+  return n === 1 ? "1 new message ↓" : n + " new messages ↓";
+}
+function unreadNotifyDecision(enabled, supported, permission,
+                              hidden, count) {
+  if (!enabled || unreadSeq(count) <= 0) return "off";
+  if (!supported) return "unsupported";
+  if (permission === "denied") return "denied";
+  if (permission !== "granted") return "ask";
+  return hidden ? "show" : "visible";
+}
+function unreadNotifyStatus(enabled, supported, permission) {
+  if (!supported) {
+    return "Browser notifications are not supported in this " +
+      "browser — the unread count and tab title still work.";
+  }
+  if (permission === "denied") {
+    return "Notifications are blocked for this site in the " +
+      "browser — allow them in site settings to use this. " +
+      "The unread count and tab title still work.";
+  }
+  if (enabled && permission === "granted") {
+    return "On — Devon notifies only while this tab is hidden.";
+  }
+  return "Off — turn on to be notified while this tab is hidden.";
+}
+/* unread-awareness:end */
+
+  /* Unread awareness DOM: per-browser read seq + opt-in notify
+   * toggle persisted in localStorage. Permission is requested
+   * only from the explicit toggle, never unasked. */
+  var CHAT_READ_KEY = "devon.web.chat.readseq";
+  var CHAT_NOTIFY_KEY = "devon.web.chat.notify";
+  var unreadReadSeq = 0, unreadNotifyOn = false;
+  var unreadLastCount = 0;
+  var unreadBaseTitle = document.title;
+  try {
+    unreadReadSeq = parseInt(
+      localStorage.getItem(CHAT_READ_KEY) || "0", 10) || 0;
+    unreadNotifyOn =
+      localStorage.getItem(CHAT_NOTIFY_KEY) === "1";
+  } catch (e) { /* read state just won't persist */ }
+  function saveUnreadRead() {
+    try {
+      localStorage.setItem(CHAT_READ_KEY, String(unreadReadSeq));
+    } catch (e) { /* ignore */ }
+  }
+  function unreadNear() {
+    var log = $("chat-log");
+    if (!log) return true;
+    return unreadNearBottom(log.scrollTop, log.clientHeight,
+      log.scrollHeight);
+  }
+  function unreadIsViewing() {
+    var view = $("view-chat");
+    return unreadViewing(document.hidden, unreadNear()) &&
+      !(view && view.hidden);
+  }
+  function markUnreadRead() {
+    var m = unreadMaxSeq(chatTranscript, chatSyncFloor);
+    if (m > unreadReadSeq) {
+      unreadReadSeq = m;
+      saveUnreadRead();
+    }
+  }
+  function maybeNotifyUnread(count) {
+    var supported = "Notification" in window;
+    var perm = supported ? Notification.permission : "unsupported";
+    if (unreadNotifyDecision(unreadNotifyOn, supported, perm,
+        document.hidden, count) !== "show") return;
+    try {
+      var n = new Notification("Devon", {
+        body: count === 1 ? "1 new message"
+          : count + " new messages",
+        tag: "devon-unread",
+      });
+      n.onclick = function () {
+        window.focus();
+        jumpToNew();
+        n.close();
+      };
+    } catch (e) { /* badge/title still carry it */ }
+  }
+  function refreshUnread(notify) {
+    if (unreadIsViewing()) markUnreadRead();
+    var count = unreadCount(chatTranscript, unreadReadSeq,
+      chatSyncFloor);
+    var btn = $("chat-jump-new");
+    if (btn) {
+      btn.hidden = count <= 0;
+      btn.textContent = unreadJumpLabel(count);
+    }
+    document.title = unreadTitle(unreadBaseTitle, count);
+    if (notify && count > unreadLastCount) {
+      maybeNotifyUnread(count);
+    }
+    unreadLastCount = count;
+    return count;
+  }
+  function jumpToNew() {
+    var log = $("chat-log");
+    if (log) log.scrollTop = log.scrollHeight;
+    markUnreadRead();
+    refreshUnread(false);
+  }
+  function syncNotifyToggle() {
+    var box = $("chat-notify"), status = $("chat-notify-status");
+    var supported = "Notification" in window;
+    var perm = supported ? Notification.permission : "unsupported";
+    if (box) box.checked = unreadNotifyOn && perm === "granted";
+    if (status) {
+      status.textContent = unreadNotifyStatus(
+        unreadNotifyOn, supported, perm);
+    }
+  }
+  function wireUnread() {
+    var btn = $("chat-jump-new");
+    if (btn) btn.addEventListener("click", jumpToNew);
+    var log = $("chat-log");
+    if (log) log.addEventListener("scroll", function () {
+      if (unreadNear()) refreshUnread(false);
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) refreshUnread(false);
+    });
+    window.addEventListener("focus", function () {
+      refreshUnread(false);
+    });
+    var box = $("chat-notify");
+    if (box) box.addEventListener("change", function () {
+      if (!box.checked) {
+        unreadNotifyOn = false;
+        try { localStorage.setItem(CHAT_NOTIFY_KEY, "0"); }
+        catch (e) { /* ignore */ }
+        syncNotifyToggle();
+        return;
+      }
+      var supported = "Notification" in window;
+      if (!supported || Notification.permission === "denied") {
+        unreadNotifyOn = false;
+        syncNotifyToggle();
+        return;
+      }
+      var enable = function (perm) {
+        unreadNotifyOn = perm === "granted";
+        try {
+          localStorage.setItem(CHAT_NOTIFY_KEY,
+            unreadNotifyOn ? "1" : "0");
+        } catch (e) { /* ignore */ }
+        syncNotifyToggle();
+      };
+      if (Notification.permission === "granted") {
+        enable("granted");
+      } else {
+        /* Explicit toggle only — never prompt unasked. */
+        Notification.requestPermission().then(enable)
+          .catch(function () { enable("denied"); });
+      }
+    });
+    syncNotifyToggle();
+    refreshUnread(false);
+  }
 
 
   /* transcript-search:start — pure search logic, node-tested by
@@ -1510,7 +1713,10 @@ function transcriptExportFilename(ext, exportedAt) {
     }
   }
   function renderChatAll() {
-    $("chat-log").innerHTML = "";
+    var log = $("chat-log");
+    var wasNear = unreadNear();
+    var prevTop = log ? log.scrollTop : 0;
+    log.innerHTML = "";
     chatTranscript.forEach(renderChatEntry);
     renderPins();
     refreshReactions();
@@ -1518,6 +1724,9 @@ function transcriptExportFilename(ext, exportedAt) {
     if (input && searchQuery(input.value)) {
       applyTranscriptSearch(false);
     }
+    if (log && !wasNear) log.scrollTop = prevTop;
+    else if (log) log.scrollTop = log.scrollHeight;
+    refreshUnread(true);
   }
   function newChatSession() {
     chatSessionId = "web-" + Math.random().toString(36).slice(2) +
@@ -1565,8 +1774,11 @@ function transcriptExportFilename(ext, exportedAt) {
     }
     row.appendChild(who);
     row.appendChild(bubble);
+    var wasNearAdd = unreadNear();
     log.appendChild(row);
-    log.scrollTop = log.scrollHeight;
+    if (wasNearAdd || role === "user") {
+      log.scrollTop = log.scrollHeight;
+    }
     var entry = { role: role, text: text };
     Object.defineProperty(entry, "_bubble", { value: bubble });
     if (opts && opts.id) entry.id = opts.id;
@@ -1587,6 +1799,7 @@ function transcriptExportFilename(ext, exportedAt) {
       chatTranscript.push(entry);
       saveChatState();
     }
+    refreshUnread(true);
     return entry;
   }
 
@@ -1626,8 +1839,11 @@ function transcriptExportFilename(ext, exportedAt) {
       if (xb) bubble.appendChild(xb);
     }
     row.appendChild(bubble);
+    var wasNearMedia = unreadNear();
     log.appendChild(row);
-    log.scrollTop = log.scrollHeight;
+    if (wasNearMedia || role === "user") {
+      log.scrollTop = log.scrollHeight;
+    }
     if (persist !== false) {
       var descriptor = { id: String(media.id || ""), kind: kind,
         name: name, caption: caption,
@@ -1654,6 +1870,7 @@ function transcriptExportFilename(ext, exportedAt) {
       chatTranscript.push(mediaEntry);
       saveChatState();
     }
+    refreshUnread(true);
     if (opts && opts.entry) {
       linkEntryNode(opts.entry, row, bubble, null, null);
     }
@@ -1702,7 +1919,7 @@ function transcriptExportFilename(ext, exportedAt) {
         if (node.tagName === "A") node.href = url;
         label.textContent = caption;
         bubble.appendChild(node);
-        log.scrollTop = log.scrollHeight;
+        if (unreadNear()) log.scrollTop = log.scrollHeight;
       })
       .catch(function (err) {
         label.textContent = (caption ? caption + "\n" : "") +
@@ -1820,6 +2037,8 @@ function transcriptExportFilename(ext, exportedAt) {
             return e.undelivered || !e.seq;
           });
           chatSyncFloor = 0;
+          unreadReadSeq = 0;
+          saveUnreadRead();
           try { localStorage.setItem(CHAT_FLOOR_KEY, "0"); }
           catch (e) { /* ignore */ }
           saveChatState();
@@ -3139,6 +3358,8 @@ function transcriptExportFilename(ext, exportedAt) {
   }
   $("chat-clear").addEventListener("click", function () {
     chatSyncFloor = chatMaxSeq();
+    unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
+    saveUnreadRead();
     chatSyncCursor = chatSyncFloor;
     try {
       localStorage.setItem(CHAT_FLOOR_KEY, String(chatSyncFloor));
@@ -3203,6 +3424,8 @@ function transcriptExportFilename(ext, exportedAt) {
       .then(function (d) {
         chatSyncEpoch = (d && d.epoch) || chatSyncEpoch;
         chatSyncFloor = (d && d.latest_seq) || chatMaxSeq();
+        unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
+        saveUnreadRead();
         chatSyncCursor = chatSyncFloor;
         try {
           localStorage.setItem(CHAT_EPOCH_KEY, String(chatSyncEpoch));
@@ -3323,6 +3546,7 @@ function transcriptExportFilename(ext, exportedAt) {
   /* ── boot ─────────────────────────────────────────────────── */
 
   loadChatState();
+  wireUnread();
   if (chatTranscript.length) {
     renderChatAll();
   } else {

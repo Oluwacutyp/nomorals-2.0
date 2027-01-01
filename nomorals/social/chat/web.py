@@ -228,6 +228,9 @@ mark.searchmark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 1px
 button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
 button.reactbtn.on{border-color:#e0a458;background:rgba(224,164,88,.18);color:#e8edf2}
 #clear,#clearall,#exportmd,#exportjson{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
+#jumpnew{position:sticky;bottom:12px;margin-top:10px;background:#2456a6;color:#e8edf2;border:none;padding:8px 16px}
+#jumpnew[hidden]{display:none}
+#notifystatus{color:#9fb0c0;font-size:.9em}
 </style></head><body><main>
 <h1>Devon</h1>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
@@ -243,11 +246,15 @@ aria-label="Search transcript" autocomplete="off">
 <button id="searchclear" type="button">Clear search</button>
 <span id="searchstatus" role="status"></span></div>
 <div id="pinbar" hidden aria-label="Pinned messages"></div>
-<div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
+<div id="log" aria-live="polite"></div>
+<button id="jumpnew" type="button" hidden>New messages</button>
+<div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
 <button id="exportmd" type="button">Export Markdown</button>
 <button id="exportjson" type="button">Export JSON</button>
+<label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
+<span id="notifystatus" role="status"></span>
 <div id="replybar" hidden><span id="replytext"></span>
 <button id="replycancel" type="button">Cancel reply</button></div>
 <form id="f"><textarea id="text" placeholder="Say something to Devon… (attach, paste or drop photos, files or voice notes too)" aria-label="Message to Devon"></textarea>
@@ -812,6 +819,142 @@ function transcriptExportFilename(ext, exportedAt) {
     (ext === "json" ? "json" : "md");
 }
 /* transcript-export:end */
+/* unread-awareness:start — pure unread logic, node-tested by
+ * extraction, identical in both UIs. Read state is a per-browser
+ * last-read seq: Devon entries past it (and past any clear floor)
+ * are unread. Deleted entries never count, your own entries never
+ * count, and seq-less local notes never count — no fake badges. */
+function unreadSeq(v) {
+  return (typeof v === "number" && isFinite(v) && v > 0)
+    ? Math.floor(v) : 0;
+}
+function unreadCount(entries, readSeq, floor) {
+  var base = Math.max(unreadSeq(readSeq), unreadSeq(floor));
+  var n = 0;
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (e && e.role === "devon" && e.deleted !== true &&
+        unreadSeq(e.seq) > base) n++;
+  });
+  return n;
+}
+function unreadMaxSeq(entries, floor) {
+  var m = unreadSeq(floor);
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (e && unreadSeq(e.seq) > m) m = unreadSeq(e.seq);
+  });
+  return m;
+}
+function unreadNearBottom(top, height, total) {
+  var t = unreadSeq(top), h = unreadSeq(height),
+      s = unreadSeq(total);
+  if (!s || s <= h) return true;
+  return t + h >= s - 80;
+}
+function unreadViewing(hidden, nearBottom) {
+  return !hidden && !!nearBottom;
+}
+function unreadTitle(base, count) {
+  var b = String(base || "Devon");
+  var n = unreadSeq(count);
+  return n > 0 ? "(" + (n > 99 ? "99+" : n) + ") " + b : b;
+}
+function unreadJumpLabel(count) {
+  var n = unreadSeq(count);
+  return n === 1 ? "1 new message ↓" : n + " new messages ↓";
+}
+function unreadNotifyDecision(enabled, supported, permission,
+                              hidden, count) {
+  if (!enabled || unreadSeq(count) <= 0) return "off";
+  if (!supported) return "unsupported";
+  if (permission === "denied") return "denied";
+  if (permission !== "granted") return "ask";
+  return hidden ? "show" : "visible";
+}
+function unreadNotifyStatus(enabled, supported, permission) {
+  if (!supported) {
+    return "Browser notifications are not supported in this " +
+      "browser — the unread count and tab title still work.";
+  }
+  if (permission === "denied") {
+    return "Notifications are blocked for this site in the " +
+      "browser — allow them in site settings to use this. " +
+      "The unread count and tab title still work.";
+  }
+  if (enabled && permission === "granted") {
+    return "On — Devon notifies only while this tab is hidden.";
+  }
+  return "Off — turn on to be notified while this tab is hidden.";
+}
+/* unread-awareness:end */
+
+/* Unread awareness DOM: per-browser read seq + opt-in notify
+   toggle in localStorage. Permission requested only from the
+   explicit toggle, never unasked. */
+var RKEY="devon.console.chat.readseq";
+var NKEY="devon.console.chat.notify";
+var unreadReadSeq=0,unreadNotifyOn=false,unreadLastCount=0;
+var unreadBaseTitle=document.title;
+try{unreadReadSeq=parseInt(localStorage.getItem(RKEY)||"0",10)||0;
+unreadNotifyOn=localStorage.getItem(NKEY)==="1";}catch(e){}
+function saveUnreadRead(){try{localStorage.setItem(RKEY,
+String(unreadReadSeq));}catch(e){}}
+function unreadNear(){return unreadNearBottom(window.scrollY,
+window.innerHeight,document.body.scrollHeight);}
+function unreadIsViewing(){return unreadViewing(document.hidden,
+unreadNear());}
+function markUnreadRead(){var m=unreadMaxSeq(transcript,syncFloor);
+if(m>unreadReadSeq){unreadReadSeq=m;saveUnreadRead();}}
+function maybeNotifyUnread(count){
+var supported="Notification" in window;
+var perm=supported?Notification.permission:"unsupported";
+if(unreadNotifyDecision(unreadNotifyOn,supported,perm,
+document.hidden,count)!=="show")return;
+try{var n=new Notification("Devon",{body:count===1?
+"1 new message":count+" new messages",tag:"devon-unread"});
+n.onclick=function(){window.focus();jumpToNew();n.close();};}
+catch(e){}}
+function refreshUnread(notify){
+if(unreadIsViewing())markUnreadRead();
+var count=unreadCount(transcript,unreadReadSeq,syncFloor);
+var btn=document.getElementById("jumpnew");
+if(btn){btn.hidden=count<=0;
+btn.textContent=unreadJumpLabel(count);}
+document.title=unreadTitle(unreadBaseTitle,count);
+if(notify&&count>unreadLastCount)maybeNotifyUnread(count);
+unreadLastCount=count;return count;}
+function jumpToNew(){window.scrollTo(0,document.body.scrollHeight);
+markUnreadRead();refreshUnread(false);}
+function syncNotifyToggle(){
+var box=document.getElementById("notify");
+var status=document.getElementById("notifystatus");
+var supported="Notification" in window;
+var perm=supported?Notification.permission:"unsupported";
+if(box)box.checked=unreadNotifyOn&&perm==="granted";
+if(status)status.textContent=unreadNotifyStatus(
+unreadNotifyOn,supported,perm);}
+function wireUnread(){
+var btn=document.getElementById("jumpnew");
+if(btn)btn.onclick=jumpToNew;
+window.addEventListener("scroll",function(){
+if(unreadNear())refreshUnread(false);});
+document.addEventListener("visibilitychange",function(){
+if(!document.hidden)refreshUnread(false);});
+window.addEventListener("focus",function(){refreshUnread(false);});
+var box=document.getElementById("notify");
+if(box)box.onchange=function(){
+if(!box.checked){unreadNotifyOn=false;
+try{localStorage.setItem(NKEY,"0");}catch(e){}
+syncNotifyToggle();return;}
+var supported="Notification" in window;
+if(!supported||Notification.permission==="denied"){
+unreadNotifyOn=false;syncNotifyToggle();return;}
+var enable=function(perm){unreadNotifyOn=perm==="granted";
+try{localStorage.setItem(NKEY,unreadNotifyOn?"1":"0");}catch(e){}
+syncNotifyToggle();};
+if(Notification.permission==="granted")enable("granted");
+else Notification.requestPermission().then(enable)
+.catch(function(){enable("denied");});};
+syncNotifyToggle();refreshUnread(false);}
 
 /* transcript-search:start — pure search logic, node-tested by
  * extraction. Search covers only the retained transcript window
@@ -1158,8 +1301,8 @@ Object.defineProperty(e,"_displayText",
 {value:body.textContent,configurable:true});
 Object.defineProperty(e,"_node",{value:d,configurable:true});
 Object.defineProperty(e,"_replyBtn",{value:rb,configurable:true});
-log.appendChild(d);
-window.scrollTo(0,document.body.scrollHeight);return d;}
+var wasNearText=unreadNear();log.appendChild(d);
+if(wasNearText||e.role==="you")window.scrollTo(0,document.body.scrollHeight);return d;}
 function add(who,text,opts){var e={role:who,text:String(text)};
 if(opts&&opts.undelivered)e.undelivered=true;
 if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
@@ -1167,15 +1310,20 @@ if(opts&&opts.quote){var q=cleanQuote(opts.quote);if(q)e.quote=q;}
 Object.defineProperty(e,"_node",
 {value:renderText(e),configurable:true});
 if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}
-return e;}
+refreshUnread(true);return e;}
 function renderEntry(e){if(e.deleted){renderText(e);return;}
 var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
 if(list.length)list.forEach(function(m,i){
 renderMedia(m,e.role,e.undelivered,i===0?e:null);});else renderText(e);}
-function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);
+function renderAll(){var wasNearAll=unreadNear();
+var prevY=window.scrollY;log.innerHTML="";
+transcript.forEach(renderEntry);
 renderPins();refreshReactions();
 var si=document.getElementById("search");
-if(si&&searchQuery(si.value))applyTranscriptSearch(false);}
+if(si&&searchQuery(si.value))applyTranscriptSearch(false);
+if(!wasNearAll)window.scrollTo(0,prevY);
+else window.scrollTo(0,document.body.scrollHeight);
+refreshUnread(true);}
 /* Offline outbox DOM: queued sends persist in localStorage
  * (payload included, bounds in the pure block above), render
  * as queued transcript entries with a Cancel button, and
@@ -1352,7 +1500,7 @@ var url=(b&&b.streamUrl)?b.streamUrl:URL.createObjectURL(b);
 mediaCache[m.id]={url:url};
 var node=mediaNode(m,url);
 label.textContent=m.caption||"";d.appendChild(node);
-window.scrollTo(0,document.body.scrollHeight);})
+if(unreadNear())window.scrollTo(0,document.body.scrollHeight);})
 .catch(function(e){if(e.message!=="locked"){
 mediaCache[m.id]={error:e.message};
 label.textContent=(m.caption?m.caption+"\\n":"")+
@@ -1379,9 +1527,10 @@ media:list[0],attachments:list};
 if(entryId)e.id=entryId;if(seq)e.seq=seq;
 var q=cleanQuote(quote);if(q)e.quote=q;
 list.forEach(function(m,i){renderMedia(m,role,false,i===0?e:null);});
-transcript.push(e);saveTranscript();}
+transcript.push(e);saveTranscript();refreshUnread(true);}
 loadTranscript();
 transcript.forEach(renderEntry);
+wireUnread();
 var replyCancelBtn=document.getElementById("replycancel");
 if(replyCancelBtn)replyCancelBtn.onclick=function(){clearReply();};
 var searchInput=document.getElementById("search");
@@ -1426,6 +1575,7 @@ if(exportJsonBtn)exportJsonBtn.onclick=function(){
 downloadTranscriptExport("json");};
 document.getElementById("clear").onclick=function(){
 syncFloor=maxSeq();syncCursor=syncFloor;
+unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
@@ -1439,6 +1589,7 @@ var clearAllBtn=document.getElementById("clearall");
 if(clearAllBtn)clearAllBtn.onclick=function(){
 call("/console/transcript/clear",{method:"POST",body:"{}"}).then(function(d){
 syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
+unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();
 syncCursor=syncFloor;
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 transcript=transcript.filter(function(e){
@@ -1512,6 +1663,7 @@ syncEpoch=d.epoch;
 try{localStorage.setItem(EKEY,String(syncEpoch));}catch(e){}
 if(!firstSync){transcript=transcript.filter(function(e){
 return e.undelivered||!e.seq;});syncFloor=0;
+unreadReadSeq=0;saveUnreadRead();
 try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
 syncCursor=0;

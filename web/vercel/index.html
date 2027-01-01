@@ -48,6 +48,7 @@
       </div>
       <div id="chat-pin-bar" class="chat-pin-bar" hidden aria-label="Pinned messages"></div>
       <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <button id="chat-jump-new" class="btn btn-primary chat-jump-new" type="button" hidden>New messages</button>
       <div id="chat-meta" class="chat-meta"></div>
       <div id="chat-reply-bar" class="chat-reply-bar" hidden>
         <span id="chat-reply-text"></span>
@@ -80,6 +81,8 @@
         <button id="chat-clear-all" class="btn btn-ghost" type="button">Clear everywhere</button>
         <button id="chat-export-md" class="btn btn-ghost" type="button">Export Markdown</button>
         <button id="chat-export-json" class="btn btn-ghost" type="button">Export JSON</button>
+        <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
+        <span id="chat-notify-status" class="field-hint" role="status"></span>
       </div>
     </div>
   </section>
