@@ -225,6 +225,31 @@ its own HTTP in-process). Endpoints, all JSON:
   it because seq keeps climbing, so no new
   message can be wrongly read. Clearing in
   one browser only never records a read.
+* ``POST /console/draft {"draft",
+  "base_rev"}`` records the composer
+  draft (text + pending reply quote +
+  attachment count only — files and
+  recordings are never stored) under a
+  server revision. An edit only lands
+  on the revision it was based on: a
+  stale device gets a 409 with the
+  current draft and can never silently
+  overwrite a newer one. The draft
+  rides every ``GET /console/transcript``
+  as ``composer_draft`` (``rev`` 0 with
+  a null draft while unset), so a
+  half-written message follows the
+  owner across devices — applied only
+  over an empty composer or one still
+  showing the previous synced draft;
+  divergent typing is kept and named,
+  never clobbered, and a draft never
+  sends itself on any device. Junk
+  refuses and is never stored or
+  echoed. Clear-everywhere keeps the
+  draft: it is unsent words, not a
+  message (its quote may then refuse
+  honestly at send).
 * ``POST /console/reminders {"id", "remind_at"}`` sets a
   remind-me on any synced entry (either role; bounded count
   with an honest cap refusal, forged ids refuse, a deleted
@@ -732,6 +757,129 @@ function draftSavedNote(draft) {
   return note;
 }
 /* draft:end */
+/* draftsync:start — pure draft sync
+ * logic, node-tested by extraction. The
+ * composer draft syncs through Devon
+ * under a server revision: an edit only
+ * lands on the revision it was based on,
+ * so a stale device can never silently
+ * overwrite a newer draft, and a synced
+ * draft is only applied over a composer
+ * that is empty or still showing the
+ * previous synced draft untouched.
+ * Divergent typing is kept here and
+ * named, never clobbered. A draft never
+ * sends itself, on any device. */
+function cleanDraftRev(raw) {
+  return typeof raw === "number" &&
+    isFinite(raw) && raw >= 0 &&
+    Math.floor(raw) === raw ? raw : null;
+}
+function cleanSyncedDraft(raw) {
+  if (!raw || typeof raw !== "object")
+    return null;
+  var rev = cleanDraftRev(raw.rev);
+  if (rev === null) return null;
+  if (raw.draft === null ||
+      raw.draft === undefined)
+    return { rev: rev, draft: null };
+  var draft = cleanDraft(raw.draft);
+  if (!draft) return null;
+  return { rev: rev, draft: draft };
+}
+function draftEqual(a, b) {
+  var da = a ? cleanDraft(a) : null;
+  var db = b ? cleanDraft(b) : null;
+  if (!da || !db) return da === db;
+  if (da.text !== db.text ||
+      da.attach !== db.attach ||
+      !!da.truncated !== !!db.truncated)
+    return false;
+  var qa = da.quote || null;
+  var qb = db.quote || null;
+  if (!qa || !qb) return qa === qb;
+  return qa.id === qb.id &&
+    qa.role === qb.role &&
+    qa.text === qb.text &&
+    !!qa.edited === !!qb.edited &&
+    !!qa.deleted === !!qb.deleted &&
+    !!qa.unresolved === !!qb.unresolved;
+}
+function cleanDraftOps(raw) {
+  /* Only the latest queued edit matters:
+   * earlier keystrokes are superseded by
+   * the composer state that followed. */
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  raw.forEach(function (op) {
+    if (!op || typeof op !== "object" ||
+        !("draft" in op)) return;
+    var baseRev = cleanDraftRev(op.base_rev);
+    if (baseRev === null) return;
+    var draft = op.draft === null
+      ? null : cleanDraft(op.draft);
+    if (op.draft !== null && !draft) return;
+    out = [{ draft: draft, base_rev: baseRev }];
+  });
+  return out;
+}
+function draftOpsAfterFlush(current, sent,
+                             newRev) {
+  var ops = cleanDraftOps(current);
+  if (!ops.length) return [];
+  if (draftEqual(ops[0].draft, sent.draft) &&
+      ops[0].base_rev === sent.base_rev)
+    return [];
+  /* Typed further while the flush was in
+   * flight on this device: the newer edit
+   * is based on the revision just landed. */
+  var rev = cleanDraftRev(newRev);
+  return [{ draft: ops[0].draft,
+    base_rev: rev === null
+      ? ops[0].base_rev : rev }];
+}
+function draftSeedPlan(synced, local) {
+  var clean = cleanSyncedDraft(synced);
+  var draft = local ? cleanDraft(local) : null;
+  if (!clean || clean.rev !== 0 ||
+      clean.draft || !draft) return [];
+  return [{ draft: draft, base_rev: 0 }];
+}
+function draftAdoptPlan(composer, base,
+                        syncedDraft) {
+  if (draftEqual(composer, syncedDraft))
+    return "same";
+  if (!composer ||
+      (base !== undefined &&
+       draftEqual(composer, base)))
+    return "apply";
+  return "conflict";
+}
+function draftSyncNotice(draft) {
+  var d = cleanDraft(draft);
+  if (!d) return "Draft cleared on your " +
+    "other device - nothing was sent.";
+  var parts = ["Draft restored from your " +
+    "other device - it has not been sent."];
+  if (d.quote) parts.push(
+    "Its reply quote came back too.");
+  if (d.attach) parts.push(d.attach +
+    " attachment(s) were picked with it " +
+    "but files are not saved in drafts - " +
+    "attach them again before sending.");
+  if (d.truncated) parts.push(
+    "Only the first 20000 characters " +
+    "were kept.");
+  return parts.join(" ");
+}
+function draftConflictNote() {
+  return "A different draft is saved on " +
+    "your other device - yours is kept " +
+    "here and has not been sent. Keep " +
+    "typing to make yours the synced " +
+    "draft.";
+}
+/* draftsync:end */
 /* timestamps:start — pure timestamp logic, node-tested by
  * extraction. Every entry shows the time it was recorded;
  * date dividers group the transcript by day. Times render in
@@ -4661,6 +4809,233 @@ function readSeqNoteSync(raw) {
   favouritesWrite(READ_SEQ_KEY, synced);
   readSeqApply();
   readSeqFlush();
+}
+var DRAFT_SYNC_KEY =
+  "devon.draft.sync.v1";
+var DRAFT_SYNC_OPS_KEY =
+  "devon.draft.sync.ops.v1";
+var DRAFT_SYNC_MERGED_KEY =
+  "devon.draft.sync.merged.v1";
+var draftSyncBase = (function () {
+  var cached = favouritesRead(
+    DRAFT_SYNC_KEY, undefined);
+  return cached === undefined ? undefined
+    : cleanSyncedDraft(cached) || undefined;
+})();
+var draftSyncPost = null;
+var draftSyncFlushing = false;
+var draftSyncError = "";
+var draftSyncAppliers = [];
+var draftSyncComposer = null;
+var draftSyncTimer = null;
+function draftSyncLegacy() {
+  /* Pre-sync the draft lived under a
+   * per-UI key; either may hold this
+   * browser's newest draft. */
+  var best = null;
+  ["devon.web.draft.v1",
+   "devon.console.draft.v1"]
+    .forEach(function (key) {
+      try {
+        var draft = parseDraft(
+          localStorage.getItem(key));
+        if (draft && (!best ||
+            (draft.ts || 0) >=
+              (best.ts || 0)))
+          best = draft;
+      } catch (e) { /* unreadable: no seed */ }
+    });
+  return best;
+}
+function draftSyncOps() {
+  return cleanDraftOps(favouritesRead(
+    DRAFT_SYNC_OPS_KEY, []));
+}
+function draftSyncQueue(draft, baseRev) {
+  favouritesWrite(DRAFT_SYNC_OPS_KEY,
+    cleanDraftOps([{ draft: draft,
+      base_rev: baseRev }]));
+}
+function draftSyncRecord(draft) {
+  var clean = draft ? cleanDraft(draft)
+    : null;
+  var ops = draftSyncOps();
+  if (!clean && draftSyncBase ===
+        undefined && !ops.length)
+    return;
+  if (draftSyncBase !== undefined &&
+      draftEqual(clean,
+        draftSyncBase.draft) &&
+      !ops.length)
+    return;
+  draftSyncQueue(clean, draftSyncBase
+    ? draftSyncBase.rev : 0);
+  draftSyncError = "";
+  draftSyncSchedule(!clean);
+}
+function draftSyncSchedule(immediate) {
+  if (draftSyncTimer)
+    clearTimeout(draftSyncTimer);
+  draftSyncTimer = setTimeout(
+    draftSyncFlush, immediate ? 0 : 700);
+}
+function draftSyncApplySynced(prevBase,
+                              synced) {
+  if (synced.rev === 0) return;
+  var composer = draftSyncComposer
+    ? draftSyncComposer() : null;
+  var plan = draftAdoptPlan(composer,
+    prevBase ? prevBase.draft : undefined,
+    synced.draft);
+  if (plan === "same") return;
+  draftSyncAppliers.forEach(function (fn) {
+    fn(plan, synced.draft);
+  });
+}
+function draftSyncFlush() {
+  /* Never flush before the first sync
+   * that reports the draft: a stale
+   * browser must merge first. The server
+   * revision guard refuses a stale base,
+   * so nothing is silently overwritten. */
+  if (draftSyncFlushing || !draftSyncPost ||
+      draftSyncBase === undefined) return;
+  var ops = draftSyncOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  draftSyncFlushing = true;
+  var ok = false;
+  draftSyncPost(op).then(function (d) {
+    ok = true;
+    var synced = d
+      ? cleanSyncedDraft(d.composer_draft)
+      : null;
+    if (synced) {
+      var prevBase = draftSyncBase;
+      draftSyncBase = synced;
+      favouritesWrite(
+        DRAFT_SYNC_KEY, synced);
+      favouritesWrite(DRAFT_SYNC_OPS_KEY,
+        draftOpsAfterFlush(
+          draftSyncOps(), op, synced.rev));
+      if (!draftSyncOps().length &&
+          draftEqual(
+            draftSyncComposer
+              ? draftSyncComposer() : null,
+            synced.draft))
+        draftSyncAppliers.forEach(
+          function (fn) {
+            fn("saved", synced.draft);
+          });
+      else if (prevBase &&
+          prevBase.rev !== synced.rev &&
+          !draftSyncOps().length)
+        draftSyncApplySynced(
+          prevBase, synced);
+    }
+    draftSyncError = "";
+  }).catch(function (err) {
+    var synced = err && err.data
+      ? cleanSyncedDraft(
+          err.data.composer_draft)
+      : null;
+    if (err && err.status === 409 &&
+        synced) {
+      /* Another device landed first: drop
+       * the stale edit, keep this composer
+       * exactly as typed, and name it. The
+       * next keystroke records against the
+       * new revision. */
+      var prevBase = draftSyncBase;
+      draftSyncBase = synced;
+      favouritesWrite(
+        DRAFT_SYNC_KEY, synced);
+      favouritesWrite(
+        DRAFT_SYNC_OPS_KEY, []);
+      draftSyncError = "";
+      draftSyncApplySynced(
+        prevBase, synced);
+      return;
+    }
+    draftSyncError = "Draft not synced " +
+      "yet — kept in this browser until " +
+      "Devon is reachable.";
+    draftSyncAppliers.forEach(function (fn) {
+      fn("error", null);
+    });
+  }).then(function () {
+    draftSyncFlushing = false;
+    if (ok && draftSyncOps().length)
+      draftSyncFlush();
+  });
+}
+function draftSyncNoteSync(raw) {
+  /* Undefined means the server said
+   * nothing about the draft (older
+   * Devon): keep the local draft, seed
+   * nothing, flush nothing blind. */
+  if (raw === undefined) {
+    if (draftSyncOps().length) {
+      draftSyncError = "Draft not synced " +
+        "yet — Devon did not report " +
+        "the draft.";
+      draftSyncAppliers.forEach(
+        function (fn) {
+          fn("error", null);
+        });
+    }
+    return;
+  }
+  var synced = cleanSyncedDraft(raw);
+  if (!synced) return;
+  var prevBase = draftSyncBase;
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      DRAFT_SYNC_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    draftSeedPlan(synced,
+        draftSyncLegacy())
+      .forEach(function (op) {
+        draftSyncQueue(op.draft,
+          op.base_rev);
+      });
+    try {
+      localStorage.setItem(
+        DRAFT_SYNC_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue */ }
+  }
+  draftSyncBase = synced;
+  favouritesWrite(DRAFT_SYNC_KEY, synced);
+  var ops = draftSyncOps();
+  if (ops.length) {
+    if (synced.rev === 0 ||
+        ops[0].base_rev === synced.rev) {
+      draftSyncFlush();
+      return;
+    }
+    favouritesWrite(DRAFT_SYNC_OPS_KEY, []);
+    if (draftEqual(ops[0].draft,
+        synced.draft))
+      return;
+  }
+  draftSyncApplySynced(prevBase, synced);
+}
+if (typeof document !== "undefined" &&
+    document.addEventListener) {
+  document.addEventListener(
+    "visibilitychange", function () {
+      if (document.hidden)
+        draftSyncFlush();
+    });
+}
+if (typeof window !== "undefined" &&
+    window.addEventListener) {
+  window.addEventListener(
+    "pagehide", function () {
+      draftSyncFlush();
+    });
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -10830,10 +11205,45 @@ function draftAttachCount(){
 return (typeof pickedFiles!=="undefined"&&pickedFiles?
 pickedFiles.length:0)+
 (typeof recordedFile!=="undefined"&&recordedFile?1:0);}
+draftSyncComposer=function(){
+var box=document.getElementById("text");
+return buildDraft(box?box.value:"",pendingReply,
+draftAttachCount(),0);};
+draftSyncAppliers.push(function(plan,synced){
+var status=document.getElementById("draftstatus");
+if(plan==="error"){
+if(status)status.textContent=draftSyncError;
+return;}
+if(plan==="conflict"){
+if(status)status.textContent=draftConflictNote();
+return;}
+if(plan==="saved"){
+if(status&&synced)status.textContent=
+draftSavedNote(synced)+
+" Synced to your other devices.";
+return;}
+var box=document.getElementById("text");
+if(box)box.value=synced?synced.text:"";
+pendingReply=synced&&synced.quote?synced.quote:null;
+var bar=document.getElementById("replybar"),
+label=document.getElementById("replytext");
+if(bar&&label){
+label.textContent=quoteLabel(pendingReply);
+bar.hidden=!pendingReply;}
+try{
+["devon.web.draft.v1","devon.console.draft.v1"]
+.forEach(function(key){
+if(synced)localStorage.setItem(key,
+JSON.stringify(synced));
+else localStorage.removeItem(key);});
+}catch(e){}
+if(status)status.textContent=
+draftSyncNotice(synced);});
 function saveDraft(){
 var box=document.getElementById("text");
 var draft=buildDraft(box?box.value:"",pendingReply,
 draftAttachCount(),Date.now());
+draftSyncRecord(draft);
 var status=document.getElementById("draftstatus");
 try{
 if(draft){localStorage.setItem(DKEY,JSON.stringify(draft));
@@ -10845,6 +11255,7 @@ if(status)status.textContent=draft?
 "Draft could not be saved in this browser "+
 "(storage refused) - it will not survive a reload.":"";}}
 function clearDraft(){
+draftSyncRecord(null);
 try{localStorage.removeItem(DKEY);}catch(e){}
 var status=document.getElementById("draftstatus");
 if(status)status.textContent="";}
@@ -13422,7 +13833,7 @@ clearTranscriptSearch();renderPins();renderSaved();renderReminders();meta.textCo
 function call(path,opts){opts=opts||{};opts.headers={"Content-Type":"application/json"};
 if(tok())opts.headers["X-Console-Token"]=tok();
 return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){
-if(!r.ok){var e=new Error(d.error||("console answered "+r.status));e.status=r.status;throw e;}return d;});});}
+if(!r.ok){var e=new Error(d.error||("console answered "+r.status));e.status=r.status;e.data=d;throw e;}return d;});});}
 function fail(e){if(e.status===403){document.getElementById("tokenbox").hidden=false;
 meta.textContent="Console token needed or rejected — enter it above. It stays in this tab only, never in the URL.";}
 else meta.textContent="That did not reach Devon: "+e.message;}
@@ -13439,7 +13850,8 @@ emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST
 preferencesPost=function(op){return call("/console/preferences",{method:"POST",body:JSON.stringify(op)});};
 notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
 readSeqPost=function(op){return call("/console/read-state",{method:"POST",body:JSON.stringify({read_seq:op.read_seq})});};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);var known={},changed=false;
+draftSyncPost=function(op){return call("/console/draft",{method:"POST",body:JSON.stringify({draft:op.draft,base_rev:op.base_rev})});};
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -13498,10 +13910,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -15036,6 +15448,91 @@ def _clean_read_seq(raw: Any) -> int | None:
     return raw
 
 
+def _clean_synced_draft(
+        raw: Any) -> dict[str, Any] | None:
+    """A synced composer draft, or None.
+
+    Mirrors the UIs' ``cleanDraft``: text
+    bounded at 20000, quote shape-checked
+    (id, role, bounded snapshot — sending
+    still resolves by id server-side),
+    attachment count only, never bytes.
+    Anything malformed returns None so the
+    caller can refuse; an empty draft also
+    returns None (it is a clear)."""
+    if not isinstance(raw, dict):
+        return None
+    text = raw.get("text", "")
+    if not isinstance(text, str) or \
+            len(text) > 20000:
+        return None
+    attach = raw.get("attach", 0)
+    if isinstance(attach, bool) or \
+            not isinstance(attach, int) or \
+            not 0 <= attach <= 10:
+        return None
+    quote = None
+    raw_quote = raw.get("quote")
+    if raw_quote is not None:
+        if not isinstance(raw_quote, dict):
+            return None
+        quote_id = raw_quote.get("id")
+        if not isinstance(quote_id, str) or \
+                not _ENTRY_ID_RE.match(quote_id):
+            return None
+        if raw_quote.get("unresolved") is True:
+            quote = {"id": quote_id,
+                     "unresolved": True}
+        elif raw_quote.get("deleted") is True:
+            quote = {"id": quote_id,
+                     "deleted": True}
+        else:
+            role = raw_quote.get("role")
+            if role == "user":
+                role = "you"
+            quote_text = raw_quote.get("text")
+            if role not in ("you", "devon") or \
+                    not isinstance(quote_text, str):
+                return None
+            quote = {"id": quote_id, "role": role,
+                     "text": quote_text[:1000]}
+            if raw_quote.get("edited") is True:
+                quote["edited"] = True
+    if not text and not quote and not attach:
+        return None
+    out: dict[str, Any] = {
+        "text": text, "attach": attach}
+    if quote:
+        out["quote"] = quote
+    ts = raw.get("ts")
+    if isinstance(ts, (int, float)) and \
+            not isinstance(ts, bool) and ts > 0:
+        out["ts"] = int(ts)
+    if raw.get("truncated") is True:
+        out["truncated"] = True
+    return out
+
+
+def _clean_composer_draft(
+        raw: Any) -> dict[str, Any]:
+    """Persisted ``{rev, draft}``, re-validated.
+
+    Corrupt state reads as unset (rev 0, no
+    draft), never a guess."""
+    if isinstance(raw, dict):
+        rev = raw.get("rev")
+        if isinstance(rev, int) and \
+                not isinstance(rev, bool) and \
+                rev >= 0:
+            draft = raw.get("draft")
+            if draft is None:
+                return {"rev": rev, "draft": None}
+            clean = _clean_synced_draft(draft)
+            if clean is not None:
+                return {"rev": rev, "draft": clean}
+    return {"rev": 0, "draft": None}
+
+
 def _clean_preferences(
         raw: Any) -> dict[str, Any] | None:
     """A full synced choice, or None for unset
@@ -15757,6 +16254,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/preferences",
                         "/console/notify-preference",
                         "/console/read-state",
+                        "/console/draft",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/scheduled/reschedule",
@@ -16133,6 +16631,18 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # cannot unread anything.
             status, result = adapter.set_read_seq(
                 payload.get("read_seq"))
+            self._send_json(status, result)
+            return
+        if path == "/console/draft":
+            # Only the draft + its base revision
+            # cross into the adapter; claimed
+            # labels/devices are ignored — the
+            # adapter re-validates and guards
+            # the revision, so a stale device
+            # cannot overwrite a newer draft.
+            status, result = adapter.set_draft(
+                payload.get("draft"),
+                payload.get("base_rev"))
             self._send_json(status, result)
             return
         if path == "/console/transcript/react":
@@ -16679,6 +17189,13 @@ class WebAdapter(ChatAdapter):
         #: there can never wrongly read a new
         #: message.
         self._read_seq: int | None = None
+        #: Synced composer draft {rev, draft}:
+        #: rev 0 + null draft while unset, so a
+        #: browser that never typed cannot clear
+        #: another device's half-written message.
+        #: Edits land only on their base rev.
+        self._composer_draft: dict[str, Any] = {
+            "rev": 0, "draft": None}
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -17042,6 +17559,7 @@ class WebAdapter(ChatAdapter):
             "preferences": self._preferences,
             "notify_want": self._notify_want,
             "read_seq": self._read_seq,
+            "composer_draft": self._composer_draft,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -17260,6 +17778,9 @@ class WebAdapter(ChatAdapter):
                 raw_notify, bool) else None)
         self._read_seq = _clean_read_seq(
             parsed.get("read_seq"))
+        self._composer_draft = \
+            _clean_composer_draft(
+                parsed.get("composer_draft"))
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -18247,6 +18768,11 @@ class WebAdapter(ChatAdapter):
                     self._preferences_locked(),
                 "notify_want": self._notify_want,
                 "read_seq": self._read_seq,
+                "composer_draft": {
+                    "rev":
+                        self._composer_draft["rev"],
+                    "draft":
+                        self._composer_draft["draft"]},
                 "reminders":
                     self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
@@ -18864,6 +19390,103 @@ class WebAdapter(ChatAdapter):
             return 200, {
                 "ok": True,
                 "read_seq": self._read_seq,
+                **base}
+
+    def set_draft(
+            self, raw_draft: Any,
+            raw_base_rev: Any
+            ) -> tuple[int, dict[str, Any]]:
+        """Record the synced composer draft.
+
+        Revision-guarded: an edit lands only
+        on the revision it was based on, so a
+        stale device gets a 409 carrying the
+        current draft and can never silently
+        overwrite a newer one. The draft is
+        re-validated server-side (bounded
+        text, shape-checked quote, attachment
+        count only — never bytes); junk
+        refuses and is never stored or
+        echoed. It rides every transcript
+        sync, so a half-written message
+        follows the owner across devices and
+        never sends itself."""
+        if isinstance(raw_base_rev, bool) or \
+                not isinstance(raw_base_rev, int) or \
+                raw_base_rev < 0:
+            return 400, {
+                "ok": False,
+                "code": "invalid_draft",
+                "error": "base_rev must be a "
+                         "whole number; nothing "
+                         "was changed"}
+        if raw_draft is None:
+            clean = None
+        elif isinstance(raw_draft, dict) and \
+                not raw_draft.get("text") and \
+                not raw_draft.get("quote") and \
+                not raw_draft.get("attach"):
+            clean = None
+        else:
+            clean = _clean_synced_draft(raw_draft)
+            if clean is None:
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_draft",
+                    "error": "draft must be "
+                             "bounded composer "
+                             "text with an optional "
+                             "reply quote and "
+                             "attachment count; "
+                             "nothing was changed"}
+        with self._lock:
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            current = self._composer_draft
+            if raw_base_rev != current["rev"]:
+                return 409, {
+                    "ok": False,
+                    "code": "draft_conflict",
+                    "error": "the draft changed "
+                             "on another device; "
+                             "yours was kept there "
+                             "and nothing was "
+                             "overwritten",
+                    "composer_draft": {
+                        "rev": current["rev"],
+                        "draft": current["draft"]},
+                    **base}
+            held = current["draft"]
+            same = (clean is None and
+                    held is None) or (
+                clean is not None and
+                held is not None and
+                clean.get("text") ==
+                held.get("text") and
+                clean.get("attach") ==
+                held.get("attach") and
+                clean.get("quote") ==
+                held.get("quote") and
+                bool(clean.get("truncated")) ==
+                bool(held.get("truncated")))
+            if same:
+                return 200, {
+                    "ok": True,
+                    "already_set": True,
+                    "composer_draft": {
+                        "rev": current["rev"],
+                        "draft": held},
+                    **base}
+            self._composer_draft = {
+                "rev": current["rev"] + 1,
+                "draft": clean}
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                "composer_draft": {
+                    "rev":
+                        self._composer_draft["rev"],
+                    "draft": clean},
                 **base}
 
     def _reaction_snapshots_locked(

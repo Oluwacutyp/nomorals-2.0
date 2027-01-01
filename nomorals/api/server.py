@@ -2405,6 +2405,44 @@ class APIServer:
                 "POST", "/console/read-state",
                 {"read_seq": read_seq})
 
+        @self.route("POST", "/console/draft",
+                    description="Record synced "
+                                "Devon web-console "
+                                "composer draft "
+                                "(owner only); "
+                                "revision-guarded, "
+                                "never auto-sends")
+        def console_draft(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            draft = body.get("draft")
+            base_rev = body.get("base_rev")
+            if (draft is not None and
+                    not isinstance(draft, dict)) or \
+                    isinstance(base_rev, bool) or \
+                    not isinstance(base_rev, int) or \
+                    base_rev < 0:
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_draft",
+                    "error": "draft must be an "
+                             "object or null with a "
+                             "whole-number base_rev; "
+                             "nothing was changed"}
+            # Only the draft + base revision
+            # cross the bridge; claimed labels
+            # or devices cannot ride, and the
+            # adapter re-validates + guards
+            # the revision.
+            return server._console_call(
+                "POST", "/console/draft",
+                {"draft": draft,
+                 "base_rev": base_rev})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "

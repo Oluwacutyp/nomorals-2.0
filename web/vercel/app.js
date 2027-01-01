@@ -188,6 +188,7 @@
           var described = describeApiError(resp.status, data, method, path, settings.mode);
           var err = new Error(described.message);
           err.status = resp.status; err.code = described.code;
+          err.data = data;
           err.proxyNotConfigured = described.proxyNotConfigured; err.http = true;
           throw err;
         }
@@ -238,6 +239,7 @@
               ? "this media expired or is no longer available"
               : described.message);
             err.status = resp.status; err.code = described.code;
+          err.data = data;
             throw err;
           });
         }
@@ -657,6 +659,129 @@ function draftSavedNote(draft) {
   return note;
 }
 /* draft:end */
+/* draftsync:start — pure draft sync
+ * logic, node-tested by extraction. The
+ * composer draft syncs through Devon
+ * under a server revision: an edit only
+ * lands on the revision it was based on,
+ * so a stale device can never silently
+ * overwrite a newer draft, and a synced
+ * draft is only applied over a composer
+ * that is empty or still showing the
+ * previous synced draft untouched.
+ * Divergent typing is kept here and
+ * named, never clobbered. A draft never
+ * sends itself, on any device. */
+function cleanDraftRev(raw) {
+  return typeof raw === "number" &&
+    isFinite(raw) && raw >= 0 &&
+    Math.floor(raw) === raw ? raw : null;
+}
+function cleanSyncedDraft(raw) {
+  if (!raw || typeof raw !== "object")
+    return null;
+  var rev = cleanDraftRev(raw.rev);
+  if (rev === null) return null;
+  if (raw.draft === null ||
+      raw.draft === undefined)
+    return { rev: rev, draft: null };
+  var draft = cleanDraft(raw.draft);
+  if (!draft) return null;
+  return { rev: rev, draft: draft };
+}
+function draftEqual(a, b) {
+  var da = a ? cleanDraft(a) : null;
+  var db = b ? cleanDraft(b) : null;
+  if (!da || !db) return da === db;
+  if (da.text !== db.text ||
+      da.attach !== db.attach ||
+      !!da.truncated !== !!db.truncated)
+    return false;
+  var qa = da.quote || null;
+  var qb = db.quote || null;
+  if (!qa || !qb) return qa === qb;
+  return qa.id === qb.id &&
+    qa.role === qb.role &&
+    qa.text === qb.text &&
+    !!qa.edited === !!qb.edited &&
+    !!qa.deleted === !!qb.deleted &&
+    !!qa.unresolved === !!qb.unresolved;
+}
+function cleanDraftOps(raw) {
+  /* Only the latest queued edit matters:
+   * earlier keystrokes are superseded by
+   * the composer state that followed. */
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  raw.forEach(function (op) {
+    if (!op || typeof op !== "object" ||
+        !("draft" in op)) return;
+    var baseRev = cleanDraftRev(op.base_rev);
+    if (baseRev === null) return;
+    var draft = op.draft === null
+      ? null : cleanDraft(op.draft);
+    if (op.draft !== null && !draft) return;
+    out = [{ draft: draft, base_rev: baseRev }];
+  });
+  return out;
+}
+function draftOpsAfterFlush(current, sent,
+                             newRev) {
+  var ops = cleanDraftOps(current);
+  if (!ops.length) return [];
+  if (draftEqual(ops[0].draft, sent.draft) &&
+      ops[0].base_rev === sent.base_rev)
+    return [];
+  /* Typed further while the flush was in
+   * flight on this device: the newer edit
+   * is based on the revision just landed. */
+  var rev = cleanDraftRev(newRev);
+  return [{ draft: ops[0].draft,
+    base_rev: rev === null
+      ? ops[0].base_rev : rev }];
+}
+function draftSeedPlan(synced, local) {
+  var clean = cleanSyncedDraft(synced);
+  var draft = local ? cleanDraft(local) : null;
+  if (!clean || clean.rev !== 0 ||
+      clean.draft || !draft) return [];
+  return [{ draft: draft, base_rev: 0 }];
+}
+function draftAdoptPlan(composer, base,
+                        syncedDraft) {
+  if (draftEqual(composer, syncedDraft))
+    return "same";
+  if (!composer ||
+      (base !== undefined &&
+       draftEqual(composer, base)))
+    return "apply";
+  return "conflict";
+}
+function draftSyncNotice(draft) {
+  var d = cleanDraft(draft);
+  if (!d) return "Draft cleared on your " +
+    "other device - nothing was sent.";
+  var parts = ["Draft restored from your " +
+    "other device - it has not been sent."];
+  if (d.quote) parts.push(
+    "Its reply quote came back too.");
+  if (d.attach) parts.push(d.attach +
+    " attachment(s) were picked with it " +
+    "but files are not saved in drafts - " +
+    "attach them again before sending.");
+  if (d.truncated) parts.push(
+    "Only the first 20000 characters " +
+    "were kept.");
+  return parts.join(" ");
+}
+function draftConflictNote() {
+  return "A different draft is saved on " +
+    "your other device - yours is kept " +
+    "here and has not been sent. Keep " +
+    "typing to make yours the synced " +
+    "draft.";
+}
+/* draftsync:end */
 /* timestamps:start — pure timestamp logic, node-tested by
  * extraction. Every entry shows the time it was recorded;
  * date dividers group the transcript by day. Times render in
@@ -4587,6 +4712,233 @@ function readSeqNoteSync(raw) {
   favouritesWrite(READ_SEQ_KEY, synced);
   readSeqApply();
   readSeqFlush();
+}
+var DRAFT_SYNC_KEY =
+  "devon.draft.sync.v1";
+var DRAFT_SYNC_OPS_KEY =
+  "devon.draft.sync.ops.v1";
+var DRAFT_SYNC_MERGED_KEY =
+  "devon.draft.sync.merged.v1";
+var draftSyncBase = (function () {
+  var cached = favouritesRead(
+    DRAFT_SYNC_KEY, undefined);
+  return cached === undefined ? undefined
+    : cleanSyncedDraft(cached) || undefined;
+})();
+var draftSyncPost = null;
+var draftSyncFlushing = false;
+var draftSyncError = "";
+var draftSyncAppliers = [];
+var draftSyncComposer = null;
+var draftSyncTimer = null;
+function draftSyncLegacy() {
+  /* Pre-sync the draft lived under a
+   * per-UI key; either may hold this
+   * browser's newest draft. */
+  var best = null;
+  ["devon.web.draft.v1",
+   "devon.console.draft.v1"]
+    .forEach(function (key) {
+      try {
+        var draft = parseDraft(
+          localStorage.getItem(key));
+        if (draft && (!best ||
+            (draft.ts || 0) >=
+              (best.ts || 0)))
+          best = draft;
+      } catch (e) { /* unreadable: no seed */ }
+    });
+  return best;
+}
+function draftSyncOps() {
+  return cleanDraftOps(favouritesRead(
+    DRAFT_SYNC_OPS_KEY, []));
+}
+function draftSyncQueue(draft, baseRev) {
+  favouritesWrite(DRAFT_SYNC_OPS_KEY,
+    cleanDraftOps([{ draft: draft,
+      base_rev: baseRev }]));
+}
+function draftSyncRecord(draft) {
+  var clean = draft ? cleanDraft(draft)
+    : null;
+  var ops = draftSyncOps();
+  if (!clean && draftSyncBase ===
+        undefined && !ops.length)
+    return;
+  if (draftSyncBase !== undefined &&
+      draftEqual(clean,
+        draftSyncBase.draft) &&
+      !ops.length)
+    return;
+  draftSyncQueue(clean, draftSyncBase
+    ? draftSyncBase.rev : 0);
+  draftSyncError = "";
+  draftSyncSchedule(!clean);
+}
+function draftSyncSchedule(immediate) {
+  if (draftSyncTimer)
+    clearTimeout(draftSyncTimer);
+  draftSyncTimer = setTimeout(
+    draftSyncFlush, immediate ? 0 : 700);
+}
+function draftSyncApplySynced(prevBase,
+                              synced) {
+  if (synced.rev === 0) return;
+  var composer = draftSyncComposer
+    ? draftSyncComposer() : null;
+  var plan = draftAdoptPlan(composer,
+    prevBase ? prevBase.draft : undefined,
+    synced.draft);
+  if (plan === "same") return;
+  draftSyncAppliers.forEach(function (fn) {
+    fn(plan, synced.draft);
+  });
+}
+function draftSyncFlush() {
+  /* Never flush before the first sync
+   * that reports the draft: a stale
+   * browser must merge first. The server
+   * revision guard refuses a stale base,
+   * so nothing is silently overwritten. */
+  if (draftSyncFlushing || !draftSyncPost ||
+      draftSyncBase === undefined) return;
+  var ops = draftSyncOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  draftSyncFlushing = true;
+  var ok = false;
+  draftSyncPost(op).then(function (d) {
+    ok = true;
+    var synced = d
+      ? cleanSyncedDraft(d.composer_draft)
+      : null;
+    if (synced) {
+      var prevBase = draftSyncBase;
+      draftSyncBase = synced;
+      favouritesWrite(
+        DRAFT_SYNC_KEY, synced);
+      favouritesWrite(DRAFT_SYNC_OPS_KEY,
+        draftOpsAfterFlush(
+          draftSyncOps(), op, synced.rev));
+      if (!draftSyncOps().length &&
+          draftEqual(
+            draftSyncComposer
+              ? draftSyncComposer() : null,
+            synced.draft))
+        draftSyncAppliers.forEach(
+          function (fn) {
+            fn("saved", synced.draft);
+          });
+      else if (prevBase &&
+          prevBase.rev !== synced.rev &&
+          !draftSyncOps().length)
+        draftSyncApplySynced(
+          prevBase, synced);
+    }
+    draftSyncError = "";
+  }).catch(function (err) {
+    var synced = err && err.data
+      ? cleanSyncedDraft(
+          err.data.composer_draft)
+      : null;
+    if (err && err.status === 409 &&
+        synced) {
+      /* Another device landed first: drop
+       * the stale edit, keep this composer
+       * exactly as typed, and name it. The
+       * next keystroke records against the
+       * new revision. */
+      var prevBase = draftSyncBase;
+      draftSyncBase = synced;
+      favouritesWrite(
+        DRAFT_SYNC_KEY, synced);
+      favouritesWrite(
+        DRAFT_SYNC_OPS_KEY, []);
+      draftSyncError = "";
+      draftSyncApplySynced(
+        prevBase, synced);
+      return;
+    }
+    draftSyncError = "Draft not synced " +
+      "yet — kept in this browser until " +
+      "Devon is reachable.";
+    draftSyncAppliers.forEach(function (fn) {
+      fn("error", null);
+    });
+  }).then(function () {
+    draftSyncFlushing = false;
+    if (ok && draftSyncOps().length)
+      draftSyncFlush();
+  });
+}
+function draftSyncNoteSync(raw) {
+  /* Undefined means the server said
+   * nothing about the draft (older
+   * Devon): keep the local draft, seed
+   * nothing, flush nothing blind. */
+  if (raw === undefined) {
+    if (draftSyncOps().length) {
+      draftSyncError = "Draft not synced " +
+        "yet — Devon did not report " +
+        "the draft.";
+      draftSyncAppliers.forEach(
+        function (fn) {
+          fn("error", null);
+        });
+    }
+    return;
+  }
+  var synced = cleanSyncedDraft(raw);
+  if (!synced) return;
+  var prevBase = draftSyncBase;
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      DRAFT_SYNC_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    draftSeedPlan(synced,
+        draftSyncLegacy())
+      .forEach(function (op) {
+        draftSyncQueue(op.draft,
+          op.base_rev);
+      });
+    try {
+      localStorage.setItem(
+        DRAFT_SYNC_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue */ }
+  }
+  draftSyncBase = synced;
+  favouritesWrite(DRAFT_SYNC_KEY, synced);
+  var ops = draftSyncOps();
+  if (ops.length) {
+    if (synced.rev === 0 ||
+        ops[0].base_rev === synced.rev) {
+      draftSyncFlush();
+      return;
+    }
+    favouritesWrite(DRAFT_SYNC_OPS_KEY, []);
+    if (draftEqual(ops[0].draft,
+        synced.draft))
+      return;
+  }
+  draftSyncApplySynced(prevBase, synced);
+}
+if (typeof document !== "undefined" &&
+    document.addEventListener) {
+  document.addEventListener(
+    "visibilitychange", function () {
+      if (document.hidden)
+        draftSyncFlush();
+    });
+}
+if (typeof window !== "undefined" &&
+    window.addEventListener) {
+  window.addEventListener(
+    "pagehide", function () {
+      draftSyncFlush();
+    });
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -10804,10 +11156,65 @@ function searchFilterStatusText(rawQuery, rawFilters,
       (typeof recordedFile !== "undefined" && recordedFile
         ? 1 : 0);
   }
+  draftSyncComposer = function () {
+    var input = $("chat-input");
+    return buildDraft(input ? input.value : "",
+      pendingReply, draftAttachCount(), 0);
+  };
+  draftSyncAppliers.push(function (plan, synced) {
+    var status = $("chat-draft-status");
+    if (plan === "error") {
+      if (status) status.textContent =
+        draftSyncError;
+      return;
+    }
+    if (plan === "conflict") {
+      if (status) status.textContent =
+        draftConflictNote();
+      return;
+    }
+    if (plan === "saved") {
+      if (status && synced)
+        status.textContent =
+          draftSavedNote(synced) +
+          " Synced to your other devices.";
+      return;
+    }
+    /* apply: the composer was empty or still
+     * showing the previous synced draft, so
+     * replacing it loses no typing. It is
+     * restored, never sent. */
+    var input = $("chat-input");
+    if (input) input.value =
+      synced ? synced.text : "";
+    pendingReply = synced && synced.quote
+      ? synced.quote : null;
+    var bar = $("chat-reply-bar"),
+      label = $("chat-reply-text");
+    if (bar && label) {
+      label.textContent =
+        quoteLabel(pendingReply);
+      bar.hidden = !pendingReply;
+    }
+    try {
+      ["devon.web.draft.v1",
+       "devon.console.draft.v1"]
+        .forEach(function (key) {
+          if (synced)
+            localStorage.setItem(key,
+              JSON.stringify(synced));
+          else
+            localStorage.removeItem(key);
+        });
+    } catch (e) { /* applies this tab */ }
+    if (status) status.textContent =
+      draftSyncNotice(synced);
+  });
   function saveDraft() {
     var input = $("chat-input");
     var draft = buildDraft(input ? input.value : "",
       pendingReply, draftAttachCount(), Date.now());
+    draftSyncRecord(draft);
     var status = $("chat-draft-status");
     try {
       if (draft) {
@@ -10826,6 +11233,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     }
   }
   function clearDraft() {
+    draftSyncRecord(null);
     try { localStorage.removeItem(CHAT_DRAFT_KEY); }
     catch (e) { /* nothing stored to clear */ }
     var status = $("chat-draft-status");
@@ -11108,6 +11516,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
     return api("/console/read-state", {
       method: "POST",
       body: { read_seq: op.read_seq },
+    });
+  };
+  draftSyncPost = function (op) {
+    return api("/console/draft", {
+      method: "POST",
+      body: { draft: op.draft,
+        base_rev: op.base_rev },
     });
   };
   function setSaved(id, want) {
@@ -12232,13 +12647,15 @@ function lightboxDownloadName(m){
                                  emojiRecentsRaw,
                                  preferencesRaw,
                                  notifyRaw,
-                                 readRaw) {
+                                 readRaw,
+                                 draftRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
     preferencesNoteSync(preferencesRaw);
     notifyWantNoteSync(notifyRaw);
     readSeqNoteSync(readRaw);
+    draftSyncNoteSync(draftRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -12376,7 +12793,8 @@ function lightboxDownloadName(m){
               d2 && d2.emoji_recents,
               d2 ? d2.preferences : undefined,
             d2 ? d2.notify_want : undefined,
-            d2 ? d2.read_seq : undefined);
+            d2 ? d2.read_seq : undefined,
+            d2 ? d2.composer_draft : undefined);
             noteChatCursor(d2);
           });
       }
@@ -12387,7 +12805,8 @@ function lightboxDownloadName(m){
         d && d.recents, d && d.emoji_recents,
         d ? d.preferences : undefined,
           d ? d.notify_want : undefined,
-          d ? d.read_seq : undefined);
+          d ? d.read_seq : undefined,
+          d ? d.composer_draft : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
