@@ -355,7 +355,8 @@
   function route() {
     if (typeof stopReadAloud === "function") stopReadAloud();
     if (typeof stopDictation === "function") stopDictation();
-    var hash = (location.hash || "#/chat").replace(/^#\/?/, "");
+    var parsed = panelDeepLinkParse(location.hash || "#/chat");
+    var hash = parsed.view;
     if (VIEWS.indexOf(hash) === -1) hash = "chat";
     currentView = hash;
     VIEWS.forEach(function (v) {
@@ -367,7 +368,12 @@
     if (hash === "status") refreshStatus();
     if (hash === "browser") refreshBrowser();
     if (hash === "pair") refreshPair();
-    if (hash === "chat") refreshUnread(false);
+    if (hash === "chat") {
+      refreshUnread(false);
+      if (typeof panelDeepLinkApply === "function") {
+        panelDeepLinkApply();
+      }
+    }
   }
 
   /* ── chat (real Devon via the web console bridge) ────────── */
@@ -1659,6 +1665,48 @@ function panelNavLabel(stack) {
     (s.length === 1 ? "" : " (topmost)");
 }
 /* panel-nav:end */
+/* panel-deeplink:start — pure panel deep-link logic,
+ * node-tested by extraction, identical in both UIs.
+ * The open panel stack lives in the hash as
+ * #/chat/panel/<key>,<key> in open order (plain
+ * #/chat when none), so a copied or bookmarked link
+ * reopens the same panels. Only known panel keys
+ * ever enter or leave the hash — no message words,
+ * search text, descriptors or credentials — and
+ * unknown, duplicate or junk segments are dropped
+ * and counted, never guessed at. Panels belong to
+ * the chat view only; other views carry none. */
+function panelDeepLinkHash(stack) {
+  var s = panelNavClean(stack);
+  return s.length ? "#/chat/panel/" + s.join(",")
+    : "#/chat";
+}
+function panelDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = parts[0] || "chat";
+  var panels = [];
+  var dropped = 0;
+  if (view === "chat" && parts[1] === "panel" &&
+      typeof parts[2] === "string" && parts[2]) {
+    var keys = parts[2].split(",");
+    panels = panelNavClean(keys);
+    dropped = keys.length - panels.length;
+  } else if (parts[1] === "panel") {
+    dropped = 1;
+  }
+  return {view: view, panels: panels, dropped: dropped};
+}
+function panelDeepLinkSame(a, b) {
+  var x = panelNavClean(a);
+  var y = panelNavClean(b);
+  if (x.length !== y.length) return false;
+  for (var i = 0; i < x.length; i++) {
+    if (x[i] !== y[i]) return false;
+  }
+  return true;
+}
+/* panel-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -14026,6 +14074,7 @@ function lightboxDownloadName(m){
     if (e) e[4]();
     panelNavSyncButton();
     panelNavApplyFocus(r.focus);
+    panelDeepLinkSync();
     return true;
   }
   function panelNavCloseAll() {
@@ -14037,6 +14086,7 @@ function lightboxDownloadName(m){
     panelNavStack = [];
     panelNavSyncButton();
     panelNavApplyFocus("toggle:home");
+    panelDeepLinkSync();
   }
   PANEL_NAV.forEach(function (e) {
     var bar = $(e[1]);
@@ -14044,6 +14094,67 @@ function lightboxDownloadName(m){
       bar.setAttribute("role", "region");
     }
   });
+  /* Panel deep links: the hash mirrors the open stack
+     (#/chat/panel/home,pending) via replaceState — no
+     history entry per toggle, no hashchange loop, and
+     the query string is dropped so a credential can
+     never ride along in a copied link. Loading or
+     pasting such a link opens exactly those panels;
+     unknown keys are dropped and the hash normalised.
+     The plain Chat nav link (#/chat) closes panels:
+     the URL is the truth. */
+  var panelDeepLinkApplying = false;
+  function panelDeepLinkSync() {
+    if (panelDeepLinkApplying) return;
+    if (typeof location === "undefined" ||
+        typeof history === "undefined") return;
+    if (currentView !== "chat") return;
+    var want = panelDeepLinkHash(panelNavStack);
+    if (location.hash !== want) {
+      try {
+        history.replaceState(null, "",
+          location.pathname + want);
+      } catch (e) { /* file:// etc: link just lags */ }
+    }
+  }
+  function panelDeepLinkApply() {
+    if (typeof location === "undefined") return;
+    var parsed = panelDeepLinkParse(location.hash);
+    if (parsed.view !== "chat") return;
+    var target = parsed.panels;
+    if (panelDeepLinkSame(target, panelNavOpenKeys()) &&
+        panelDeepLinkSame(target, panelNavStack)) {
+      panelDeepLinkSync();
+      return;
+    }
+    panelDeepLinkApplying = true;
+    try {
+      panelNavOpenKeys().forEach(function (key) {
+        if (target.indexOf(key) < 0) {
+          var e = panelNavEntry(key);
+          var t = e && $(e[2]);
+          if (t) t.click();
+        }
+      });
+      target.forEach(function (key) {
+        if (panelNavOpenKeys().indexOf(key) < 0) {
+          var e = panelNavEntry(key);
+          var t = e && $(e[2]);
+          if (t) t.click();
+        }
+      });
+    } finally {
+      panelDeepLinkApplying = false;
+    }
+    panelNavStack = panelNavSync(target,
+      panelNavOpenKeys());
+    panelNavSyncButton();
+    if (panelNavStack.length) {
+      panelNavApplyFocus("panel:" +
+        panelNavStack[panelNavStack.length - 1]);
+    }
+    panelDeepLinkSync();
+  }
   panelNavStack = panelNavSync([], panelNavOpenKeys());
   panelNavSyncButton();
   var panelNavCloseAllBtn = $("chat-panel-close-all");
@@ -14061,6 +14172,7 @@ function lightboxDownloadName(m){
     panelNavFocusBefore = null;
     panelNavSyncButton();
     panelNavApplyFocus(r.focus);
+    panelDeepLinkSync();
   });
   /* Keyboard shortcuts: Ctrl/Cmd+K focuses transcript search,
    * Ctrl/Cmd+/ (or ? outside text fields) toggles the shortcuts
