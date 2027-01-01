@@ -3929,6 +3929,84 @@ function ownerRecordingNoteText() {
     "expires in seconds.";
 }
 /* ownerrecording:end */
+/* ownerdictating:start — pure multi-device
+ * owner-dictation logic, node-tested by
+ * extraction, identical in both UIs.
+ * Recording said a voice note is being
+ * captured on another device; nothing
+ * said the owner is dictating into the
+ * composer there right now, so a second
+ * device could start competing dictation
+ * or typing blind and the drafts would
+ * collide. Dictation activity is only
+ * the random per-browser tag, a
+ * whitelisted UI kind and a short server
+ * expiry — never words, transcript,
+ * language or duration. It expires in
+ * seconds and is never persisted, so a
+ * closed tab can never read as dictating
+ * for long. */
+var OWNER_DICTATING_CAP = 12;
+function cleanOwnerDictating(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var device = cleanPlaceDevice(entry.device);
+    if (!device) return;
+    if (entry.ui !== "web" &&
+        entry.ui !== "console") return;
+    var until = typeof entry.until === "number" &&
+      isFinite(entry.until) ? entry.until : 0;
+    if (until <= 0) return;
+    var kept = null;
+    out.forEach(function (row) {
+      if (row.device === device) kept = row;
+    });
+    if (kept) {
+      if (until > kept.until) {
+        kept.until = until;
+        kept.ui = entry.ui;
+      }
+      return;
+    }
+    out.push({device: device, ui: entry.ui,
+      until: until});
+  });
+  out.sort(function (a, b) {
+    return b.until - a.until;
+  });
+  return out.slice(0, OWNER_DICTATING_CAP);
+}
+function ownerDictatingRows(raw, ownDevice, now) {
+  var own = cleanPlaceDevice(ownDevice);
+  return cleanOwnerDictating(raw).filter(
+    function (row) {
+      return row.until > now &&
+        row.until - now <= 30 &&
+        (!own || row.device !== own);
+    });
+}
+function ownerDictatingSummaryText(raw, ownDevice,
+    now) {
+  var rows = ownerDictatingRows(raw, ownDevice,
+    now);
+  if (!rows.length) return "";
+  var names = rows.map(function (row) {
+    return row.ui === "web" ? "Web" : "Console";
+  });
+  return "Dictating on " +
+    names.join(" and ") + " now";
+}
+function ownerDictatingNoteText() {
+  return "Dictation shows only that speech " +
+    "is being turned into composer words " +
+    "on another device right now. No " +
+    "words, transcript, language or " +
+    "duration ever ride, and it expires " +
+    "in seconds.";
+}
+/* ownerdictating:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4815,6 +4893,80 @@ function ownerRecordingNoteSync(raw) {
   if (raw === undefined) return;
   ownerRecordingSynced = raw;
   ownerRecordingRender();
+}
+var ownerDictatingPost = null;
+var ownerDictatingSynced = undefined;
+var ownerDictatingLocal = false;
+var ownerDictatingTimer = null;
+function ownerDictatingRender() {
+  if (typeof document === "undefined") return;
+  var nav = document.getElementById(
+    "owner-dictating");
+  if (!nav) return;
+  var text = ownerDictatingSynced === undefined
+    ? "" : ownerDictatingSummaryText(
+        ownerDictatingSynced, placeDevice(),
+        Date.now() / 1000);
+  nav.textContent = "";
+  if (!text) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Activity";
+  title.title = ownerDictatingNoteText();
+  nav.appendChild(title);
+  var span = document.createElement("span");
+  span.textContent = text;
+  span.title = ownerDictatingNoteText();
+  nav.appendChild(span);
+  nav.hidden = false;
+}
+function ownerDictatingBeat(active) {
+  ownerDictatingPost({device: placeDevice(),
+    dictating: active}).then(function (d) {
+    if (d && d.owner_dictating !== undefined) {
+      ownerDictatingSynced = d.owner_dictating;
+    }
+    ownerDictatingRender();
+  }).catch(function () {});
+}
+function ownerDictatingActivity(active) {
+  /* Dictation beats at once on
+   * SpeechRecognition start and every 4s
+   * while listening, and stops at once on
+   * stop, end or start error. Only after
+   * a sync reporting owner_dictating (an
+   * older Devon keeps us honestly unseen).
+   * No queue: a missed beat just expires,
+   * never fake dictation. */
+  if (!ownerDictatingPost ||
+      ownerDictatingSynced === undefined) return;
+  if (!active) {
+    if (ownerDictatingTimer) {
+      clearInterval(ownerDictatingTimer);
+      ownerDictatingTimer = null;
+    }
+    if (!ownerDictatingLocal) return;
+    ownerDictatingLocal = false;
+    ownerDictatingBeat(false);
+    return;
+  }
+  if (ownerDictatingLocal) return;
+  ownerDictatingLocal = true;
+  ownerDictatingBeat(true);
+  ownerDictatingTimer = setInterval(
+    function () {
+      if (ownerDictatingLocal) {
+        ownerDictatingBeat(true);
+      }
+    }, 4000);
+}
+function ownerDictatingNoteSync(raw) {
+  if (raw === undefined) return;
+  ownerDictatingSynced = raw;
+  ownerDictatingRender();
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -12872,6 +13024,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
         recording: op.recording },
     });
   };
+  ownerDictatingPost = function (op) {
+    return api("/console/owner-dictating", {
+      method: "POST",
+      body: { device: op.device, ui: "web",
+        dictating: op.dictating },
+    });
+  };
   emojiRecentsPost = function (op) {
     return api("/console/emoji-recents", {
       method: "POST",
@@ -14103,7 +14262,8 @@ function lightboxDownloadName(m){
                                  currentPlaceRaw,
                                  presenceRaw,
                                  ownerTypingRaw,
-                                 ownerRecordingRaw) {
+                                 ownerRecordingRaw,
+                                 ownerDictatingRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -14119,6 +14279,7 @@ function lightboxDownloadName(m){
     presenceNoteSync(presenceRaw);
     ownerTypingNoteSync(ownerTypingRaw);
     ownerRecordingNoteSync(ownerRecordingRaw);
+    ownerDictatingNoteSync(ownerDictatingRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -14265,7 +14426,8 @@ function lightboxDownloadName(m){
             d2 ? d2.current_place : undefined,
             d2 ? d2.presence : undefined,
             d2 ? d2.owner_typing : undefined,
-            d2 ? d2.owner_recording : undefined);
+            d2 ? d2.owner_recording : undefined,
+            d2 ? d2.owner_dictating : undefined);
             noteChatCursor(d2);
           });
       }
@@ -14285,7 +14447,8 @@ function lightboxDownloadName(m){
           d ? d.current_place : undefined,
           d ? d.presence : undefined,
           d ? d.owner_typing : undefined,
-          d ? d.owner_recording : undefined);
+          d ? d.owner_recording : undefined,
+          d ? d.owner_dictating : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -15088,6 +15251,7 @@ function lightboxDownloadName(m){
     }
   }
   function stopDictation(note) {
+    ownerDictatingActivity(false);
     var rec = dictationState.rec;
     dictationState.rec = null;
     var was = dictationState.listening;
@@ -15162,6 +15326,7 @@ function lightboxDownloadName(m){
       if (dictationState.rec !== rec) return;
       dictationState.rec = null;
       dictationState.listening = false;
+      ownerDictatingActivity(false);
       syncDictateButton();
       if (dictationState.note) {
         setDictateState(dictationState.note);
@@ -15181,7 +15346,9 @@ function lightboxDownloadName(m){
     setDictateState("Listening... speak now; interim " +
       "words show in the box and nothing sends itself.");
     input.focus();
-    try { rec.start(); } catch (e) {
+    try { rec.start();
+      ownerDictatingActivity(true);
+    } catch (e) {
       dictationState.rec = null;
       dictationState.listening = false;
       syncDictateButton();

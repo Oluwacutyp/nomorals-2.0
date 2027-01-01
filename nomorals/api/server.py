@@ -2435,6 +2435,41 @@ class APIServer:
                 {"device": device, "ui": ui,
                  "recording": recording})
 
+        @self.route("POST", "/console/owner-dictating",
+                    description="Record synced Devon "
+                                "web-console owner "
+                                "dictation activity "
+                                "(owner only)")
+        def console_owner_dictating(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            device = body.get("device")
+            ui = body.get("ui")
+            dictating = body.get("dictating")
+            if not isinstance(device, str) or \
+                    not (8 <= len(device) <= 64) or \
+                    ui not in ("web", "console") or \
+                    not isinstance(dictating, bool):
+                return 400, {
+                    "ok": False,
+                    "code":
+                        "invalid_owner_dictating",
+                    "error": "device must be a "
+                             "browser tag, ui web or "
+                             "console and dictating a "
+                             "boolean; nothing was "
+                             "changed"}
+            # Only tag + UI kind + boolean cross;
+            # words cannot ride along.
+            return server._console_call(
+                "POST", "/console/owner-dictating",
+                {"device": device, "ui": ui,
+                 "dictating": dictating})
+
         @self.route("POST", "/console/emoji-recents",
                     description="Record one synced "
                                 "Devon web-console "

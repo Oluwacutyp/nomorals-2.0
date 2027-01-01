@@ -212,6 +212,17 @@ its own HTTP in-process). Endpoints, all JSON:
   only, so every other device shows
   recording now and a closed tab expires
   honestly.
+* ``POST /console/owner-dictating
+  {"device", "ui", "dictating"}`` is one
+  dictation activity beat: random tag,
+  whitelisted UI kind and a boolean only
+  — never words, transcript, language or
+  duration. It rides every transcript
+  sync as ``owner_dictating`` with a
+  twelve-second server expiry, in memory
+  only, so every other device shows
+  dictating now and a closed tab expires
+  honestly.
 * ``POST /console/emoji-recents {"emoji"}``
   records one recent-emoji pick (most recent
   first, bounded at sixteen, oldest evicted).
@@ -596,6 +607,8 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 #owner-typing[hidden]{display:none}
 #owner-recording{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
 #owner-recording[hidden]{display:none}
+#owner-dictating{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
+#owner-dictating[hidden]{display:none}
 .recent-title{color:var(--muted);font-weight:600}
 .recent-link{color:var(--muted);text-decoration:none}
 .recent-link:hover,.recent-link:focus-visible{color:var(--text);text-decoration:underline}
@@ -625,6 +638,7 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <nav id="presence" aria-label="Devices online and last seen" hidden></nav>
 <nav id="owner-typing" aria-label="Typing activity on another device" hidden></nav>
 <nav id="owner-recording" aria-label="Voice recording activity on another device" hidden></nav>
+<nav id="owner-dictating" aria-label="Dictation activity on another device" hidden></nav>
 <nav id="favourites" aria-label="Favourite places"></nav>
 <div id="tokenbox" hidden><label>Console token
 <input id="token" type="password" autocomplete="current-password"></label>
@@ -4118,6 +4132,84 @@ function ownerRecordingNoteText() {
     "expires in seconds.";
 }
 /* ownerrecording:end */
+/* ownerdictating:start — pure multi-device
+ * owner-dictation logic, node-tested by
+ * extraction, identical in both UIs.
+ * Recording said a voice note is being
+ * captured on another device; nothing
+ * said the owner is dictating into the
+ * composer there right now, so a second
+ * device could start competing dictation
+ * or typing blind and the drafts would
+ * collide. Dictation activity is only
+ * the random per-browser tag, a
+ * whitelisted UI kind and a short server
+ * expiry — never words, transcript,
+ * language or duration. It expires in
+ * seconds and is never persisted, so a
+ * closed tab can never read as dictating
+ * for long. */
+var OWNER_DICTATING_CAP = 12;
+function cleanOwnerDictating(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var device = cleanPlaceDevice(entry.device);
+    if (!device) return;
+    if (entry.ui !== "web" &&
+        entry.ui !== "console") return;
+    var until = typeof entry.until === "number" &&
+      isFinite(entry.until) ? entry.until : 0;
+    if (until <= 0) return;
+    var kept = null;
+    out.forEach(function (row) {
+      if (row.device === device) kept = row;
+    });
+    if (kept) {
+      if (until > kept.until) {
+        kept.until = until;
+        kept.ui = entry.ui;
+      }
+      return;
+    }
+    out.push({device: device, ui: entry.ui,
+      until: until});
+  });
+  out.sort(function (a, b) {
+    return b.until - a.until;
+  });
+  return out.slice(0, OWNER_DICTATING_CAP);
+}
+function ownerDictatingRows(raw, ownDevice, now) {
+  var own = cleanPlaceDevice(ownDevice);
+  return cleanOwnerDictating(raw).filter(
+    function (row) {
+      return row.until > now &&
+        row.until - now <= 30 &&
+        (!own || row.device !== own);
+    });
+}
+function ownerDictatingSummaryText(raw, ownDevice,
+    now) {
+  var rows = ownerDictatingRows(raw, ownDevice,
+    now);
+  if (!rows.length) return "";
+  var names = rows.map(function (row) {
+    return row.ui === "web" ? "Web" : "Console";
+  });
+  return "Dictating on " +
+    names.join(" and ") + " now";
+}
+function ownerDictatingNoteText() {
+  return "Dictation shows only that speech " +
+    "is being turned into composer words " +
+    "on another device right now. No " +
+    "words, transcript, language or " +
+    "duration ever ride, and it expires " +
+    "in seconds.";
+}
+/* ownerdictating:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -5004,6 +5096,80 @@ function ownerRecordingNoteSync(raw) {
   if (raw === undefined) return;
   ownerRecordingSynced = raw;
   ownerRecordingRender();
+}
+var ownerDictatingPost = null;
+var ownerDictatingSynced = undefined;
+var ownerDictatingLocal = false;
+var ownerDictatingTimer = null;
+function ownerDictatingRender() {
+  if (typeof document === "undefined") return;
+  var nav = document.getElementById(
+    "owner-dictating");
+  if (!nav) return;
+  var text = ownerDictatingSynced === undefined
+    ? "" : ownerDictatingSummaryText(
+        ownerDictatingSynced, placeDevice(),
+        Date.now() / 1000);
+  nav.textContent = "";
+  if (!text) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Activity";
+  title.title = ownerDictatingNoteText();
+  nav.appendChild(title);
+  var span = document.createElement("span");
+  span.textContent = text;
+  span.title = ownerDictatingNoteText();
+  nav.appendChild(span);
+  nav.hidden = false;
+}
+function ownerDictatingBeat(active) {
+  ownerDictatingPost({device: placeDevice(),
+    dictating: active}).then(function (d) {
+    if (d && d.owner_dictating !== undefined) {
+      ownerDictatingSynced = d.owner_dictating;
+    }
+    ownerDictatingRender();
+  }).catch(function () {});
+}
+function ownerDictatingActivity(active) {
+  /* Dictation beats at once on
+   * SpeechRecognition start and every 4s
+   * while listening, and stops at once on
+   * stop, end or start error. Only after
+   * a sync reporting owner_dictating (an
+   * older Devon keeps us honestly unseen).
+   * No queue: a missed beat just expires,
+   * never fake dictation. */
+  if (!ownerDictatingPost ||
+      ownerDictatingSynced === undefined) return;
+  if (!active) {
+    if (ownerDictatingTimer) {
+      clearInterval(ownerDictatingTimer);
+      ownerDictatingTimer = null;
+    }
+    if (!ownerDictatingLocal) return;
+    ownerDictatingLocal = false;
+    ownerDictatingBeat(false);
+    return;
+  }
+  if (ownerDictatingLocal) return;
+  ownerDictatingLocal = true;
+  ownerDictatingBeat(true);
+  ownerDictatingTimer = setInterval(
+    function () {
+      if (ownerDictatingLocal) {
+        ownerDictatingBeat(true);
+      }
+    }, 4000);
+}
+function ownerDictatingNoteSync(raw) {
+  if (raw === undefined) return;
+  ownerDictatingSynced = raw;
+  ownerDictatingRender();
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -15335,6 +15501,7 @@ placePost=function(op){return call("/console/current-place",{method:"POST",body:
 presencePost=function(op){return call("/console/presence",{method:"POST",body:JSON.stringify({device:op.device,ui:"console"})});};
 ownerTypingPost=function(op){return call("/console/owner-typing",{method:"POST",body:JSON.stringify({device:op.device,ui:"console",typing:op.typing})});};
 ownerRecordingPost=function(op){return call("/console/owner-recording",{method:"POST",body:JSON.stringify({device:op.device,ui:"console",recording:op.recording})});};
+ownerDictatingPost=function(op){return call("/console/owner-dictating",{method:"POST",body:JSON.stringify({device:op.device,ui:"console",dictating:op.dictating})});};
 emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST",body:JSON.stringify({emoji:op.emoji})});};
 preferencesPost=function(op){return call("/console/preferences",{method:"POST",body:JSON.stringify(op)});};
 notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
@@ -15363,7 +15530,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -15422,10 +15589,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined,d2?d2.presence:undefined,d2?d2.owner_typing:undefined,d2?d2.owner_recording:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined,d2?d2.presence:undefined,d2?d2.owner_typing:undefined,d2?d2.owner_recording:undefined,d2?d2.owner_dictating:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined,d?d.owner_dictating:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -15726,7 +15893,7 @@ b.title=dictationState.listening?
 "Stop dictating into the message box":
 "Dictate into the message box (never sends)";
 if(b.setAttribute)b.setAttribute("aria-label",b.title);}}
-function stopDictation(note){
+function stopDictation(note){ownerDictatingActivity(false);
 var rec=dictationState.rec;dictationState.rec=null;
 var was=dictationState.listening;
 dictationState.listening=false;
@@ -15779,7 +15946,7 @@ var note=dictationErrorNote(ev&&ev.error);
 if(note){dictationState.note=note;setDictateState(note);}};
 rec.onend=function(){
 if(dictationState.rec!==rec)return;
-dictationState.rec=null;dictationState.listening=false;
+dictationState.rec=null;dictationState.listening=false;ownerDictatingActivity(false);
 syncDictateButton();
 if(dictationState.note)setDictateState(dictationState.note);
 else if(dictationState.heard)setDictateState(
@@ -15793,7 +15960,7 @@ syncDictateButton();
 setDictateState("Listening... speak now; interim words "+
 "show in the box and nothing sends itself.");
 input.focus();
-try{rec.start();}catch(e){dictationState.rec=null;
+try{rec.start();ownerDictatingActivity(true);}catch(e){dictationState.rec=null;
 dictationState.listening=false;syncDictateButton();
 setDictateState(dictationErrorNote(""));}}
 function toggleDictation(){
@@ -17513,6 +17680,50 @@ def _clean_owner_recording(
                   key=lambda r: -r["until"])
     return rows[:_OWNER_RECORDING_CAP]
 
+_OWNER_DICTATING_CAP = 12
+_OWNER_DICTATING_SECONDS = 12.0
+
+def _clean_owner_dictating(
+        raw: Any,
+        now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Ephemeral owner-dictating rows, cleaned.
+
+    Random device tag, whitelisted UI kind
+    and a bounded expiry only — words or
+    claimed labels read as absent. With
+    ``now``, expired and far-future rows
+    drop; deduped keeping the latest."""
+    if not isinstance(raw, list):
+        return []
+    by_device: dict[str, dict[str, Any]] = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        device = entry.get("device")
+        ui = entry.get("ui")
+        until = entry.get("until")
+        if not isinstance(device, str) or \
+                not _PLACE_DEVICE_RE.match(device) or \
+                ui not in ("web", "console") or \
+                not isinstance(until, (int, float)) or \
+                isinstance(until, bool) or \
+                not (0 < float(until) < 4102444800):
+            continue
+        if now is not None and (
+                float(until) <= now or
+                float(until) - now > 30):
+            continue
+        kept = by_device.get(device)
+        if kept is None or float(until) > \
+                kept["until"]:
+            by_device[device] = {
+                "device": device, "ui": ui,
+                "until": float(until)}
+    rows = sorted(by_device.values(),
+                  key=lambda r: -r["until"])
+    return rows[:_OWNER_DICTATING_CAP]
+
 def _console_timezone_name() -> str:
     """Configured chat timezone for web timestamps, or "".
 
@@ -18093,6 +18304,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/presence",
                         "/console/owner-typing",
                         "/console/owner-recording",
+                        "/console/owner-dictating",
                         "/console/emoji-recents",
                         "/console/preferences",
                         "/console/notify-preference",
@@ -18464,6 +18676,16 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     payload.get("device"),
                     payload.get("ui"),
                     payload.get("recording"))
+            self._send_json(status, result)
+            return
+        if path == "/console/owner-dictating":
+            # Only tag + UI kind + boolean cross;
+            # words cannot ride along.
+            status, result = \
+                adapter.set_owner_dictating(
+                    payload.get("device"),
+                    payload.get("ui"),
+                    payload.get("dictating"))
             self._send_json(status, result)
             return
         if path == "/console/emoji-recents":
@@ -19103,6 +19325,9 @@ class WebAdapter(ChatAdapter):
         #: Ephemeral owner-recording rows;
         #: never persisted, expires in seconds.
         self._owner_recording: list[dict[str, Any]] = []
+        #: Ephemeral owner-dictating rows;
+        #: never persisted, expires in seconds.
+        self._owner_dictating: list[dict[str, Any]] = []
         #: Recent-emoji records [{emoji,
         #: picked_ts}], most recently picked
         #: first, catalog emoji only — names
@@ -20758,6 +20983,8 @@ class WebAdapter(ChatAdapter):
                     self._owner_typing_locked(),
                 "owner_recording":
                     self._owner_recording_locked(),
+                "owner_dictating":
+                    self._owner_dictating_locked(),
                 "emoji_recents":
                     self._emoji_recent_list_locked(),
                 "preferences":
@@ -21431,6 +21658,62 @@ class WebAdapter(ChatAdapter):
                 "ok": True,
                 "owner_recording":
                     self._owner_recording_locked(),
+                **base}
+
+    def _owner_dictating_locked(
+            self) -> list[dict[str, Any]]:
+        """Live owner-dictating rows. Lock held."""
+        self._owner_dictating = \
+            _clean_owner_dictating(
+                self._owner_dictating,
+                now=time.time())
+        return [dict(r)
+                for r in self._owner_dictating]
+
+    def set_owner_dictating(
+            self, device: Any, ui: Any,
+            dictating: Any) -> tuple[int, dict[str, Any]]:
+        """Record one dictation beat.
+
+        Tag + UI kind + boolean only, junk
+        refuses unstored un-echoed. True sets
+        a twelve-second server expiry, false
+        removes at once. In memory only: a
+        restart honestly shows nobody
+        dictating."""
+        if not isinstance(device, str) or \
+                not _PLACE_DEVICE_RE.match(device) or \
+                ui not in ("web", "console") or \
+                not isinstance(dictating, bool):
+            return 400, {
+                "ok": False,
+                "code": "invalid_owner_dictating",
+                "error": "device must be a "
+                         "browser tag, ui web or "
+                         "console and dictating a "
+                         "boolean; nothing was "
+                         "changed"}
+        with self._lock:
+            base = {"latest_seq":
+                        self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            now = time.time()
+            rows = [r for r in
+                    _clean_owner_dictating(
+                        self._owner_dictating,
+                        now=now)
+                    if r["device"] != device]
+            if dictating:
+                rows.insert(0, {
+                    "device": device, "ui": ui,
+                    "until": now +
+                        _OWNER_DICTATING_SECONDS})
+            self._owner_dictating = \
+                rows[:_OWNER_DICTATING_CAP]
+            return 200, {
+                "ok": True,
+                "owner_dictating":
+                    self._owner_dictating_locked(),
                 **base}
 
     def _emoji_recent_list_locked(self) -> list[str]:
