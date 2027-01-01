@@ -7749,6 +7749,37 @@ function remindSetDonePlan(sentId, currentId) {
   return { closeChooser: ok };
 }
 /* remindset:end */
+/* remindrow:start — pure reminder-row race logic,
+ * identical in both UIs. One snooze/cancel action per
+ * reminder in flight: snooze-then-cancel (or the reverse)
+ * would otherwise send both and let server order decide,
+ * resurrecting a cancelled reminder or vanishing a snoozed
+ * one, and a double-click cancel would error after success.
+ * Other reminders stay live; settle frees only its row.
+ * Junk never blocks and is never tracked. */
+function remindRowCleanIds(inFlight) {
+  if (!Array.isArray(inFlight)) return [];
+  return inFlight.filter(function (id) {
+    return typeof id === "string" && id.length > 0;
+  });
+}
+function remindRowBeginPlan(inFlight, id) {
+  var ids = remindRowCleanIds(inFlight);
+  if (typeof id !== "string" || !id.length)
+    return { send: true, note: "", inFlight: ids };
+  if (ids.indexOf(id) >= 0)
+    return { send: false, inFlight: ids,
+      note: "Already working on that reminder — this " +
+        "action was not sent. Wait for it to land, " +
+        "then act again." };
+  return { send: true, note: "",
+    inFlight: ids.concat([id]) };
+}
+function remindRowSettlePlan(inFlight, id) {
+  return remindRowCleanIds(inFlight).filter(
+    function (x) { return x !== id; });
+}
+/* remindrow:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -15449,6 +15480,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         return item.reminder_id;
       }));
   }
+  var remindRowInFlight = [];
   function snoozeReminder(item, kind) {
     var atMs = snoozeReminderAt(kind, item, Date.now());
     var check = remindValidate(atMs, Date.now());
@@ -15456,11 +15488,17 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       toast(check.error, "err");
       return;
     }
+    var begin = remindRowBeginPlan(remindRowInFlight,
+      item && item.reminder_id);
+    if (!begin.send) { toast(begin.note, "err"); return; }
+    remindRowInFlight = begin.inFlight;
     api("/console/reminders/snooze", {
       method: "POST",
       body: { id: item.reminder_id,
         remind_at: atMs / 1000 },
     }).then(function (d) {
+      remindRowInFlight = remindRowSettlePlan(
+        remindRowInFlight, item && item.reminder_id);
       chatReminders = cleanReminders(d && d.reminders);
       renderReminders();
       toast("Reminder snoozed — Devon will surface " +
@@ -15468,6 +15506,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         reminderWhenText(atMs, Date.now()) +
         ", on every synced device.");
     }).catch(function (err) {
+      remindRowInFlight = remindRowSettlePlan(
+        remindRowInFlight, item && item.reminder_id);
       toast("Could not snooze the reminder: " +
         err.message, "err");
     });
@@ -15567,14 +15607,22 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     });
   }
   function cancelReminder(reminderId) {
+    var begin = remindRowBeginPlan(remindRowInFlight,
+      reminderId);
+    if (!begin.send) { toast(begin.note, "err"); return; }
+    remindRowInFlight = begin.inFlight;
     api("/console/reminders/cancel", {
       method: "POST", body: { id: reminderId },
     }).then(function (d) {
+      remindRowInFlight = remindRowSettlePlan(
+        remindRowInFlight, reminderId);
       chatReminders = cleanReminders(d && d.reminders);
       renderReminders();
       toast("Reminder cancelled everywhere the synced " +
         "transcript shows.");
     }).catch(function (err) {
+      remindRowInFlight = remindRowSettlePlan(
+        remindRowInFlight, reminderId);
       toast("Could not cancel the reminder: " +
         err.message, "err");
     });
