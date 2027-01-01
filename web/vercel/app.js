@@ -1687,13 +1687,21 @@ function panelDeepLinkParse(hash) {
   var view = parts[0] || "chat";
   var panels = [];
   var dropped = 0;
-  if (view === "chat" && parts[1] === "panel" &&
-      typeof parts[2] === "string" && parts[2]) {
-    var keys = parts[2].split(",");
-    panels = panelNavClean(keys);
-    dropped = keys.length - panels.length;
-  } else if (parts[1] === "panel") {
-    dropped = 1;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel") {
+      var keys = typeof parts[i + 1] === "string" &&
+        parts[i + 1] ? parts[i + 1].split(",") : [];
+      if (view === "chat" && !panels.length) {
+        panels = panelNavClean(keys);
+        dropped += keys.length - panels.length;
+      } else {
+        dropped++;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i] === "msg") { i++; continue; }
+    if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
 }
@@ -1707,6 +1715,83 @@ function panelDeepLinkSame(a, b) {
   return true;
 }
 /* panel-deeplink:end */
+/* msg-deeplink:start — pure message deep-link logic,
+ * node-tested by extraction, identical in both UIs.
+ * A synced message lives in the hash as
+ * #/chat/msg/<entry-id>, composed after any open
+ * panels (#/chat/panel/home/msg/<entry-id>) so panel
+ * and message links never clobber each other. Only a
+ * clean entry id (the same shape the transcript
+ * cleaner keeps) ever enters or leaves the hash — no
+ * message words, descriptors or credentials — and
+ * junk, duplicate or credential-shaped segments are
+ * dropped and counted, never echoed. The link only
+ * jumps within the retained transcript window; an
+ * older or cleared message is named as missing, not
+ * invented. */
+function msgDeepLinkCleanId(id) {
+  return typeof id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : "";
+}
+function msgDeepLinkEntryId(entry) {
+  if (!entry || entry.deleted === true ||
+      entry.queued === true ||
+      entry.undelivered === true) return "";
+  return msgDeepLinkCleanId(entry.id);
+}
+function msgDeepLinkHash(stack, id) {
+  var base = panelDeepLinkHash(stack);
+  var clean = msgDeepLinkCleanId(id);
+  return clean ? base + "/msg/" + clean : base;
+}
+function msgDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = parts[0] || "chat";
+  var msg = "";
+  var dropped = 0;
+  var msgDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel") { i++; continue; }
+    if (parts[i] === "msg") {
+      var clean = msgDeepLinkCleanId(parts[i + 1]);
+      if (view === "chat" && clean && !msg) {
+        msg = clean;
+      } else {
+        dropped++;
+        msgDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, msg: msg, dropped: dropped,
+    msgDropped: msgDropped};
+}
+function msgDeepLinkUrl(origin, pathname, stack, id) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path + msgDeepLinkHash(stack, id);
+}
+function msgDeepLinkFeedback(ok) {
+  return ok ? "Link copied" :
+    "Copy failed — copy the address bar link";
+}
+function msgDeepLinkMissingText() {
+  return "That message is not in this browser's " +
+    "retained transcript window yet — if it syncs " +
+    "here, this link will jump to it; older or " +
+    "cleared messages will not appear.";
+}
+function msgDeepLinkInvalidText() {
+  return "That message link was not valid, so it " +
+    "was dropped from the address.";
+}
+/* msg-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -6954,10 +7039,13 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
    * horizontally scrolling <pre> with a Copy button; inline
    * code is styled. Every node is built with textContent /
    * text nodes only, so markup in a reply stays inert words. */
-  function copyTextToClipboard(text, btn, feedback) {
+  function copyTextToClipboard(text, btn, feedback,
+      resetLabel) {
     function done(ok) {
       btn.textContent = feedback(ok);
-      setTimeout(function () { btn.textContent = "Copy"; }, 2500);
+      setTimeout(function () {
+        btn.textContent = resetLabel || "Copy";
+      }, 2500);
     }
     function fallback() {
       try {
@@ -7005,6 +7093,30 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       }
       copyTextToClipboard(plan.text, btn,
         messageCopyFeedbackText);
+    });
+    return btn;
+  }
+  /* Message deep link: synced entries get a Copy
+   * link button carrying origin + pathname + hash
+   * only (query dropped, so no credential can ride
+   * it). Clicking also points the address bar at
+   * the message, panels preserved. Queued,
+   * undelivered, deleted and id-less entries get
+   * no button — there is nothing honest to link. */
+  function copyLinkButton(entry) {
+    var id = msgDeepLinkEntryId(entry);
+    if (!id) return null;
+    var btn = el("button", "btn btn-ghost " +
+      "chat-copy-link-btn", "Copy link");
+    btn.type = "button";
+    btn.setAttribute("aria-label",
+      "Copy link to this message");
+    btn.addEventListener("click", function () {
+      var url = msgDeepLinkUrl(location.origin,
+        location.pathname, panelNavStack, id);
+      msgDeepLinkSet(id);
+      copyTextToClipboard(url, btn,
+        msgDeepLinkFeedback, "Copy link");
     });
     return btn;
   }
@@ -8743,6 +8855,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     if (log && !wasNear) log.scrollTop = prevTop;
     else if (log) log.scrollTop = log.scrollHeight;
     refreshUnread(true);
+    msgDeepLinkPaint();
   }
   function newChatSession() {
     chatSessionId = "web-" + Math.random().toString(36).slice(2) +
@@ -8775,6 +8888,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
       { text: text, role: role === "user" ? "you" : "devon",
         deleted: !!(opts && opts.deleted) };
     bubble.appendChild(copyButton(actionEntry));
+    var linkBtn = copyLinkButton(actionEntry);
+    if (linkBtn) bubble.appendChild(linkBtn);
     var listenBtn = listenButton(actionEntry);
     if (listenBtn) bubble.appendChild(listenBtn);
     if (opts && opts.entry && opts.entry.queued &&
@@ -9032,6 +9147,8 @@ function lightboxDownloadName(m){
     if (rb) bubble.appendChild(rb);
     if (opts && opts.entry) {
       bubble.appendChild(copyButton(opts.entry));
+      var mediaLinkBtn = copyLinkButton(opts.entry);
+      if (mediaLinkBtn) bubble.appendChild(mediaLinkBtn);
       var mediaListen = listenButton(opts.entry);
       if (mediaListen) bubble.appendChild(mediaListen);
     } else if (opts && opts.copyEntry) {
@@ -14104,12 +14221,42 @@ function lightboxDownloadName(m){
      The plain Chat nav link (#/chat) closes panels:
      the URL is the truth. */
   var panelDeepLinkApplying = false;
+  var msgDeepLinkId = "";
+  var msgDeepLinkPending = "";
+  function msgDeepLinkPaint() {
+    if (typeof msgDeepLinkId !== "string" ||
+        !msgDeepLinkId) return false;
+    var found = null;
+    chatTranscript.forEach(function (e) {
+      if (e._node) {
+        e._node.classList.remove("chat-msg-current");
+      }
+      if (e.id === msgDeepLinkId && e._node) found = e;
+    });
+    if (!found) return false;
+    found._node.classList.add("chat-msg-current");
+    if (msgDeepLinkPending === msgDeepLinkId) {
+      msgDeepLinkPending = "";
+      if (found._node.scrollIntoView) {
+        found._node.scrollIntoView({ block: "center",
+          behavior: "smooth" });
+      }
+    }
+    return found;
+  }
+  function msgDeepLinkSet(id) {
+    msgDeepLinkId = msgDeepLinkCleanId(id);
+    msgDeepLinkPending = "";
+    msgDeepLinkPaint();
+    panelDeepLinkSync();
+  }
   function panelDeepLinkSync() {
     if (panelDeepLinkApplying) return;
     if (typeof location === "undefined" ||
         typeof history === "undefined") return;
     if (currentView !== "chat") return;
-    var want = panelDeepLinkHash(panelNavStack);
+    var want = msgDeepLinkHash(panelNavStack,
+      msgDeepLinkId);
     if (location.hash !== want) {
       try {
         history.replaceState(null, "",
@@ -14121,12 +14268,10 @@ function lightboxDownloadName(m){
     if (typeof location === "undefined") return;
     var parsed = panelDeepLinkParse(location.hash);
     if (parsed.view !== "chat") return;
+    var msgParsed = msgDeepLinkParse(location.hash);
     var target = parsed.panels;
-    if (panelDeepLinkSame(target, panelNavOpenKeys()) &&
-        panelDeepLinkSame(target, panelNavStack)) {
-      panelDeepLinkSync();
-      return;
-    }
+    if (!(panelDeepLinkSame(target, panelNavOpenKeys()) &&
+        panelDeepLinkSame(target, panelNavStack))) {
     panelDeepLinkApplying = true;
     try {
       panelNavOpenKeys().forEach(function (key) {
@@ -14152,6 +14297,17 @@ function lightboxDownloadName(m){
     if (panelNavStack.length) {
       panelNavApplyFocus("panel:" +
         panelNavStack[panelNavStack.length - 1]);
+    }
+    }
+    msgDeepLinkId = msgParsed.msg;
+    msgDeepLinkPending = msgParsed.msg;
+    var msgFound = msgDeepLinkPaint();
+    if (msgParsed.msgDropped) {
+      toast(msgDeepLinkInvalidText(), "err");
+    } else if (msgParsed.msg && !msgFound) {
+      toast(msgDeepLinkMissingText(), "err");
+    } else if (msgFound && msgFound.deleted) {
+      toast("That message was deleted.", "err");
     }
     panelDeepLinkSync();
   }
