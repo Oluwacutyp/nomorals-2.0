@@ -4177,6 +4177,243 @@ function attachmentOverviewLabel(row) {
   return parts.join(" · ");
 }
 /* attachments-overview:end */
+/* activity-overview:start — pure activity overview
+ * logic, identical in both UIs, node-tested by
+ * extraction. Recent activity over the retained
+ * window in this browser, bucketed by calendar day
+ * in the chat timezone the server reports, else
+ * this browser's (the panel says which): today,
+ * yesterday, earlier, future-dated and no recorded
+ * time, each with you/Devon counts and attachment
+ * kinds (voice named). Stats only named days active
+ * and the busiest day; nothing split today from
+ * yesterday by sender or kind, and nothing jumped
+ * to the latest message of a day or sender.
+ * Queued and undelivered messages are counted
+ * separately in words and never merged into a day
+ * total (their stamps are queue/attempt times, not
+ * send times). Deleted entries count as deleted
+ * only: their words and media never list or count.
+ * Forged roles and at/under clear-floor entries
+ * count nowhere; descriptors only via
+ * exportAttachment, duplicate media ids count once;
+ * entries with no recorded time are named, never
+ * assigned a day. */
+function activityDayFilter(raw) {
+  return ["today", "yesterday", "earlier", "future",
+    "notime"].indexOf(raw) >= 0 ? raw : "all";
+}
+function activitySenderFilter(raw) {
+  return ["you", "devon"].indexOf(raw) >= 0
+    ? raw : "all";
+}
+function activityBucket() {
+  return { total: 0, you: 0, devon: 0, deleted: 0,
+    edited: 0, replies: 0, attachments: 0, voice: 0,
+    media: { image: 0, audio: 0, video: 0,
+      document: 0 } };
+}
+function buildActivityOverview(rawEntries, floor, tz,
+    nowTs, query, day, sender) {
+  var entries = Array.isArray(rawEntries)
+    ? rawEntries : [];
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase();
+  var df = activityDayFilter(day);
+  var sf = activitySenderFilter(sender);
+  var nowParts = stampParts(nowTs, tz);
+  var todayDay = nowParts ? nowParts.day : "";
+  var yesterdayDay = "";
+  if (todayDay) {
+    var t = new Date(todayDay + "T00:00:00Z");
+    if (!isNaN(t.getTime())) {
+      yesterdayDay = new Date(t.getTime() - 86400000)
+        .toISOString().slice(0, 10);
+    }
+  }
+  var ov = { total: 0, queued: 0, undelivered: 0,
+    todayDay: todayDay, yesterdayDay: yesterdayDay,
+    zone: stampZone(tz),
+    serverZone: !!cleanTimezone(tz),
+    buckets: { today: activityBucket(),
+      yesterday: activityBucket(),
+      earlier: activityBucket(),
+      future: activityBucket(),
+      notime: activityBucket() },
+    latest: { today: null, yesterday: null,
+      you: null, devon: null, overall: null },
+    items: [], query: q, day: df, sender: sf };
+  var seenMedia = {};
+  entries.forEach(function (entry, idx) {
+    if (!entry || typeof entry !== "object") return;
+    var role = entry.role === "user" ? "you"
+      : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof entry.seq === "number" &&
+      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    var deleted = entry.deleted === true;
+    if (!deleted && entry.queued === true) {
+      ov.queued += 1;
+      return;
+    }
+    if (!deleted && entry.undelivered === true) {
+      ov.undelivered += 1;
+      return;
+    }
+    var parts = stampParts(entry.ts, tz);
+    var bucketName = "notime";
+    if (parts && todayDay) {
+      bucketName = parts.day === todayDay ? "today"
+        : parts.day === yesterdayDay ? "yesterday"
+        : parts.day > todayDay ? "future" : "earlier";
+    } else if (parts) {
+      bucketName = "earlier";
+    }
+    var bucket = ov.buckets[bucketName];
+    ov.total += 1;
+    bucket.total += 1;
+    bucket[role] += 1;
+    if (deleted) {
+      bucket.deleted += 1;
+      return;
+    }
+    if (entry.edited === true) bucket.edited += 1;
+    var quote = entry.quote;
+    if (quote && typeof quote === "object" &&
+        typeof quote.id === "string" && quote.id &&
+        quote.id !== entry.id) {
+      bucket.replies += 1;
+    }
+    var list = [];
+    (Array.isArray(entry.attachments)
+      ? entry.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(entry.media);
+      if (single) list = [single];
+    }
+    var kinds = [];
+    list.forEach(function (d) {
+      if (seenMedia[d.id]) return;
+      seenMedia[d.id] = true;
+      bucket.attachments += 1;
+      bucket.media[d.kind] += 1;
+      if (d.voice === true) bucket.voice += 1;
+      kinds.push(d.voice === true ? "voice" : d.kind);
+    });
+    var preview = String(entry.text || "")
+      .replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var row = { index: idx,
+      id: (typeof entry.id === "string" &&
+        entry.id.length <= 128) ? entry.id : "",
+      role: role,
+      sender: role === "devon" ? "Devon" : "you",
+      bucket: bucketName,
+      day: parts ? parts.day : "",
+      time: parts ? parts.time : "",
+      ts: parts ? entry.ts : 0,
+      preview: preview, kinds: kinds,
+      edited: entry.edited === true };
+    ov.latest.overall = row;
+    ov.latest[role] = row;
+    if (bucketName === "today" ||
+        bucketName === "yesterday") {
+      ov.latest[bucketName] = row;
+    }
+    if (df !== "all" && bucketName !== df) return;
+    if (sf !== "all" && role !== sf) return;
+    var hay = (row.sender + " " + bucketName + " " +
+      row.day + " " + kinds.join(" ") + " " +
+      preview).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    ov.items.push(row);
+  });
+  return ov;
+}
+function activityBucketLine(label, b) {
+  var x = b || activityBucket();
+  var m = x.media || {};
+  return label + ": " + x.total + " message(s) (you " +
+    x.you + ", Devon " + x.devon + ") · attachments " +
+    x.attachments + " (images " + (m.image || 0) +
+    ", audio " + (m.audio || 0) + " incl. " + x.voice +
+    " voice, video " + (m.video || 0) + ", documents " +
+    (m.document || 0) + ") · replies " + x.replies +
+    " · edited " + x.edited + " · deleted " +
+    x.deleted + ".";
+}
+function activityOverviewLines(ov) {
+  var o = ov || {};
+  var b = o.buckets || {};
+  var scope = "Only messages in the retained window " +
+    "in this browser are counted (synced entries " +
+    "included); older, cleared or aged-out messages " +
+    "are not counted, and this is not Devon's memory. " +
+    "Days use " + (o.serverZone
+      ? "the chat timezone (" + o.zone + ")"
+      : "this browser's timezone (" + o.zone + ")") +
+    ".";
+  if (!o.total && !o.queued && !o.undelivered) {
+    return ["Activity — nothing in this window yet. " +
+      scope];
+  }
+  var lines = ["Activity — " + (o.total || 0) +
+    " delivered message(s) in this window. " + scope];
+  lines.push(activityBucketLine(
+    "Today" + (o.todayDay ? " (" + o.todayDay + ")"
+      : ""), b.today));
+  lines.push(activityBucketLine(
+    "Yesterday" + (o.yesterdayDay
+      ? " (" + o.yesterdayDay + ")" : ""),
+    b.yesterday));
+  if (b.earlier && b.earlier.total) {
+    lines.push(activityBucketLine("Earlier",
+      b.earlier));
+  }
+  if (b.future && b.future.total) {
+    lines.push(activityBucketLine(
+      "Future-dated (clock or timezone skew)",
+      b.future));
+  }
+  if (b.notime && b.notime.total) {
+    lines.push(activityBucketLine(
+      "No recorded time (counted in totals, " +
+      "assigned no day)", b.notime));
+  }
+  if (o.queued || o.undelivered) {
+    lines.push("Not delivered yet, not in any day " +
+      "total above: " + (o.queued || 0) + " queued, " +
+      (o.undelivered || 0) + " undelivered.");
+  }
+  if ((o.query || o.day !== "all" ||
+       o.sender !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No message matches that search or filter.");
+  }
+  return lines;
+}
+function activityRowLabel(row) {
+  var parts = [row.bucket + " · from " + row.sender];
+  if (row.kinds && row.kinds.length) {
+    parts.push(row.kinds.join(", "));
+  }
+  if (row.preview) parts.push(row.preview);
+  if (row.edited) parts.push("(edited)");
+  parts.push(row.day
+    ? row.day + " " + row.time
+    : "time not recorded");
+  return parts.join(" · ");
+}
+/* activity-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -7319,6 +7556,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderImagesPanel();
     renderVideoPanel();
     renderAttachmentsOverview();
+    renderActivityOverview();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -11137,6 +11375,135 @@ function lightboxDownloadName(m){
   if (chatAttachmentsSender) {
     chatAttachmentsSender.addEventListener("change",
       renderAttachmentsOverview);
+  }
+
+  var chatActivityOpen = false;
+  function jumpToActivityRow(row) {
+    var entry = chatTranscript[row.index];
+    var role = entry && entry.role === "user" ? "you"
+      : entry && entry.role;
+    var ok = !!(entry && entry._node &&
+      entry.queued !== true &&
+      entry.undelivered !== true &&
+      entry.deleted !== true && role === row.role &&
+      (!row.id || entry.id === row.id));
+    if (!ok) {
+      toast("That message is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderActivityOverview() {
+    var today = buildActivityOverview(chatTranscript,
+      chatSyncFloor, chatTimezone, Date.now() / 1000,
+      "", "all", "all").buckets.today.total;
+    var toggle = $("chat-activity-toggle");
+    if (toggle) {
+      toggle.textContent = today
+        ? "Activity (" + today + " today)"
+        : "Activity";
+      toggle.setAttribute("aria-expanded",
+        chatActivityOpen ? "true" : "false");
+    }
+    var bar = $("chat-activity-bar");
+    if (!bar) return;
+    bar.hidden = !chatActivityOpen;
+    if (!chatActivityOpen) return;
+    var search = $("chat-activity-search");
+    var day = $("chat-activity-day");
+    var sender = $("chat-activity-sender");
+    var ov = buildActivityOverview(chatTranscript,
+      chatSyncFloor, chatTimezone, Date.now() / 1000,
+      search ? search.value : "",
+      day ? day.value : "all",
+      sender ? sender.value : "all");
+    var head = $("chat-activity-head");
+    head.textContent = "";
+    activityOverviewLines(ov).forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      head.appendChild(div);
+    });
+    var latest = $("chat-activity-latest");
+    latest.textContent = "";
+    [["today", "Jump to latest today"],
+     ["yesterday", "Jump to latest yesterday"],
+     ["you", "Jump to your latest"],
+     ["devon", "Jump to Devon's latest"],
+     ["overall", "Jump to latest overall"]]
+      .forEach(function (pair) {
+        var row = ov.latest[pair[0]];
+        if (!row) return;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = pair[1] + ": " +
+          (row.preview || row.kinds.join(", ") ||
+           row.sender);
+        (function (r) {
+          btn.addEventListener("click", function () {
+            jumpToActivityRow(r);
+          });
+        })(row);
+        latest.appendChild(btn);
+      });
+    var list = $("chat-activity-list");
+    list.textContent = "";
+    ov.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = activityRowLabel(row);
+      div.appendChild(label);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (r) {
+        jump.addEventListener("click", function () {
+          jumpToActivityRow(r);
+        });
+      })(row);
+      div.appendChild(jump);
+      list.appendChild(div);
+    });
+  }
+  var chatActivityToggle = $("chat-activity-toggle");
+  if (chatActivityToggle) {
+    chatActivityToggle.addEventListener("click",
+      function () {
+        chatActivityOpen = !chatActivityOpen;
+        renderActivityOverview();
+      });
+  }
+  var chatActivityClose = $("chat-activity-close");
+  if (chatActivityClose) {
+    chatActivityClose.addEventListener("click",
+      function () {
+        chatActivityOpen = false;
+        renderActivityOverview();
+      });
+  }
+  var chatActivitySearch = $("chat-activity-search");
+  if (chatActivitySearch) {
+    chatActivitySearch.addEventListener("input",
+      renderActivityOverview);
+  }
+  var chatActivityDay = $("chat-activity-day");
+  if (chatActivityDay) {
+    chatActivityDay.addEventListener("change",
+      renderActivityOverview);
+  }
+  var chatActivitySender = $("chat-activity-sender");
+  if (chatActivitySender) {
+    chatActivitySender.addEventListener("change",
+      renderActivityOverview);
   }
 
   var chatStatsOpen = false;

@@ -158,6 +158,7 @@
         <button id="chat-images-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-images-bar">Images</button>
         <button id="chat-video-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-video-bar">Video</button>
         <button id="chat-attachments-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-attachments-bar">Attachments</button>
+        <button id="chat-activity-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-activity-bar">Activity</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -257,6 +258,15 @@
         <label>From <select id="chat-attachments-sender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-attachments-list"></div>
         <button id="chat-attachments-close" class="btn btn-ghost" type="button">Close attachments</button>
+      </div>
+      <div id="chat-activity-bar" hidden aria-label="Activity overview">
+        <div id="chat-activity-head" role="status"></div>
+        <div id="chat-activity-latest"></div>
+        <input id="chat-activity-search" type="search" placeholder="Search recent activity in this window" aria-label="Search activity">
+        <label>Day <select id="chat-activity-day" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label>
+        <label>From <select id="chat-activity-sender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+        <div id="chat-activity-list"></div>
+        <button id="chat-activity-close" class="btn btn-ghost" type="button">Close activity</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
