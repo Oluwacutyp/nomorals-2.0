@@ -2210,6 +2210,42 @@ class APIServer:
                 "POST", "/console/transcript/save",
                 {"id": entry_id, "saved": saved})
 
+        @self.route("POST", "/console/favourites",
+                    description="Pin or unpin one synced "
+                                "Devon web-console "
+                                "favourite place "
+                                "(owner only)")
+        def console_favourites(body: dict[str, Any],
+                               query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            fav_hash = body.get("hash")
+            if not isinstance(fav_hash, str) or \
+                    not fav_hash or len(fav_hash) > 800:
+                return 400, {"ok": False,
+                             "code": "invalid_favourite",
+                             "error": "hash must be a "
+                                      "canonical "
+                                      "pinned-place link; "
+                                      "nothing was changed"}
+            pinned = body.get("pinned")
+            if not isinstance(pinned, bool):
+                return 400, {"ok": False,
+                             "code": "invalid_pinned",
+                             "error": "pinned must be true "
+                                      "or false; nothing "
+                                      "was changed"}
+            # Only hash + pinned cross the bridge; the
+            # adapter re-validates the canonical
+            # grammar, so claimed labels, search words
+            # or credential-shaped segments cannot
+            # ride along.
+            return server._console_call(
+                "POST", "/console/favourites",
+                {"hash": fav_hash, "pinned": pinned})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "

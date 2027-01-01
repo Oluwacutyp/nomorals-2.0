@@ -143,6 +143,19 @@ its own HTTP in-process). Endpoints, all JSON:
   always-shown highlights). Clear-everywhere wipes saved
   with the entries; a this-browser clear hides saved
   at/under its local floor in that browser only.
+* ``POST /console/favourites {"hash", "pinned"}``
+  pins or unpins one favourite place. Places are
+  held server-side as canonical hashes only
+  (bounded at twelve, honest cap refusal; the
+  exact deep-link grammar is re-validated
+  server-side, so search words, claimed labels
+  or credential-shaped segments refuse and are
+  never stored) and ride every
+  ``GET /console/transcript`` as ``favourites``
+  hashes, labels rebuilt per device — the same
+  pinned list on every device. Clear-everywhere
+  keeps favourites: they are places, not
+  messages.
 * ``POST /console/reminders {"id", "remind_at"}`` sets a
   remind-me on any synced entry (either role; bounded count
   with an honest cap refusal, forged ids refuse, a deleted
@@ -3074,7 +3087,12 @@ function recentsNoteText() {
  * Stored entries are revalidated against the
  * same rebuild; forged, junk or
  * search-carrying entries are dropped, never
- * echoed. Most recently pinned first. */
+ * echoed. Most recently pinned first. The
+ * list syncs through Devon as hashes only
+ * (labels rebuilt per device); pins made
+ * offline queue in this browser and flush
+ * when Devon answers, and a first-sync merge
+ * never evicts a synced pin. */
 var FAVOURITES_CAP = 12;
 function cleanFavourites(raw) {
   var out = [];
@@ -3117,74 +3135,275 @@ function toggleFavourite(favourites, hash) {
   return {pinned: true, full: false,
     list: [entry].concat(list)};
 }
+function cleanFavouriteHashes(raw) {
+  /* The synced list crosses devices as hashes
+   * only; labels are rebuilt here from the
+   * breadcrumb trail, so a claimed label, search
+   * words or junk can never ride along. A hash
+   * whose rebuild differs is dropped. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (hash) {
+    if (typeof hash !== "string") return;
+    var entry = recentEntry(hash);
+    if (entry.hash !== hash) return;
+    if (out.some(function (kept) {
+      return kept.hash === hash;
+    })) return;
+    out.push(entry);
+  });
+  return out.slice(0, FAVOURITES_CAP);
+}
+function cleanFavouriteOps(raw) {
+  /* Pending pin/unpin ops queued while Devon is
+   * unreachable; revalidated like stored
+   * entries, last op per place wins. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (op) {
+    if (!op || typeof op !== "object" ||
+        typeof op.hash !== "string" ||
+        typeof op.pinned !== "boolean") return;
+    if (recentEntry(op.hash).hash !== op.hash) {
+      return;
+    }
+    out = out.filter(function (kept) {
+      return kept.hash !== op.hash;
+    });
+    out.push({hash: op.hash, pinned: op.pinned});
+  });
+  return out.slice(-FAVOURITES_CAP * 2);
+}
+function applyFavouriteOps(list, ops) {
+  var out = cleanFavourites(list);
+  cleanFavouriteOps(ops).forEach(function (op) {
+    out = out.filter(function (kept) {
+      return kept.hash !== op.hash;
+    });
+    if (op.pinned) {
+      out = [recentEntry(op.hash)].concat(out);
+    }
+  });
+  return out.slice(0, FAVOURITES_CAP);
+}
+function favouriteMergePlan(synced, local) {
+  /* First sync on a browser that pinned places
+   * locally: queue the missing ones oldest
+   * first (so most-recently pinned ends first),
+   * and whatever the synced cap cannot hold
+   * stays in this browser, named as such —
+   * never silently dropped or evicting a
+   * synced pin. */
+  var base = cleanFavourites(synced);
+  var missing = cleanFavourites(local).filter(
+    function (entry) {
+      return !base.some(function (kept) {
+        return kept.hash === entry.hash;
+      });
+    });
+  var room = Math.max(0,
+    FAVOURITES_CAP - base.length);
+  return {
+    queue: missing.slice(0, room).reverse()
+      .map(function (entry) {
+        return {hash: entry.hash, pinned: true};
+      }),
+    localOnly: missing.slice(room)};
+}
 function favouritesNoteText() {
-  return "Pinned places in this browser — " +
-    "kept until you unpin them, search words " +
-    "are never stored. At most " +
+  return "Pinned places synced through Devon " +
+    "— the same list on every device, kept " +
+    "until you unpin them, search words are " +
+    "never stored. At most " +
     FAVOURITES_CAP + "; a full list refuses " +
-    "new pins instead of dropping one.";
+    "new pins instead of dropping one. Pins " +
+    "made while Devon is unreachable stay in " +
+    "this browser and sync when it answers.";
 }
 /* favourites:end */
 var FAVOURITES_KEY = "devon.web.favourites.v1";
-function favouritesStored() {
+var FAVOURITES_OPS_KEY =
+  "devon.web.favourites.ops.v1";
+var FAVOURITES_LOCAL_KEY =
+  "devon.web.favourites.local.v1";
+var FAVOURITES_MERGED_KEY =
+  "devon.web.favourites.merged.v1";
+var favouritesBase = null;
+var favouritesPost = null;
+var favouritesFlushing = false;
+var favouritesSyncError = "";
+function favouritesRead(key, fallback) {
   try {
-    return cleanFavourites(JSON.parse(
-      localStorage.getItem(FAVOURITES_KEY) ||
-      "[]"));
-  } catch (e) { return []; }
+    var raw = localStorage.getItem(key);
+    return raw === null ? fallback
+      : JSON.parse(raw);
+  } catch (e) { return fallback; }
 }
-function favouritesSave(list) {
+function favouritesWrite(key, value) {
   try {
-    localStorage.setItem(FAVOURITES_KEY,
-      JSON.stringify(list));
+    localStorage.setItem(key,
+      JSON.stringify(value));
   } catch (e) { /* favourites are best-effort */ }
+}
+function favouritesStored() {
+  return cleanFavourites(
+    favouritesRead(FAVOURITES_KEY, []));
+}
+function favouritesLocalOnly() {
+  return cleanFavourites(
+    favouritesRead(FAVOURITES_LOCAL_KEY, []));
+}
+function favouritesOps() {
+  return cleanFavouriteOps(
+    favouritesRead(FAVOURITES_OPS_KEY, []));
+}
+function favouritesList() {
+  var base = favouritesBase === null
+    ? favouritesStored() : favouritesBase;
+  var synced = applyFavouriteOps(
+    base, favouritesOps());
+  var local = favouritesLocalOnly().filter(
+    function (entry) {
+      return !synced.some(function (kept) {
+        return kept.hash === entry.hash;
+      });
+    });
+  return {synced: synced, local: local,
+    all: synced.concat(local)};
+}
+function favouritesQueue(op) {
+  var ops = favouritesOps().filter(
+    function (kept) {
+      return kept.hash !== op.hash;
+    });
+  ops.push(op);
+  favouritesWrite(FAVOURITES_OPS_KEY, ops);
+}
+function favouritesToggle(hash) {
+  var entry = recentEntry(hash);
+  var list = favouritesList();
+  if (list.local.some(function (kept) {
+    return kept.hash === entry.hash;
+  })) {
+    favouritesWrite(FAVOURITES_LOCAL_KEY,
+      favouritesLocalOnly().filter(
+        function (kept) {
+          return kept.hash !== entry.hash;
+        }));
+    favouritesRender();
+    return;
+  }
+  var pinned = list.synced.some(
+    function (kept) {
+      return kept.hash === entry.hash;
+    });
+  if (!pinned &&
+      list.all.length >= FAVOURITES_CAP) return;
+  favouritesQueue(
+    {hash: entry.hash, pinned: !pinned});
+  favouritesSyncError = "";
+  favouritesRender();
+  favouritesFlush();
+}
+function favouritesFlush() {
+  if (favouritesFlushing || !favouritesPost) {
+    return;
+  }
+  var ops = favouritesOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  favouritesFlushing = true;
+  var ok = false;
+  favouritesPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(FAVOURITES_OPS_KEY,
+      favouritesOps().filter(function (kept) {
+        return kept.hash !== op.hash ||
+          kept.pinned !== op.pinned;
+      }));
+    if (d && Array.isArray(d.favourites)) {
+      favouritesBase =
+        cleanFavouriteHashes(d.favourites);
+      favouritesWrite(FAVOURITES_KEY,
+        favouritesBase);
+    }
+    favouritesSyncError = "";
+  }).catch(function (err) {
+    if (err && err.status === 409 && op.pinned) {
+      favouritesWrite(FAVOURITES_OPS_KEY,
+        favouritesOps().filter(function (kept) {
+          return kept.hash !== op.hash;
+        }));
+      var local = favouritesLocalOnly();
+      if (!local.some(function (kept) {
+        return kept.hash === op.hash;
+      })) {
+        favouritesWrite(FAVOURITES_LOCAL_KEY,
+          local.concat([recentEntry(op.hash)]));
+      }
+      favouritesSyncError = "The synced list " +
+        "is full — that pin stays in this " +
+        "browser until a synced pin is removed.";
+    } else {
+      favouritesSyncError = "Not synced yet " +
+        "— kept in this browser until Devon " +
+        "is reachable.";
+    }
+  }).then(function () {
+    favouritesFlushing = false;
+    favouritesRender();
+    if (ok) favouritesFlush();
+  });
+}
+function favouritesNoteSync(rawHashes) {
+  if (!Array.isArray(rawHashes)) return;
+  var synced = cleanFavouriteHashes(rawHashes);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      FAVOURITES_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    var plan = favouriteMergePlan(
+      synced, favouritesStored());
+    plan.queue.forEach(favouritesQueue);
+    if (plan.localOnly.length) {
+      favouritesWrite(FAVOURITES_LOCAL_KEY,
+        plan.localOnly);
+    }
+    try {
+      localStorage.setItem(
+        FAVOURITES_MERGED_KEY, "1");
+    } catch (e) { /* merge may re-queue; ops dedupe */ }
+  }
+  favouritesBase = synced;
+  favouritesWrite(FAVOURITES_KEY, synced);
+  favouritesRender();
+  favouritesFlush();
 }
 function favouritesRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
   var nav = document.getElementById("favourites");
   if (!nav) return;
-  var list = favouritesStored();
+  var list = favouritesList();
   var current = recentEntry(location.hash || "");
-  var pinned = list.some(function (entry) {
+  var pinned = list.all.some(function (entry) {
     return entry.hash === current.hash;
   });
   var full = !pinned &&
-    list.length >= FAVOURITES_CAP;
+    list.all.length >= FAVOURITES_CAP;
   nav.textContent = "";
   var title = document.createElement("span");
   title.className = "favourite-title";
   title.textContent = "Favourites";
   title.title = favouritesNoteText();
   nav.appendChild(title);
-  list.forEach(function (entry) {
-    if (entry.hash === current.hash) {
-      var cur = document.createElement("span");
-      cur.className = "favourite-current";
-      cur.setAttribute("aria-current", "page");
-      cur.textContent = entry.label;
-      nav.appendChild(cur);
-    } else {
-      var a = document.createElement("a");
-      a.className = "favourite-link";
-      a.href = entry.hash;
-      a.textContent = entry.label;
-      a.title = "Go to " + entry.label;
-      nav.appendChild(a);
-    }
-    var drop = document.createElement("button");
-    drop.className = "favourite-drop";
-    drop.type = "button";
-    drop.textContent = "×";
-    drop.title = "Unpin " + entry.label;
-    drop.setAttribute("aria-label",
-      "Unpin " + entry.label);
-    drop.addEventListener("click", function () {
-      favouritesSave(toggleFavourite(
-        favouritesStored(), entry.hash).list);
-      favouritesRender();
-    });
-    nav.appendChild(drop);
+  list.synced.forEach(function (entry) {
+    favouritesEntry(nav, entry, current, false);
+  });
+  list.local.forEach(function (entry) {
+    favouritesEntry(nav, entry, current, true);
   });
   var toggle = document.createElement("button");
   toggle.className = "favourite-toggle";
@@ -3194,10 +3413,7 @@ function favouritesRender() {
   toggle.title = favouritesNoteText();
   toggle.disabled = full;
   toggle.addEventListener("click", function () {
-    favouritesSave(toggleFavourite(
-      favouritesStored(),
-      location.hash || "").list);
-    favouritesRender();
+    favouritesToggle(location.hash || "");
   });
   nav.appendChild(toggle);
   if (full) {
@@ -3207,7 +3423,43 @@ function favouritesRender() {
       FAVOURITES_CAP + ") — unpin one first.";
     nav.appendChild(note);
   }
+  if (favouritesSyncError) {
+    var err = document.createElement("span");
+    err.className = "favourite-full";
+    err.textContent = favouritesSyncError;
+    nav.appendChild(err);
+  }
   nav.hidden = false;
+}
+function favouritesEntry(nav, entry, current,
+    localOnly) {
+  var label = entry.label +
+    (localOnly ? " (this browser)" : "");
+  if (entry.hash === current.hash) {
+    var cur = document.createElement("span");
+    cur.className = "favourite-current";
+    cur.setAttribute("aria-current", "page");
+    cur.textContent = label;
+    nav.appendChild(cur);
+  } else {
+    var a = document.createElement("a");
+    a.className = "favourite-link";
+    a.href = entry.hash;
+    a.textContent = label;
+    a.title = "Go to " + entry.label;
+    nav.appendChild(a);
+  }
+  var drop = document.createElement("button");
+  drop.className = "favourite-drop";
+  drop.type = "button";
+  drop.textContent = "×";
+  drop.title = "Unpin " + entry.label;
+  drop.setAttribute("aria-label",
+    "Unpin " + entry.label);
+  drop.addEventListener("click", function () {
+    favouritesToggle(entry.hash);
+  });
+  nav.appendChild(drop);
 }
 var RECENTS_KEY = "devon.web.recents.v1";
 function recentsRender() {
@@ -12006,7 +12258,8 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    never imports -- it never reached Devon); a server epoch bump
    (clear everywhere) drops this browser's synced copy; the local
    floor keeps a this-browser clear from being resurrected. */
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw){var known={},changed=false;
+favouritesPost=function(op){return call("/console/favourites",{method:"POST",body:JSON.stringify({hash:op.hash,pinned:op.pinned})});};
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw){favouritesNoteSync(favouritesRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -12065,10 +12318,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -13474,6 +13727,149 @@ _MEDIA_KIND_BY_MIME = (
 )
 
 
+
+#: Favourite-place bound: pinned places synced
+#: through Devon as canonical hashes only.
+_MAX_FAVOURITES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_FAVOURITES",
+    12,
+    area="social",
+    what="pinned favourite places synced through "
+         "the web console",
+    protective=True,
+)
+
+_FAVOURITE_PANELS = frozenset({
+    "saved", "remind", "gallery", "links", "code",
+    "reactions", "threads", "outbox", "undelivered",
+    "edited", "quoted", "voice", "documents",
+    "images", "video", "home", "attachments",
+    "activity", "pending", "marks", "conversation",
+    "content", "stats"})
+_FAVOURITE_CREDENTIAL_RE = re.compile(
+    r"(token|password|passwd|secret|api[_ -]?key|"
+    r"bearer|authorization|cookie|"
+    r"pairing[_ -]?code|login[_ -]?code)\s*[:=]",
+    re.IGNORECASE)
+_FAVOURITE_PHONE_RE = re.compile(
+    r"^[+0-9][0-9 .()-]{6,}$")
+
+
+def _favourite_label(raw: str, *, cap: int,
+                     extra_bad: str = "") -> str:
+    """Mirror the browser/session + pairing label
+    cleaners: trimmed, bounded, no separators,
+    URLs, phone shapes (pairing) or
+    credential-shaped text."""
+    label = raw.strip()
+    if not label or len(label) > cap:
+        return ""
+    for ch in label:
+        code = ord(ch)
+        if code <= 31 or code == 127 or \
+                ch in "/?#" + extra_bad or code == 92:
+            return ""
+    if "://" in label:
+        return ""
+    if extra_bad and _FAVOURITE_PHONE_RE.match(label):
+        return ""
+    if _FAVOURITE_CREDENTIAL_RE.search(label):
+        return ""
+    return label
+
+
+def _favourite_segment(raw: str, *, cap: int,
+                       extra_bad: str = "") -> str:
+    """One percent-encoded label segment, accepted
+    only in its exact canonical encoding (the
+    same bytes encodeURIComponent writes)."""
+    if not raw or len(raw) > cap * 3:
+        return ""
+    try:
+        decoded = urllib.parse.unquote_to_bytes(
+            raw).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    label = _favourite_label(
+        decoded, cap=cap, extra_bad=extra_bad)
+    if not label:
+        return ""
+    encoded = urllib.parse.quote(
+        label, safe="-_.!~*'()")
+    return encoded if encoded == raw else ""
+
+
+def _clean_favourite_hash(raw: Any) -> str:
+    """A canonical pinned-place hash, or "".
+
+    The server re-validates the exact grammar the
+    UIs rebuild from the breadcrumb trail —
+    view, then that view's segments in composed
+    order, then an optional settings section —
+    so search words, message words, claimed
+    labels, junk or credential-shaped segments
+    can never be stored or synced. Only the hash
+    is held; labels rebuild per device."""
+    if not isinstance(raw, str) or len(raw) > 800:
+        return ""
+    if not raw.startswith("#/"):
+        return ""
+    parts = raw[2:].split("/")
+    if any(not part for part in parts):
+        return ""
+    view = parts[0]
+    if view not in ("chat", "status", "browser",
+                    "pair"):
+        return ""
+    rest = parts[1:]
+    if len(rest) % 2:
+        return ""
+    pairs = [(rest[i], rest[i + 1])
+             for i in range(0, len(rest), 2)]
+    keys = [key for key, _value in pairs]
+    allowed = {
+        "chat": ["panel", "msg", "thread"],
+        "status": ["part"],
+        "browser": ["session"],
+        "pair": ["account"],
+    }[view] + ["settings"]
+    order = [allowed.index(key) if key in allowed
+             else -1 for key in keys]
+    if -1 in order or order != sorted(order) or \
+            len(set(keys)) != len(keys):
+        return ""
+    for key, value in pairs:
+        if key == "panel":
+            panels = value.split(",")
+            if not panels or len(set(panels)) != \
+                    len(panels) or any(
+                        panel not in _FAVOURITE_PANELS
+                        for panel in panels):
+                return ""
+        elif key in ("msg", "thread"):
+            if not _ENTRY_ID_RE.match(value):
+                return ""
+        elif key == "part":
+            if value not in ("health", "database",
+                             "activity", "tools",
+                             "pages"):
+                return ""
+        elif key == "session":
+            if not _favourite_segment(value, cap=120):
+                return ""
+        elif key == "account":
+            platform, sep, label = value.partition("~")
+            if not sep or platform not in (
+                    "whatsapp", "telegram") or \
+                    not _favourite_segment(
+                        label, cap=80, extra_bad="~"):
+                return ""
+        elif key == "settings":
+            if value not in ("connection", "token",
+                             "mode"):
+                return ""
+    return raw
+
 def _console_timezone_name() -> str:
     """Configured chat timezone for web timestamps, or "".
 
@@ -14048,6 +14444,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/pin",
                         "/console/transcript/save",
                         "/console/transcript/react",
+                        "/console/favourites",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/scheduled/reschedule",
@@ -14314,6 +14711,34 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # client-claimed words/role are ignored — the
             # saved snapshot is rebuilt server-side.
             status, result = adapter.set_saved(entry_id, saved)
+            self._send_json(status, result)
+            return
+        if path == "/console/favourites":
+            fav_hash = payload.get("hash")
+            if not _clean_favourite_hash(fav_hash):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_favourite",
+                    "error": "hash must be a "
+                             "canonical pinned-place "
+                             "link; nothing was "
+                             "changed"})
+                return
+            pinned = payload.get("pinned")
+            if not isinstance(pinned, bool):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_pinned",
+                    "error": "pinned must be true or "
+                             "false; nothing was "
+                             "changed"})
+                return
+            # Only hash + pinned cross into the
+            # adapter; a claimed label is ignored —
+            # labels rebuild from the hash per
+            # device, so forged words cannot ride.
+            status, result = adapter.set_favourite(
+                fav_hash, pinned)
             self._send_json(status, result)
             return
         if path == "/console/transcript/react":
@@ -14824,6 +15249,11 @@ class WebAdapter(ChatAdapter):
         #: every sync, newest saved first, so saved messages
         #: never carry stale words.
         self._saved: list[dict[str, Any]] = []
+        #: Favourite-place records [{hash,
+        #: pinned_ts}], most recently pinned first,
+        #: canonical hashes only — labels rebuild
+        #: per device, so no claimed words sync.
+        self._favourites: list[dict[str, Any]] = []
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -15181,6 +15611,7 @@ class WebAdapter(ChatAdapter):
             "updates": self._transcript_updates,
             "pins": self._pins,
             "saved": self._saved,
+            "favourites": self._favourites,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -15324,6 +15755,29 @@ class WebAdapter(ChatAdapter):
                               "seq": max(0, saved_seq),
                               "saved_ts": saved_ts})
         self._saved = saved[-(_MAX_SAVED or 200):]
+        favourites: list[dict[str, Any]] = []
+        raw_favourites = parsed.get("favourites")
+        if isinstance(raw_favourites, list):
+            seen_favourites: set[str] = set()
+            for raw_item in raw_favourites:
+                if not isinstance(raw_item, dict):
+                    continue
+                fav_hash = _clean_favourite_hash(
+                    raw_item.get("hash"))
+                if not fav_hash or \
+                        fav_hash in seen_favourites:
+                    continue
+                try:
+                    pinned_ts = float(
+                        raw_item.get("pinned_ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+                seen_favourites.add(fav_hash)
+                favourites.append({
+                    "hash": fav_hash,
+                    "pinned_ts": pinned_ts})
+        self._favourites = favourites[
+            :_MAX_FAVOURITES or 12]
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -16301,6 +16755,8 @@ class WebAdapter(ChatAdapter):
                 "updates": updates[:max(1, limit)],
                 "pins": self._pin_snapshots_locked(),
                 "saved": self._saved_snapshots_locked(),
+                "favourites":
+                    self._favourite_hashes_locked(),
                 "reminders":
                     self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
@@ -16584,6 +17040,84 @@ class WebAdapter(ChatAdapter):
                 "ok": True, "saved": False,
                 "already_unsaved": True,
                 "saved_list": self._saved_snapshots_locked(),
+                **base}
+
+    def _favourite_hashes_locked(self) -> list[str]:
+        """Synced favourite hashes, most recently
+        pinned first. Lock held."""
+        return [str(r.get("hash") or "")
+                for r in self._favourites
+                if _clean_favourite_hash(
+                    r.get("hash"))]
+
+    def set_favourite(
+            self, fav_hash: str,
+            pinned: bool) -> tuple[int, dict[str, Any]]:
+        """Pin/unpin one favourite place.
+
+        Hashes only, re-validated against the
+        canonical deep-link grammar; over the
+        bounded cap pinning refuses naming the
+        bound (never a silent evict of a pin made
+        on another device). Unpinning an unpinned
+        place is idempotent. The list rides every
+        transcript sync, so every device shows the
+        same pinned places."""
+        clean = _clean_favourite_hash(fav_hash)
+        if not clean:
+            return 400, {
+                "ok": False,
+                "code": "invalid_favourite",
+                "error": "hash must be a canonical "
+                         "pinned-place link; nothing "
+                         "was changed"}
+        with self._lock:
+            existing = any(
+                r.get("hash") == clean
+                for r in self._favourites)
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            if pinned:
+                if existing:
+                    return 200, {
+                        "ok": True, "pinned": True,
+                        "already_pinned": True,
+                        "favourites":
+                            self._favourite_hashes_locked(),
+                        **base}
+                cap = _MAX_FAVOURITES or 12
+                if len(self._favourites) >= cap:
+                    return 409, {
+                        "ok": False,
+                        "code":
+                            "favourites_limit_reached",
+                        "error": f"at most {cap} places "
+                                 "can be pinned; "
+                                 "unpin one first — "
+                                 "nothing was pinned",
+                        "favourites":
+                            self._favourite_hashes_locked(),
+                        **base}
+                self._favourites.insert(0, {
+                    "hash": clean,
+                    "pinned_ts": time.time()})
+                self._persist_transcript_locked()
+                return 200, {
+                    "ok": True, "pinned": True,
+                    "favourites":
+                        self._favourite_hashes_locked(),
+                    **base}
+            if existing:
+                self._favourites = [
+                    r for r in self._favourites
+                    if r.get("hash") != clean]
+                self._persist_transcript_locked()
+            return 200, {
+                "ok": True, "pinned": False,
+                **({} if existing else
+                   {"already_unpinned": True}),
+                "favourites":
+                    self._favourite_hashes_locked(),
                 **base}
 
     def _reaction_snapshots_locked(

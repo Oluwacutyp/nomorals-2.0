@@ -3083,7 +3083,12 @@ function recentsNoteText() {
  * Stored entries are revalidated against the
  * same rebuild; forged, junk or
  * search-carrying entries are dropped, never
- * echoed. Most recently pinned first. */
+ * echoed. Most recently pinned first. The
+ * list syncs through Devon as hashes only
+ * (labels rebuilt per device); pins made
+ * offline queue in this browser and flush
+ * when Devon answers, and a first-sync merge
+ * never evicts a synced pin. */
 var FAVOURITES_CAP = 12;
 function cleanFavourites(raw) {
   var out = [];
@@ -3126,74 +3131,275 @@ function toggleFavourite(favourites, hash) {
   return {pinned: true, full: false,
     list: [entry].concat(list)};
 }
+function cleanFavouriteHashes(raw) {
+  /* The synced list crosses devices as hashes
+   * only; labels are rebuilt here from the
+   * breadcrumb trail, so a claimed label, search
+   * words or junk can never ride along. A hash
+   * whose rebuild differs is dropped. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (hash) {
+    if (typeof hash !== "string") return;
+    var entry = recentEntry(hash);
+    if (entry.hash !== hash) return;
+    if (out.some(function (kept) {
+      return kept.hash === hash;
+    })) return;
+    out.push(entry);
+  });
+  return out.slice(0, FAVOURITES_CAP);
+}
+function cleanFavouriteOps(raw) {
+  /* Pending pin/unpin ops queued while Devon is
+   * unreachable; revalidated like stored
+   * entries, last op per place wins. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (op) {
+    if (!op || typeof op !== "object" ||
+        typeof op.hash !== "string" ||
+        typeof op.pinned !== "boolean") return;
+    if (recentEntry(op.hash).hash !== op.hash) {
+      return;
+    }
+    out = out.filter(function (kept) {
+      return kept.hash !== op.hash;
+    });
+    out.push({hash: op.hash, pinned: op.pinned});
+  });
+  return out.slice(-FAVOURITES_CAP * 2);
+}
+function applyFavouriteOps(list, ops) {
+  var out = cleanFavourites(list);
+  cleanFavouriteOps(ops).forEach(function (op) {
+    out = out.filter(function (kept) {
+      return kept.hash !== op.hash;
+    });
+    if (op.pinned) {
+      out = [recentEntry(op.hash)].concat(out);
+    }
+  });
+  return out.slice(0, FAVOURITES_CAP);
+}
+function favouriteMergePlan(synced, local) {
+  /* First sync on a browser that pinned places
+   * locally: queue the missing ones oldest
+   * first (so most-recently pinned ends first),
+   * and whatever the synced cap cannot hold
+   * stays in this browser, named as such —
+   * never silently dropped or evicting a
+   * synced pin. */
+  var base = cleanFavourites(synced);
+  var missing = cleanFavourites(local).filter(
+    function (entry) {
+      return !base.some(function (kept) {
+        return kept.hash === entry.hash;
+      });
+    });
+  var room = Math.max(0,
+    FAVOURITES_CAP - base.length);
+  return {
+    queue: missing.slice(0, room).reverse()
+      .map(function (entry) {
+        return {hash: entry.hash, pinned: true};
+      }),
+    localOnly: missing.slice(room)};
+}
 function favouritesNoteText() {
-  return "Pinned places in this browser — " +
-    "kept until you unpin them, search words " +
-    "are never stored. At most " +
+  return "Pinned places synced through Devon " +
+    "— the same list on every device, kept " +
+    "until you unpin them, search words are " +
+    "never stored. At most " +
     FAVOURITES_CAP + "; a full list refuses " +
-    "new pins instead of dropping one.";
+    "new pins instead of dropping one. Pins " +
+    "made while Devon is unreachable stay in " +
+    "this browser and sync when it answers.";
 }
 /* favourites:end */
 var FAVOURITES_KEY = "devon.web.favourites.v1";
-function favouritesStored() {
+var FAVOURITES_OPS_KEY =
+  "devon.web.favourites.ops.v1";
+var FAVOURITES_LOCAL_KEY =
+  "devon.web.favourites.local.v1";
+var FAVOURITES_MERGED_KEY =
+  "devon.web.favourites.merged.v1";
+var favouritesBase = null;
+var favouritesPost = null;
+var favouritesFlushing = false;
+var favouritesSyncError = "";
+function favouritesRead(key, fallback) {
   try {
-    return cleanFavourites(JSON.parse(
-      localStorage.getItem(FAVOURITES_KEY) ||
-      "[]"));
-  } catch (e) { return []; }
+    var raw = localStorage.getItem(key);
+    return raw === null ? fallback
+      : JSON.parse(raw);
+  } catch (e) { return fallback; }
 }
-function favouritesSave(list) {
+function favouritesWrite(key, value) {
   try {
-    localStorage.setItem(FAVOURITES_KEY,
-      JSON.stringify(list));
+    localStorage.setItem(key,
+      JSON.stringify(value));
   } catch (e) { /* favourites are best-effort */ }
+}
+function favouritesStored() {
+  return cleanFavourites(
+    favouritesRead(FAVOURITES_KEY, []));
+}
+function favouritesLocalOnly() {
+  return cleanFavourites(
+    favouritesRead(FAVOURITES_LOCAL_KEY, []));
+}
+function favouritesOps() {
+  return cleanFavouriteOps(
+    favouritesRead(FAVOURITES_OPS_KEY, []));
+}
+function favouritesList() {
+  var base = favouritesBase === null
+    ? favouritesStored() : favouritesBase;
+  var synced = applyFavouriteOps(
+    base, favouritesOps());
+  var local = favouritesLocalOnly().filter(
+    function (entry) {
+      return !synced.some(function (kept) {
+        return kept.hash === entry.hash;
+      });
+    });
+  return {synced: synced, local: local,
+    all: synced.concat(local)};
+}
+function favouritesQueue(op) {
+  var ops = favouritesOps().filter(
+    function (kept) {
+      return kept.hash !== op.hash;
+    });
+  ops.push(op);
+  favouritesWrite(FAVOURITES_OPS_KEY, ops);
+}
+function favouritesToggle(hash) {
+  var entry = recentEntry(hash);
+  var list = favouritesList();
+  if (list.local.some(function (kept) {
+    return kept.hash === entry.hash;
+  })) {
+    favouritesWrite(FAVOURITES_LOCAL_KEY,
+      favouritesLocalOnly().filter(
+        function (kept) {
+          return kept.hash !== entry.hash;
+        }));
+    favouritesRender();
+    return;
+  }
+  var pinned = list.synced.some(
+    function (kept) {
+      return kept.hash === entry.hash;
+    });
+  if (!pinned &&
+      list.all.length >= FAVOURITES_CAP) return;
+  favouritesQueue(
+    {hash: entry.hash, pinned: !pinned});
+  favouritesSyncError = "";
+  favouritesRender();
+  favouritesFlush();
+}
+function favouritesFlush() {
+  if (favouritesFlushing || !favouritesPost) {
+    return;
+  }
+  var ops = favouritesOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  favouritesFlushing = true;
+  var ok = false;
+  favouritesPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(FAVOURITES_OPS_KEY,
+      favouritesOps().filter(function (kept) {
+        return kept.hash !== op.hash ||
+          kept.pinned !== op.pinned;
+      }));
+    if (d && Array.isArray(d.favourites)) {
+      favouritesBase =
+        cleanFavouriteHashes(d.favourites);
+      favouritesWrite(FAVOURITES_KEY,
+        favouritesBase);
+    }
+    favouritesSyncError = "";
+  }).catch(function (err) {
+    if (err && err.status === 409 && op.pinned) {
+      favouritesWrite(FAVOURITES_OPS_KEY,
+        favouritesOps().filter(function (kept) {
+          return kept.hash !== op.hash;
+        }));
+      var local = favouritesLocalOnly();
+      if (!local.some(function (kept) {
+        return kept.hash === op.hash;
+      })) {
+        favouritesWrite(FAVOURITES_LOCAL_KEY,
+          local.concat([recentEntry(op.hash)]));
+      }
+      favouritesSyncError = "The synced list " +
+        "is full — that pin stays in this " +
+        "browser until a synced pin is removed.";
+    } else {
+      favouritesSyncError = "Not synced yet " +
+        "— kept in this browser until Devon " +
+        "is reachable.";
+    }
+  }).then(function () {
+    favouritesFlushing = false;
+    favouritesRender();
+    if (ok) favouritesFlush();
+  });
+}
+function favouritesNoteSync(rawHashes) {
+  if (!Array.isArray(rawHashes)) return;
+  var synced = cleanFavouriteHashes(rawHashes);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      FAVOURITES_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    var plan = favouriteMergePlan(
+      synced, favouritesStored());
+    plan.queue.forEach(favouritesQueue);
+    if (plan.localOnly.length) {
+      favouritesWrite(FAVOURITES_LOCAL_KEY,
+        plan.localOnly);
+    }
+    try {
+      localStorage.setItem(
+        FAVOURITES_MERGED_KEY, "1");
+    } catch (e) { /* merge may re-queue; ops dedupe */ }
+  }
+  favouritesBase = synced;
+  favouritesWrite(FAVOURITES_KEY, synced);
+  favouritesRender();
+  favouritesFlush();
 }
 function favouritesRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
   var nav = document.getElementById("favourites");
   if (!nav) return;
-  var list = favouritesStored();
+  var list = favouritesList();
   var current = recentEntry(location.hash || "");
-  var pinned = list.some(function (entry) {
+  var pinned = list.all.some(function (entry) {
     return entry.hash === current.hash;
   });
   var full = !pinned &&
-    list.length >= FAVOURITES_CAP;
+    list.all.length >= FAVOURITES_CAP;
   nav.textContent = "";
   var title = document.createElement("span");
   title.className = "favourite-title";
   title.textContent = "Favourites";
   title.title = favouritesNoteText();
   nav.appendChild(title);
-  list.forEach(function (entry) {
-    if (entry.hash === current.hash) {
-      var cur = document.createElement("span");
-      cur.className = "favourite-current";
-      cur.setAttribute("aria-current", "page");
-      cur.textContent = entry.label;
-      nav.appendChild(cur);
-    } else {
-      var a = document.createElement("a");
-      a.className = "favourite-link";
-      a.href = entry.hash;
-      a.textContent = entry.label;
-      a.title = "Go to " + entry.label;
-      nav.appendChild(a);
-    }
-    var drop = document.createElement("button");
-    drop.className = "favourite-drop";
-    drop.type = "button";
-    drop.textContent = "×";
-    drop.title = "Unpin " + entry.label;
-    drop.setAttribute("aria-label",
-      "Unpin " + entry.label);
-    drop.addEventListener("click", function () {
-      favouritesSave(toggleFavourite(
-        favouritesStored(), entry.hash).list);
-      favouritesRender();
-    });
-    nav.appendChild(drop);
+  list.synced.forEach(function (entry) {
+    favouritesEntry(nav, entry, current, false);
+  });
+  list.local.forEach(function (entry) {
+    favouritesEntry(nav, entry, current, true);
   });
   var toggle = document.createElement("button");
   toggle.className = "favourite-toggle";
@@ -3203,10 +3409,7 @@ function favouritesRender() {
   toggle.title = favouritesNoteText();
   toggle.disabled = full;
   toggle.addEventListener("click", function () {
-    favouritesSave(toggleFavourite(
-      favouritesStored(),
-      location.hash || "").list);
-    favouritesRender();
+    favouritesToggle(location.hash || "");
   });
   nav.appendChild(toggle);
   if (full) {
@@ -3216,7 +3419,43 @@ function favouritesRender() {
       FAVOURITES_CAP + ") — unpin one first.";
     nav.appendChild(note);
   }
+  if (favouritesSyncError) {
+    var err = document.createElement("span");
+    err.className = "favourite-full";
+    err.textContent = favouritesSyncError;
+    nav.appendChild(err);
+  }
   nav.hidden = false;
+}
+function favouritesEntry(nav, entry, current,
+    localOnly) {
+  var label = entry.label +
+    (localOnly ? " (this browser)" : "");
+  if (entry.hash === current.hash) {
+    var cur = document.createElement("span");
+    cur.className = "favourite-current";
+    cur.setAttribute("aria-current", "page");
+    cur.textContent = label;
+    nav.appendChild(cur);
+  } else {
+    var a = document.createElement("a");
+    a.className = "favourite-link";
+    a.href = entry.hash;
+    a.textContent = label;
+    a.title = "Go to " + entry.label;
+    nav.appendChild(a);
+  }
+  var drop = document.createElement("button");
+  drop.className = "favourite-drop";
+  drop.type = "button";
+  drop.textContent = "×";
+  drop.title = "Unpin " + entry.label;
+  drop.setAttribute("aria-label",
+    "Unpin " + entry.label);
+  drop.addEventListener("click", function () {
+    favouritesToggle(entry.hash);
+  });
+  nav.appendChild(drop);
 }
 var RECENTS_KEY = "devon.web.recents.v1";
 function recentsRender() {
@@ -9734,6 +9973,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
         behavior: "smooth" });
     }
   }
+  favouritesPost = function (op) {
+    return api("/console/favourites", {
+      method: "POST",
+      body: { hash: op.hash, pinned: op.pinned },
+    });
+  };
   function setSaved(id, want) {
     return api("/console/transcript/save", {
       method: "POST", body: { id: id, saved: want },
@@ -10850,7 +11095,9 @@ function lightboxDownloadName(m){
    * copy; the local floor keeps a this-browser clear cleared. */
   function mergeServerTranscript(entries, updates, pinList,
                                  reactionList, savedRaw,
-                                 remindersRaw) {
+                                 remindersRaw,
+                                 favouritesRaw) {
+    favouritesNoteSync(favouritesRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -10982,14 +11229,15 @@ function lightboxDownloadName(m){
           mergeServerTranscript(d2 && d2.entries,
               d2 && d2.updates, d2 && d2.pins,
               d2 && d2.reactions, d2 && d2.saved,
-              d2 && d2.reminders);
+              d2 && d2.reminders,
+              d2 && d2.favourites);
             noteChatCursor(d2);
           });
       }
       noteChatTimezone(d);
       mergeServerTranscript(d && d.entries, d && d.updates,
         d && d.pins, d && d.reactions, d && d.saved,
-        d && d.reminders);
+        d && d.reminders, d && d.favourites);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
