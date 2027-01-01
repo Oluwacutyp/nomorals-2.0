@@ -92,7 +92,23 @@ its own HTTP in-process). Endpoints, all JSON:
   whole message in words — nothing stored, recorded or delivered
   — instead of fabricating a quote from a client claim.
   whole message in words — nothing stored, recorded or delivered
-  — instead of fabricating a quote from a client claim. — ``{"ok": true, "platform": "web"}``.
+  — instead of fabricating a quote from a client claim.
+  ``POST /console/transcript/edit {"id", "text"}`` and
+  ``POST /console/transcript/delete {"id"}`` edit/delete your own
+  synced entries (role ``you`` only — Devon's entries, forged ids
+  and already-deleted edits refuse in words). A delete leaves a
+  tombstone (id/seq/role only, text and media descriptors gone);
+  an edit marks the entry ``edited``. Both allocate a fresh
+  update seq and ride ``GET /console/transcript`` as ``updates``
+  past the client's cursor, so a device that already synced the
+  original still honours the change; quote snapshots pointing at
+  the entry are rewritten honestly (edited text marked edited,
+  deleted target becomes a wordless deleted quote), and replying
+  to a deleted entry refuses. Clear-everywhere wipes entries and
+  updates together under the epoch bump. Editing the transcript
+  never rewrites what Devon already received or remembers — it
+  is the shared record both UIs show, labelled as edited.
+* ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
   header from tab storage, never in the URL). Its transcript persists
@@ -158,8 +174,13 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row.undelivered{outline:1px dashed #e0a458}
 .quote{border-left:3px solid #6ea8fe;padding:2px 8px;margin-bottom:6px;
 color:#c7d5e4;background:rgba(110,168,254,.12);border-radius:6px;font-size:.92em}
-button.reply{background:none;border:1px solid #33404e;color:#9fb0c0;
-padding:2px 10px;margin-top:6px;font-size:.85em}
+button.reply,button.editbtn,button.deletebtn{background:none;
+border:1px solid #33404e;color:#9fb0c0;padding:2px 10px;
+margin-top:6px;margin-right:6px;font-size:.85em}
+.row.deleted{opacity:.65;font-style:italic}
+.editedmark{color:#9fb0c0;font-size:.85em;margin-top:4px}
+textarea.editbox{width:100%;min-height:56px;border-radius:8px;
+padding:8px;margin-top:6px}
 #replybar{display:flex;gap:8px;align-items:center;margin-top:10px;color:#c7d5e4}
 #replybar[hidden]{display:none}#replycancel{padding:2px 10px}
 #searchbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
@@ -213,9 +234,11 @@ function tok(){return sessionStorage.getItem("devon.console.token")||"";}
    while they are inside the server TTL and says so honestly after. */
 var TKEY="devon.console.transcript.v1",transcript=[],lockedMedia=[];
 var EKEY="devon.console.transcript.epoch",FKEY="devon.console.transcript.floor";
-var syncEpoch=0,syncFloor=0,syncBusy=false,pollCount=0;
+var CKEY="devon.console.transcript.cursor";
+var syncEpoch=0,syncFloor=0,syncCursor=0,syncBusy=false,pollCount=0;
 try{syncEpoch=parseInt(localStorage.getItem(EKEY)||"0",10)||0;
-syncFloor=parseInt(localStorage.getItem(FKEY)||"0",10)||0;}catch(e){}
+syncFloor=parseInt(localStorage.getItem(FKEY)||"0",10)||0;
+syncCursor=parseInt(localStorage.getItem(CKEY)||"0",10)||0;}catch(e){}
 function cleanMedia(m){if(!m||typeof m!=="object"||typeof m.id!=="string"||
 !/^[A-Za-z0-9_-]{1,128}$/.test(m.id))return null;
 var d={id:m.id,kind:["image","audio","video","document"].indexOf(m.kind)>=0?m.kind:"document",
@@ -236,10 +259,16 @@ function cleanQuote(raw) {
   if (raw.unresolved === true) {
     return { id: raw.id, unresolved: true };
   }
+  if (raw.deleted === true) {
+    return { id: raw.id, deleted: true };
+  }
   var role = raw.role === "user" ? "you" : raw.role;
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
-  return { id: raw.id, role: role, text: raw.text.slice(0, 1000) };
+  var out = { id: raw.id, role: role,
+    text: raw.text.slice(0, 1000) };
+  if (raw.edited === true) out.edited = true;
+  return out;
 }
 function quoteLabel(quote) {
   var q = cleanQuote(quote);
@@ -248,16 +277,54 @@ function quoteLabel(quote) {
     return "Replying to a message that is no longer in the " +
       "synced transcript.";
   }
+  if (q.deleted) {
+    return "Replying to a message that was deleted.";
+  }
   var who = q.role === "devon" ? "Devon" : "you";
   var text = q.text.length > 140 ? q.text.slice(0, 140) + "…" : q.text;
-  return "Replying to " + who + ": " + text;
+  return "Replying to " + who + ": " + text +
+    (q.edited ? " (edited)" : "");
 }
 function canReply(entry) {
   return !!(entry && typeof entry.id === "string" &&
     /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
-    entry.undelivered !== true);
+    entry.undelivered !== true && entry.deleted !== true);
 }
 /* reply-quote:end */
+/* edit-delete:start — pure edit/delete logic, node-tested by
+ * extraction. Only your own synced entries can be edited or
+ * deleted; Devon's entries, undelivered local notes and
+ * tombstones get no affordance. The server re-checks ownership
+ * — these gates only decide what the UI offers. Updates replace
+ * an entry by id in place (same seq/order), so a tombstone or
+ * edited text arriving past a device's cursor still honours. */
+function canEditEntry(entry) {
+  return !!(entry && (entry.role === "you" ||
+    entry.role === "user") &&
+    typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true);
+}
+function canDeleteEntry(entry) { return canEditEntry(entry); }
+function deletedEntryText() {
+  return "This message was deleted.";
+}
+function applyTranscriptUpdate(entries, update) {
+  if (!Array.isArray(entries) || !update ||
+      typeof update.id !== "string") return entries;
+  var found = false;
+  var out = entries.map(function (e) {
+    if (e && e.id === update.id) { found = true; return update; }
+    return e;
+  });
+  if (!found) out.push(update);
+  out.sort(function (a, b) {
+    return ((a && a.seq) || 1e15) - ((b && b.seq) || 1e15);
+  });
+  return out;
+}
+/* edit-delete:end */
+
 /* transcript-search:start — pure search logic, node-tested by
  * extraction. Search covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -340,7 +407,12 @@ function searchStatusText(rawQuery, matchCount, total) {
 /* transcript-search:end */
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
+if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
+if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))t.id=r.id;
+if(typeof r.seq==="number"&&r.seq>0)t.seq=Math.floor(r.seq);
+return t.id?t:null;}
 var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
+if(r.edited===true)e.edited=true;
 if(!list.length){var m=cleanMedia(r.media);if(m)list=[m];}
 if(list.length){e.media=list[0];e.attachments=list;}
 if(r.undelivered===true)e.undelivered=true;
@@ -446,12 +518,63 @@ function replyButton(e){if(!canReply(e))return null;
 var b=document.createElement("button");b.type="button";
 b.className="reply";b.textContent="Reply";
 b.onclick=function(){setReply(e);};return b;}
+function applyLocalUpdate(raw){var e=cleanEntry(raw);if(!e||!e.id)return;
+transcript=applyTranscriptUpdate(transcript,e).slice(-100);
+if(pendingReply&&pendingReply.id===e.id)clearReply();
+saveTranscript();renderAll();}
+function editDeleteButtons(e,row){if(!canEditEntry(e))return;
+var eb=document.createElement("button");eb.type="button";
+eb.className="editbtn";eb.textContent="Edit";
+eb.onclick=function(){startEdit(e,row);};row.appendChild(eb);
+var db=document.createElement("button");db.type="button";
+db.className="deletebtn";db.textContent="Delete";
+db.onclick=function(){
+if(!confirm("Delete this message from the synced transcript "+
+"on every device? Devon already received it; this removes "+
+"the shared record."))return;
+call("/console/transcript/delete",{method:"POST",
+body:JSON.stringify({id:e.id})}).then(function(d){
+applyLocalUpdate(d.entry);meta.textContent=
+"Message deleted everywhere the synced transcript shows.";
+}).catch(function(err){meta.textContent=
+"Could not delete: "+err.message;});};
+row.appendChild(db);}
+function startEdit(e,row){
+if(row.querySelector(".editbox"))return;
+var box=document.createElement("textarea");box.className="editbox";
+box.value=e.text;box.setAttribute("aria-label","Edit message");
+row.appendChild(box);box.focus();
+var save=document.createElement("button");save.type="button";
+save.className="editbtn";save.textContent="Save edit";
+var cancel=document.createElement("button");cancel.type="button";
+cancel.className="editbtn";cancel.textContent="Cancel";
+function done(){[box,save,cancel].forEach(function(n){
+if(n.parentNode)n.parentNode.removeChild(n);});}
+cancel.onclick=done;
+save.onclick=function(){var text=box.value;
+if(!text.trim()){meta.textContent=
+"Edited text cannot be empty — delete the message instead.";
+return;}
+call("/console/transcript/edit",{method:"POST",
+body:JSON.stringify({id:e.id,text:text})}).then(function(d){
+done();applyLocalUpdate(d.entry);meta.textContent=
+"Message edited; other devices pick it up on next sync.";
+}).catch(function(err){meta.textContent=
+"Could not edit: "+err.message;});};
+row.appendChild(save);row.appendChild(cancel);}
 function renderText(e){var d=document.createElement("div");
-d.className="row "+e.role+(e.undelivered?" undelivered":"");
+d.className="row "+e.role+(e.undelivered?" undelivered":"")+
+(e.deleted?" deleted":"");
 var q=quoteBlock(e);if(q)d.appendChild(q);
 var body=document.createElement("div");
-body.textContent=(e.undelivered?"Undelivered — ":"")+e.text;
-d.appendChild(body);var rb=replyButton(e);if(rb)d.appendChild(rb);
+body.textContent=e.deleted?deletedEntryText():
+(e.undelivered?"Undelivered — ":"")+e.text;
+d.appendChild(body);
+if(e.edited&&!e.deleted){var em=document.createElement("div");
+em.className="editedmark";em.textContent="(edited)";
+d.appendChild(em);}
+var rb=replyButton(e);if(rb)d.appendChild(rb);
+editDeleteButtons(e,d);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
 Object.defineProperty(e,"_displayText",
 {value:body.textContent,configurable:true});
@@ -467,14 +590,19 @@ Object.defineProperty(e,"_node",
 {value:renderText(e),configurable:true});
 if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}
 return e;}
-function renderEntry(e){var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
+function renderEntry(e){if(e.deleted){renderText(e);return;}
+var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
 if(list.length)list.forEach(function(m,i){
 renderMedia(m,e.role,e.undelivered,i===0?e:null);});else renderText(e);}
 function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);
 var si=document.getElementById("search");
 if(si&&searchQuery(si.value))applyTranscriptSearch(false);}
-function maxSeq(){var m=syncFloor;transcript.forEach(function(e){
+function maxSeq(){var m=Math.max(syncFloor,syncCursor);
+transcript.forEach(function(e){
 if(e.seq&&e.seq>m)m=e.seq;});return m;}
+function noteCursor(d){if(d&&typeof d.latest_seq==="number"&&
+d.latest_seq>syncCursor){syncCursor=d.latest_seq;
+try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}}}
 var mediaWorkerReady=null;
 function postMediaToken(){if(!("serviceWorker" in navigator))return;
 var msg={type:"devon-console-media-token",token:tok()};
@@ -541,6 +669,7 @@ d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
 var label=document.createElement("div");d.appendChild(label);
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
+editDeleteButtons(entry,d);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 log.appendChild(d);
 fetchMedia(d,label,m);return d;}
@@ -577,7 +706,8 @@ var searchClearBtn=document.getElementById("searchclear");
 if(searchClearBtn)searchClearBtn.onclick=function(){
 clearTranscriptSearch();};
 document.getElementById("clear").onclick=function(){
-syncFloor=maxSeq();
+syncFloor=maxSeq();syncCursor=syncFloor;
+try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
 transcript=[];log.innerHTML="";clearReply();
@@ -589,6 +719,8 @@ var clearAllBtn=document.getElementById("clearall");
 if(clearAllBtn)clearAllBtn.onclick=function(){
 call("/console/transcript/clear",{method:"POST",body:"{}"}).then(function(d){
 syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
+syncCursor=syncFloor;
+try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 transcript=transcript.filter(function(e){return e.undelivered;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
@@ -612,12 +744,20 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    never imports -- it never reached Devon); a server epoch bump
    (clear everywhere) drops this browser's synced copy; the local
    floor keeps a this-browser clear from being resurrected. */
-function mergeServer(entries){var known={},changed=false;
+function mergeServer(entries,updates){var known={},changed=false;
 transcript.forEach(function(e){if(e.id)known[e.id]=true;});
 (entries||[]).forEach(function(raw){var e=cleanEntry(raw);
 if(!e||!e.id||known[e.id])return;
 if(e.seq&&e.seq<=syncFloor)return;
 known[e.id]=true;transcript.push(e);changed=true;});
+(updates||[]).forEach(function(u){var e=cleanEntry(u&&u.entry);
+if(!e||!e.id)return;
+if(e.seq&&e.seq<=syncFloor)return;
+var before=JSON.stringify(transcript.filter(function(x){
+return x.id===e.id;})[0]||null);
+transcript=applyTranscriptUpdate(transcript,e);
+if(JSON.stringify(e)!==before)changed=true;
+if(pendingReply&&pendingReply.id===e.id&&e.deleted)clearReply();});
 if(changed){transcript.sort(function(a,b){
 return (a.seq||1e15)-(b.seq||1e15);});
 transcript=transcript.slice(-100);saveTranscript();renderAll();}
@@ -646,9 +786,11 @@ if(!firstSync){transcript=transcript.filter(function(e){
 return e.undelivered||!e.seq;});syncFloor=0;
 try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
+syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
-.then(function(d2){mergeServer(d2.entries);});}
-mergeServer(d.entries);
+.then(function(d2){mergeServer(d2.entries,d2.updates);
+noteCursor(d2);});}
+mergeServer(d.entries,d.updates);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -965,7 +1107,8 @@ if(d.seq)mine.seq=d.seq;
 var sq=cleanQuote(d.quote);if(sq)mine.quote=sq;
 saveTranscript();
 if(mine._node&&!mine._replyBtn){var rb2=replyButton(mine);
-if(rb2)mine._node.appendChild(rb2);}}
+if(rb2)mine._node.appendChild(rb2);
+editDeleteButtons(mine,mine._node);}}
 meta.textContent="Devon is working…";poll();})
 .catch(function(e){fail(e);mine.undelivered=true;saveTranscript();
 if(mine._node){mine._node.className+=" undelivered";
@@ -1281,6 +1424,8 @@ def _clean_quote(raw: Any) -> dict[str, Any] | None:
         return None
     if raw.get("unresolved") is True:
         return {"id": quote_id, "unresolved": True}
+    if raw.get("deleted") is True:
+        return {"id": quote_id, "deleted": True}
     role = str(raw.get("role") or "")
     if role == "user":
         role = "you"
@@ -1289,18 +1434,34 @@ def _clean_quote(raw: Any) -> dict[str, Any] | None:
     text = raw.get("text")
     if not isinstance(text, str):
         return None
-    return {"id": quote_id, "role": role,
-            "text": text[:_QUOTE_MAX_TEXT]}
+    out = {"id": quote_id, "role": role,
+           "text": text[:_QUOTE_MAX_TEXT]}
+    if raw.get("edited") is True:
+        out["edited"] = True
+    return out
 
 
 def _quote_snapshot(entry: dict[str, Any]) -> dict[str, Any]:
-    """The server-built quote for one synced transcript entry."""
-    return {"id": str(entry.get("id") or ""),
-            "role": str(entry.get("role") or ""),
-            "text": str(entry.get("text") or "")[:_QUOTE_MAX_TEXT]}
+    """The server-built quote for one synced transcript entry.
+
+    A deleted target quotes wordlessly (``deleted: True``) — its
+    words are gone from the shared record, so no snapshot may
+    keep carrying them. An edited target's snapshot carries the
+    current text marked edited, never the stale original.
+    """
+    if entry.get("deleted") is True:
+        return {"id": str(entry.get("id") or ""), "deleted": True}
+    out = {"id": str(entry.get("id") or ""),
+           "role": str(entry.get("role") or ""),
+           "text": str(entry.get("text") or "")[:_QUOTE_MAX_TEXT]}
+    if entry.get("edited") is True:
+        out["edited"] = True
+    return out
 
 
-def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
+def _clean_transcript_entry(
+        raw: Any, *, allow_deleted: bool = False,
+) -> dict[str, Any] | None:
     """One synced transcript entry, rebuilt from safe fields only.
 
     Role is ``you``/``devon`` (the Vercel UI's ``user`` normalizes
@@ -1318,8 +1479,20 @@ def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
     text = raw.get("text")
     if not isinstance(text, str):
         return None
+    entry_id = str(raw.get("id") or "")
+    if raw.get("deleted") is True:
+        # Tombstones only ever come from this adapter's own
+        # persisted store (allow_deleted) — an import claiming a
+        # deletion is refused, so a browser cannot tombstone
+        # history by importing one. Text/media never survive.
+        if not allow_deleted or not _ENTRY_ID_RE.match(entry_id):
+            return None
+        return {"role": role, "text": "", "deleted": True,
+                "id": entry_id}
     entry: dict[str, Any] = {
         "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
+    if raw.get("edited") is True:
+        entry["edited"] = True
     attachments = _clean_media_list(raw.get("attachments"))
     if not attachments:
         media = _clean_media_descriptor(raw.get("media"))
@@ -1330,7 +1503,6 @@ def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
         # ``attachments`` carries the whole batch for current ones.
         entry["media"] = attachments[0]
         entry["attachments"] = attachments
-    entry_id = str(raw.get("id") or "")
     if entry_id:
         if not _ENTRY_ID_RE.match(entry_id):
             return None
@@ -1544,7 +1716,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/")
         if path not in ("/console/message",
                         "/console/transcript/import",
-                        "/console/transcript/clear"):
+                        "/console/transcript/clear",
+                        "/console/transcript/edit",
+                        "/console/transcript/delete"):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
@@ -1590,6 +1764,32 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True,
                                   **adapter.clear_transcript()})
             return
+        if path in ("/console/transcript/edit",
+                    "/console/transcript/delete"):
+            entry_id = payload.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _ENTRY_ID_RE.match(entry_id):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_entry_id",
+                    "error": "id must be a transcript entry id; "
+                             "nothing was changed"})
+                return
+            if path == "/console/transcript/delete":
+                status, result = adapter.delete_transcript_entry(
+                    entry_id)
+            else:
+                text = payload.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    self._send_json(400, {
+                        "ok": False, "code": "text_required",
+                        "error": "edited text cannot be empty — "
+                                 "delete the message instead; "
+                                 "nothing was changed"})
+                    return
+                status, result = adapter.edit_transcript_entry(
+                    entry_id, text)
+            self._send_json(status, result)
+            return
         if path == "/console/transcript/import":
             entries = payload.get("entries")
             if not isinstance(entries, list) or \
@@ -1626,6 +1826,13 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "id; nothing was sent"})
                 return
             quote = adapter.resolve_quote(reply_to)
+            if quote is not None and quote.get("deleted") is True:
+                self._send_json(400, {
+                    "ok": False, "code": "reply_target_deleted",
+                    "error": "the message you are replying to "
+                             "was deleted — cancel the reply "
+                             "and resend; nothing was sent"})
+                return
             if quote is None:
                 self._send_json(400, {
                     "ok": False, "code": "reply_target_unknown",
@@ -1959,6 +2166,11 @@ class WebAdapter(ChatAdapter):
         self.transcript_dir = str(transcript_dir or "") or self.media_dir
         self._transcript_error = ""
         self._transcript: list[dict[str, Any]] = []
+        #: Edit/delete updates past a client's cursor:
+        #: [{seq, kind, entry}] — entry keeps its original seq
+        #: (order), the update seq is what sync cursors advance
+        #: past, so already-synced devices still honour changes.
+        self._transcript_updates: list[dict[str, Any]] = []
         self._transcript_seq = 0
         self._transcript_epoch = 0
         self._media_store_error = ""
@@ -2249,6 +2461,17 @@ class WebAdapter(ChatAdapter):
                     self._transcript).encode()) > \
                     _TRANSCRIPT_MAX_BYTES:
                 self._transcript.pop(0)
+        # Updates for trimmed entries (and past the update cap)
+        # go too — a device that far behind gets `truncated`
+        # honesty from transcript(), not a partial replay.
+        retained = {e["id"] for e in self._transcript}
+        self._transcript_updates = [
+            u for u in self._transcript_updates
+            if u["entry"]["id"] in retained]
+        cap = _TRANSCRIPT_MAX_ENTRIES or 500
+        if len(self._transcript_updates) > cap:
+            del self._transcript_updates[
+                :len(self._transcript_updates) - cap]
 
     def _persist_transcript_locked(self) -> None:
         """Write the transcript atomically. Lock held.
@@ -2262,6 +2485,7 @@ class WebAdapter(ChatAdapter):
             "version": 1, "seq": self._transcript_seq,
             "epoch": self._transcript_epoch,
             "entries": self._transcript,
+            "updates": self._transcript_updates,
         }, sort_keys=True).encode()
         try:
             os.makedirs(self.transcript_dir, mode=0o700, exist_ok=True)
@@ -2312,7 +2536,8 @@ class WebAdapter(ChatAdapter):
         seen_ids: set[str] = set()
         entries: list[dict[str, Any]] = []
         for raw_entry in parsed["entries"]:
-            entry = _clean_transcript_entry(raw_entry)
+            entry = _clean_transcript_entry(
+                raw_entry, allow_deleted=True)
             if entry is None or not entry.get("id") \
                     or entry["id"] in seen_ids:
                 continue
@@ -2329,8 +2554,38 @@ class WebAdapter(ChatAdapter):
             entries.append(entry)
         entries.sort(key=lambda e: int(e["seq"]))
         self._transcript = entries
+        updates: list[dict[str, Any]] = []
+        raw_updates = parsed.get("updates")
+        if isinstance(raw_updates, list):
+            for raw_update in raw_updates:
+                if not isinstance(raw_update, dict):
+                    continue
+                kind = str(raw_update.get("kind") or "")
+                if kind not in ("edit", "delete"):
+                    continue
+                cleaned = _clean_transcript_entry(
+                    raw_update.get("entry"), allow_deleted=True)
+                if cleaned is None or not cleaned.get("id"):
+                    continue
+                try:
+                    useq = int(raw_update.get("seq"))
+                    entry_seq = int(
+                        raw_update["entry"].get("seq"))
+                    ts = float(
+                        raw_update["entry"].get("ts") or 0)
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if useq <= 0 or entry_seq <= 0:
+                    continue
+                cleaned["seq"] = entry_seq
+                cleaned["ts"] = ts
+                updates.append({"seq": useq, "kind": kind,
+                                "entry": cleaned})
+        updates.sort(key=lambda u: int(u["seq"]))
+        self._transcript_updates = updates
         self._transcript_seq = max(
-            seq, entries[-1]["seq"] if entries else 0)
+            seq, entries[-1]["seq"] if entries else 0,
+            updates[-1]["seq"] if updates else 0)
         self._transcript_epoch = max(0, epoch)
         self._trim_transcript_locked()
 
@@ -2390,15 +2645,103 @@ class WebAdapter(ChatAdapter):
         with self._lock:
             fresh = [dict(e) for e in self._transcript
                      if int(e["seq"]) > after]
+            updates = [
+                {"seq": u["seq"], "kind": u["kind"],
+                 "entry": dict(u["entry"])}
+                for u in self._transcript_updates
+                if int(u["seq"]) > after]
             oldest = (int(self._transcript[0]["seq"])
                       if self._transcript else
                       self._transcript_seq + 1)
             return {
                 "entries": fresh[:max(1, limit)],
+                "updates": updates[:max(1, limit)],
                 "latest_seq": self._transcript_seq,
                 "epoch": self._transcript_epoch,
                 "truncated": after < oldest - 1,
             }
+
+    def _mutate_transcript_entry(
+            self, entry_id: str, kind: str,
+            text: str = "") -> tuple[int, dict[str, Any]]:
+        """Edit/delete one own entry; (status, payload).
+
+        Ownership is the role: this adapter is the owner seat,
+        so ``you`` entries are the owner's to change and
+        ``devon`` entries refuse — a forged id refuses as
+        unknown, never as a guess. The entry keeps its seq
+        (transcript order); a fresh update seq carries the
+        change past other devices' cursors. Quote snapshots
+        pointing here are rewritten from the new state.
+        """
+        with self._lock:
+            target = None
+            for entry in self._transcript:
+                if entry.get("id") == entry_id:
+                    target = entry
+                    break
+            if target is None:
+                return 404, {
+                    "ok": False, "code": "entry_unknown",
+                    "error": "that message is not in the synced "
+                             "transcript (it may have been "
+                             "cleared or aged out); nothing "
+                             "was changed"}
+            if target.get("role") != "you":
+                return 403, {
+                    "ok": False, "code": "not_own_entry",
+                    "error": "only your own messages can be "
+                             "edited or deleted; nothing was "
+                             "changed"}
+            if kind == "delete" and \
+                    target.get("deleted") is True:
+                return 200, {
+                    "ok": True, "entry": dict(target),
+                    "already_deleted": True,
+                    "latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            if target.get("deleted") is True:
+                return 409, {
+                    "ok": False, "code": "entry_deleted",
+                    "error": "that message was deleted; it "
+                             "cannot be edited"}
+            if kind == "edit":
+                target["text"] = text[:_TRANSCRIPT_MAX_TEXT]
+                target["edited"] = True
+                target["edited_ts"] = time.time()
+            else:
+                for field in ("text", "media", "attachments",
+                              "quote", "edited", "edited_ts"):
+                    target.pop(field, None)
+                target["text"] = ""
+                target["deleted"] = True
+                target["deleted_ts"] = time.time()
+            snapshot = _quote_snapshot(target)
+            for entry in self._transcript:
+                quote = entry.get("quote")
+                if isinstance(quote, dict) and \
+                        quote.get("id") == entry_id:
+                    entry["quote"] = dict(snapshot)
+            self._transcript_seq += 1
+            self._transcript_updates.append({
+                "seq": self._transcript_seq, "kind": kind,
+                "entry": dict(target)})
+            self._trim_transcript_locked()
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True, "entry": dict(target),
+                "latest_seq": self._transcript_seq,
+                "epoch": self._transcript_epoch}
+
+    def edit_transcript_entry(
+            self, entry_id: str,
+            text: str) -> tuple[int, dict[str, Any]]:
+        return self._mutate_transcript_entry(
+            entry_id, "edit", text)
+
+    def delete_transcript_entry(
+            self, entry_id: str) -> tuple[int, dict[str, Any]]:
+        return self._mutate_transcript_entry(entry_id, "delete")
 
     def import_transcript(
             self, raw_entries: list[Any]) -> dict[str, Any]:
@@ -2457,6 +2800,7 @@ class WebAdapter(ChatAdapter):
         """
         with self._lock:
             self._transcript = []
+            self._transcript_updates = []
             self._transcript_epoch += 1
             self._persist_transcript_locked()
             return {"epoch": self._transcript_epoch,

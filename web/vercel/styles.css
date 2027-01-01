@@ -418,3 +418,12 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
   .nav { order: 3; width: 100%; }
   .chat-bubble { max-width: 100%; }
 }
+
+.chat-edit-btn, .chat-delete-btn { margin-top: 6px;
+  margin-right: 6px; padding: 2px 10px; font-size: .85em; }
+.chat-edited-mark { opacity: .7; font-size: .85em;
+  margin-top: 4px; }
+.chat-row.chat-deleted .chat-bubble { opacity: .65;
+  font-style: italic; }
+.chat-edit-box { width: 100%; min-height: 56px;
+  margin-top: 6px; border-radius: 8px; padding: 8px; }

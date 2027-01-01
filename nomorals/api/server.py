@@ -2052,6 +2052,61 @@ class APIServer:
                 "POST", "/console/transcript/import",
                 {"entries": entries})
 
+        @self.route("POST", "/console/transcript/edit",
+                    description="Edit your own synced Devon "
+                                "web-console transcript entry "
+                                "(owner only)")
+        def console_transcript_edit(body: dict[str, Any],
+                                    query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            entry_id = body.get("id")
+            text = body.get("text")
+            if not isinstance(entry_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(entry_id):
+                return 400, {"ok": False,
+                             "code": "invalid_entry_id",
+                             "error": "id must be a transcript "
+                                      "entry id; nothing was "
+                                      "changed"}
+            if not isinstance(text, str) or not text.strip():
+                return 400, {"ok": False,
+                             "code": "text_required",
+                             "error": "edited text cannot be "
+                                      "empty — delete the "
+                                      "message instead; nothing "
+                                      "was changed"}
+            # Only id + text cross the bridge; ownership is
+            # re-checked adapter-side against the synced
+            # transcript role.
+            return server._console_call(
+                "POST", "/console/transcript/edit",
+                {"id": entry_id, "text": text[:20000]})
+
+        @self.route("POST", "/console/transcript/delete",
+                    description="Delete your own synced Devon "
+                                "web-console transcript entry "
+                                "(owner only)")
+        def console_transcript_delete(body: dict[str, Any],
+                                      query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            entry_id = body.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(entry_id):
+                return 400, {"ok": False,
+                             "code": "invalid_entry_id",
+                             "error": "id must be a transcript "
+                                      "entry id; nothing was "
+                                      "changed"}
+            return server._console_call(
+                "POST", "/console/transcript/delete",
+                {"id": entry_id})
+
         @self.route("POST", "/console/transcript/clear",
                     description="Clear the synced web-console "
                                 "transcript everywhere (owner only)")

@@ -370,10 +370,12 @@
   var CHAT_TAB_KEY = "devon.web.tab.session.v1";
   var CHAT_EPOCH_KEY = "devon.web.chat.epoch";
   var CHAT_FLOOR_KEY = "devon.web.chat.floor";
+  var CHAT_CURSOR_KEY = "devon.web.chat.cursor";
   var chatTranscript = []; /* [{role, text, media?, id?, seq?,
                                undelivered?}] synced + local-only */
   var chatSyncEpoch = 0;
   var chatSyncFloor = 0;
+  var chatSyncCursor = 0;
   var chatSyncBusy = false;
   var chatPollCount = 0;
   /* Per-TAB session id (sessionStorage): two tabs of this browser
@@ -404,6 +406,8 @@
         localStorage.getItem(CHAT_EPOCH_KEY) || "0", 10) || 0;
       chatSyncFloor = parseInt(
         localStorage.getItem(CHAT_FLOOR_KEY) || "0", 10) || 0;
+      chatSyncCursor = parseInt(
+        localStorage.getItem(CHAT_CURSOR_KEY) || "0", 10) || 0;
     } catch (e) { /* sync state just doesn't persist */ }
     try {
       var tab = sessionStorage.getItem(CHAT_TAB_KEY);
@@ -444,10 +448,16 @@
     if (raw.unresolved === true) {
       return { id: raw.id, unresolved: true };
     }
+    if (raw.deleted === true) {
+      return { id: raw.id, deleted: true };
+    }
     var role = raw.role === "user" ? "you" : raw.role;
     if (role !== "you" && role !== "devon") return null;
     if (typeof raw.text !== "string") return null;
-    return { id: raw.id, role: role, text: raw.text.slice(0, 1000) };
+    var out = { id: raw.id, role: role,
+      text: raw.text.slice(0, 1000) };
+    if (raw.edited === true) out.edited = true;
+    return out;
   }
   function quoteLabel(quote) {
     var q = cleanQuote(quote);
@@ -456,17 +466,55 @@
       return "Replying to a message that is no longer in the " +
         "synced transcript.";
     }
+    if (q.deleted) {
+      return "Replying to a message that was deleted.";
+    }
     var who = q.role === "devon" ? "Devon" : "you";
     var text = q.text.length > 140
       ? q.text.slice(0, 140) + "…" : q.text;
-    return "Replying to " + who + ": " + text;
+    return "Replying to " + who + ": " + text +
+      (q.edited ? " (edited)" : "");
   }
   function canReply(entry) {
     return !!(entry && typeof entry.id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
-      entry.undelivered !== true);
+      entry.undelivered !== true && entry.deleted !== true);
   }
   /* reply-quote:end */
+/* edit-delete:start — pure edit/delete logic, node-tested by
+ * extraction. Only your own synced entries can be edited or
+ * deleted; Devon's entries, undelivered local notes and
+ * tombstones get no affordance. The server re-checks ownership
+ * — these gates only decide what the UI offers. Updates replace
+ * an entry by id in place (same seq/order), so a tombstone or
+ * edited text arriving past a device's cursor still honours. */
+function canEditEntry(entry) {
+  return !!(entry && (entry.role === "you" ||
+    entry.role === "user") &&
+    typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true);
+}
+function canDeleteEntry(entry) { return canEditEntry(entry); }
+function deletedEntryText() {
+  return "This message was deleted.";
+}
+function applyTranscriptUpdate(entries, update) {
+  if (!Array.isArray(entries) || !update ||
+      typeof update.id !== "string") return entries;
+  var found = false;
+  var out = entries.map(function (e) {
+    if (e && e.id === update.id) { found = true; return update; }
+    return e;
+  });
+  if (!found) out.push(update);
+  out.sort(function (a, b) {
+    return ((a && a.seq) || 1e15) - ((b && b.seq) || 1e15);
+  });
+  return out;
+}
+/* edit-delete:end */
+
 
   /* transcript-search:start — pure search logic, node-tested by
    * extraction. Search covers only the retained transcript window
@@ -705,12 +753,98 @@
     btn.addEventListener("click", function () { setReply(entry); });
     return btn;
   }
+  function applyLocalUpdate(raw) {
+    var e = cleanChatEntry(raw);
+    if (!e || !e.id) return;
+    chatTranscript = applyTranscriptUpdate(
+      chatTranscript, e).slice(-100);
+    if (pendingReply && pendingReply.id === e.id) clearReply();
+    saveChatState();
+    renderChatAll();
+  }
+  function editDeleteButtons(entry, bubble) {
+    if (!canEditEntry(entry)) return;
+    var eb = el("button", "btn btn-ghost chat-edit-btn", "Edit");
+    eb.type = "button";
+    eb.addEventListener("click", function () {
+      startEdit(entry, bubble);
+    });
+    bubble.appendChild(eb);
+    var db = el("button", "btn btn-ghost chat-delete-btn",
+      "Delete");
+    db.type = "button";
+    db.addEventListener("click", function () {
+      if (!confirm("Delete this message from the synced " +
+          "transcript on every device? Devon already received " +
+          "it; this removes the shared record.")) return;
+      api("/console/transcript/delete", {
+        method: "POST", body: { id: entry.id },
+      }).then(function (d) {
+        applyLocalUpdate(d && d.entry);
+        toast("Message deleted everywhere the synced " +
+          "transcript shows.");
+      }).catch(function (err) {
+        toast("Could not delete: " + err.message, "err");
+      });
+    });
+    bubble.appendChild(db);
+  }
+  function startEdit(entry, bubble) {
+    if (bubble.querySelector(".chat-edit-box")) return;
+    var box = el("textarea", "chat-edit-box");
+    box.value = entry.text;
+    box.setAttribute("aria-label", "Edit message");
+    bubble.appendChild(box);
+    box.focus();
+    var save = el("button", "btn btn-ghost chat-edit-btn",
+      "Save edit");
+    save.type = "button";
+    var cancel = el("button", "btn btn-ghost chat-edit-btn",
+      "Cancel");
+    cancel.type = "button";
+    function done() {
+      [box, save, cancel].forEach(function (n) {
+        if (n.parentNode) n.parentNode.removeChild(n);
+      });
+    }
+    cancel.addEventListener("click", done);
+    save.addEventListener("click", function () {
+      if (!box.value.trim()) {
+        toast("Edited text cannot be empty — delete the " +
+          "message instead.", "err");
+        return;
+      }
+      api("/console/transcript/edit", {
+        method: "POST",
+        body: { id: entry.id, text: box.value },
+      }).then(function (d) {
+        done();
+        applyLocalUpdate(d && d.entry);
+        toast("Message edited; other devices pick it up " +
+          "on next sync.");
+      }).catch(function (err) {
+        toast("Could not edit: " + err.message, "err");
+      });
+    });
+    bubble.appendChild(save);
+    bubble.appendChild(cancel);
+  }
 
   function cleanChatEntry(r) {
     if (!r || typeof r.text !== "string") return null;
     var role = r.role === "you" ? "user" : r.role;
     if (role !== "user" && role !== "devon") return null;
+    if (r.deleted === true) {
+      var t = { role: role, text: "", deleted: true };
+      if (typeof r.id === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(r.id)) t.id = r.id;
+      if (typeof r.seq === "number" && r.seq > 0) {
+        t.seq = Math.floor(r.seq);
+      }
+      return t.id ? t : null;
+    }
     var e = { role: role, text: r.text.slice(0, 20000) };
+    if (r.edited === true) e.edited = true;
     var cleanMedia = function (m) {
       if (!m || typeof m !== "object" ||
           typeof m.id !== "string" ||
@@ -746,13 +880,28 @@
     return e;
   }
   function chatMaxSeq() {
-    var m = chatSyncFloor;
+    var m = Math.max(chatSyncFloor, chatSyncCursor);
     chatTranscript.forEach(function (e) {
       if (e.seq && e.seq > m) m = e.seq;
     });
     return m;
   }
+  function noteChatCursor(d) {
+    if (d && typeof d.latest_seq === "number" &&
+        d.latest_seq > chatSyncCursor) {
+      chatSyncCursor = d.latest_seq;
+      try {
+        localStorage.setItem(CHAT_CURSOR_KEY,
+          String(chatSyncCursor));
+      } catch (e) { /* ignore */ }
+    }
+  }
   function renderChatEntry(e) {
+    if (e.deleted) {
+      chatAdd(e.role, deletedEntryText(), false,
+        { id: e.id, seq: e.seq, deleted: true, entry: e });
+      return;
+    }
     var list = e.attachments && e.attachments.length
       ? e.attachments : (e.media ? [e.media] : []);
     if (list.length) {
@@ -793,8 +942,17 @@
     if (qb) bubble.appendChild(qb);
     var body = el("div", "", text);
     bubble.appendChild(body);
+    if (opts && opts.entry && opts.entry.edited &&
+        !opts.entry.deleted) {
+      bubble.appendChild(el("div", "chat-edited-mark",
+        "(edited)"));
+    }
+    if (opts && opts.deleted) row.classList.add("chat-deleted");
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
+    if (opts && opts.entry) {
+      editDeleteButtons(opts.entry, bubble);
+    }
     row.appendChild(who);
     row.appendChild(bubble);
     log.appendChild(row);
@@ -844,8 +1002,15 @@
     var label = el("div", "chat-media-label",
       (caption ? caption + "\n" : "") + "Loading " + name + "…");
     bubble.appendChild(label);
+    if (opts && opts.entry && opts.entry.edited) {
+      bubble.appendChild(el("div", "chat-edited-mark",
+        "(edited)"));
+    }
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
+    if (opts && opts.entry) {
+      editDeleteButtons(opts.entry, bubble);
+    }
     row.appendChild(bubble);
     log.appendChild(row);
     log.scrollTop = log.scrollHeight;
@@ -939,7 +1104,7 @@
    * imports (it never reached Devon, so it stays local, labelled);
    * an epoch bump (clear everywhere) drops this browser's synced
    * copy; the local floor keeps a this-browser clear cleared. */
-  function mergeServerTranscript(entries) {
+  function mergeServerTranscript(entries, updates) {
     var known = {}, changed = false;
     chatTranscript.forEach(function (e) {
       if (e.id) known[e.id] = true;
@@ -951,6 +1116,17 @@
       known[e.id] = true;
       chatTranscript.push(e);
       changed = true;
+    });
+    (updates || []).forEach(function (u) {
+      var e = cleanChatEntry(u && u.entry);
+      if (!e || !e.id) return;
+      if (e.seq && e.seq <= chatSyncFloor) return;
+      var before = JSON.stringify(chatTranscript.filter(
+        function (x) { return x.id === e.id; })[0] || null);
+      chatTranscript = applyTranscriptUpdate(chatTranscript, e);
+      if (JSON.stringify(e) !== before) changed = true;
+      if (pendingReply && pendingReply.id === e.id &&
+          e.deleted) clearReply();
     });
     if (changed) {
       chatTranscript.sort(function (a, b) {
@@ -1017,12 +1193,16 @@
           saveChatState();
           renderChatAll();
         }
+        chatSyncCursor = 0;
         return api("/console/transcript?after=0&limit=200")
           .then(function (d2) {
-            mergeServerTranscript(d2 && d2.entries);
+            mergeServerTranscript(d2 && d2.entries,
+              d2 && d2.updates);
+            noteChatCursor(d2);
           });
       }
-      mergeServerTranscript(d && d.entries);
+      mergeServerTranscript(d && d.entries, d && d.updates);
+      noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
        * real connection error where the user is looking. */
@@ -1287,7 +1467,10 @@
               text: text || undefined,
               quote: i === 0
                 ? (resp.quote || replyTarget) : undefined,
-              attachments: i === 0 ? list : undefined });
+              attachments: i === 0 ? list : undefined,
+              entry: i === 0 ? { id: resp.entry_id,
+                seq: resp.seq, role: "user",
+                text: label } : undefined });
         });
       } else {
         if (resp && resp.entry_id) mine.id = resp.entry_id;
@@ -1298,6 +1481,7 @@
         if (mine._bubble && !mine._replyBtn) {
           var rb2 = replyButton(mine);
           if (rb2) mine._bubble.appendChild(rb2);
+          editDeleteButtons(mine, mine._bubble);
         }
       }
       chatWaitingSince = Date.now();
@@ -2091,8 +2275,11 @@
   }
   $("chat-clear").addEventListener("click", function () {
     chatSyncFloor = chatMaxSeq();
+    chatSyncCursor = chatSyncFloor;
     try {
       localStorage.setItem(CHAT_FLOOR_KEY, String(chatSyncFloor));
+      localStorage.setItem(CHAT_CURSOR_KEY,
+        String(chatSyncCursor));
     } catch (e) { /* ignore */ }
     chatTranscript = [];
     clearReply();
@@ -2148,9 +2335,12 @@
       .then(function (d) {
         chatSyncEpoch = (d && d.epoch) || chatSyncEpoch;
         chatSyncFloor = (d && d.latest_seq) || chatMaxSeq();
+        chatSyncCursor = chatSyncFloor;
         try {
           localStorage.setItem(CHAT_EPOCH_KEY, String(chatSyncEpoch));
           localStorage.setItem(CHAT_FLOOR_KEY, String(chatSyncFloor));
+          localStorage.setItem(CHAT_CURSOR_KEY,
+            String(chatSyncCursor));
         } catch (e) { /* ignore */ }
         chatTranscript = chatTranscript.filter(function (e) {
           return e.undelivered;
