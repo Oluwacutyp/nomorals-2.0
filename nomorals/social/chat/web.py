@@ -8070,6 +8070,40 @@ function importReadSettlePlan(currentGen, readGen) {
   return { apply: current > 0 && read === current };
 }
 /* importread:end */
+/* schedrow:start — pure scheduled-row race logic,
+ * identical in both UIs. Scheduled rows stayed live
+ * while a reschedule or cancel was in flight, so
+ * reschedule-then-cancel (or the reverse) sent both
+ * and let server order decide whether the message
+ * still sends, and a double-click Cancel sent twice:
+ * the second errored after success, or restored the
+ * words into the composer again, duplicating them in
+ * the draft. One action per scheduled message in
+ * flight; other messages stay live; settle frees only
+ * its row. Junk never blocks and is never tracked. */
+function schedRowCleanIds(inFlight) {
+  if (!Array.isArray(inFlight)) return [];
+  return inFlight.filter(function (id) {
+    return typeof id === "string" && id.length > 0;
+  });
+}
+function schedRowBeginPlan(inFlight, id) {
+  var ids = schedRowCleanIds(inFlight);
+  if (typeof id !== "string" || !id.length)
+    return { send: true, note: "", inFlight: ids };
+  if (ids.indexOf(id) >= 0)
+    return { send: false, inFlight: ids,
+      note: "Already working on that scheduled " +
+        "message — this action was not sent. Wait " +
+        "for it to land, then act again." };
+  return { send: true, note: "",
+    inFlight: ids.concat([id]) };
+}
+function schedRowSettlePlan(inFlight, id) {
+  return schedRowCleanIds(inFlight).filter(
+    function (x) { return x !== id; });
+}
+/* schedrow:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -18739,6 +18773,7 @@ function setSchedState(note){
 var e=document.getElementById("schedstate");
 if(e)e.textContent=note||"";}
 var schedItems=[];
+var schedRowInFlight=[];
 var schedFocusStash=null;
 function stashSchedFocus(box){
 schedFocusStash=null;
@@ -18791,15 +18826,21 @@ btn.type="button";btn.textContent="Cancel";
 btn.setAttribute("data-sched-focus",
 scheduledFocusKey(item.id,"cancel"));
 btn.onclick=function(){
+var begin=schedRowBeginPlan(schedRowInFlight,item.id);
+if(!begin.send){setSchedState(begin.note);return;}
 if(!confirm(pendingCancelConfirmText("scheduled",true)))return;
+schedRowInFlight=begin.inFlight;
 call("/console/scheduled/cancel",{method:"POST",
 body:JSON.stringify({id:item.id})}).then(function(){
+schedRowInFlight=schedRowSettlePlan(schedRowInFlight,item.id);
 setSchedState("Scheduled message cancelled - it "+
 "will not be sent."+
 (restorePendingWords(item.text)
 ?" Its words are back in the message box.":""));
 refreshScheduled();
-}).catch(function(e){setSchedState(
+}).catch(function(e){
+schedRowInFlight=schedRowSettlePlan(schedRowInFlight,item.id);
+setSchedState(
 "Could not cancel: "+e.message);});};
 row.appendChild(btn);
 box.appendChild(row);});
@@ -18808,14 +18849,20 @@ function rescheduleScheduled(item,kind){
 var atMs=rescheduleScheduledAt(kind,item,Date.now());
 var check=scheduledValidate(item.text,atMs,Date.now(),0);
 if(!check.ok){setSchedState(check.error);return;}
+var begin=schedRowBeginPlan(schedRowInFlight,item.id);
+if(!begin.send){setSchedState(begin.note);return;}
+schedRowInFlight=begin.inFlight;
 call("/console/scheduled/reschedule",{method:"POST",
 body:JSON.stringify({id:item.id,send_at:atMs/1000})})
 .then(function(d){
+schedRowInFlight=schedRowSettlePlan(schedRowInFlight,item.id);
 renderScheduled(d.scheduled||[]);
 setSchedState("Rescheduled - Devon will get it "+
 scheduledWhenText(atMs,Date.now())+
 ". Cancel it below any time before then.");
-}).catch(function(e){setSchedState(
+}).catch(function(e){
+schedRowInFlight=schedRowSettlePlan(schedRowInFlight,item.id);
+setSchedState(
 "Could not reschedule: "+e.message);});}
 ["schedsearch","schedwhenfilter"].forEach(function(id){
 var control=document.getElementById(id);
