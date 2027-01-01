@@ -21085,6 +21085,10 @@ class WebAdapter(ChatAdapter):
         if len(self._transcript_updates) > cap:
             del self._transcript_updates[
                 :len(self._transcript_updates) - cap]
+        # Dedupe copies of trimmed entries go wordless too:
+        # a quote/descriptor copy must not outlive the entry
+        # it was copied from.
+        self._rebuild_delivered_locked()
 
     def _persist_transcript_locked(self) -> None:
         """Write the transcript atomically. Lock held.
@@ -21431,6 +21435,61 @@ class WebAdapter(ChatAdapter):
         self._transcript_epoch = max(0, epoch)
         self._trim_transcript_locked()
 
+    def _rebuild_delivered_locked(self) -> bool:
+        """Rewrite dedupe copies from the current entries.
+
+        A delivered record froze its quote snapshot and
+        attachment descriptors at delivery; the quoted entry
+        (or the delivered entry itself) may since have been
+        edited, deleted, cleared, or trimmed. Rebuild both
+        copies from the retained transcript so an outbox
+        retry never answers edited-out or deleted words or
+        resurrects a deleted attachment: edited targets
+        quote current text marked edited, deleted targets
+        are wordless, unretained targets unresolved, and
+        descriptors mirror the delivered entry or go when
+        it is deleted/unretained. Exactly-once identity
+        (client_id/entry_id/seq/ts) is untouched. Returns
+        True when a record changed. Lock held.
+        """
+        if not self._delivered:
+            return False
+        by_id = {e["id"]: e for e in self._transcript}
+        changed = False
+        for rec in self._delivered:
+            quote = rec.get("quote")
+            if isinstance(quote, dict):
+                clean = _clean_quote(quote)
+                if clean is None:
+                    rec.pop("quote", None)
+                    changed = True
+                else:
+                    target = by_id.get(clean["id"])
+                    rebuilt = (
+                        _quote_snapshot(target)
+                        if target is not None else
+                        {"id": clean["id"],
+                         "unresolved": True})
+                    if rebuilt != quote:
+                        rec["quote"] = rebuilt
+                        changed = True
+            if "attachments" in rec:
+                entry = by_id.get(
+                    str(rec.get("entry_id") or ""))
+                descriptors: list[dict[str, Any]] = []
+                if entry is not None and \
+                        entry.get("deleted") is not True:
+                    descriptors = _clean_media_list(
+                        entry.get("attachments"))
+                if descriptors:
+                    if descriptors != rec["attachments"]:
+                        rec["attachments"] = descriptors
+                        changed = True
+                else:
+                    rec.pop("attachments", None)
+                    changed = True
+        return changed
+
     def delivered_reply(
             self, client_id: str) -> dict[str, Any] | None:
         """Original reply for an already-delivered client_id.
@@ -21442,6 +21501,8 @@ class WebAdapter(ChatAdapter):
         never delivered (or aged out of the bounded window).
         """
         with self._lock:
+            if self._rebuild_delivered_locked():
+                self._persist_transcript_locked()
             for rec in self._delivered:
                 if rec["client_id"] == client_id:
                     reply: dict[str, Any] = {
@@ -21476,9 +21537,10 @@ class WebAdapter(ChatAdapter):
                 "entry_id": entry["id"],
                 "seq": int(entry["seq"]),
                 "ts": float(entry.get("ts") or time.time())}
-            if descriptors:
-                rec["attachments"] = [
-                    dict(d) for d in descriptors]
+            clean_descriptors = _clean_media_list(
+                descriptors)
+            if clean_descriptors:
+                rec["attachments"] = clean_descriptors
             clean_quote = _clean_quote(quote)
             if clean_quote is not None:
                 rec["quote"] = clean_quote
@@ -21486,6 +21548,10 @@ class WebAdapter(ChatAdapter):
             cap = _MAX_DEDUPE_IDS or 500
             if len(self._delivered) > cap:
                 del self._delivered[:len(self._delivered) - cap]
+            # Claimed snapshot words/descriptors are never
+            # trusted: both copies rebuild from the current
+            # entries before they are persisted.
+            self._rebuild_delivered_locked()
             self._persist_transcript_locked()
 
     # ── scheduled send ──────────────────────────────────────
@@ -24200,6 +24266,10 @@ class WebAdapter(ChatAdapter):
             self._persist_reminders_locked()
             if self._rebuild_pending_quotes_locked():
                 self._persist_scheduled_locked()
+            # Dedupe identity survives the clear (a retry
+            # still answers duplicate, never redelivers);
+            # its quote/descriptor copies go wordless.
+            self._rebuild_delivered_locked()
             self._transcript_epoch += 1
             self._persist_transcript_locked()
             return {"epoch": self._transcript_epoch,
