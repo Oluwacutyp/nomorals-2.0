@@ -194,7 +194,11 @@ Pairing actions (`nomorals/social/pairing_web.py:238`): `pair_whatsapp`
 Chat flow: `POST /console/message {text, session_id, attachment?}`
 returns `{ok, chat: "web:console", entry_id, seq, media?}` once the
 runtime has the turn. The composer attaches one photo/file/voice
-note (Attach button; audio can be flagged as a voice note) as
+note (Attach button; audio can be flagged as a voice note; or
+Record voice to capture one in-browser with MediaRecorder --
+preview/cancel/re-record before send, 5:00 and the 20 MB cap
+enforced while recording, unsupported browser / denied microphone
+said in words) as
 `attachment: {name, mime, data_b64, voice?}` with `text` as its
 caption — text may be empty. Uploads are capped at 20 MB decoded,
 type-validated server-side (HTML/SVG downgrade to opaque

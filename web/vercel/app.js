@@ -9,7 +9,9 @@
  *   POST /console/message {text, session_id, attachment?} -> {ok, chat,
  *        entry_id, seq, media?} (owner only; attachment is one
  *        photo/file/voice note as {name, mime, data_b64, voice?},
- *        text is its caption and may be empty)
+ *        text is its caption and may be empty; voice notes can be
+ *        recorded in-browser (MediaRecorder, preview before send)
+ *        and ride the same attachment path flagged voice)
  *   GET  /console/parts?session_id=... -> {ok, parts:[...], dropped}
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
@@ -766,6 +768,7 @@
       if (voiceLabel) voiceLabel.hidden = true;
       var voiceBox = $("chat-voice");
       if (voiceBox) voiceBox.checked = false;
+      clearRecording();
       if (resp && resp.media) {
         /* Swap the optimistic text bubble for the real media
          * entry (descriptor only) so this device and synced
@@ -805,6 +808,222 @@
       sendBtn.disabled = false;
       input.focus();
     });
+  }
+
+
+  /* ── voice recording ────────────────────────────────────────
+   * Record a voice note in the browser and send it through the
+   * landed upload path flagged voice, so Devon receives the same
+   * MediaRef shape a Telegram voice note takes and the synced
+   * transcript renders it playable on other devices. Bounds match
+   * the upload contract: at most 5 minutes and never over the
+   * 20 MB decoded cap (checked while recording, not after).
+   * Unsupported browsers and denied microphone permission are
+   * said in words; nothing is sent until Send, and a failed send
+   * keeps the preview so it can be retried. */
+  var MAX_RECORD_MS = 300000;
+  var MAX_UPLOAD_BYTES = 20000000;
+  var recorder = null, recordStream = null, recordChunks = [],
+      recordBytes = 0, recordStarted = 0, recordTimer = null,
+      recordedFile = null, recordedUrl = "", recordDiscard = false,
+      recordDiscardMsg = "";
+
+  function recordSupported() {
+    return !!(navigator.mediaDevices &&
+      navigator.mediaDevices.getUserMedia &&
+      typeof MediaRecorder !== "undefined");
+  }
+  function pickRecordMime() {
+    var candidates = ["audio/webm;codecs=opus", "audio/webm",
+      "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg",
+      "audio/mpeg", "audio/aac"];
+    for (var i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported &&
+          MediaRecorder.isTypeSupported(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return "";
+  }
+  function extForRecordMime(mime) {
+    if (mime.indexOf("webm") >= 0) return "webm";
+    if (mime.indexOf("mp4") >= 0) return "m4a";
+    if (mime.indexOf("ogg") >= 0) return "ogg";
+    if (mime.indexOf("mpeg") >= 0) return "mp3";
+    if (mime.indexOf("aac") >= 0) return "aac";
+    if (mime.indexOf("wav") >= 0) return "wav";
+    return "webm";
+  }
+  function fmtRecordTime(ms) {
+    var total = Math.floor(ms / 1000);
+    var mins = Math.floor(total / 60), secs = total % 60;
+    return mins + ":" + (secs < 10 ? "0" : "") + secs;
+  }
+  function setRecordState(msg) {
+    var el = $("chat-record-state");
+    if (el) el.textContent = msg || "";
+  }
+  function clearRecording() {
+    recordedFile = null;
+    if (recordedUrl) URL.revokeObjectURL(recordedUrl);
+    recordedUrl = "";
+    var preview = $("chat-record-preview");
+    if (preview) preview.hidden = true;
+    var audio = $("chat-record-audio");
+    if (audio) { audio.removeAttribute("src"); }
+    setRecordState("");
+  }
+  function stopRecordTracks() {
+    if (recordStream) {
+      recordStream.getTracks().forEach(function (t) { t.stop(); });
+      recordStream = null;
+    }
+    if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
+    var btn = $("chat-record");
+    if (btn) {
+      btn.textContent = "Record voice";
+      btn.setAttribute("aria-pressed", "false");
+    }
+  }
+  function finishRecording() {
+    var discard = recordDiscard;
+    recordDiscard = false;
+    var mime = (recorder && recorder.mimeType) || "";
+    recorder = null;
+    stopRecordTracks();
+    if (discard) {
+      recordChunks = [];
+      clearRecording();
+      if (recordDiscardMsg) setRecordState(recordDiscardMsg);
+      recordDiscardMsg = "";
+      return;
+    }
+    var blob = new Blob(recordChunks,
+      { type: mime || "audio/webm" });
+    recordChunks = [];
+    var cleanMime = (blob.type || "audio/webm").split(";")[0];
+    if (blob.size < 512) {
+      clearRecording();
+      setRecordState("That recording was empty — nothing to send. " +
+        "Try recording again.");
+      return;
+    }
+    if (blob.size > MAX_UPLOAD_BYTES) {
+      clearRecording();
+      setRecordState("That recording is over the 20 MB upload " +
+        "limit — nothing was sent.");
+      return;
+    }
+    var name = "voice-note." + extForRecordMime(cleanMime);
+    recordedFile = (typeof File !== "undefined")
+      ? new File([blob], name, { type: cleanMime })
+      : blob;
+    if (!recordedFile.name) recordedFile.name = name;
+    /* One attachment per message: a recording replaces any
+     * picked file, and picking a file clears the recording. */
+    var attach = $("chat-attach");
+    if (attach) attach.value = "";
+    var attachName = $("chat-attach-name");
+    if (attachName) attachName.textContent = "";
+    var voiceLabel = $("chat-voice-label");
+    if (voiceLabel) voiceLabel.hidden = true;
+    if (recordedUrl) URL.revokeObjectURL(recordedUrl);
+    recordedUrl = URL.createObjectURL(blob);
+    var audio = $("chat-record-audio");
+    if (audio) audio.src = recordedUrl;
+    var preview = $("chat-record-preview");
+    if (preview) preview.hidden = false;
+    setRecordState("Voice note ready (" +
+      fmtRecordTime(Date.now() - recordStarted) + ", " +
+      Math.max(1, Math.round(blob.size / 1024)) +
+      " KB) — preview it, then Send.");
+  }
+  function startRecording() {
+    if (!recordSupported()) {
+      setRecordState("Voice recording isn't supported in this " +
+        "browser — attach an audio file instead and flag it as " +
+        "a voice note.");
+      return;
+    }
+    clearRecording();
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(function (stream) {
+        recordStream = stream;
+        recordChunks = [];
+        recordBytes = 0;
+        recordDiscard = false;
+        var mime = pickRecordMime();
+        try {
+          recorder = mime ? new MediaRecorder(stream,
+            { mimeType: mime }) : new MediaRecorder(stream);
+        } catch (e) {
+          recorder = new MediaRecorder(stream);
+        }
+        recorder.ondataavailable = function (ev) {
+          if (!ev.data || !ev.data.size) return;
+          recordChunks.push(ev.data);
+          recordBytes += ev.data.size;
+          if (recordBytes > MAX_UPLOAD_BYTES &&
+              recorder && recorder.state === "recording") {
+            recordDiscard = true;
+            recordDiscardMsg = "Recording stopped: over the " +
+              "20 MB upload limit — nothing was sent.";
+            recorder.stop();
+          }
+        };
+        recorder.onstop = finishRecording;
+        recorder.onerror = function () {
+          recordDiscard = true;
+          stopRecordTracks();
+          recorder = null;
+          setRecordState("Recording failed in this browser — " +
+            "nothing was sent. Attach an audio file instead.");
+        };
+        recordStarted = Date.now();
+        recorder.start(1000);
+        var btn = $("chat-record");
+        if (btn) {
+          btn.textContent = "Stop recording";
+          btn.setAttribute("aria-pressed", "true");
+        }
+        setRecordState("Recording… 0:00 (max 5:00)");
+        recordTimer = setInterval(function () {
+          var elapsed = Date.now() - recordStarted;
+          if (elapsed >= MAX_RECORD_MS) {
+            if (recorder && recorder.state === "recording") {
+              recorder.stop();
+            }
+            setRecordState("Recording stopped at the 5:00 " +
+              "limit — preview it, then Send.");
+            return;
+          }
+          setRecordState("Recording… " + fmtRecordTime(elapsed) +
+            " (max 5:00)");
+        }, 500);
+      })
+      .catch(function (err) {
+        stopRecordTracks();
+        if (err && (err.name === "NotAllowedError" ||
+                    err.name === "SecurityError")) {
+          setRecordState("Microphone permission was denied — " +
+            "allow it in the browser to record, or attach an " +
+            "audio file instead.");
+        } else if (err && err.name === "NotFoundError") {
+          setRecordState("No microphone was found on this " +
+            "device — attach an audio file instead.");
+        } else {
+          setRecordState("Could not start recording: " +
+            ((err && err.message) || err) +
+            " — attach an audio file instead.");
+        }
+      });
+  }
+  function toggleRecording() {
+    if (recorder && recorder.state === "recording") {
+      recorder.stop();
+    } else {
+      startRecording();
+    }
   }
 
   /* ── status ───────────────────────────────────────────────── */
@@ -1241,8 +1460,14 @@
     ev.preventDefault();
     var input = $("chat-input");
     var text = input.value.trim();
+    if (recorder && recorder.state === "recording") {
+      toast("Stop the recording first — preview it, then Send.",
+        "err");
+      return;
+    }
     var attach = $("chat-attach");
-    var file = attach && attach.files[0] ? attach.files[0] : null;
+    var file = recordedFile ||
+      (attach && attach.files[0] ? attach.files[0] : null);
     if (!text && !file) return;
     if (file && file.size > 20000000) {
       toast("That file is over the 20 MB upload limit — " +
@@ -1255,7 +1480,8 @@
       return;
     }
     var voiceBox = $("chat-voice");
-    sendChat(text, file, !!(voiceBox && voiceBox.checked));
+    sendChat(text, file,
+      !!recordedFile || !!(voiceBox && voiceBox.checked));
   });
   var chatAttach = $("chat-attach");
   if (chatAttach) chatAttach.addEventListener("change", function () {
@@ -1266,7 +1492,29 @@
     var isAudio = !!(f && f.type.indexOf("audio/") === 0);
     $("chat-voice-label").hidden = !isAudio;
     if (!isAudio) $("chat-voice").checked = false;
+    if (f) clearRecording();
   });
+  var chatRecord = $("chat-record");
+  if (chatRecord) chatRecord.addEventListener("click",
+    toggleRecording);
+  var chatRecordDiscard = $("chat-record-discard");
+  if (chatRecordDiscard) {
+    chatRecordDiscard.addEventListener("click", function () {
+      if (recorder && recorder.state === "recording") {
+        recordDiscard = true;
+        recorder.stop();
+      } else {
+        clearRecording();
+      }
+    });
+  }
+  var chatRecordAgain = $("chat-record-again");
+  if (chatRecordAgain) {
+    chatRecordAgain.addEventListener("click", function () {
+      clearRecording();
+      startRecording();
+    });
+  }
   $("chat-clear").addEventListener("click", function () {
     chatSyncFloor = chatMaxSeq();
     try {

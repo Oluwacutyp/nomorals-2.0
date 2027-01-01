@@ -21,7 +21,10 @@ its own HTTP in-process). Endpoints, all JSON:
   inbound media takes); replies are captured, not returned inline
   (the browser poll loop drains them — see
   :meth:`WebAdapter.take_parts`). Text may be empty when an
-  attachment rides (it is the caption).
+  attachment rides (it is the caption). Voice notes can also be
+  recorded in-browser (MediaRecorder in both UIs, preview before
+  send, 5:00 / upload-cap bounds) and ride the same path flagged
+  voice.
 * ``GET /console/parts?session_id=...`` — reply parts for that browser
   session (oldest first). Capture is a bounded per-chat log and every
   session drains from its own cursor, so two tabs polling at once each
@@ -127,6 +130,9 @@ main{max-width:820px;margin:0 auto;padding:20px}
 .you{align-self:flex-end;background:#2456a6}.devon{align-self:flex-start;background:#1d2630}
 form{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
 #attachname{color:#9fb0c0;font-size:.9em}label.voice{color:#9fb0c0;font-size:.9em}
+#recstate{color:#9fb0c0;font-size:.9em}#recpreview{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+#recpreview[hidden]{display:none}#recaudio{height:36px;max-width:260px}
+#record[aria-pressed="true"]{color:#e06c5c}
 button{border-radius:10px;padding:0 18px;cursor:pointer}#meta{color:#9fb0c0;min-height:1.4em;margin-top:8px}
 input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row img,.row video{max-width:100%;border-radius:10px;display:block}
@@ -147,6 +153,11 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <label id="attachlabel">Attach<input id="attach" type="file" hidden></label>
 <span id="attachname"></span>
 <label class="voice" id="voicelabel" hidden><input id="voice" type="checkbox"> voice note</label>
+<button id="record" type="button" aria-pressed="false">Record voice</button>
+<span id="recstate" role="status"></span>
+<span id="recpreview" hidden><audio id="recaudio" controls preload="metadata"></audio>
+<button id="recdiscard" type="button">Discard</button>
+<button id="recagain" type="button">Re-record</button></span>
 <button id="send" type="submit">Send</button></form>
 </main><script>
 "use strict";
@@ -374,15 +385,136 @@ voiceBox=document.getElementById("voice");
 if(attachInput)attachInput.onchange=function(){var f=attachInput.files[0];
 attachName.textContent=f?f.name+" ("+Math.max(1,Math.round(f.size/1024))+" KB)":"";
 voiceLabel.hidden=!(f&&f.type.indexOf("audio/")===0);
-if(f&&voiceLabel.hidden)voiceBox.checked=false;};
+if(f&&voiceLabel.hidden)voiceBox.checked=false;
+if(f)clearRecording();};
 function fileB64(file){return file.arrayBuffer().then(function(buf){
 var bytes=new Uint8Array(buf),out="",CH=32768;
 for(var i=0;i<bytes.length;i+=CH)
 out+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));
 return btoa(out);});}
+/* Voice recording: MediaRecorder capture sent through the landed
+   upload path flagged voice (same MediaRef shape as a Telegram
+   voice note; synced transcript renders it playable elsewhere).
+   Bounds match the upload contract -- 5:00 and the 20 MB decoded
+   cap, checked while recording. Unsupported/denied is said in
+   words; nothing sends until Send. */
+var MAX_RECORD_MS=300000,MAX_UPLOAD_BYTES=20000000;
+var recorder=null,recordStream=null,recordChunks=[],recordBytes=0,
+recordStarted=0,recordTimer=null,recordedFile=null,recordedUrl="",
+recordDiscard=false,recordDiscardMsg="";
+function recordSupported(){return !!(navigator.mediaDevices&&
+navigator.mediaDevices.getUserMedia&&
+typeof MediaRecorder!=="undefined");}
+function pickRecordMime(){var c=["audio/webm;codecs=opus","audio/webm",
+"audio/mp4","audio/ogg;codecs=opus","audio/ogg","audio/mpeg",
+"audio/aac"];for(var i=0;i<c.length;i++){
+if(MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))
+return c[i];}return "";}
+function extForRecordMime(m){if(m.indexOf("webm")>=0)return "webm";
+if(m.indexOf("mp4")>=0)return "m4a";if(m.indexOf("ogg")>=0)return "ogg";
+if(m.indexOf("mpeg")>=0)return "mp3";if(m.indexOf("aac")>=0)return "aac";
+if(m.indexOf("wav")>=0)return "wav";return "webm";}
+function fmtRecordTime(ms){var t=Math.floor(ms/1000),m=Math.floor(t/60),
+sec=t%60;return m+":"+(sec<10?"0":"")+sec;}
+function setRecordState(msg){var el=document.getElementById("recstate");
+if(el)el.textContent=msg||"";}
+function clearRecording(){recordedFile=null;
+if(recordedUrl)URL.revokeObjectURL(recordedUrl);recordedUrl="";
+var pv=document.getElementById("recpreview");if(pv)pv.hidden=true;
+var au=document.getElementById("recaudio");
+if(au)au.removeAttribute("src");setRecordState("");}
+function stopRecordTracks(){if(recordStream){
+recordStream.getTracks().forEach(function(t){t.stop();});
+recordStream=null;}
+if(recordTimer){clearInterval(recordTimer);recordTimer=null;}
+var b=document.getElementById("record");
+if(b){b.textContent="Record voice";b.setAttribute("aria-pressed","false");}}
+function finishRecording(){var discard=recordDiscard;recordDiscard=false;
+var mime=(recorder&&recorder.mimeType)||"";recorder=null;
+stopRecordTracks();
+if(discard){recordChunks=[];clearRecording();if(recordDiscardMsg)setRecordState(recordDiscardMsg);recordDiscardMsg="";return;}
+var blob=new Blob(recordChunks,{type:mime||"audio/webm"});
+recordChunks=[];
+var cleanMime=(blob.type||"audio/webm").split(";")[0];
+if(blob.size<512){clearRecording();setRecordState(
+"That recording was empty — nothing to send. Try recording again.");
+return;}
+if(blob.size>MAX_UPLOAD_BYTES){clearRecording();setRecordState(
+"That recording is over the 20 MB upload limit — nothing was sent.");
+return;}
+var name="voice-note."+extForRecordMime(cleanMime);
+recordedFile=(typeof File!=="undefined")?
+new File([blob],name,{type:cleanMime}):blob;
+if(!recordedFile.name)recordedFile.name=name;
+if(attachInput)attachInput.value="";
+if(attachName)attachName.textContent="";
+if(voiceLabel)voiceLabel.hidden=true;
+if(recordedUrl)URL.revokeObjectURL(recordedUrl);
+recordedUrl=URL.createObjectURL(blob);
+var au=document.getElementById("recaudio");if(au)au.src=recordedUrl;
+var pv=document.getElementById("recpreview");if(pv)pv.hidden=false;
+setRecordState("Voice note ready ("+
+fmtRecordTime(Date.now()-recordStarted)+", "+
+Math.max(1,Math.round(blob.size/1024))+
+" KB) — preview it, then Send.");}
+function startRecording(){if(!recordSupported()){setRecordState(
+"Voice recording isn't supported in this browser — attach an "+
+"audio file instead and flag it as a voice note.");return;}
+clearRecording();
+navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+recordStream=stream;recordChunks=[];recordBytes=0;recordDiscard=false;
+var mime=pickRecordMime();
+try{recorder=mime?new MediaRecorder(stream,{mimeType:mime}):
+new MediaRecorder(stream);}
+catch(e){recorder=new MediaRecorder(stream);}
+recorder.ondataavailable=function(ev){
+if(!ev.data||!ev.data.size)return;
+recordChunks.push(ev.data);recordBytes+=ev.data.size;
+if(recordBytes>MAX_UPLOAD_BYTES&&recorder&&
+recorder.state==="recording"){recordDiscard=true;
+recordDiscardMsg="Recording stopped: over the 20 MB upload limit "+
+"— nothing was sent.";recorder.stop();}};
+recorder.onstop=finishRecording;
+recorder.onerror=function(){recordDiscard=true;stopRecordTracks();
+recorder=null;setRecordState("Recording failed in this browser — "+
+"nothing was sent. Attach an audio file instead.");};
+recordStarted=Date.now();recorder.start(1000);
+var b=document.getElementById("record");
+if(b){b.textContent="Stop recording";b.setAttribute("aria-pressed","true");}
+setRecordState("Recording… 0:00 (max 5:00)");
+recordTimer=setInterval(function(){
+var elapsed=Date.now()-recordStarted;
+if(elapsed>=MAX_RECORD_MS){
+if(recorder&&recorder.state==="recording")recorder.stop();
+setRecordState("Recording stopped at the 5:00 limit — preview "+
+"it, then Send.");return;}
+setRecordState("Recording… "+fmtRecordTime(elapsed)+" (max 5:00)");},
+500);}).catch(function(err){stopRecordTracks();
+if(err&&(err.name==="NotAllowedError"||err.name==="SecurityError"))
+setRecordState("Microphone permission was denied — allow it in "+
+"the browser to record, or attach an audio file instead.");
+else if(err&&err.name==="NotFoundError")
+setRecordState("No microphone was found on this device — attach "+
+"an audio file instead.");
+else setRecordState("Could not start recording: "+
+((err&&err.message)||err)+" — attach an audio file instead.");});}
+var recordBtn=document.getElementById("record");
+if(recordBtn)recordBtn.onclick=function(){
+if(recorder&&recorder.state==="recording")recorder.stop();
+else startRecording();};
+var recDiscardBtn=document.getElementById("recdiscard");
+if(recDiscardBtn)recDiscardBtn.onclick=function(){
+if(recorder&&recorder.state==="recording"){
+recordDiscard=true;recorder.stop();}else clearRecording();};
+var recAgainBtn=document.getElementById("recagain");
+if(recAgainBtn)recAgainBtn.onclick=function(){
+clearRecording();startRecording();};
 document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
 var box=document.getElementById("text"),text=box.value.trim();
-var file=(attachInput&&attachInput.files&&attachInput.files[0])||null;
+if(recorder&&recorder.state==="recording"){meta.textContent=
+"Stop the recording first — preview it, then Send.";return;}
+var file=recordedFile||
+(attachInput&&attachInput.files&&attachInput.files[0])||null;
 if(!text&&!file)return;
 if(file&&file.size>20000000){meta.textContent=
 "That file is over the 20 MB upload limit — nothing was sent.";return;}
@@ -392,7 +524,7 @@ meta.textContent=file?"Uploading to Devon…":"Sending to Devon…";
 var prepare=file?fileB64(file).then(function(b64){return{text:text,
 session_id:sid,attachment:{name:file.name,
 mime:file.type||"application/octet-stream",data_b64:b64,
-voice:!!(voiceBox&&voiceBox.checked)}};}):Promise.resolve({text:text,session_id:sid});
+voice:!!recordedFile||!!(voiceBox&&voiceBox.checked)}};}):Promise.resolve({text:text,session_id:sid});
 prepare.then(function(payload){
 return call("/console/message",{method:"POST",body:JSON.stringify(payload)});})
 .then(function(d){
@@ -400,6 +532,7 @@ if(attachInput)attachInput.value="";
 if(attachName)attachName.textContent="";
 if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
+clearRecording();
 if(d.media){var at=transcript.indexOf(mine);
 if(at>=0)transcript.splice(at,1);
 if(mine._node)mine._node.remove();

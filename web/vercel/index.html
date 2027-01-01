@@ -47,6 +47,13 @@
         <input id="chat-attach" type="file" hidden>
         <span id="chat-attach-name" class="field-hint"></span>
         <label id="chat-voice-label" class="field-hint" hidden><input id="chat-voice" type="checkbox"> voice note</label>
+        <button id="chat-record" class="btn btn-ghost" type="button" aria-pressed="false">Record voice</button>
+        <span id="chat-record-state" class="field-hint" role="status"></span>
+        <span id="chat-record-preview" hidden>
+          <audio id="chat-record-audio" controls preload="metadata"></audio>
+          <button id="chat-record-discard" class="btn btn-ghost" type="button">Discard</button>
+          <button id="chat-record-again" class="btn btn-ghost" type="button">Re-record</button>
+        </span>
         <button class="btn btn-primary" type="submit" id="chat-send">Send</button>
       </form>
       <div class="chat-controls">
