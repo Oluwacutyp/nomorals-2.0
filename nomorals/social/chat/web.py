@@ -120,7 +120,9 @@ its own HTTP in-process). Endpoints, all JSON:
   past the client's cursor, so a device that already synced the
   original still honours the change; quote snapshots pointing at
   the entry are rewritten honestly (edited text marked edited,
-  deleted target becomes a wordless deleted quote), and replying
+  deleted target becomes a wordless deleted quote) and each
+  changed quoting entry rides sync as its own update past the
+  cursor, and replying
   to a deleted entry refuses. Clear-everywhere wipes entries and
   updates together under the epoch bump. Editing the transcript
   never rewrites what Devon already received or remembers — it
@@ -22710,10 +22712,14 @@ class WebAdapter(ChatAdapter):
                         _PLACE_DEVICE_RE.match(device):
                     target["deleted_device"] = device
             snapshot = _quote_snapshot(target)
+            quoting_changed: list[dict[str, Any]] = []
             for entry in self._transcript:
                 quote = entry.get("quote")
                 if isinstance(quote, dict) and \
                         quote.get("id") == entry_id:
+                    if quote != snapshot and \
+                            entry.get("deleted") is not True:
+                        quoting_changed.append(entry)
                     entry["quote"] = dict(snapshot)
             # Earlier updates for this entry (and quotes of
             # it inside other updates) carry superseded
@@ -22747,6 +22753,17 @@ class WebAdapter(ChatAdapter):
             self._transcript_updates.append({
                 "seq": self._transcript_seq, "kind": kind,
                 "entry": dict(target)})
+            # Quoting entries changed too: without their own
+            # update seq, a device past their entry seq would
+            # keep rendering the superseded quote words even
+            # though this record was rewritten. Each changed
+            # quoting entry rides sync as an update (both UIs
+            # already apply updates by id in place).
+            for entry in quoting_changed:
+                self._transcript_seq += 1
+                self._transcript_updates.append({
+                    "seq": self._transcript_seq,
+                    "kind": kind, "entry": dict(entry)})
             self._trim_transcript_locked()
             self._persist_transcript_locked()
             return 200, {
