@@ -439,6 +439,7 @@ import mimetypes
 import os
 import re
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -20685,6 +20686,59 @@ def _decode_attachments(
 class _ConsoleHandler(BaseHTTPRequestHandler):
     adapter: WebAdapter  # set per server instance
 
+    # The stdlib defaults advertise the runtime on
+    # every response ("Server: BaseHTTP/0.6
+    # Python/x.y.z"); the console names itself only.
+    server_version = "DevonConsole"
+    sys_version = ""
+    # No timeout meant a partial-header (slowloris)
+    # or trickling-body connection held its handler
+    # thread forever -- 30 such sockets, 30 threads,
+    # unbounded. This is per-recv/send inactivity,
+    # not a total deadline, so slow uploads and
+    # media streams that keep moving are untouched.
+    timeout = 30
+
+    def send_error(self, code, message=None,
+                   explain=None) -> None:
+        """Protocol errors answer JSON, generically.
+
+        The stdlib surface answered HTML echoing the
+        attacker's method/request token (501 for
+        every non-GET/POST method, 400 garbage,
+        505 version, 431 headers) -- a different
+        shape from every other console door, which
+        all refuse as JSON. The message/explain
+        arguments carry attacker bytes and are
+        never echoed; the code phrase is ours.
+        """
+        phrase = self.responses.get(
+            code, ("Error",))[0]
+        body = json.dumps({
+            "ok": False, "code": "http_error",
+            "error": f"{code} {phrase}"}).encode()
+        try:
+            # A garbage request line parses as
+            # HTTP/0.9, for which send_response
+            # suppresses the status line entirely;
+            # the refusal still gets one.
+            if getattr(self, "request_version",
+                       "") == "HTTP/0.9":
+                self.request_version = "HTTP/1.1"
+            self.send_response(code)
+            self.send_header(
+                "Content-Type", "application/json")
+            self.send_header(
+                "Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if getattr(self, "command", None) \
+                    != "HEAD":
+                self.wfile.write(body)
+        except (ConnectionError, OSError):
+            pass
+        self.close_connection = True
+
     def log_message(self, fmt: str, *args: Any) -> None:  # quiet stdlib chatter
         _log.debug("web console http: " + fmt, *args)
 
@@ -21893,6 +21947,25 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False})
 
 
+class _ConsoleServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request,
+                     client_address) -> None:
+        # Idle-timeout and abrupt-close are routine
+        # client behaviour; socketserver's default
+        # dumps a full traceback per close to stderr
+        # (30 closes, ~37 KB), burying real errors.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (TimeoutError,
+                            ConnectionError)):
+            _log.debug(
+                "web console connection closed: %r",
+                exc)
+            return
+        super().handle_error(request, client_address)
+
+
 class WebAdapter(ChatAdapter):
     name = "web"
     supported_kinds = (ChatKind.DM,)
@@ -22125,7 +22198,7 @@ class WebAdapter(ChatAdapter):
         self._handler = handler
         console_handler = type("_BoundConsoleHandler", (_ConsoleHandler,),
                                {"adapter": self})
-        self._server = ThreadingHTTPServer((self.host, self.port),
+        self._server = _ConsoleServer((self.host, self.port),
                                            console_handler)
         self.port = self._server.server_address[1]
         if not self.token:
