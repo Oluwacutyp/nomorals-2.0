@@ -351,6 +351,8 @@
 
   var VIEWS = ["chat", "status", "browser", "pair"];
   var currentView = "chat";
+  var browserDeepLinkSession = "";
+  var browserDeepLinkPending = false;
 
   function route() {
     if (typeof stopReadAloud === "function") stopReadAloud();
@@ -358,14 +360,23 @@
     var parsed = viewDeepLinkParse(location.hash || "");
     var settingsParsed =
       settingsDeepLinkParse(location.hash || "");
+    var browserParsed =
+      browserDeepLinkParse(location.hash || "");
     var hash = parsed.view;
     currentView = hash;
     settingsDeepLinkSection = settingsParsed.section;
+    browserDeepLinkSession =
+      hash === "browser" ? browserParsed.session : "";
+    browserDeepLinkPending =
+      !!browserDeepLinkSession;
     if (!parsed.canonical && hash !== "chat") {
       try {
         history.replaceState(null, "",
-          location.pathname + viewDeepLinkHash(hash) +
-            settingsDeepLinkSegment(
+          location.pathname +
+            settingsDeepLinkHash(
+              browserDeepLinkHash(
+                viewDeepLinkHash(hash),
+                browserDeepLinkSession),
               settingsDeepLinkSection));
       } catch (e) { /* file:// etc: link just lags */ }
     }
@@ -402,6 +413,10 @@
         panelDeepLinkApply();
       }
     }
+    if (browserParsed.browserDropped) {
+      toast(browserDeepLinkInvalidText(), "err");
+      settingsDeepLinkSync();
+    }
     if (settingsParsed.settingsDropped) {
       toast(settingsDeepLinkInvalidText(), "err");
       settingsDeepLinkSync();
@@ -422,11 +437,7 @@
     viewLinkBtn.addEventListener("click", function () {
       var url = settingsDeepLinkUrl(location.origin,
         location.pathname,
-        currentView === "chat"
-          ? searchDeepLinkHash(panelNavStack,
-              msgDeepLinkId, threadDeepLinkId,
-              searchDeepLinkQuery, searchDeepLinkFilters)
-          : viewDeepLinkHash(currentView),
+        settingsDeepLinkBaseHash(),
         settingsDeepLinkSection);
       copyTextToClipboard(url, viewLinkBtn,
         viewDeepLinkFeedback, "Copy view link");
@@ -1760,7 +1771,8 @@ function panelDeepLinkParse(hash) {
     if (parts[i] === "msg" ||
         parts[i] === "thread" ||
         parts[i] === "search" ||
-        parts[i] === "settings") { i++; continue; }
+        parts[i] === "settings" ||
+        parts[i] === "session") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1815,7 +1827,8 @@ function msgDeepLinkParse(hash) {
     if (parts[i] === "panel" ||
         parts[i] === "thread" ||
         parts[i] === "search" ||
-        parts[i] === "settings") { i++; continue; }
+        parts[i] === "settings" ||
+        parts[i] === "session") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1893,7 +1906,8 @@ function threadDeepLinkParse(hash) {
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
         parts[i] === "search" ||
-        parts[i] === "settings") {
+        parts[i] === "settings" ||
+        parts[i] === "session") {
       i++;
       continue;
     }
@@ -2052,7 +2066,8 @@ function searchDeepLinkParse(hash) {
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
         parts[i] === "thread" ||
-        parts[i] === "settings") { i++; continue; }
+        parts[i] === "settings" ||
+        parts[i] === "session") { i++; continue; }
     if (parts[i] === "search") {
       var seg = typeof parts[i + 1] === "string"
         ? parts[i + 1] : "";
@@ -2194,6 +2209,10 @@ function viewDeepLinkParse(hash) {
   for (var i = 1; i < parts.length; i++) {
     if (!parts[i]) continue;
     if (parts[i] === "settings") { i++; continue; }
+    if (parts[i] === "session" &&
+        view === "browser" && !viewDropped) {
+      i++; continue;
+    }
     if (view === "chat" && !viewDropped &&
         (parts[i] === "panel" || parts[i] === "msg" ||
          parts[i] === "thread" ||
@@ -2275,7 +2294,8 @@ function settingsDeepLinkParse(hash) {
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
         parts[i] === "thread" ||
-        parts[i] === "search") { i++; continue; }
+        parts[i] === "search" ||
+        parts[i] === "session") { i++; continue; }
     if (parts[i] === "settings") {
       var clean = settingsDeepLinkClean(parts[i + 1]);
       if (clean && !section) {
@@ -2332,6 +2352,150 @@ function settingsDeepLinkConsoleText() {
     "dropped from the address. Try /settings.";
 }
 /* settings-deeplink:end */
+/* browser-deeplink:start — pure browser-session
+ * deep-link logic, node-tested by extraction,
+ * identical in both UIs. A live browser session
+ * card lives in the hash as
+ * #/browser/session/<display-name>, composed
+ * before any settings segment, so a copied or
+ * bookmarked link reopens Browser on the same
+ * card while it is live. Only the session display
+ * name ever rides the link — never the page URL,
+ * title, tab id or any credential — and junk,
+ * duplicate or credential-shaped names are dropped
+ * and named, never echoed. A session that is no
+ * longer live is named as missing, not invented.
+ * The console UI has no Browser view, so a browser
+ * link there is named and dropped, preserving the
+ * chat state. */
+function browserDeepLinkClean(raw) {
+  if (typeof raw !== "string") return "";
+  var key = raw.trim();
+  if (!key || key.length > 120) return "";
+  for (var i = 0; i < key.length; i++) {
+    var code = key.charCodeAt(i);
+    if (code <= 31 || code === 127 ||
+        "/?#".indexOf(key.charAt(i)) >= 0 ||
+        code === 92) return "";
+  }
+  if (key.indexOf("://") >= 0) return "";
+  if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie)\s*[:=]/i
+      .test(key)) return "";
+  return key;
+}
+function browserDeepLinkDecode(raw) {
+  if (typeof raw !== "string" || !raw ||
+      raw.length > 360) return "";
+  try {
+    return browserDeepLinkClean(
+      decodeURIComponent(raw));
+  } catch (e) { return ""; }
+}
+function browserDeepLinkKey(sess) {
+  if (!sess || typeof sess !== "object") return "";
+  return browserDeepLinkClean(
+    typeof sess.display === "string" && sess.display
+      ? sess.display : sess.session);
+}
+function browserDeepLinkMatch(sessions, raw) {
+  var key = browserDeepLinkClean(raw);
+  if (!key || !Array.isArray(sessions)) return -1;
+  var exact = -1;
+  var fallback = -1;
+  var fallbackCount = 0;
+  for (var i = 0; i < sessions.length; i++) {
+    var sess = sessions[i];
+    if (!sess || typeof sess !== "object") continue;
+    if (browserDeepLinkClean(sess.display) === key) {
+      if (exact >= 0) return -2;
+      exact = i;
+    } else if (
+        browserDeepLinkClean(sess.session) === key ||
+        browserDeepLinkClean(sess.tab_id) === key) {
+      fallback = i;
+      fallbackCount++;
+    }
+  }
+  if (exact >= 0) return exact;
+  return fallbackCount === 1 ? fallback : -1;
+}
+function browserDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = (parts[0] || "chat").toLowerCase();
+  var session = "";
+  var dropped = 0;
+  var browserDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "thread" ||
+        parts[i] === "search" ||
+        parts[i] === "settings") { i++; continue; }
+    if (parts[i] === "session") {
+      var clean = browserDeepLinkDecode(parts[i + 1]);
+      if (view === "browser" && clean && !session) {
+        session = clean;
+      } else {
+        dropped++;
+        browserDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, session: session,
+    dropped: dropped,
+    browserDropped: browserDropped};
+}
+function browserDeepLinkSegment(raw) {
+  var clean = browserDeepLinkClean(raw);
+  return clean
+    ? "/session/" + encodeURIComponent(clean) : "";
+}
+function browserDeepLinkHash(baseHash, raw) {
+  var base = typeof baseHash === "string" &&
+    /^#\/(chat|status|browser|pair)(\/[A-Za-z0-9_,~.%/-]*)?$/
+      .test(baseHash) ? baseHash : "#/browser";
+  base = base.replace(/\/session\/[^/]*/g, "");
+  var segment = browserDeepLinkSegment(raw);
+  if (!segment || base.indexOf("#/browser") !== 0) {
+    return base;
+  }
+  var at = base.indexOf("/settings/");
+  return at >= 0
+    ? base.slice(0, at) + segment + base.slice(at)
+    : base + segment;
+}
+function browserDeepLinkUrl(origin, pathname,
+    baseHash, raw) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path +
+    browserDeepLinkHash(baseHash, raw);
+}
+function browserDeepLinkFeedback(ok) {
+  return ok ? "Browser link copied" :
+    "Copy failed — copy the address bar link";
+}
+function browserDeepLinkInvalidText() {
+  return "That browser link was not valid, so it " +
+    "was dropped from the address.";
+}
+function browserDeepLinkMissingText() {
+  return "That browser session is not live right " +
+    "now — the link stays in the address, and " +
+    "Refresh will show it if it comes back.";
+}
+function browserDeepLinkConsoleText() {
+  return "Browser is not in this console — it " +
+    "only has Chat, so the browser link was " +
+    "dropped from the address. Try /browser watch.";
+}
+/* browser-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -11176,16 +11340,23 @@ function lightboxDownloadName(m){
     return api("/browser/sessions").then(function (r) {
       cards.innerHTML = "";
       var sessions = (r && r.sessions) || [];
+      var linkedAt = browserDeepLinkMatch(
+        sessions, browserDeepLinkSession);
+      if (browserDeepLinkSession && linkedAt < 0) {
+        note(browserDeepLinkMissingText(), "warn");
+      }
       if (!sessions.length) {
         note("No live browser sessions right now" +
           (r && r.scope === "cross-process"
             ? " in any fresh process sharing her home." 
             : " in her API process. Runtime tabs are watched " +
               "from chat with /browser watch."));
+        browserDeepLinkPending = false;
         return;
       }
-      sessions.forEach(function (sess) {
-        var c = el("div", "status-card");
+      sessions.forEach(function (sess, sessAt) {
+        var c = el("div", "status-card" +
+          (sessAt === linkedAt ? " linked" : ""));
         c.appendChild(el("h3", "", sess.display || sess.session || "browser"));
         var meta = [sess.kind, sess.service, sess.remote ? (sess.process + " · " + Math.round(sess.age_s || 0) + "s ago") : sess.process].filter(Boolean).join(" · ");
         if (meta) c.appendChild(el("p", "", meta));
@@ -11200,7 +11371,48 @@ function lightboxDownloadName(m){
         } else {
           c.appendChild(el("p", "", "(no page yet)"));
         }
+        var linkKey = browserDeepLinkKey(sess);
+        if (linkKey) {
+          var linkBtn = el("button",
+            "btn btn-small", "Copy browser link");
+          linkBtn.type = "button";
+          linkBtn.title = "Copies a link that " +
+            "reopens Browser on this session card. " +
+            "It carries only the session name — " +
+            "never the page address, title or token.";
+          linkBtn.addEventListener("click",
+            function () {
+              browserDeepLinkSession = linkKey;
+              browserDeepLinkPending = false;
+              settingsDeepLinkSync();
+              refreshBrowser();
+              var url = browserDeepLinkUrl(
+                location.origin, location.pathname,
+                settingsDeepLinkHash(
+                  "#/browser",
+                  settingsDeepLinkSection),
+                linkKey);
+              copyTextToClipboard(url, linkBtn,
+                browserDeepLinkFeedback,
+                "Copy browser link");
+            });
+          var linkRow = el("p", "");
+          linkRow.appendChild(linkBtn);
+          c.appendChild(linkRow);
+        }
+        if (sessAt === linkedAt) {
+          c.tabIndex = -1;
+          c.setAttribute("aria-current", "true");
+        }
         cards.appendChild(c);
+        if (sessAt === linkedAt &&
+            browserDeepLinkPending) {
+          browserDeepLinkPending = false;
+          if (c.scrollIntoView) {
+            c.scrollIntoView({block: "center"});
+          }
+          c.focus();
+        }
       });
     }).catch(function (err) {
       cards.innerHTML = "";
@@ -11448,11 +11660,15 @@ function lightboxDownloadName(m){
 
   var settingsDeepLinkSection = "";
   function settingsDeepLinkBaseHash() {
-    return currentView === "chat"
-      ? searchDeepLinkHash(panelNavStack,
+    if (currentView === "chat") {
+      return searchDeepLinkHash(panelNavStack,
           msgDeepLinkId, threadDeepLinkId,
-          searchDeepLinkQuery, searchDeepLinkFilters)
-      : viewDeepLinkHash(currentView);
+          searchDeepLinkQuery, searchDeepLinkFilters);
+    }
+    return browserDeepLinkHash(
+      viewDeepLinkHash(currentView),
+      currentView === "browser"
+        ? browserDeepLinkSession : "");
   }
   function settingsDeepLinkSync() {
     if (typeof location === "undefined" ||

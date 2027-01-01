@@ -342,6 +342,11 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
 .status-card.ok { border-color: var(--ok); }
 .status-card.warn { border-color: var(--warn); }
 .status-card.err { border-color: var(--err); }
+.status-card.linked {
+  border-color: var(--accent, var(--ok));
+  outline: 2px solid var(--accent, var(--ok));
+  outline-offset: 2px;
+}
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 14px; }
 .kv dt { color: var(--faint); }
 .kv dd { margin: 0; word-break: break-word; }

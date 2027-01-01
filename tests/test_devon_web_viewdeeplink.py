@@ -174,9 +174,12 @@ console.log(JSON.stringify(out));
         # Chat nav + Ctrl/Cmd+K preserve composed state.
         self.assertIn("viewDeepLinkInvalidText()", JS)
         self.assertIn("viewDeepLinkExtraText()", JS)
+        # Route normalisation composes view +
+        # browser session + settings segments.
         self.assertIn(
-            "location.pathname + viewDeepLinkHash(hash)",
-            JS)
+            "browserDeepLinkHash(", JS)
+        self.assertIn(
+            "viewDeepLinkHash(hash)", JS)
         self.assertIn('"aria-current", "page"', JS)
         self.assertIn(
             "unreadBaseTitle = viewDeepLinkTitle(hash)",
