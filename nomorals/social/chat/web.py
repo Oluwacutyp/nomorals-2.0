@@ -20987,10 +20987,14 @@ class WebAdapter(ChatAdapter):
             entry = self._session_locked(key, session_id, time.time())
             cursor = int(entry["cursor"])
             log = self._parts_log.get(key, [])
-            dropped = 0
-            if log and cursor < log[0][0] - 1:
-                dropped = (log[0][0] - 1) - cursor
             fresh = [item for item in log if item[0] > cursor]
+            # Every seq past the cursor that is no longer in
+            # the log was dropped before this session read
+            # it — trimmed from the bounded log or purged
+            # with its aged-out transcript entry.
+            dropped = max(
+                0, self._parts_seq.get(key, 0) - cursor
+                - len(fresh))
             entry["cursor"] = float(self._parts_seq.get(key, 0))
             return ([item[1] for item in fresh], dropped,
                     [item[2] for item in fresh],
@@ -21071,6 +21075,40 @@ class WebAdapter(ChatAdapter):
     def _transcript_path(self) -> str:
         return os.path.join(self.transcript_dir, "transcript.json")
 
+    def _purge_parts_locked(
+            self, entry_ids: Any, *,
+            advance_cursors: bool = False) -> None:
+        """Drop owner reply parts for removed entries. Lock held.
+
+        The parts log is its own copy of every Devon reply: a
+        tab that registered before the reply and has not yet
+        polled (or a legacy no-session drain) would otherwise
+        still receive words/media descriptors whose transcript
+        entry was cleared everywhere or trimmed past the
+        retained window, resurrecting them locally. Only
+        owner-chat parts tagged with a removed entry id go;
+        non-owner chat parts are untouched. A clear advances
+        owner session cursors past the purged seqs so no false
+        "expired" notice fires for words the owner removed;
+        a trim leaves cursors, so purged parts count as
+        dropped honestly on the next drain.
+        """
+        ids = {str(i) for i in entry_ids if i}
+        if ids:
+            log = self._parts_log.get(self.chat.key, [])
+            if log:
+                self._parts_log[self.chat.key] = [
+                    item for item in log
+                    if item[2] not in ids]
+        if advance_cursors:
+            seq = float(self._parts_seq.get(
+                self.chat.key, 0))
+            for (key, _session), entry in \
+                    self._sessions.items():
+                if key == self.chat.key and \
+                        entry["cursor"] < seq:
+                    entry["cursor"] = seq
+
     @staticmethod
     def _entry_media_ids(
             entry: dict[str, Any]) -> list[str]:
@@ -21130,6 +21168,7 @@ class WebAdapter(ChatAdapter):
     def _trim_transcript_locked(self) -> None:
         """Enforce entry/byte bounds, oldest first. Lock held."""
         trimmed_media: list[str] = []
+        trimmed_ids: list[str] = []
         if _TRANSCRIPT_MAX_ENTRIES and \
                 len(self._transcript) > _TRANSCRIPT_MAX_ENTRIES:
             cut = len(self._transcript) - \
@@ -21137,13 +21176,16 @@ class WebAdapter(ChatAdapter):
             for entry in self._transcript[:cut]:
                 trimmed_media.extend(
                     self._entry_media_ids(entry))
+                trimmed_ids.append(str(entry.get("id") or ""))
             del self._transcript[:cut]
         if _TRANSCRIPT_MAX_BYTES:
             while self._transcript and len(json.dumps(
                     self._transcript).encode()) > \
                     _TRANSCRIPT_MAX_BYTES:
-                trimmed_media.extend(self._entry_media_ids(
-                    self._transcript.pop(0)))
+                gone = self._transcript.pop(0)
+                trimmed_media.extend(
+                    self._entry_media_ids(gone))
+                trimmed_ids.append(str(gone.get("id") or ""))
         # Updates for trimmed entries (and past the update cap)
         # go too — a device that far behind gets `truncated`
         # honesty from transcript(), not a partial replay.
@@ -21162,6 +21204,10 @@ class WebAdapter(ChatAdapter):
         # Media bytes of trimmed entries go too, unless a
         # retained entry still references the descriptor.
         self._drop_unreferenced_media_locked(trimmed_media)
+        # Reply parts of trimmed entries go too: a lagging
+        # tab must not drain aged-out words the retained
+        # window no longer holds (counted dropped honestly).
+        self._purge_parts_locked(trimmed_ids)
 
     def _persist_transcript_locked(self) -> None:
         """Write the transcript atomically. Lock held.
@@ -24352,14 +24398,22 @@ class WebAdapter(ChatAdapter):
         """
         with self._lock:
             cleared_media: list[str] = []
+            cleared_ids: list[str] = []
             for entry in self._transcript:
                 cleared_media.extend(
                     self._entry_media_ids(entry))
+                cleared_ids.append(str(entry.get("id") or ""))
             self._transcript = []
             self._transcript_updates = []
             # Cleared media bytes go too: clear-everywhere
             # must not leave photos fetchable by id.
             self._drop_unreferenced_media_locked(cleared_media)
+            # Cleared reply parts go too, cursors advanced:
+            # a lagging tab (or legacy drain) must not
+            # resurrect cleared words, and must not be told
+            # they merely expired.
+            self._purge_parts_locked(
+                cleared_ids, advance_cursors=True)
             self._pins = []
             self._saved = []
             self._reactions = []
