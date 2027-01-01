@@ -1403,10 +1403,41 @@ function copyAttachments(entry) {
     if (!m || typeof m !== "object") return;
     var kind = ["image", "audio", "video", "document"]
       .indexOf(m.kind) >= 0 ? m.kind : "document";
-    out.push({ kind: kind,
+    var cap = String(m.caption || "");
+    var item = { kind: kind,
       name: String(m.name || "file").slice(0, 200),
-      caption: String(m.caption || "").slice(0, 2000) });
+      caption: cap.slice(0, 2000) };
+    if (cap.length > 2000 ||
+        (cap.length === 2000 &&
+         m.caption_truncated === true)) {
+      item.caption_truncated = true;
+    }
+    out.push(item);
   });
+  /* An edited owner entry's first caption mirrors its
+   * edited words; a stale descriptor caption must not
+   * resurrect edited-out words as copyable text. */
+  var role = entry && entry.role === "user"
+    ? "you" : entry && entry.role;
+  if (entry && entry.edited === true && role === "you" &&
+      out.length) {
+    var text = typeof entry.text === "string"
+      ? entry.text : "";
+    var label = "[" + out[0].kind + ": " +
+      out[0].name + "]";
+    if (text === label) text = "";
+    else if (text.length > label.length &&
+        text.slice(text.length - label.length - 1) ===
+          " " + label) {
+      text = text.slice(0, text.length - label.length - 1);
+    }
+    out[0].caption = text.slice(0, 2000);
+    if (text.length > 2000) {
+      out[0].caption_truncated = true;
+    } else {
+      delete out[0].caption_truncated;
+    }
+  }
   return out;
 }
 function copySyntheticOnly(text) {
@@ -8936,17 +8967,7 @@ function buildVoicePanel(rawEntries, floor, query,
     var seq = (typeof entry.seq === "number" && entry.seq > 0)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
-    var list = [];
-    (Array.isArray(entry.attachments)
-      ? entry.attachments.slice(0, 10) : [])
-      .forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d) list.push(d);
-      });
-    if (!list.length) {
-      var single = exportAttachment(entry.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(entry);
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
@@ -9071,17 +9092,7 @@ function buildDocumentsPanel(rawEntries, floor, query,
     var seq = (typeof entry.seq === "number" && entry.seq > 0)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
-    var list = [];
-    (Array.isArray(entry.attachments)
-      ? entry.attachments.slice(0, 10) : [])
-      .forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d) list.push(d);
-      });
-    if (!list.length) {
-      var single = exportAttachment(entry.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(entry);
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
@@ -9212,17 +9223,7 @@ function buildImagesPanel(rawEntries, floor, query,
     var seq = (typeof entry.seq === "number" && entry.seq > 0)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
-    var list = [];
-    (Array.isArray(entry.attachments)
-      ? entry.attachments.slice(0, 10) : [])
-      .forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d) list.push(d);
-      });
-    if (!list.length) {
-      var single = exportAttachment(entry.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(entry);
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
@@ -9353,17 +9354,7 @@ function buildVideoPanel(rawEntries, floor, query,
     var seq = (typeof entry.seq === "number" && entry.seq > 0)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
-    var list = [];
-    (Array.isArray(entry.attachments)
-      ? entry.attachments.slice(0, 10) : [])
-      .forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d) list.push(d);
-      });
-    if (!list.length) {
-      var single = exportAttachment(entry.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(entry);
     var preview = String(entry.text || "")
       .replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
@@ -9523,17 +9514,7 @@ function buildAttachmentsOverview(rawEntries, floor,
     var seq = (typeof entry.seq === "number" &&
       entry.seq > 0) ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
-    var list = [];
-    (Array.isArray(entry.attachments)
-      ? entry.attachments.slice(0, 10) : [])
-      .forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d) list.push(d);
-      });
-    if (!list.length) {
-      var single = exportAttachment(entry.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(entry);
     if (!list.length) return;
     if (entry.queued === true ||
         entry.undelivered === true) {
@@ -9761,17 +9742,7 @@ function buildActivityOverview(rawEntries, floor, tz,
         quote.id !== entry.id) {
       bucket.replies += 1;
     }
-    var list = [];
-    (Array.isArray(entry.attachments)
-      ? entry.attachments.slice(0, 10) : [])
-      .forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d) list.push(d);
-      });
-    if (!list.length) {
-      var single = exportAttachment(entry.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(entry);
     var kinds = [];
     list.forEach(function (d) {
       if (seenMedia[d.id]) return;
@@ -11154,12 +11125,66 @@ function exportAttachment(raw) {
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
   var kind = ["image", "audio", "video", "document"]
     .indexOf(raw.kind) >= 0 ? raw.kind : "document";
+  var cap = String(raw.caption || "");
   var out = { id: raw.id, kind: kind,
     name: String(raw.name || "file").slice(0, 200),
-    caption: String(raw.caption || "").slice(0, 2000),
+    caption: cap.slice(0, 2000),
     mime: String(raw.mime || "").slice(0, 100) };
+  /* A cut caption is named, never presented whole; a
+   * claimed flag under the cap strips, exact cap with
+   * the flag (persisted cut) keeps it. */
+  if (cap.length > 2000 ||
+      (cap.length === 2000 &&
+       raw.caption_truncated === true)) {
+    out.caption_truncated = true;
+  }
   if (raw.voice === true && kind === "audio") out.voice = true;
   return out;
+}
+function repairEditedCaption(entry, list) {
+  /* The first attachment's caption mirrors the message
+   * words on send, so an edit rewrites it from the
+   * edited text; edited-out words must not live on in
+   * the descriptor (lightbox, panels, search, export).
+   * Other attachments never carried the words and stay
+   * untouched; Devon captions are their own. */
+  if (!entry || entry.edited !== true ||
+      !list || !list.length) return list;
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (role !== "you") return list;
+  var text = typeof entry.text === "string"
+    ? entry.text : "";
+  var first = list[0];
+  var label = "[" + first.kind + ": " + first.name + "]";
+  if (text === label) text = "";
+  else if (text.length > label.length &&
+      text.slice(text.length - label.length - 1) ===
+        " " + label) {
+    text = text.slice(0, text.length - label.length - 1);
+  }
+  first.caption = text.slice(0, 2000);
+  if (text.length > 2000) {
+    first.caption_truncated = true;
+  } else {
+    delete first.caption_truncated;
+  }
+  return list;
+}
+function entryAttachmentList(entry) {
+  var list = [], seen = Object.create(null);
+  (entry && Array.isArray(entry.attachments)
+    ? entry.attachments.slice(0, 10) : [])
+    .forEach(function (m) {
+      var d = exportAttachment(m);
+      if (d && !seen[d.id]) {
+        seen[d.id] = true; list.push(d);
+      }
+    });
+  if (!list.length && entry) {
+    var single = exportAttachment(entry.media);
+    if (single) list = [single];
+  }
+  return repairEditedCaption(entry, list);
 }
 function buildTranscriptExport(entries, pins, reactions, floor,
     exportedAt, saved, reminders, presenceRaw) {
@@ -11265,16 +11290,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
       }
       item.quote = exportedQuote;
     }
-    var list = [], seen = Object.create(null);
-    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
-      : []).forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
-      });
-    if (!list.length) {
-      var single = exportAttachment(e.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(e);
     if (list.length) item.attachments = list;
     if (item.id && pinnedIds[item.id]) item.pinned = true;
     if (item.id && savedIds[item.id]) item.saved = true;
@@ -11392,7 +11408,11 @@ function transcriptExportMarkdown(exp) {
         (a.mime ? ", " + exportInline(a.mime) : "") +
         (a.voice ? ", voice note" : "") + ")";
       lines.push(line);
-      if (a.caption) lines.push("  Caption: " + a.caption);
+      if (a.caption) {
+        lines.push("  Caption: " + a.caption +
+          (a.caption_truncated
+            ? " (first 2000 characters kept)" : ""));
+      }
     });
     if ((e.attachments || []).length) lines.push("");
     if (!e.text && !(e.attachments || []).length) {
@@ -11510,13 +11530,7 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
       item.quote = quote;
       if (!item.reply_to) item.reply_to = quote.id;
     }
-    var list = [], seen = Object.create(null);
-    (Array.isArray(raw.attachments)
-      ? raw.attachments.slice(0, 10) : [])
-      .forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
-      });
+    var list = entryAttachmentList(raw);
     if (list.length) item.attachments = list;
     if (typeof raw.reaction === "string" &&
         raw.reaction.length <= 8 &&
@@ -11790,16 +11804,7 @@ function buildTranscriptStats(entries, pins, reactions, floor,
     if (typeof e.text === "string") {
       stats.characters += Math.min(e.text.length, 20000);
     }
-    var list = [], seen = Object.create(null);
-    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
-      : []).forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
-      });
-    if (!list.length) {
-      var single = exportAttachment(e.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(e);
     list.forEach(function (d) {
       stats.attachments += 1;
       stats.media[d.kind] += 1;
@@ -11937,16 +11942,7 @@ function buildMediaGallery(entries, floor, filter,
     if (e.deleted === true) return;
     var entryId = (typeof e.id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) ? e.id : "";
-    var list = [];
-    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
-      : []).forEach(function (m) {
-        var d = exportAttachment(m);
-        if (d) list.push(d);
-      });
-    if (!list.length) {
-      var single = exportAttachment(e.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(e);
     list.forEach(function (d) {
       if (seen[d.id]) return;
       seen[d.id] = true;
@@ -14732,16 +14728,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
       if (m.voice === true && kind === "audio") d.voice = true;
       return d;
     };
-    var list = [], seen = Object.create(null);
-    (Array.isArray(r.attachments) ? r.attachments.slice(0, 10)
-      : []).forEach(function (m) {
-        var d = cleanMedia(m);
-        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
-      });
-    if (!list.length) {
-      var single = cleanMedia(r.media);
-      if (single) list = [single];
-    }
+    var list = entryAttachmentList(r);
     if (list.length) { e.media = list[0]; e.attachments = list; }
     if (r.undelivered === true) e.undelivered = true;
     if ((r.queued === true ||
@@ -15043,8 +15030,26 @@ function mediaNodeLabel(m,entry,presenceRaw){
     m.voice===true&&m.kind==="audio"?"Voice note":
     m.kind==="audio"?"Audio":
     m.kind==="video"?"Video":"Document";
-  var base=String(m.caption||"").slice(0,2000)||
+  var caption=String(m.caption||"");
+  var cut=caption.length>2000||
+    (caption.length===2000&&m.caption_truncated===true);
+  /* Edited owner entry, first attachment: the caption
+   * mirrors the edited words, never the stale cut. */
+  var role=entry&&entry.role==="user"?"you":
+    entry&&entry.role;
+  var atts=entry&&Array.isArray(entry.attachments)?
+    entry.attachments:(entry&&entry.media?[entry.media]:[]);
+  if(entry&&entry.edited===true&&role==="you"&&
+      atts.length&&m.id&&atts[0]&&atts[0].id===m.id&&
+      typeof entry.text==="string"){
+    var text=entry.text;
+    var label="["+kind.toLowerCase()+": "+
+      String(m.name||"file").slice(0,200)+"]";
+    if(text===label)text="";
+    caption=text;cut=text.length>2000;}
+  var base=caption.slice(0,2000)||
     String(m.name||"").slice(0,200)||kind;
+  if(cut&&caption)base+=" (first 2000 characters kept)";
   var origin=mediaOriginLabel(entry,presenceRaw);
   return origin?base+" \u00b7 "+origin:base;}
 /* medialabel:end */
@@ -15062,21 +15067,37 @@ function lightboxImages(entries,presenceRaw){
       ?deviceLabelFor(e.sent_device,presenceRaw):"";
     var list=Array.isArray(e.attachments)&&e.attachments.length?
       e.attachments:(e.media?[e.media]:[]);
-    list.forEach(function(m){
+    list.forEach(function(m,idx){
       if(!m||m.kind!=="image"||!m.id)return;
       var id=String(m.id);if(seen[id])return;seen[id]=true;
-      out.push({id:id,kind:"image",
+      var caption=String(m.caption||"");
+      var cut=caption.length>2000||
+        (caption.length===2000&&
+         m.caption_truncated===true);
+      if(idx===0&&e.edited===true&&role==="you"&&
+          typeof e.text==="string"){
+        var text=e.text;
+        var label="[image: "+
+          String(m.name||"image").slice(0,200)+"]";
+        if(text===label)text="";
+        caption=text;cut=text.length>2000;}
+      var item={id:id,kind:"image",
         name:String(m.name||"image").slice(0,200),
-        caption:String(m.caption||"").slice(0,2000),
+        caption:caption.slice(0,2000),
         mime:String(m.mime||"").slice(0,100),
-        role:role,deviceName:deviceName});});});
+        role:role,deviceName:deviceName};
+      if(cut&&caption)item.caption_truncated=true;
+      out.push(item);});});
   return out;}
 function lightboxStep(index,delta,count){
   if(!count||count<1)return -1;
   var n=((index+delta)%count+count)%count;return n;}
 function lightboxCaption(m){
   if(!m)return "";
-  var base=String(m.caption||"")||String(m.name||"")||"Image";
+  var cap=String(m.caption||"");
+  var base=cap.slice(0,2000)||String(m.name||"")||"Image";
+  if(cap&&(cap.length>2000||m.caption_truncated===true))
+    base+=" (first 2000 characters kept)";
   if(m.role!=="you"&&m.role!=="devon")return base;
   var sentName=(m.role==="you"&&
       typeof m.deviceName==="string"&&
@@ -15318,8 +15339,13 @@ function lightboxDownloadName(m){
     }
     if (persist !== false) {
       var descriptor = { id: String(media.id || ""), kind: kind,
-        name: name, caption: caption,
+        name: name, caption: caption.slice(0, 2000),
         mime: String(media.mime || "") };
+      if (caption.length > 2000 ||
+          (caption.length === 2000 &&
+           media.caption_truncated === true)) {
+        descriptor.caption_truncated = true;
+      }
       if (media.voice === true && kind === "audio") {
         descriptor.voice = true;
       }
@@ -15376,8 +15402,10 @@ function lightboxDownloadName(m){
         var originEntry = (opts && opts.originEntry) ||
           (opts && opts.entry) || { role: role };
         var mediaLabel = mediaNodeLabel(
-          { kind: kind, name: name, caption: caption,
-            voice: media.voice },
+          { id: media.id, kind: kind, name: name,
+            caption: caption, voice: media.voice,
+            caption_truncated:
+              media.caption_truncated === true },
           originEntry, presenceSynced);
         if (kind === "image") {
           node = el("button", "chat-media-open");
