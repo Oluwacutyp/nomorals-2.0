@@ -14802,6 +14802,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
         chatAddMedia(m, false, { role: e.role,
           id: e.id, seq: e.seq, ts: e.ts,
           quote: i === 0 ? e.quote : undefined,
+          originEntry: e,
           entry: i === 0 ? e : undefined });
       });
     } else {
@@ -14953,6 +14954,28 @@ function searchFilterStatusText(rawQuery, rawFilters,
     refreshUnread(true);
     return entry;
   }
+
+/* medialabel:start — pure logic, identical in both UIs */
+function mediaOriginLabel(entry,presenceRaw){
+  if(!entry||entry.deleted===true)return "";
+  var role=entry.role==="user"?"you":entry.role;
+  if(role!=="you"&&role!=="devon")return "";
+  if(role==="devon")return "from Devon";
+  var name=(!entry.queued&&!entry.undelivered&&
+      typeof deviceLabelFor==="function")
+    ?deviceLabelFor(entry.sent_device,presenceRaw):"";
+  return "from You"+(name?" (sent on "+name+")":"");}
+function mediaNodeLabel(m,entry,presenceRaw){
+  m=m||{};
+  var kind=m.kind==="image"?"Image":
+    m.voice===true&&m.kind==="audio"?"Voice note":
+    m.kind==="audio"?"Audio":
+    m.kind==="video"?"Video":"Document";
+  var base=String(m.caption||"").slice(0,2000)||
+    String(m.name||"").slice(0,200)||kind;
+  var origin=mediaOriginLabel(entry,presenceRaw);
+  return origin?base+" \u00b7 "+origin:base;}
+/* medialabel:end */
 
 /* lightbox:start — pure logic, identical in both UIs */
 function lightboxImages(entries,presenceRaw){
@@ -15278,13 +15301,19 @@ function lightboxDownloadName(m){
           ? blob.streamUrl : URL.createObjectURL(blob);
         var node;
         var speedBtn = null;
+        var originEntry = (opts && opts.originEntry) ||
+          (opts && opts.entry) || { role: role };
+        var mediaLabel = mediaNodeLabel(
+          { kind: kind, name: name, caption: caption,
+            voice: media.voice },
+          originEntry, presenceSynced);
         if (kind === "image") {
           node = el("button", "chat-media-open");
           node.type = "button";
           node.setAttribute("aria-label",
-            "View image full screen: " + (caption || name));
+            "View image full screen: " + mediaLabel);
           var thumb = el("img", "chat-media-img");
-          thumb.alt = caption || name;
+          thumb.alt = mediaLabel;
           thumb.src = url;
           node.appendChild(thumb);
           (function (btn, mid) {
@@ -15293,16 +15322,20 @@ function lightboxDownloadName(m){
           })(node, media.id);
         } else if (kind === "audio") {
           node = el("audio", "chat-media-audio");
+          node.setAttribute("aria-label", mediaLabel);
           node.controls = true;
           node.preload = "metadata";
           speedBtn = wireAudioPlayer(node);
         } else if (kind === "video") {
           node = el("video", "chat-media-video");
+          node.setAttribute("aria-label", mediaLabel);
           node.controls = true;
           node.preload = "metadata";
         } else {
           node = el("a", "chat-media-download",
             "Download " + name);
+          node.setAttribute("aria-label",
+            "Download " + mediaLabel);
           node.download = name;
         }
         if (node.tagName !== "BUTTON") node.src = url;

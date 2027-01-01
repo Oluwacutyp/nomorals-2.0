@@ -14380,7 +14380,7 @@ refreshUnread(true);return e;}
 function renderEntry(e){if(e.deleted){renderText(e);return;}
 var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
 if(list.length)list.forEach(function(m,i){
-renderMedia(m,e.role,e.undelivered,i===0?e:null,e.ts);
+renderMedia(m,e.role,e.undelivered,i===0?e:null,e.ts,e);
 });else renderText(e);}
 function renderAll(){var wasNearAll=unreadNear();
 var prevY=window.scrollY;log.innerHTML="";
@@ -14553,6 +14553,28 @@ function(){postMediaToken();finish(true);});
 setTimeout(function(){finish(!!navigator.serviceWorker.controller);},1500);
 });}).catch(function(){return false;});
 return mediaWorkerReady;}
+/* medialabel:start — pure logic, identical in both UIs */
+function mediaOriginLabel(entry,presenceRaw){
+  if(!entry||entry.deleted===true)return "";
+  var role=entry.role==="user"?"you":entry.role;
+  if(role!=="you"&&role!=="devon")return "";
+  if(role==="devon")return "from Devon";
+  var name=(!entry.queued&&!entry.undelivered&&
+      typeof deviceLabelFor==="function")
+    ?deviceLabelFor(entry.sent_device,presenceRaw):"";
+  return "from You"+(name?" (sent on "+name+")":"");}
+function mediaNodeLabel(m,entry,presenceRaw){
+  m=m||{};
+  var kind=m.kind==="image"?"Image":
+    m.voice===true&&m.kind==="audio"?"Voice note":
+    m.kind==="audio"?"Audio":
+    m.kind==="video"?"Video":"Document";
+  var base=String(m.caption||"").slice(0,2000)||
+    String(m.name||"").slice(0,200)||kind;
+  var origin=mediaOriginLabel(entry,presenceRaw);
+  return origin?base+" \\u00b7 "+origin:base;}
+/* medialabel:end */
+
 /* lightbox:start — pure logic, identical in both UIs */
 function lightboxImages(entries,presenceRaw){
   var out=[];var seen={};
@@ -14697,35 +14719,38 @@ function closeLightbox(){var box=document.getElementById("lightbox");
 if(!box||box.hidden)return;box.hidden=true;lightboxState.seq+=1;
 var back=lightboxState.returnFocus;lightboxState.returnFocus=null;
 if(back&&back.focus)back.focus();}
-function mediaNode(m,url){var node;
+function mediaNode(m,url,entry){var node;
+var mediaLabel=mediaNodeLabel(m,entry,presenceSynced);
 if(m.kind==="image"){node=document.createElement("button");
 node.type="button";node.className="mediaopen";
-node.setAttribute("aria-label","View image full screen: "+
-(m.caption||m.name||"image from Devon"));
+node.setAttribute("aria-label","View image full screen: "+mediaLabel);
 var thumb=document.createElement("img");
-thumb.alt=m.caption||m.name||"image from Devon";thumb.src=url;
+thumb.alt=mediaLabel;thumb.src=url;
 node.appendChild(thumb);
 (function(btn,mid){btn.onclick=function(){
 openLightbox(mid,btn);};})(node,m.id);}
 else if(m.kind==="audio"){var player=document.createElement("audio");
+if(player.setAttribute)player.setAttribute("aria-label",mediaLabel);
 player.controls=true;player.preload="metadata";
 var speedBtn=wireAudioPlayer(player);
 node=document.createElement("span");node.className="audiowrap";
 node.appendChild(player);node.appendChild(speedBtn);
 node._player=player;}
 else if(m.kind==="video"){node=document.createElement("video");
+if(node.setAttribute)node.setAttribute("aria-label",mediaLabel);
 node.controls=true;node.preload="metadata";}
 else{node=document.createElement("a");
+if(node.setAttribute)node.setAttribute("aria-label","Download "+mediaLabel);
 node.textContent="Download "+(m.name||"file");
 node.download=m.name||"download";}
 if(node._player)node._player.src=url;
 else if(node.tagName!=="BUTTON")node.src=url;
 if(node.tagName==="A")node.href=url;return node;}
 var mediaCache={};
-function fetchMedia(d,label,m){
+function fetchMedia(d,label,m,entry){
 var cached=mediaCache[m.id];
 if(cached){if(cached.url){label.textContent=m.caption||"";
-d.appendChild(mediaNode(m,cached.url));}else{
+d.appendChild(mediaNode(m,cached.url,entry));}else{
 label.textContent=(m.caption?m.caption+"\\n":"")+
 "Media unavailable: "+cached.error;}return;}
 label.textContent=(m.caption?m.caption+"\\n":"")+
@@ -14741,7 +14766,7 @@ return fetch("/console/media?id="+encodeURIComponent(m.id),
 if(r.status===403){document.getElementById("tokenbox").hidden=false;
 label.textContent=(m.caption?m.caption+"\\n":"")+
 "Media locked: enter the console token above and it will load here.";
-lockedMedia.push(function(){fetchMedia(d,label,m);});
+lockedMedia.push(function(){fetchMedia(d,label,m,entry);});
 throw new Error("locked");}
 if(!r.ok)throw new Error(r.status===410?
 "this media expired or is no longer available":"console answered "+r.status);
@@ -14752,14 +14777,14 @@ return {streamUrl:"/console/media?id="+encodeURIComponent(m.id)};}
 return r.blob();});}).then(function(b){
 var url=(b&&b.streamUrl)?b.streamUrl:URL.createObjectURL(b);
 mediaCache[m.id]={url:url};
-var node=mediaNode(m,url);
+var node=mediaNode(m,url,entry);
 label.textContent=m.caption||"";d.appendChild(node);
 if(unreadNear())window.scrollTo(0,document.body.scrollHeight);})
 .catch(function(e){if(e.message!=="locked"){
 mediaCache[m.id]={error:e.message};
 label.textContent=(m.caption?m.caption+"\\n":"")+
 "Media unavailable: "+e.message;}});}
-function renderMedia(m,role,undelivered,entry,ts){var d=document.createElement("div");
+function renderMedia(m,role,undelivered,entry,ts,originEntry){var d=document.createElement("div");
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
 var label=document.createElement("div");d.appendChild(label);
@@ -14779,7 +14804,7 @@ var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 appendStampDivider(entry||{ts:ts});
 log.appendChild(d);
-fetchMedia(d,label,m);return d;}
+fetchMedia(d,label,m,originEntry||entry||{role:role});return d;}
 function addMedia(raw,entryId,seq,role,ts){
 addAttachments([raw],entryId,seq,role,undefined,undefined,ts);}
 function addAttachments(rawList,entryId,seq,role,text,quote,ts){var list=cleanMediaList(rawList);
@@ -14793,7 +14818,7 @@ if(entryId)e.id=entryId;if(seq)e.seq=seq;
 if(stampTs(ts))e.ts=ts;
 var q=cleanQuote(quote);if(q)e.quote=q;
 list.forEach(function(m,i){
-renderMedia(m,role,false,i===0?e:null,e.ts);});
+renderMedia(m,role,false,i===0?e:null,e.ts,e);});
 transcript.push(e);saveTranscript();refreshUnread(true);}
 loadTranscript();
 transcript.forEach(renderEntry);
