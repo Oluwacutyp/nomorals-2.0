@@ -15236,6 +15236,22 @@ function lightboxDownloadName(m){
     .replace(/[\\/\u0000-\u001f\u007f]+/g,"-")
     .replace(/^\.+$/,"image").slice(0,200);
   return name||"image";}
+function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
+  var items=Array.isArray(list)?list:[];
+  var ids={};var idx=-1;
+  items.forEach(function(m,i){
+    if(!m||!m.id)return;ids[String(m.id)]=true;
+    if(String(m.id)===String(curId))idx=i;});
+  var prune=(Array.isArray(cachedIds)?cachedIds:[])
+    .filter(function(id){return !ids[String(id)];})
+    .map(function(id){return String(id);});
+  if(idx>=0)return {action:"keep",index:idx,prune:prune};
+  if(!items.length)
+    return {action:"close",index:-1,prune:prune};
+  var at=typeof curIndex==="number"&&isFinite(curIndex)
+    ?Math.floor(curIndex):0;
+  at=Math.max(0,Math.min(at,items.length-1));
+  return {action:"move",index:at,prune:prune};}
 /* lightbox:end */
 
 
@@ -15357,12 +15373,23 @@ function lightboxDownloadName(m){
     list.forEach(function (m, i) {
       if (m.id === String(mediaId)) index = i; });
     if (index < 0) return;
+    pruneLightboxUrls(list);
     lightboxState.list = list;
     lightboxState.returnFocus = opener || document.activeElement;
     var box = ensureLightbox();
     box.hidden = false;
     lightboxShow(index);
     $("chat-lightbox-close").focus();
+  }
+  function pruneLightboxUrls(list) {
+    var plan = lightboxRefreshPlan(null, -1, list,
+      Object.keys(lightboxState.urls));
+    plan.prune.forEach(function (id) {
+      try {
+        URL.revokeObjectURL(lightboxState.urls[id]);
+      } catch (e) { /* already gone */ }
+      delete lightboxState.urls[id];
+    });
   }
   function refreshLightboxCaption() {
     var box = lightboxEl();
@@ -15372,18 +15399,44 @@ function lightboxDownloadName(m){
     if (!cur) return;
     var list = lightboxImages(chatTranscript,
       presenceSynced);
-    var idx = -1;
-    list.forEach(function (m, i) {
-      if (m.id === cur.id) idx = i; });
-    if (idx < 0) return;
+    var plan = lightboxRefreshPlan(cur.id,
+      lightboxState.index, list,
+      Object.keys(lightboxState.urls));
+    plan.prune.forEach(function (id) {
+      try {
+        URL.revokeObjectURL(lightboxState.urls[id]);
+      } catch (e) { /* already gone */ }
+      delete lightboxState.urls[id];
+    });
+    if (plan.action === "close") {
+      lightboxState.list = [];
+      lightboxState.index = -1;
+      var img = $("chat-lightbox-img");
+      img.removeAttribute("src");
+      img.alt = "";
+      $("chat-lightbox-caption").textContent = "";
+      $("chat-lightbox-download")
+        .removeAttribute("href");
+      closeLightbox();
+      return;
+    }
     lightboxState.list = list;
-    lightboxState.index = idx;
-    var m = list[idx];
+    if (plan.action === "move") {
+      lightboxShow(plan.index);
+      $("chat-lightbox-status").textContent =
+        "That image is no longer in the transcript " +
+        "(deleted or cleared on another device).";
+      return;
+    }
+    lightboxState.index = plan.index;
+    var m = list[plan.index];
     $("chat-lightbox-caption").textContent =
       lightboxCaption(m);
     $("chat-lightbox-img").alt = lightboxCaption(m);
     $("chat-lightbox-counter").textContent =
-      (idx + 1) + " / " + list.length;
+      (plan.index + 1) + " / " + list.length;
+    $("chat-lightbox-prev").disabled = list.length < 2;
+    $("chat-lightbox-next").disabled = list.length < 2;
   }
   function closeLightbox() {
     var box = lightboxEl();

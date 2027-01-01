@@ -14877,6 +14877,22 @@ function lightboxDownloadName(m){
     .replace(/[\\\\/\\u0000-\\u001f\\u007f]+/g,"-")
     .replace(/^\\.+$/,"image").slice(0,200);
   return name||"image";}
+function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
+  var items=Array.isArray(list)?list:[];
+  var ids={};var idx=-1;
+  items.forEach(function(m,i){
+    if(!m||!m.id)return;ids[String(m.id)]=true;
+    if(String(m.id)===String(curId))idx=i;});
+  var prune=(Array.isArray(cachedIds)?cachedIds:[])
+    .filter(function(id){return !ids[String(id)];})
+    .map(function(id){return String(id);});
+  if(idx>=0)return {action:"keep",index:idx,prune:prune};
+  if(!items.length)
+    return {action:"close",index:-1,prune:prune};
+  var at=typeof curIndex==="number"&&isFinite(curIndex)
+    ?Math.floor(curIndex):0;
+  at=Math.max(0,Math.min(at,items.length-1));
+  return {action:"move",index:at,prune:prune};}
 /* lightbox:end */
 var lightboxState={list:[],index:-1,urls:{},returnFocus:null,seq:0};
 function ensureLightbox(){var box=document.getElementById("lightbox");
@@ -14954,24 +14970,55 @@ status.textContent="Image unavailable: "+e.message;});}
 function openLightbox(mediaId,opener){
 var list=lightboxImages(transcript,presenceSynced);var index=-1;
 list.forEach(function(m,i){if(m.id===String(mediaId))index=i;});
-if(index<0)return;lightboxState.list=list;
+if(index<0)return;pruneLightboxUrls(list);
+lightboxState.list=list;
 lightboxState.returnFocus=opener||document.activeElement;
 var box=ensureLightbox();box.hidden=false;lightboxShow(index);
 document.getElementById("lightboxclose").focus();}
+function pruneLightboxUrls(list){
+var plan=lightboxRefreshPlan(null,-1,list,
+Object.keys(lightboxState.urls));
+plan.prune.forEach(function(id){
+try{URL.revokeObjectURL(lightboxState.urls[id]);}
+catch(e){/* already gone */}
+delete lightboxState.urls[id];});}
 function refreshLightboxCaption(){
 var box=document.getElementById("lightbox");
 if(!box||box.hidden||lightboxState.index<0)return;
 var cur=lightboxState.list[lightboxState.index];
 if(!cur)return;
 var list=lightboxImages(transcript,presenceSynced);
-var idx=-1;list.forEach(function(m,i){if(m.id===cur.id)idx=i;});
-if(idx<0)return;lightboxState.list=list;lightboxState.index=idx;
-var m=list[idx];
+var plan=lightboxRefreshPlan(cur.id,
+lightboxState.index,list,
+Object.keys(lightboxState.urls));
+plan.prune.forEach(function(id){
+try{URL.revokeObjectURL(lightboxState.urls[id]);}
+catch(e){/* already gone */}
+delete lightboxState.urls[id];});
+if(plan.action==="close"){
+lightboxState.list=[];lightboxState.index=-1;
+var img=document.getElementById("lightboximg");
+img.removeAttribute("src");img.alt="";
+document.getElementById("lightboxcaption").textContent="";
+document.getElementById("lightboxdownload")
+.removeAttribute("href");
+closeLightbox();return;}
+lightboxState.list=list;
+if(plan.action==="move"){
+lightboxShow(plan.index);
+document.getElementById("lightboxstatus").textContent=
+"That image is no longer in the transcript "+
+"(deleted or cleared on another device).";
+return;}
+lightboxState.index=plan.index;
+var m=list[plan.index];
 document.getElementById("lightboxcaption").textContent=
 lightboxCaption(m);
 document.getElementById("lightboximg").alt=lightboxCaption(m);
 document.getElementById("lightboxcounter").textContent=
-(idx+1)+" / "+list.length;}
+(plan.index+1)+" / "+list.length;
+document.getElementById("lightboxprev").disabled=list.length<2;
+document.getElementById("lightboxnext").disabled=list.length<2;}
 function closeLightbox(){var box=document.getElementById("lightbox");
 if(!box||box.hidden)return;box.hidden=true;lightboxState.seq+=1;
 var back=lightboxState.returnFocus;lightboxState.returnFocus=null;
