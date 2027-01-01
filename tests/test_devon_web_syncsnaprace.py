@@ -53,7 +53,9 @@ let snap = syncSnapSnapshotPlan(mut);
 assert.deepStrictEqual(snap,
   { preferences: 0, notify: 0, place: 0,
     favourites: 0, recents: 0, emoji: 0,
-    read: 0, outbox: 0, undelivered: 0 });
+    read: 0, outbox: 0, undelivered: 0,
+    presence: 0, typing: 0, recording: 0,
+    dictating: 0 });
 for (const kind of syncSnapKinds()) {
   assert.deepStrictEqual(
     syncSnapSyncApplyPlan(mut, snap, kind),
@@ -99,11 +101,15 @@ assert.deepStrictEqual(
     { preferences: -1, notify: 1.5, place: "x" }),
   { preferences: 0, notify: 0, place: 0,
     favourites: 0, recents: 0, emoji: 0,
-    read: 0, outbox: 0, undelivered: 0 });
+    read: 0, outbox: 0, undelivered: 0,
+    presence: 0, typing: 0, recording: 0,
+    dictating: 0 });
 assert.deepStrictEqual(syncSnapSnapshotPlan(null),
   { preferences: 0, notify: 0, place: 0,
     favourites: 0, recents: 0, emoji: 0,
-    read: 0, outbox: 0, undelivered: 0 });
+    read: 0, outbox: 0, undelivered: 0,
+    presence: 0, typing: 0, recording: 0,
+    dictating: 0 });
 console.log("ok");
 """
         out = subprocess.run(

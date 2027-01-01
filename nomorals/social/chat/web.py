@@ -5689,6 +5689,7 @@ function presenceRender() {
     }
     presenceNameError = "";
     setDeviceLabel(clean);
+    syncSnapBump("presence");
     presenceLastBeat = 0;
     presenceBeat();
     presenceRender();
@@ -5702,6 +5703,7 @@ function presenceRender() {
     clear.addEventListener("click", function () {
       presenceNameError = "";
       setDeviceLabel("");
+      syncSnapBump("presence");
       input.value = "";
       presenceLastBeat = 0;
       presenceBeat();
@@ -5741,6 +5743,7 @@ function presenceBeat() {
     .then(function (d) {
       if (d && d.presence !== undefined) {
         presenceSynced = d.presence;
+        syncSnapBump("presence");
       }
       presenceSyncError = "";
     }).catch(function () {
@@ -5754,8 +5757,15 @@ function presenceBeat() {
       presenceRender();
     });
 }
-function presenceNoteSync(raw) {
+function presenceNoteSync(raw, snap) {
   if (raw === undefined) return;
+  if (snap && presenceSynced !== undefined &&
+      !syncSnapSyncApplyPlan(
+        syncSnapMutations, snap, "presence").apply) {
+    presenceRender();
+    presenceBeat();
+    return;
+  }
   presenceSynced = raw;
   presenceRender();
   placeRender();
@@ -5842,6 +5852,7 @@ function ownerTypingActivity(active) {
       typing: false}).then(function (d) {
       if (d && d.owner_typing !== undefined) {
         ownerTypingSynced = d.owner_typing;
+        syncSnapBump("typing");
       }
       ownerTypingRender();
     }).catch(function () {});
@@ -5855,14 +5866,21 @@ function ownerTypingActivity(active) {
     typing: true}).then(function (d) {
     if (d && d.owner_typing !== undefined) {
       ownerTypingSynced = d.owner_typing;
+      syncSnapBump("typing");
     }
     ownerTypingRender();
   }).catch(function () {
     ownerTypingLastBeat = 0;
   });
 }
-function ownerTypingNoteSync(raw) {
+function ownerTypingNoteSync(raw, snap) {
   if (raw === undefined) return;
+  if (snap && ownerTypingSynced !== undefined &&
+      !syncSnapSyncApplyPlan(
+        syncSnapMutations, snap, "typing").apply) {
+    ownerTypingRender();
+    return;
+  }
   ownerTypingSynced = raw;
   ownerTypingRender();
 }
@@ -5900,6 +5918,7 @@ function ownerRecordingBeat(active) {
     recording: active}).then(function (d) {
     if (d && d.owner_recording !== undefined) {
       ownerRecordingSynced = d.owner_recording;
+      syncSnapBump("recording");
     }
     ownerRecordingRender();
   }).catch(function () {});
@@ -5936,8 +5955,14 @@ function ownerRecordingActivity(active) {
       }
     }, 4000);
 }
-function ownerRecordingNoteSync(raw) {
+function ownerRecordingNoteSync(raw, snap) {
   if (raw === undefined) return;
+  if (snap && ownerRecordingSynced !== undefined &&
+      !syncSnapSyncApplyPlan(
+        syncSnapMutations, snap, "recording").apply) {
+    ownerRecordingRender();
+    return;
+  }
   ownerRecordingSynced = raw;
   ownerRecordingRender();
 }
@@ -5975,6 +6000,7 @@ function ownerDictatingBeat(active) {
     dictating: active}).then(function (d) {
     if (d && d.owner_dictating !== undefined) {
       ownerDictatingSynced = d.owner_dictating;
+      syncSnapBump("dictating");
     }
     ownerDictatingRender();
   }).catch(function () {});
@@ -6010,8 +6036,14 @@ function ownerDictatingActivity(active) {
       }
     }, 4000);
 }
-function ownerDictatingNoteSync(raw) {
+function ownerDictatingNoteSync(raw, snap) {
   if (raw === undefined) return;
+  if (snap && ownerDictatingSynced !== undefined &&
+      !syncSnapSyncApplyPlan(
+        syncSnapMutations, snap, "dictating").apply) {
+    ownerDictatingRender();
+    return;
+  }
   ownerDictatingSynced = raw;
   ownerDictatingRender();
 }
@@ -8467,8 +8499,10 @@ function draftRevPlan(baseRev, syncedRev) {
 /* syncsnap:start — pure stale sync snapshot race
  * logic, identical in both UIs. Preferences, the
  * notification want, the current place, favourites,
- * recents, emoji recents, the read seq and the synced
- * outbox/undelivered previews arrived in the
+ * recents, emoji recents, the read seq, the synced
+ * outbox/undelivered previews, presence and the
+ * owner typing/recording/dictating activity lists
+ * arrived in the
  * transcript-sync snapshot with no server revision
  * and were applied unconditionally, so a slow sync
  * begun before the user changed theme (or the notify
@@ -8480,7 +8514,10 @@ function draftRevPlan(baseRev, syncedRev) {
  * reverted (theme/text-size/audio-speed, the notify
  * want, the elsewhere place, a vanished pin, a
  * resurrected unpin/clear, emoji order, resurrected
- * unread, a resurrected cancelled/resolved preview),
+ * unread, a resurrected cancelled/resolved preview,
+ * a reverted device name, this device last-seen
+ * instead of online, a stopped activity resurrected
+ * or a started one vanished),
  * with the
  * stored/legacy keys rewritten to match. Every local
  * record
@@ -8498,12 +8535,16 @@ function syncSnapCleanGen(gen) {
 function syncSnapKinds() {
   return ["preferences", "notify", "place",
     "favourites", "recents", "emoji",
-    "read", "outbox", "undelivered"];
+    "read", "outbox", "undelivered",
+    "presence", "typing", "recording",
+    "dictating"];
 }
 function syncSnapSnapshotPlan(mutations) {
   var out = { preferences: 0, notify: 0, place: 0,
     favourites: 0, recents: 0, emoji: 0,
-    read: 0, outbox: 0, undelivered: 0 };
+    read: 0, outbox: 0, undelivered: 0,
+    presence: 0, typing: 0, recording: 0,
+    dictating: 0 };
   if (!mutations || typeof mutations !== "object")
     return out;
   syncSnapKinds().forEach(function (kind) {
@@ -8531,7 +8572,9 @@ function syncSnapSyncApplyPlan(mutations, snapshot,
 /* syncsnap:end */
 var syncSnapMutations = { preferences: 0, notify: 0,
   place: 0, favourites: 0, recents: 0, emoji: 0,
-  read: 0, outbox: 0, undelivered: 0 };
+  read: 0, outbox: 0, undelivered: 0,
+  presence: 0, typing: 0, recording: 0,
+  dictating: 0 };
 function syncSnapBump(kind) {
   syncSnapMutations =
     syncSnapBumpPlan(syncSnapMutations, kind);
@@ -18839,7 +18882,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw,syncSnap);recentsNoteSync(recentsRaw,syncSnap);emojiRecentsNoteSync(emojiRecentsRaw,syncSnap);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw,syncSnap);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw,syncSnap);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw,syncSnap);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw,syncSnap);recentsNoteSync(recentsRaw,syncSnap);emojiRecentsNoteSync(emojiRecentsRaw,syncSnap);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw,syncSnap);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw,syncSnap);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw,syncSnap);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw,syncSnap);ownerTypingNoteSync(ownerTypingRaw,syncSnap);ownerRecordingNoteSync(ownerRecordingRaw,syncSnap);ownerDictatingNoteSync(ownerDictatingRaw,syncSnap);var known={},changed=false;
 if(Array.isArray(pinList)&&markListSyncApplyPlan(markListMutations,markSnap,"pin").apply){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
