@@ -326,6 +326,15 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .remindempty{color:var(--muted);font-size:.9em;padding:4px 8px}
 #remindchooser{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0;padding:8px;border:1px solid var(--line);border-radius:6px}
 #remindchooser[hidden]{display:none}
+#threadbar{display:flex;flex-direction:column;gap:6px;margin:10px 0;max-height:40vh;overflow-y:auto}
+#threadbar[hidden]{display:none}
+.threadhead{display:flex;gap:8px;align-items:center}
+.threadtitle{flex:1;font-weight:600}
+.threadclose{background:none;border:1px solid var(--line);color:var(--muted);padding:2px 10px;font-size:.85em}
+.threaditem{display:flex;gap:8px;align-items:center;border-left:3px solid var(--warn);padding:4px 8px;background:var(--warn-soft);border-radius:6px}
+.threaditem.threadfocus{outline:2px solid var(--accent);outline-offset:1px}
+.threadjump{background:none;border:none;color:var(--text);text-align:left;flex:1;padding:2px 4px}
+.threadmissing,.threadempty{color:var(--muted);font-size:.9em;padding:4px 8px}
 .reactbar{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
 button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
 button.reactbtn.on{border-color:var(--warn);background:var(--warn-soft);color:var(--text)}
@@ -403,6 +412,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="remindtoggle" type="button" aria-expanded="false" aria-controls="remindbar">Reminders (0) — show</button>
 <div id="remindbar" hidden aria-label="Pending reminders"></div>
 <div id="remindchooser" hidden role="group" aria-label="Remind me about this message"><span id="remindchooserlabel"></span><button id="remind1h" type="button">In 1 hour</button><button id="remindtomorrow" type="button">Tomorrow 9am</button><label>Custom <input id="remindcustom" type="datetime-local" aria-label="Custom reminder time"></label><button id="remindcustomset" type="button">Set reminder</button><button id="remindchoosercancel" type="button">Cancel</button></div>
+<div id="threadbar" hidden aria-label="Reply thread"></div>
 <div id="log" aria-live="polite"></div>
 <button id="jumpnew" type="button" hidden>New messages</button>
 <div id="meta" role="status"></div>
@@ -1921,6 +1931,175 @@ function reminderToggleLabel(count, open) {
     (open ? " — hide" : " — show");
 }
 /* remind:end */
+/* thread:start — pure reply-thread logic, node-tested by
+ * extraction; identical in both UIs. A thread is the reply
+ * chain around one entry, built only from entries already
+ * in this browser's retained window: ancestors by walking
+ * each entry's server-resolved quote id, descendants by
+ * every entry quoting a chain member (branches kept, in
+ * transcript order). A quoted parent outside the window is
+ * named honestly (deleted / no longer synced / aged out)
+ * and never invented; cycles and self-quotes stop the
+ * walk. No server call — the words shown are the retained
+ * entries' own current words. */
+function threadEntryId(entry) {
+  return (entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id))
+    ? entry.id : null;
+}
+function threadParent(entry) {
+  var id = threadEntryId(entry);
+  if (!id) return null;
+  var q = cleanQuote(entry.quote);
+  if (!q || q.id === id) return null;
+  return q;
+}
+function threadSnapshot(entry, relation, depth) {
+  var role = entry.role === "user" ? "you" : entry.role;
+  var item = { id: entry.id, relation: relation,
+    depth: depth };
+  if (entry.deleted === true) {
+    item.deleted = true;
+    return item;
+  }
+  item.role = (role === "devon") ? "devon" : "you";
+  item.text = (typeof entry.text === "string")
+    ? entry.text.slice(0, 1000) : "";
+  if (entry.edited === true) item.edited = true;
+  var atts = Array.isArray(entry.attachments)
+    ? entry.attachments : [];
+  if (atts.length && atts[0] &&
+      typeof atts[0].name === "string" && atts[0].name) {
+    item.attachment_name = atts[0].name.slice(0, 200);
+  }
+  return item;
+}
+function buildThread(entries, focusId) {
+  if (!Array.isArray(entries) ||
+      typeof focusId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(focusId)) return null;
+  var byId = {}, order = [];
+  entries.slice(0, 500).forEach(function (entry) {
+    var id = threadEntryId(entry);
+    if (id && !byId[id] && entry.undelivered !== true &&
+        entry.queued !== true) {
+      byId[id] = entry;
+      order.push(id);
+    }
+  });
+  if (!byId[focusId]) return null;
+  var ancestors = [], seen = {}, missing = null;
+  seen[focusId] = true;
+  var cur = byId[focusId];
+  while (true) {
+    var q = threadParent(cur);
+    if (!q) break;
+    if (seen[q.id]) {
+      missing = { id: q.id, kind: "cycle" };
+      break;
+    }
+    seen[q.id] = true;
+    if (!byId[q.id]) {
+      missing = { id: q.id,
+        kind: q.deleted ? "deleted"
+          : q.unresolved ? "unresolved" : "aged-out" };
+      break;
+    }
+    ancestors.unshift(byId[q.id]);
+    cur = byId[q.id];
+  }
+  var children = {};
+  order.forEach(function (id) {
+    var p = threadParent(byId[id]);
+    if (p && byId[p.id]) {
+      if (!children[p.id]) children[p.id] = [];
+      children[p.id].push(id);
+    }
+  });
+  var items = [], rootDepth = 0;
+  if (missing) {
+    items.push({ id: missing.id, relation: "missing",
+      depth: 0, missing: missing.kind });
+    rootDepth = 1;
+  }
+  ancestors.forEach(function (entry, i) {
+    items.push(threadSnapshot(entry, "ancestor",
+      rootDepth + i));
+  });
+  var focusDepth = rootDepth + ancestors.length;
+  items.push(threadSnapshot(byId[focusId], "focus",
+    focusDepth));
+  var queue = [{ id: focusId, depth: focusDepth }];
+  var visited = {};
+  visited[focusId] = true;
+  ancestors.forEach(function (e) { visited[e.id] = true; });
+  while (queue.length) {
+    var node = queue.shift();
+    (children[node.id] || []).forEach(function (cid) {
+      if (visited[cid]) return;
+      visited[cid] = true;
+      items.push(threadSnapshot(byId[cid], "descendant",
+        node.depth + 1));
+      queue.push({ id: cid, depth: node.depth + 1 });
+    });
+  }
+  return { focus_id: focusId, items: items,
+    missing: missing };
+}
+function hasThread(entries, entry) {
+  var id = threadEntryId(entry);
+  if (!id || entry.undelivered === true ||
+      entry.queued === true) return false;
+  if (threadParent(entry)) return true;
+  if (!Array.isArray(entries)) return false;
+  return entries.some(function (other) {
+    var p = threadParent(other);
+    return !!(p && p.id === id &&
+      other.undelivered !== true &&
+      other.queued !== true);
+  });
+}
+function threadLabel(item) {
+  if (!item || typeof item !== "object") return "";
+  var indent = "";
+  var d = (typeof item.depth === "number" && item.depth > 0)
+    ? Math.min(Math.floor(item.depth), 8) : 0;
+  for (var i = 0; i < d; i++) indent += "↳ ";
+  if (item.relation === "missing") {
+    if (item.missing === "deleted") {
+      return indent + "Earlier message was deleted.";
+    }
+    if (item.missing === "cycle") {
+      return indent + "Earlier link loops back — " +
+        "chain stopped here.";
+    }
+    return indent + "Earlier message is no longer in " +
+      "this browser's retained window.";
+  }
+  if (item.deleted) {
+    return indent + "This message was deleted.";
+  }
+  var who = item.role === "devon" ? "Devon" : "you";
+  var text = (typeof item.text === "string" ? item.text : "")
+    .split(String.fromCharCode(10)).join(" ");
+  if (text.length > 140) text = text.slice(0, 140) + "…";
+  if (!text && item.attachment_name) {
+    text = "[" + item.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return indent + (item.relation === "focus" ? "● " : "") +
+    who + ": " + text + (item.edited ? " (edited)" : "");
+}
+function threadTitle(thread) {
+  if (!thread || !Array.isArray(thread.items)) return "";
+  var n = thread.items.filter(function (item) {
+    return item.relation !== "missing";
+  }).length;
+  return "Reply thread — " + n +
+    (n === 1 ? " message" : " messages") +
+    " in this browser's retained window";
+}
+/* thread:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -3542,6 +3721,67 @@ setReminder(input?new Date(input.value).getTime():NaN);};
 var remindChooserCancel=document.getElementById("remindchoosercancel");
 if(remindChooserCancel)remindChooserCancel.onclick=function(){
 closeRemindChooser();};
+function jumpToThreadItem(item){
+var e=null;transcript.forEach(function(x){
+if(x.id===item.id)e=x;});
+if(!e||!e._node){meta.textContent=
+"That message is not in this browser's retained window.";
+return;}
+transcript.forEach(function(x){
+if(x._node)x._node.classList.remove("savedcurrent");});
+e._node.classList.add("savedcurrent");
+if(e._node.scrollIntoView)
+e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+function closeThread(){
+var bar=document.getElementById("threadbar");
+if(bar){bar.innerHTML="";bar.hidden=true;}}
+function openThread(entry){
+var bar=document.getElementById("threadbar");
+if(!bar||!entry)return;
+var thread=buildThread(transcript,entry.id);
+bar.innerHTML="";
+if(!thread){bar.hidden=false;
+var empty=document.createElement("div");
+empty.className="threadempty";
+empty.textContent="That message is not in this browser's "+
+"retained window, so its thread cannot be shown.";
+bar.appendChild(empty);return;}
+var head=document.createElement("div");
+head.className="threadhead";
+var title=document.createElement("span");
+title.className="threadtitle";
+title.textContent=threadTitle(thread);
+head.appendChild(title);
+var close=document.createElement("button");close.type="button";
+close.className="threadclose";close.textContent="Close thread";
+close.onclick=function(){closeThread();};
+head.appendChild(close);bar.appendChild(head);
+thread.items.forEach(function(item){
+var row=document.createElement("div");
+row.className="threaditem"+
+(item.relation==="focus"?" threadfocus":"");
+if(item.relation==="missing"){
+var miss=document.createElement("span");
+miss.className="threadmissing";
+miss.textContent=threadLabel(item);
+row.appendChild(miss);
+}else{
+var jump=document.createElement("button");jump.type="button";
+jump.className="threadjump";
+jump.textContent=threadLabel(item);
+jump.onclick=function(){jumpToThreadItem(item);};
+row.appendChild(jump);}
+bar.appendChild(row);});
+bar.hidden=false;
+if(bar.scrollIntoView)bar.scrollIntoView({block:"center"});}
+function threadButton(e){
+if(!hasThread(transcript,e))return null;
+var b=document.createElement("button");b.type="button";
+b.className="threadbtn";
+if(b.setAttribute)b.setAttribute("data-thread-id",e.id);
+b.textContent="Thread";
+b.onclick=function(){openThread(e);};
+return b;}
 function refreshReactions(){
 if(!document.querySelectorAll)return;
 var shown=visibleReactions(reactions,syncFloor);
@@ -3622,6 +3862,7 @@ editDeleteButtons(e,d);
 var pb=pinButton(e);if(pb)d.appendChild(pb);
 var svb=saveButton(e);if(svb)d.appendChild(svb);
 var rmb=remindButton(e);if(rmb)d.appendChild(rmb);
+var thb=threadButton(e);if(thb)d.appendChild(thb);
 var xb=reactionBar(e);if(xb)d.appendChild(xb);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
 Object.defineProperty(e,"_displayText",
@@ -3982,6 +4223,7 @@ editDeleteButtons(entry,d);
 var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
 var svb2=saveButton(entry);if(svb2)d.appendChild(svb2);
 var rmb2=remindButton(entry);if(rmb2)d.appendChild(rmb2);
+var thb2=threadButton(entry);if(thb2)d.appendChild(thb2);
 var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 appendStampDivider(entry||{ts:ts});

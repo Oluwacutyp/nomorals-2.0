@@ -1896,6 +1896,175 @@ function reminderToggleLabel(count, open) {
     (open ? " — hide" : " — show");
 }
 /* remind:end */
+/* thread:start — pure reply-thread logic, node-tested by
+ * extraction; identical in both UIs. A thread is the reply
+ * chain around one entry, built only from entries already
+ * in this browser's retained window: ancestors by walking
+ * each entry's server-resolved quote id, descendants by
+ * every entry quoting a chain member (branches kept, in
+ * transcript order). A quoted parent outside the window is
+ * named honestly (deleted / no longer synced / aged out)
+ * and never invented; cycles and self-quotes stop the
+ * walk. No server call — the words shown are the retained
+ * entries' own current words. */
+function threadEntryId(entry) {
+  return (entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id))
+    ? entry.id : null;
+}
+function threadParent(entry) {
+  var id = threadEntryId(entry);
+  if (!id) return null;
+  var q = cleanQuote(entry.quote);
+  if (!q || q.id === id) return null;
+  return q;
+}
+function threadSnapshot(entry, relation, depth) {
+  var role = entry.role === "user" ? "you" : entry.role;
+  var item = { id: entry.id, relation: relation,
+    depth: depth };
+  if (entry.deleted === true) {
+    item.deleted = true;
+    return item;
+  }
+  item.role = (role === "devon") ? "devon" : "you";
+  item.text = (typeof entry.text === "string")
+    ? entry.text.slice(0, 1000) : "";
+  if (entry.edited === true) item.edited = true;
+  var atts = Array.isArray(entry.attachments)
+    ? entry.attachments : [];
+  if (atts.length && atts[0] &&
+      typeof atts[0].name === "string" && atts[0].name) {
+    item.attachment_name = atts[0].name.slice(0, 200);
+  }
+  return item;
+}
+function buildThread(entries, focusId) {
+  if (!Array.isArray(entries) ||
+      typeof focusId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(focusId)) return null;
+  var byId = {}, order = [];
+  entries.slice(0, 500).forEach(function (entry) {
+    var id = threadEntryId(entry);
+    if (id && !byId[id] && entry.undelivered !== true &&
+        entry.queued !== true) {
+      byId[id] = entry;
+      order.push(id);
+    }
+  });
+  if (!byId[focusId]) return null;
+  var ancestors = [], seen = {}, missing = null;
+  seen[focusId] = true;
+  var cur = byId[focusId];
+  while (true) {
+    var q = threadParent(cur);
+    if (!q) break;
+    if (seen[q.id]) {
+      missing = { id: q.id, kind: "cycle" };
+      break;
+    }
+    seen[q.id] = true;
+    if (!byId[q.id]) {
+      missing = { id: q.id,
+        kind: q.deleted ? "deleted"
+          : q.unresolved ? "unresolved" : "aged-out" };
+      break;
+    }
+    ancestors.unshift(byId[q.id]);
+    cur = byId[q.id];
+  }
+  var children = {};
+  order.forEach(function (id) {
+    var p = threadParent(byId[id]);
+    if (p && byId[p.id]) {
+      if (!children[p.id]) children[p.id] = [];
+      children[p.id].push(id);
+    }
+  });
+  var items = [], rootDepth = 0;
+  if (missing) {
+    items.push({ id: missing.id, relation: "missing",
+      depth: 0, missing: missing.kind });
+    rootDepth = 1;
+  }
+  ancestors.forEach(function (entry, i) {
+    items.push(threadSnapshot(entry, "ancestor",
+      rootDepth + i));
+  });
+  var focusDepth = rootDepth + ancestors.length;
+  items.push(threadSnapshot(byId[focusId], "focus",
+    focusDepth));
+  var queue = [{ id: focusId, depth: focusDepth }];
+  var visited = {};
+  visited[focusId] = true;
+  ancestors.forEach(function (e) { visited[e.id] = true; });
+  while (queue.length) {
+    var node = queue.shift();
+    (children[node.id] || []).forEach(function (cid) {
+      if (visited[cid]) return;
+      visited[cid] = true;
+      items.push(threadSnapshot(byId[cid], "descendant",
+        node.depth + 1));
+      queue.push({ id: cid, depth: node.depth + 1 });
+    });
+  }
+  return { focus_id: focusId, items: items,
+    missing: missing };
+}
+function hasThread(entries, entry) {
+  var id = threadEntryId(entry);
+  if (!id || entry.undelivered === true ||
+      entry.queued === true) return false;
+  if (threadParent(entry)) return true;
+  if (!Array.isArray(entries)) return false;
+  return entries.some(function (other) {
+    var p = threadParent(other);
+    return !!(p && p.id === id &&
+      other.undelivered !== true &&
+      other.queued !== true);
+  });
+}
+function threadLabel(item) {
+  if (!item || typeof item !== "object") return "";
+  var indent = "";
+  var d = (typeof item.depth === "number" && item.depth > 0)
+    ? Math.min(Math.floor(item.depth), 8) : 0;
+  for (var i = 0; i < d; i++) indent += "↳ ";
+  if (item.relation === "missing") {
+    if (item.missing === "deleted") {
+      return indent + "Earlier message was deleted.";
+    }
+    if (item.missing === "cycle") {
+      return indent + "Earlier link loops back — " +
+        "chain stopped here.";
+    }
+    return indent + "Earlier message is no longer in " +
+      "this browser's retained window.";
+  }
+  if (item.deleted) {
+    return indent + "This message was deleted.";
+  }
+  var who = item.role === "devon" ? "Devon" : "you";
+  var text = (typeof item.text === "string" ? item.text : "")
+    .split(String.fromCharCode(10)).join(" ");
+  if (text.length > 140) text = text.slice(0, 140) + "…";
+  if (!text && item.attachment_name) {
+    text = "[" + item.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return indent + (item.relation === "focus" ? "● " : "") +
+    who + ": " + text + (item.edited ? " (edited)" : "");
+}
+function threadTitle(thread) {
+  if (!thread || !Array.isArray(thread.items)) return "";
+  var n = thread.items.filter(function (item) {
+    return item.relation !== "missing";
+  }).length;
+  return "Reply thread — " + n +
+    (n === 1 ? " message" : " messages") +
+    " in this browser's retained window";
+}
+/* thread:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -3761,6 +3930,85 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       });
   }
 
+  function jumpToThreadItem(item) {
+    var entry = null;
+    chatTranscript.forEach(function (e) {
+      if (e.id === item.id) entry = e;
+    });
+    if (!entry || !entry._node) {
+      toast("That message is not in this browser's " +
+        "retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove("chat-saved-current");
+    });
+    entry._node.classList.add("chat-saved-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function closeThread() {
+    var bar = $("chat-thread-bar");
+    if (bar) { bar.innerHTML = ""; bar.hidden = true; }
+  }
+  function openThread(entry) {
+    var bar = $("chat-thread-bar");
+    if (!bar || !entry) return;
+    var thread = buildThread(chatTranscript, entry.id);
+    bar.innerHTML = "";
+    if (!thread) {
+      bar.hidden = false;
+      bar.appendChild(el("div", "chat-thread-empty",
+        "That message is not in this browser's " +
+        "retained window, so its thread cannot be shown."));
+      return;
+    }
+    var head = el("div", "chat-thread-head");
+    head.appendChild(el("span", "chat-thread-title",
+      threadTitle(thread)));
+    var close = el("button",
+      "btn btn-ghost chat-thread-close", "Close thread");
+    close.type = "button";
+    close.addEventListener("click", closeThread);
+    head.appendChild(close);
+    bar.appendChild(head);
+    thread.items.forEach(function (item) {
+      var row = el("div", "chat-thread-item" +
+        (item.relation === "focus"
+          ? " chat-thread-focus" : ""));
+      if (item.relation === "missing") {
+        row.appendChild(el("span", "chat-thread-missing",
+          threadLabel(item)));
+      } else {
+        var jump = el("button", "chat-thread-jump",
+          threadLabel(item));
+        jump.type = "button";
+        jump.addEventListener("click", function () {
+          jumpToThreadItem(item);
+        });
+        row.appendChild(jump);
+      }
+      bar.appendChild(row);
+    });
+    bar.hidden = false;
+    if (bar.scrollIntoView) {
+      bar.scrollIntoView({ block: "center" });
+    }
+  }
+  function threadButton(entry) {
+    if (!hasThread(chatTranscript, entry)) return null;
+    var btn = el("button", "btn btn-ghost chat-thread-btn",
+      "Thread");
+    btn.type = "button";
+    btn.setAttribute("data-thread-id", entry.id);
+    btn.addEventListener("click", function () {
+      openThread(entry);
+    });
+    return btn;
+  }
+
   function refreshReactions() {
     if (!document.querySelectorAll) return;
     var shown = visibleReactions(chatReactions, chatSyncFloor);
@@ -4031,6 +4279,8 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       if (svb) bubble.appendChild(svb);
       var rmb = remindButton(opts.entry);
       if (rmb) bubble.appendChild(rmb);
+      var thb = threadButton(opts.entry);
+      if (thb) bubble.appendChild(thb);
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
     }
@@ -4280,6 +4530,8 @@ function lightboxDownloadName(m){
       if (svb) bubble.appendChild(svb);
       var rmb = remindButton(opts.entry);
       if (rmb) bubble.appendChild(rmb);
+      var thb = threadButton(opts.entry);
+      if (thb) bubble.appendChild(thb);
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
     }
