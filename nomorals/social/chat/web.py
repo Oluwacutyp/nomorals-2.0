@@ -10796,6 +10796,35 @@ function voicePlayStateLabel(state) {
   return "Not played yet";
 }
 /* voice-panel:end */
+/* panelrow:start — pure logic, identical in both UIs.
+ * Voice/video panels keep their list (and any playing
+ * player) when the row signature is unchanged, but the
+ * kept rows still need their entry index and label fields
+ * refreshed: a delete/trim before the row or an edit sync
+ * must not leave Jump reading a stale index or the label
+ * showing old words. Only a row set lining up by mediaId
+ * refreshes in place; anything else returns null and the
+ * normal rebuild handles it. */
+function panelRowRefreshPlan(oldRows,newRows){
+  if(!Array.isArray(oldRows)||!Array.isArray(newRows)||
+      oldRows.length!==newRows.length)return null;
+  function str(v){return typeof v==="string"?v:"";}
+  var out=[];
+  for(var i=0;i<oldRows.length;i++){
+    var o=oldRows[i],n=newRows[i];
+    if(!o||!n||typeof o.mediaId!=="string"||
+        o.mediaId!==n.mediaId)return null;
+    out.push({at:i,
+      index:(typeof n.index==="number"&&isFinite(n.index))?
+        Math.floor(n.index):-1,
+      caption:str(n.caption),preview:str(n.preview),
+      name:str(n.name),sender:str(n.sender),
+      deviceName:str(n.deviceName),
+      ts:(typeof n.ts==="number"&&isFinite(n.ts)&&n.ts>0)?
+        n.ts:0,
+      voice:n.voice===true,mime:str(n.mime)});}
+  return out;}
+/* panelrow:end */
 /* documents-panel:start — pure documents panel logic,
  * identical in both UIs, node-tested by extraction. The
  * panel lists retained-window document attachments in
@@ -18088,7 +18117,7 @@ var quotedFilter=document.getElementById("quotedfilter");
 if(quotedFilter)quotedFilter.onchange=function(){
 renderQuotedPanel();};
 
-var voiceOpen=false;var voiceUrls={};var voiceSignature="";
+var voiceOpen=false;var voiceUrls={};var voiceSignature="";var voiceRows=[];
 function jumpToVoiceRow(row){
 var entry=transcript[row.index];var ok=false;
 if(entry&&entry._node){
@@ -18121,8 +18150,23 @@ var panel=buildVoicePanel(transcript,syncFloor,
 search?search.value:"",filter?filter.value:"all",presenceSynced);
 var signature=panel.query+"|"+panel.filter+"|"+
 panel.items.map(function(r){return r.mediaId+":"+(r.deviceName||"");}).join(",");
-if(signature===voiceSignature)return;
-voiceSignature=signature;
+if(signature===voiceSignature){
+document.getElementById("voicehead").textContent=
+voicePanelHeader(panel);
+var refresh=panelRowRefreshPlan(voiceRows,panel.items);
+if(refresh){
+var labels=document.getElementById("voicelist")
+.querySelectorAll("[data-voice-label]");
+refresh.forEach(function(u){
+var row=voiceRows[u.at];
+row.index=u.index;row.caption=u.caption;
+row.preview=u.preview;row.name=u.name;
+row.sender=u.sender;row.deviceName=u.deviceName;
+row.ts=u.ts;row.voice=u.voice;row.mime=u.mime;
+if(labels[u.at])labels[u.at].textContent=
+voiceItemLabel(row);});}
+return;}
+voiceSignature=signature;voiceRows=panel.items;
 document.getElementById("voicehead").textContent=
 voicePanelHeader(panel);
 var list=document.getElementById("voicelist");
@@ -18130,6 +18174,7 @@ list.textContent="";
 panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
+label.setAttribute("data-voice-label","1");
 label.textContent=voiceItemLabel(row);
 div.appendChild(label);
 var state=document.createElement("span");
@@ -18403,7 +18448,7 @@ var imagesFilter=document.getElementById("imagesfilter");
 if(imagesFilter)imagesFilter.onchange=function(){
 renderImagesPanel();};
 
-var videoOpen=false;var videoUrls={};var videoSignature="";
+var videoOpen=false;var videoUrls={};var videoSignature="";var videoRows=[];
 function jumpToVideoRow(row){
 var entry=transcript[row.index];var ok=false;
 if(entry&&entry._node){
@@ -18447,8 +18492,23 @@ var panel=buildVideoPanel(transcript,syncFloor,
 search?search.value:"",filter?filter.value:"all",presenceSynced);
 var signature=panel.query+"|"+panel.filter+"|"+
 panel.items.map(function(r){return r.mediaId+":"+(r.deviceName||"");}).join(",");
-if(signature===videoSignature)return;
-videoSignature=signature;
+if(signature===videoSignature){
+document.getElementById("videohead").textContent=
+videoPanelHeader(panel);
+var refresh=panelRowRefreshPlan(videoRows,panel.items);
+if(refresh){
+var labels=document.getElementById("videolist")
+.querySelectorAll("[data-video-label]");
+refresh.forEach(function(u){
+var row=videoRows[u.at];
+row.index=u.index;row.caption=u.caption;
+row.preview=u.preview;row.name=u.name;
+row.sender=u.sender;row.deviceName=u.deviceName;
+row.ts=u.ts;row.voice=u.voice;row.mime=u.mime;
+if(labels[u.at])labels[u.at].textContent=
+videoItemLabel(row);});}
+return;}
+videoSignature=signature;videoRows=panel.items;
 document.getElementById("videohead").textContent=
 videoPanelHeader(panel);
 var list=document.getElementById("videolist");
@@ -18456,6 +18516,7 @@ list.textContent="";
 panel.items.forEach(function(row){
 var div=document.createElement("div");
 var label=document.createElement("div");
+label.setAttribute("data-video-label","1");
 label.textContent=videoItemLabel(row);
 div.appendChild(label);
 var state=document.createElement("span");

@@ -10579,6 +10579,35 @@ function voicePlayStateLabel(state) {
   return "Not played yet";
 }
 /* voice-panel:end */
+/* panelrow:start — pure logic, identical in both UIs.
+ * Voice/video panels keep their list (and any playing
+ * player) when the row signature is unchanged, but the
+ * kept rows still need their entry index and label fields
+ * refreshed: a delete/trim before the row or an edit sync
+ * must not leave Jump reading a stale index or the label
+ * showing old words. Only a row set lining up by mediaId
+ * refreshes in place; anything else returns null and the
+ * normal rebuild handles it. */
+function panelRowRefreshPlan(oldRows,newRows){
+  if(!Array.isArray(oldRows)||!Array.isArray(newRows)||
+      oldRows.length!==newRows.length)return null;
+  function str(v){return typeof v==="string"?v:"";}
+  var out=[];
+  for(var i=0;i<oldRows.length;i++){
+    var o=oldRows[i],n=newRows[i];
+    if(!o||!n||typeof o.mediaId!=="string"||
+        o.mediaId!==n.mediaId)return null;
+    out.push({at:i,
+      index:(typeof n.index==="number"&&isFinite(n.index))?
+        Math.floor(n.index):-1,
+      caption:str(n.caption),preview:str(n.preview),
+      name:str(n.name),sender:str(n.sender),
+      deviceName:str(n.deviceName),
+      ts:(typeof n.ts==="number"&&isFinite(n.ts)&&n.ts>0)?
+        n.ts:0,
+      voice:n.voice===true,mime:str(n.mime)});}
+  return out;}
+/* panelrow:end */
 /* documents-panel:start — pure documents panel logic,
  * identical in both UIs, node-tested by extraction. The
  * panel lists retained-window document attachments in
@@ -21682,6 +21711,7 @@ function pickRemoveConfirmText(item) {
   var chatVoiceOpen = false;
   var chatVoiceUrls = Object.create(null);
   var chatVoiceSignature = "";
+  var chatVoiceRows = [];
   function jumpToVoiceRow(row) {
     var entry = chatTranscript[row.index];
     var ok = false;
@@ -21737,8 +21767,31 @@ function pickRemoveConfirmText(item) {
         return r.mediaId + ":" +
           (r.deviceName || "");
       }).join(",");
-    if (signature === chatVoiceSignature) return;
+    if (signature === chatVoiceSignature) {
+      $("chat-voice-head").textContent =
+        voicePanelHeader(panel);
+      var refresh = panelRowRefreshPlan(
+        chatVoiceRows, panel.items);
+      if (refresh) {
+        var labels = $("chat-voice-list")
+          .querySelectorAll("[data-voice-label]");
+        refresh.forEach(function (u) {
+          var row = chatVoiceRows[u.at];
+          row.index = u.index; row.caption = u.caption;
+          row.preview = u.preview; row.name = u.name;
+          row.sender = u.sender;
+          row.deviceName = u.deviceName;
+          row.ts = u.ts; row.voice = u.voice;
+          row.mime = u.mime;
+          if (labels[u.at])
+            labels[u.at].textContent =
+              voiceItemLabel(row);
+        });
+      }
+      return;
+    }
     chatVoiceSignature = signature;
+    chatVoiceRows = panel.items;
     $("chat-voice-head").textContent =
       voicePanelHeader(panel);
     var list = $("chat-voice-list");
@@ -21746,6 +21799,7 @@ function pickRemoveConfirmText(item) {
     panel.items.forEach(function (row) {
       var div = document.createElement("div");
       var label = document.createElement("div");
+      label.setAttribute("data-voice-label", "1");
       label.textContent = voiceItemLabel(row);
       div.appendChild(label);
       var state = document.createElement("span");
@@ -22178,6 +22232,7 @@ function pickRemoveConfirmText(item) {
   var chatVideoOpen = false;
   var chatVideoUrls = Object.create(null);
   var chatVideoSignature = "";
+  var chatVideoRows = [];
   function jumpToVideoRow(row) {
     var entry = chatTranscript[row.index];
     var ok = false;
@@ -22233,8 +22288,31 @@ function pickRemoveConfirmText(item) {
         return r.mediaId + ":" +
           (r.deviceName || "");
       }).join(",");
-    if (signature === chatVideoSignature) return;
+    if (signature === chatVideoSignature) {
+      $("chat-video-head").textContent =
+        videoPanelHeader(panel);
+      var refresh = panelRowRefreshPlan(
+        chatVideoRows, panel.items);
+      if (refresh) {
+        var labels = $("chat-video-list")
+          .querySelectorAll("[data-video-label]");
+        refresh.forEach(function (u) {
+          var row = chatVideoRows[u.at];
+          row.index = u.index; row.caption = u.caption;
+          row.preview = u.preview; row.name = u.name;
+          row.sender = u.sender;
+          row.deviceName = u.deviceName;
+          row.ts = u.ts; row.voice = u.voice;
+          row.mime = u.mime;
+          if (labels[u.at])
+            labels[u.at].textContent =
+              videoItemLabel(row);
+        });
+      }
+      return;
+    }
     chatVideoSignature = signature;
+    chatVideoRows = panel.items;
     $("chat-video-head").textContent =
       videoPanelHeader(panel);
     var list = $("chat-video-list");
@@ -22242,6 +22320,7 @@ function pickRemoveConfirmText(item) {
     panel.items.forEach(function (row) {
       var div = document.createElement("div");
       var label = document.createElement("div");
+      label.setAttribute("data-video-label", "1");
       label.textContent = videoItemLabel(row);
       div.appendChild(label);
       var state = document.createElement("span");
