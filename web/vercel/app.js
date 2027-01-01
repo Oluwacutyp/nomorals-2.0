@@ -1189,6 +1189,51 @@ function shortcutTypingTarget(tag, editable) {
   return t === "INPUT" || t === "TEXTAREA" || t === "SELECT";
 }
 /* shortcuts:end */
+/* textsize:start — pure text-size logic, node-tested by
+ * extraction, identical in both UIs. Four stepped sizes scale
+ * the transcript and composer via one CSS variable; anything
+ * stored that is not a known step reads as Default, never as
+ * a guessed size, and stepping clamps at both ends instead
+ * of wrapping or running away. */
+var TEXT_SIZES = [
+  ["small", "Small", 0.9],
+  ["default", "Default", 1],
+  ["large", "Large", 1.15],
+  ["xlarge", "Extra large", 1.3]
+];
+function textSizeChoice(raw) {
+  for (var i = 0; i < TEXT_SIZES.length; i++) {
+    if (TEXT_SIZES[i][0] === raw) return raw;
+  }
+  return "default";
+}
+function textSizeEntry(choice) {
+  var c = textSizeChoice(choice);
+  for (var i = 0; i < TEXT_SIZES.length; i++) {
+    if (TEXT_SIZES[i][0] === c) return TEXT_SIZES[i];
+  }
+  return TEXT_SIZES[1];
+}
+function textSizeScale(choice) {
+  return textSizeEntry(choice)[2];
+}
+function textSizeStep(choice, dir) {
+  var c = textSizeChoice(choice);
+  var idx = 1;
+  for (var i = 0; i < TEXT_SIZES.length; i++) {
+    if (TEXT_SIZES[i][0] === c) idx = i;
+  }
+  idx += dir < 0 ? -1 : 1;
+  if (idx < 0) idx = 0;
+  if (idx > TEXT_SIZES.length - 1) idx = TEXT_SIZES.length - 1;
+  return TEXT_SIZES[idx][0];
+}
+function textSizeLabel(choice) {
+  var e = textSizeEntry(choice);
+  return "Text: " + e[1] + " (" +
+    Math.round(e[2] * 100) + "%)";
+}
+/* textsize:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -5270,6 +5315,66 @@ function lightboxDownloadName(m){
     });
   }
 
+
+  /* Text size DOM: stepped Small/Default/Large/Extra large,
+   * persisted per browser under a key shared with the console
+   * UI, applied before first paint by the boot script in
+   * index.html (no flash of the wrong size) and syncing across
+   * tabs via the storage event. The label always names the
+   * current step and percentage; A\u2212/A+ disable at the ends
+   * instead of wrapping. The middle button resets to Default. */
+  var TEXTSIZE_KEY = "devon.textsize.v1";
+  function applyTextSize(choice) {
+    var c = textSizeChoice(choice);
+    document.documentElement.dataset.textsize = c;
+    document.documentElement.style.setProperty(
+      "--text-scale", String(textSizeScale(c)));
+    var reset = $("textsize-reset");
+    if (reset) {
+      var label = textSizeLabel(c);
+      reset.textContent = label.replace(/ \(\d+%\)$/, "");
+      reset.setAttribute("aria-label",
+        label + ". Activate to reset text size");
+      reset.title = label + " \u2014 reset";
+    }
+    var down = $("textsize-down"), up = $("textsize-up");
+    if (down) down.disabled = c === "small";
+    if (up) up.disabled = c === "xlarge";
+    return c;
+  }
+  function storedTextSize() {
+    try { return textSizeChoice(localStorage.getItem(TEXTSIZE_KEY)); }
+    catch (e) { return "default"; }
+  }
+  function wireTextSize() {
+    var down = $("textsize-down"), up = $("textsize-up"),
+      reset = $("textsize-reset");
+    if (!down || !up || !reset) return;
+    var choice = storedTextSize();
+    applyTextSize(choice);
+    function set(next) {
+      choice = textSizeChoice(next);
+      try { localStorage.setItem(TEXTSIZE_KEY, choice); }
+      catch (e) { /* applies for this tab; label stays honest */ }
+      applyTextSize(choice);
+    }
+    down.addEventListener("click", function () {
+      set(textSizeStep(choice, -1));
+    });
+    up.addEventListener("click", function () {
+      set(textSizeStep(choice, 1));
+    });
+    reset.addEventListener("click", function () {
+      set("default");
+    });
+    window.addEventListener("storage", function (ev) {
+      if (ev.key === TEXTSIZE_KEY) {
+        choice = textSizeChoice(ev.newValue);
+        applyTextSize(choice);
+      }
+    });
+  }
+
   /* Keyboard shortcuts: Ctrl/Cmd+K focuses transcript search,
    * Ctrl/Cmd+/ (or ? outside text fields) toggles the shortcuts
    * list, and Escape closes only the topmost open layer.
@@ -5386,6 +5491,7 @@ function lightboxDownloadName(m){
   /* ── boot ─────────────────────────────────────────────────── */
 
   wireTheme();
+  wireTextSize();
   wireShortcuts();
   loadChatState();
   restoreDraft();

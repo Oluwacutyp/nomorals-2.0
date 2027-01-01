@@ -199,11 +199,15 @@ _CONSOLE_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Devon — Web Console</title>
-<script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";}catch(e){document.documentElement.dataset.theme="dark";}})();</script>
+<script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";var ts=localStorage.getItem("devon.textsize.v1");var sc={small:"0.9",default:"1",large:"1.15",xlarge:"1.3"};if(!sc[ts])ts="default";document.documentElement.dataset.textsize=ts;document.documentElement.style.setProperty("--text-scale",sc[ts]);}catch(e){document.documentElement.dataset.theme="dark";document.documentElement.dataset.textsize="default";}})();</script>
 <style>
-:root{--bg:#101418;--panel:#1d2630;--panel2:#161e27;--text:#e8edf2;--muted:#9fb0c0;--line:#33404e;--accent:#6ea8fe;--accent-soft:rgba(110,168,254,.12);--you:#2456a6;--quote-text:#c7d5e4;--warn:#e0a458;--warn-soft:rgba(224,164,88,.12);--queued:#7aa7e0;--err:#e06c5c;--mark:#ffe08a;--mark-text:#101418;color-scheme:dark}
+:root{--text-scale:1;--bg:#101418;--panel:#1d2630;--panel2:#161e27;--text:#e8edf2;--muted:#9fb0c0;--line:#33404e;--accent:#6ea8fe;--accent-soft:rgba(110,168,254,.12);--you:#2456a6;--quote-text:#c7d5e4;--warn:#e0a458;--warn-soft:rgba(224,164,88,.12);--queued:#7aa7e0;--err:#e06c5c;--mark:#ffe08a;--mark-text:#101418;color-scheme:dark}
 :root[data-theme="light"]{--bg:#f4f5f8;--panel:#ffffff;--panel2:#eceef3;--text:#171a21;--muted:#4c5566;--line:#c3cad6;--accent:#1f5fd0;--accent-soft:rgba(31,95,208,.12);--you:#c9dcfb;--quote-text:#2c3a4d;--warn:#b97a1a;--warn-soft:rgba(185,122,26,.14);--queued:#2f6db3;--err:#c22f27;--mark:#ffe08a;--mark-text:#171a21;color-scheme:light}
-body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
+body{font-family:system-ui,sans-serif;font-size:calc(16px*var(--text-scale,1));line-height:1.5;margin:0;background:var(--bg);color:var(--text)}
+#text,#search,textarea.editbox{font:inherit}
+.textsize{display:inline-flex;gap:4px;align-items:center;margin-bottom:8px;vertical-align:top}
+.textsize button{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 10px}
+.textsize button:disabled{opacity:.4;cursor:default}
 #themebtn{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;margin-bottom:8px}
 textarea,input,select{background:var(--panel);color:var(--text);border:1px solid var(--line)}
 button{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
@@ -327,6 +331,7 @@ background:var(--accent-soft);outline:none}
 </style></head><body><main>
 <h1>Devon</h1>
 <button id="themebtn" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
+<span class="textsize" role="group" aria-label="Text size"><button id="textsizedown" type="button" aria-label="Smaller text" title="Smaller text">A−</button><button id="textsizereset" type="button" aria-label="Text: Default (100%). Activate to reset text size" title="Reset text size">Text: Default</button><button id="textsizeup" type="button" aria-label="Larger text" title="Larger text">A+</button></span>
 <button id="shortcutsbtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcutsmodal" title="Keyboard shortcuts (Ctrl/Cmd + /)">Shortcuts</button>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
 Try <code>/menu</code> or <code>/settings</code>.</p>
@@ -1147,6 +1152,51 @@ function shortcutTypingTarget(tag, editable) {
   return t === "INPUT" || t === "TEXTAREA" || t === "SELECT";
 }
 /* shortcuts:end */
+/* textsize:start — pure text-size logic, node-tested by
+ * extraction, identical in both UIs. Four stepped sizes scale
+ * the transcript and composer via one CSS variable; anything
+ * stored that is not a known step reads as Default, never as
+ * a guessed size, and stepping clamps at both ends instead
+ * of wrapping or running away. */
+var TEXT_SIZES = [
+  ["small", "Small", 0.9],
+  ["default", "Default", 1],
+  ["large", "Large", 1.15],
+  ["xlarge", "Extra large", 1.3]
+];
+function textSizeChoice(raw) {
+  for (var i = 0; i < TEXT_SIZES.length; i++) {
+    if (TEXT_SIZES[i][0] === raw) return raw;
+  }
+  return "default";
+}
+function textSizeEntry(choice) {
+  var c = textSizeChoice(choice);
+  for (var i = 0; i < TEXT_SIZES.length; i++) {
+    if (TEXT_SIZES[i][0] === c) return TEXT_SIZES[i];
+  }
+  return TEXT_SIZES[1];
+}
+function textSizeScale(choice) {
+  return textSizeEntry(choice)[2];
+}
+function textSizeStep(choice, dir) {
+  var c = textSizeChoice(choice);
+  var idx = 1;
+  for (var i = 0; i < TEXT_SIZES.length; i++) {
+    if (TEXT_SIZES[i][0] === c) idx = i;
+  }
+  idx += dir < 0 ? -1 : 1;
+  if (idx < 0) idx = 0;
+  if (idx > TEXT_SIZES.length - 1) idx = TEXT_SIZES.length - 1;
+  return TEXT_SIZES[idx][0];
+}
+function textSizeLabel(choice) {
+  var e = textSizeEntry(choice);
+  return "Text: " + e[1] + " (" +
+    Math.round(e[2] * 100) + "%)";
+}
+/* textsize:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -2130,6 +2180,54 @@ else if(mq.addListener)mq.addListener(onChange);}
 window.addEventListener("storage",function(ev){
 if(ev.key===THEMEKEY){choice=themeChoice(ev.newValue);
 applyTheme(choice);}});
+})();
+/* Text size DOM: stepped Small/Default/Large/Extra large,
+   persisted per browser under a key shared with the web UI,
+   applied before first paint by the boot script in the page
+   head (no flash of the wrong size) and syncing across tabs
+   via the storage event. The label always names the current
+   step and percentage; the step buttons disable at the ends
+   instead of wrapping. The middle button resets to Default. */
+var TEXTSIZEKEY="devon.textsize.v1";
+function applyTextSize(choice){
+var c=textSizeChoice(choice);
+if(!document.documentElement)return c;
+document.documentElement.dataset.textsize=c;
+document.documentElement.style.setProperty(
+"--text-scale",String(textSizeScale(c)));
+var reset=document.getElementById("textsizereset");
+if(reset){var label=textSizeLabel(c);
+reset.textContent=label.replace(/ \\(\\d+%\\)$/,"");
+reset.setAttribute("aria-label",
+label+". Activate to reset text size");
+reset.title=label+" \u2014 reset";}
+var down=document.getElementById("textsizedown");
+var up=document.getElementById("textsizeup");
+if(down)down.disabled = c === "small";
+if(up)up.disabled = c === "xlarge";
+return c;}
+function storedTextSize(){try{
+return textSizeChoice(localStorage.getItem(TEXTSIZEKEY));
+}catch(e){return "default";}}
+(function wireTextSize(){
+var down=document.getElementById("textsizedown");
+var up=document.getElementById("textsizeup");
+var reset=document.getElementById("textsizereset");
+if(!down||!up||!reset)return;
+var choice=storedTextSize();
+applyTextSize(choice);
+function set(next){choice=textSizeChoice(next);
+try{localStorage.setItem(TEXTSIZEKEY,choice);}catch(e){}
+applyTextSize(choice);}
+down.addEventListener("click",function(){
+set(textSizeStep(choice, -1));});
+up.addEventListener("click",function(){
+set(textSizeStep(choice, 1));});
+reset.addEventListener("click",function(){set("default");});
+window.addEventListener("storage",function(ev){
+if(ev.key===TEXTSIZEKEY){
+choice=textSizeChoice(ev.newValue);
+applyTextSize(choice);}});
 })();
 /* Unread awareness DOM: per-browser read seq + opt-in notify
    toggle in localStorage. Permission requested only from the

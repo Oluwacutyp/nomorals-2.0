@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Devon — Web</title>
-<script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";}catch(e){document.documentElement.dataset.theme="dark";}})();</script>
+<script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";var ts=localStorage.getItem("devon.textsize.v1");var sc={small:"0.9",default:"1",large:"1.15",xlarge:"1.3"};if(!sc[ts])ts="default";document.documentElement.dataset.textsize=ts;document.documentElement.style.setProperty("--text-scale",sc[ts]);}catch(e){document.documentElement.dataset.theme="dark";document.documentElement.dataset.textsize="default";}})();</script>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -21,6 +21,11 @@
     <a href="#/pair" data-view="pair" class="nav-link">Pairing</a>
   </nav>
   <button id="theme-btn" class="btn btn-ghost" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
+  <span class="textsize" role="group" aria-label="Text size">
+    <button id="textsize-down" class="btn btn-ghost" type="button" aria-label="Smaller text" title="Smaller text">A−</button>
+    <button id="textsize-reset" class="btn btn-ghost" type="button" aria-label="Text: Default (100%). Activate to reset text size" title="Reset text size">Text: Default</button>
+    <button id="textsize-up" class="btn btn-ghost" type="button" aria-label="Larger text" title="Larger text">A+</button>
+  </span>
   <button id="shortcuts-btn" class="btn btn-ghost" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcuts-modal" title="Keyboard shortcuts (Ctrl/Cmd + /)">Shortcuts</button>
   <button id="settings-btn" class="btn btn-ghost" type="button">Settings</button>
 </header>
