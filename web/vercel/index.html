@@ -122,6 +122,7 @@
         <button id="chat-export-md" class="btn btn-ghost" type="button">Export Markdown</button>
         <button id="chat-export-json" class="btn btn-ghost" type="button">Export JSON</button>
         <button id="chat-gallery-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-gallery-bar">Gallery</button>
+        <button id="chat-links-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-links-bar">Links</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -133,6 +134,12 @@
         <div id="chat-gallery-grid"></div>
         <div id="chat-gallery-list"></div>
         <button id="chat-gallery-close" class="btn btn-ghost" type="button">Close gallery</button>
+      </div>
+      <div id="chat-links-bar" hidden aria-label="Links panel">
+        <div id="chat-links-head" role="status"></div>
+        <input id="chat-links-search" type="search" placeholder="Search links in this window" aria-label="Search links">
+        <div id="chat-links-list"></div>
+        <button id="chat-links-close" class="btn btn-ghost" type="button">Close links</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>

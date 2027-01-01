@@ -428,9 +428,11 @@ aria-label="Search transcript" autocomplete="off">
 <button id="exportmd" type="button">Export Markdown</button>
 <button id="exportjson" type="button">Export JSON</button>
 <button id="gallerytoggle" type="button" aria-expanded="false" aria-controls="gallerybar">Gallery</button>
+<button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
+<div id="linksbar" hidden aria-label="Links panel"><div id="linkshead" role="status"></div><input id="linkssearch" type="search" placeholder="Search links in this window" aria-label="Search links"><div id="linkslist"></div><button id="linksclose" type="button">Close links</button></div>
 <div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -2997,6 +2999,132 @@ function galleryItemLabel(item) {
   return label;
 }
 /* media-gallery:end */
+/* links-panel:start — pure links logic, node-tested by
+ * extraction, identical in both UIs. Links come only from the
+ * retained transcript window in this browser (synced entries
+ * included); older, cleared or aged-out messages contribute
+ * nothing. Only http/https hrefs that pass safeRichHref list —
+ * javascript:, data:, credential-bearing and protocol-relative
+ * forms stay literal words in the message and never list.
+ * Links inside code spans/fences are not listed, matching how
+ * the message renders. Words at/under the clear floor never
+ * list from a stale copy; forged roles are dropped; deleted
+ * entries list nothing. */
+function extractEntryLinks(text) {
+  var s = String(text === undefined || text === null ? "" : text)
+    .slice(0, 20000)
+    .replace(/```[\\s\\S]*?(?:```|$)/g, " ")
+    .replace(/`[^`\\n]*`/g, " ");
+  var out = [], seen = {};
+  function add(href, label) {
+    var safe = safeRichHref(href);
+    if (!safe || seen[safe]) return;
+    seen[safe] = true;
+    var words = String(label || "").replace(/\\s+/g, " ")
+      .trim().slice(0, 200);
+    out.push({ href: safe, label: words || safe });
+  }
+  var md = /\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s()]+)\\)/gi, m;
+  var masked = s.replace(md, function (whole, label, href) {
+    add(href, label);
+    return " ";
+  });
+  var bare = /https?:\\/\\/[^\\s<>"']+/gi;
+  while ((m = bare.exec(masked)) !== null) {
+    var url = m[0];
+    while (url && ".,;:!?".indexOf(url[url.length - 1]) !== -1) {
+      url = url.slice(0, -1);
+    }
+    while (url && url[url.length - 1] === ")" &&
+        url.split("(").length <= url.split(")").length - 1) {
+      url = url.slice(0, -1);
+    }
+    while (url && "]}\\u201d".indexOf(url[url.length - 1]) !== -1) {
+      url = url.slice(0, -1);
+    }
+    add(url, url);
+  }
+  return out;
+}
+function buildLinksPanel(entries, floor, query, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var items = [], total = 0;
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    var role = e.role === "user" ? "you" : e.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof e.seq === "number" && e.seq > 0)
+      ? Math.floor(e.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    if (e.deleted === true) return;
+    var entryId = (typeof e.id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) ? e.id : "";
+    var words = [typeof e.text === "string" ? e.text : ""];
+    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
+      : []).forEach(function (a) {
+        if (a && typeof a.caption === "string") {
+          words.push(a.caption);
+        }
+      });
+    if (e.media && typeof e.media.caption === "string") {
+      words.push(e.media.caption);
+    }
+    var found = [], seenHere = {};
+    words.forEach(function (w) {
+      extractEntryLinks(w).forEach(function (l) {
+        if (seenHere[l.href]) return;
+        seenHere[l.href] = true;
+        found.push(l);
+      });
+    });
+    var p = stampParts(e.ts, tz);
+    var when = p ? p.day + " " + p.time + " (" + p.zone + ")"
+      : "Time not recorded";
+    found.forEach(function (l) {
+      total += 1;
+      var item = { href: l.href, label: l.label, role: role,
+        entryId: entryId, when: when };
+      if (q && (l.href + " " + l.label + " " +
+          (role === "you" ? "you" : "devon"))
+          .toLowerCase().indexOf(q) === -1) return;
+      items.push(item);
+    });
+  });
+  return { items: items, total: total, query: q };
+}
+function linksHeader(panel) {
+  var p = panel || {};
+  var head = "Links in the retained window only: " +
+    (p.total || 0) + " link(s) kept in this browser (synced " +
+    "entries included). Older, cleared or aged-out messages " +
+    "are not listed; only http/https links list.";
+  if (!p.total) {
+    return head + " Nothing here yet — send or receive a " +
+      "message with a link and it will show up.";
+  }
+  if (p.query) {
+    head += " Showing " + (p.items || []).length +
+      " matching \\"" + p.query + "\\".";
+    if (!(p.items || []).length) {
+      head += " No link in this window matches that search.";
+    }
+  }
+  return head;
+}
+function linkItemLabel(item) {
+  var l = item || {};
+  var who = l.role === "you" ? "You" : "Devon";
+  var label = (l.label || l.href || "link") + " · from " +
+    who + " · " + (l.when || "Time not recorded");
+  if (l.label && l.href && l.label !== l.href) {
+    label += " (" + l.href + ")";
+  }
+  return label;
+}
+/* links-panel:end */
 /* unread-awareness:start — pure unread logic, node-tested by
  * extraction, identical in both UIs. Read state is a per-browser
  * last-read seq: Devon entries past it (and past any clear floor)
@@ -4708,7 +4836,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();
+renderStats();renderGallery();renderLinks();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -5187,6 +5315,41 @@ var gallerySelect=document.getElementById("galleryfilter");
 if(gallerySelect)gallerySelect.onchange=function(){
 galleryKind=galleryFilter(gallerySelect.value);
 renderGallery();};
+var linksOpen=false;
+function renderLinks(){
+var bar=document.getElementById("linksbar");if(!bar)return;
+bar.hidden=!linksOpen;
+var toggle=document.getElementById("linkstoggle");
+if(toggle)toggle.setAttribute("aria-expanded",
+linksOpen?"true":"false");
+if(!linksOpen)return;
+var search=document.getElementById("linkssearch");
+var panel=buildLinksPanel(transcript,syncFloor,
+search?search.value:"",tzName);
+document.getElementById("linkshead").textContent=
+linksHeader(panel);
+var list=document.getElementById("linkslist");
+list.textContent="";
+panel.items.forEach(function(item){
+var row=document.createElement("div");
+var a=document.createElement("a");
+a.href=item.href;a.target="_blank";
+a.rel="noopener noreferrer";
+a.textContent=linkItemLabel(item);
+row.appendChild(a);
+var jump=document.createElement("button");
+jump.type="button";jump.textContent="Jump to message";
+(function(it){jump.onclick=function(){
+jumpToGalleryItem(it);};})(item);
+row.appendChild(jump);list.appendChild(row);});}
+var linksToggle=document.getElementById("linkstoggle");
+if(linksToggle)linksToggle.onclick=function(){
+linksOpen=!linksOpen;renderLinks();};
+var linksClose=document.getElementById("linksclose");
+if(linksClose)linksClose.onclick=function(){
+linksOpen=false;renderLinks();};
+var linksSearch=document.getElementById("linkssearch");
+if(linksSearch)linksSearch.oninput=function(){renderLinks();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;
