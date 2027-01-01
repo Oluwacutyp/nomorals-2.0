@@ -3861,6 +3861,148 @@ function imageDownloadStateLabel(state) {
   return "Not downloaded yet";
 }
 /* images-panel:end */
+/* video-panel:start — pure video panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists retained-window video attachments in
+ * one place with in-panel Play and Download; the
+ * gallery mixes every media kind and its video rows
+ * only jump. Descriptors only (opaque id via
+ * exportAttachment): bytes are fetched with the owner
+ * header when Play or Download is pressed, never from
+ * a credential in a URL, the saved name is sanitized,
+ * and media past its server TTL answers expired in
+ * words. Queued, undelivered, deleted and forged
+ * entries never list; words at/under the clear floor
+ * never list. */
+function videoPanelFilter(raw) {
+  return ["you", "devon"].indexOf(raw) >= 0 ? raw : "all";
+}
+function buildVideoPanel(rawEntries, floor, query,
+    filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase();
+  var f = videoPanelFilter(filter);
+  var rows = [], total = 0, seen = {};
+  entries.forEach(function (entry, idx) {
+    if (!entry || typeof entry !== "object" ||
+        entry.undelivered === true ||
+        entry.queued === true ||
+        entry.deleted === true) return;
+    var role = entry.role === "user" ? "you" : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+      ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    var list = [];
+    (Array.isArray(entry.attachments)
+      ? entry.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(entry.media);
+      if (single) list = [single];
+    }
+    var preview = String(entry.text || "")
+      .replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    list.forEach(function (d) {
+      if (d.kind !== "video" || seen[d.id]) return;
+      seen[d.id] = true;
+      total += 1;
+      if ((f === "you" || f === "devon") && role !== f) {
+        return;
+      }
+      var row = { index: idx, mediaId: d.id,
+        sender: role === "devon" ? "Devon" : "you",
+        role: role, name: d.name, caption: d.caption,
+        mime: d.mime, preview: preview,
+        ts: (typeof entry.ts === "number" &&
+          isFinite(entry.ts) && entry.ts > 0)
+          ? entry.ts : 0 };
+      var hay = (row.sender + " video " + row.name +
+        " " + row.caption + " " + row.mime + " " +
+        row.preview).toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      rows.push(row);
+    });
+  });
+  return { total: total, items: rows, query: q,
+    filter: f };
+}
+function videoPanelHeader(panel) {
+  var scope = "Only videos in the retained window " +
+    "in this browser are listed. Play and Download " +
+    "fetch the bytes with your owner header; a video " +
+    "past its server expiry answers expired in words " +
+    "instead of playing or downloading.";
+  if (!panel.total) {
+    return "Video — none in this window. " + scope;
+  }
+  var head = "Video — " + panel.total +
+    (panel.total === 1 ? " video. " : " videos. ");
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No video matches that search " +
+      "or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function videoItemLabel(row) {
+  var parts = ["video · from " + row.sender];
+  if (row.caption) parts.push(row.caption);
+  if (row.name) parts.push("[" + row.name + "]");
+  if (row.mime) parts.push(row.mime);
+  if (row.preview) parts.push(row.preview);
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+function videoDownloadName(row) {
+  var raw = String((row && row.name) || "file");
+  var out = "";
+  for (var i = 0; i < raw.length && out.length < 200;
+      i += 1) {
+    var ch = raw.charAt(i);
+    var code = raw.charCodeAt(i);
+    out += (ch === "/" || code === 92 || code < 32 ||
+      code === 127) ? "-" : ch;
+  }
+  var dotsOnly = out.length > 0;
+  for (var j = 0; j < out.length; j += 1) {
+    if (out.charAt(j) !== ".") dotsOnly = false;
+  }
+  return (!out || dotsOnly) ? "file" : out;
+}
+function videoPlayStateLabel(state) {
+  if (state === "loading") return "Loading video…";
+  if (state === "playing") return "Playing";
+  if (state === "paused") return "Paused";
+  if (state === "ended") return "Finished — play again";
+  if (state === "unavailable") {
+    return "Video unavailable";
+  }
+  return "Not played yet";
+}
+function videoDownloadStateLabel(state) {
+  if (state === "loading") return "Fetching video…";
+  if (state === "ready") return "Download started";
+  if (state === "unavailable") {
+    return "Video unavailable";
+  }
+  return "Not downloaded yet";
+}
+/* video-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -7001,6 +7143,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderVoicePanel();
     renderDocumentsPanel();
     renderImagesPanel();
+    renderVideoPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -10489,6 +10632,200 @@ function lightboxDownloadName(m){
   if (chatImagesFilter) {
     chatImagesFilter.addEventListener("change",
       renderImagesPanel);
+  }
+
+  var chatVideoOpen = false;
+  var chatVideoUrls = {};
+  var chatVideoSignature = "";
+  function jumpToVideoRow(row) {
+    var entry = chatTranscript[row.index];
+    var ok = false;
+    if (entry && entry._node) {
+      var list = Array.isArray(entry.attachments)
+        ? entry.attachments
+        : (entry.media ? [entry.media] : []);
+      list.forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && d.id === row.mediaId &&
+            d.kind === "video") ok = true;
+      });
+    }
+    if (!ok) {
+      toast("That video is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderVideoPanel() {
+    var total = buildVideoPanel(
+      chatTranscript, chatSyncFloor, "", "all").total;
+    var toggle = $("chat-video-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Video (" + total + ")" : "Video";
+      toggle.setAttribute("aria-expanded",
+        chatVideoOpen ? "true" : "false");
+    }
+    var bar = $("chat-video-bar");
+    if (!bar) return;
+    bar.hidden = !chatVideoOpen;
+    if (!chatVideoOpen) { chatVideoSignature = ""; return; }
+    var search = $("chat-video-search");
+    var filter = $("chat-video-filter");
+    var panel = buildVideoPanel(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      filter ? filter.value : "all");
+    /* Rebuilding the list would kill a playing player, so
+     * an unchanged panel (same rows, search and filter)
+     * is left exactly as it is. */
+    var signature = panel.query + "|" + panel.filter +
+      "|" + panel.items.map(function (r) {
+        return r.mediaId;
+      }).join(",");
+    if (signature === chatVideoSignature) return;
+    chatVideoSignature = signature;
+    $("chat-video-head").textContent =
+      videoPanelHeader(panel);
+    var list = $("chat-video-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = videoItemLabel(row);
+      div.appendChild(label);
+      var state = document.createElement("span");
+      state.textContent = videoPlayStateLabel("idle");
+      var player = document.createElement("video");
+      player.controls = true;
+      player.preload = "none";
+      player.style.maxWidth = "100%";
+      var play = document.createElement("button");
+      play.type = "button";
+      play.textContent = "Play";
+      (function (r, p, st, btn) {
+        ["play", "pause", "ended", "error"]
+          .forEach(function (ev) {
+            p.addEventListener(ev, function () {
+              st.textContent = videoPlayStateLabel(
+                ev === "play" ? "playing"
+                : ev === "pause"
+                  ? (p.ended ? "ended" : "paused")
+                : ev === "ended" ? "ended"
+                : "unavailable");
+            });
+          });
+        btn.addEventListener("click", function () {
+          if (p.src) { p.play(); return; }
+          st.textContent = videoPlayStateLabel("loading");
+          if (chatVideoUrls[r.mediaId]) {
+            p.src = chatVideoUrls[r.mediaId];
+            p.play();
+            return;
+          }
+          apiBlob("/console/media?id=" +
+            encodeURIComponent(r.mediaId))
+            .then(function (blob) {
+              var url = URL.createObjectURL(blob);
+              chatVideoUrls[r.mediaId] = url;
+              p.src = url;
+              p.play();
+            })
+            .catch(function (err) {
+              st.textContent =
+                videoPlayStateLabel("unavailable") +
+                ": " + err.message;
+            });
+        });
+      })(row, player, state, play);
+      div.appendChild(play);
+      div.appendChild(player);
+      div.appendChild(state);
+      var dlState = document.createElement("span");
+      dlState.textContent =
+        videoDownloadStateLabel("idle");
+      var download = document.createElement("button");
+      download.type = "button";
+      download.textContent = "Download";
+      (function (r, st, btn) {
+        btn.addEventListener("click", function () {
+          function save(url) {
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = videoDownloadName(r);
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            st.textContent =
+              videoDownloadStateLabel("ready");
+          }
+          if (chatVideoUrls[r.mediaId]) {
+            save(chatVideoUrls[r.mediaId]);
+            return;
+          }
+          st.textContent =
+            videoDownloadStateLabel("loading");
+          apiBlob("/console/media?id=" +
+            encodeURIComponent(r.mediaId))
+            .then(function (blob) {
+              var url = URL.createObjectURL(blob);
+              chatVideoUrls[r.mediaId] = url;
+              save(url);
+            })
+            .catch(function (err) {
+              st.textContent =
+                videoDownloadStateLabel("unavailable") +
+                ": " + err.message;
+            });
+        });
+      })(row, dlState, download);
+      div.appendChild(download);
+      div.appendChild(dlState);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (r) {
+        jump.addEventListener("click", function () {
+          jumpToVideoRow(r);
+        });
+      })(row);
+      div.appendChild(jump);
+      list.appendChild(div);
+    });
+  }
+  var chatVideoToggle = $("chat-video-toggle");
+  if (chatVideoToggle) {
+    chatVideoToggle.addEventListener("click",
+      function () {
+        chatVideoOpen = !chatVideoOpen;
+        renderVideoPanel();
+      });
+  }
+  var chatVideoClose = $("chat-video-close");
+  if (chatVideoClose) {
+    chatVideoClose.addEventListener("click",
+      function () {
+        chatVideoOpen = false;
+        renderVideoPanel();
+      });
+  }
+  var chatVideoSearch = $("chat-video-search");
+  if (chatVideoSearch) {
+    chatVideoSearch.addEventListener("input",
+      renderVideoPanel);
+  }
+  var chatVideoFilter = $("chat-video-filter");
+  if (chatVideoFilter) {
+    chatVideoFilter.addEventListener("change",
+      renderVideoPanel);
   }
 
   var chatStatsOpen = false;

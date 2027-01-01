@@ -156,6 +156,7 @@
         <button id="chat-voice-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-voice-bar">Voice</button>
         <button id="chat-documents-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-documents-bar">Documents</button>
         <button id="chat-images-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-images-bar">Images</button>
+        <button id="chat-video-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-video-bar">Video</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -239,6 +240,13 @@
         <label>Show <select id="chat-images-filter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-images-list"></div>
         <button id="chat-images-close" class="btn btn-ghost" type="button">Close images</button>
+      </div>
+      <div id="chat-video-bar" hidden aria-label="Video panel">
+        <div id="chat-video-head" role="status"></div>
+        <input id="chat-video-search" type="search" placeholder="Search videos in this window" aria-label="Search videos">
+        <label>Show <select id="chat-video-filter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+        <div id="chat-video-list"></div>
+        <button id="chat-video-close" class="btn btn-ghost" type="button">Close video</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
