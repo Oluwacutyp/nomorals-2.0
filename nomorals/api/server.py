@@ -2373,6 +2373,38 @@ class APIServer:
                 "POST", "/console/notify-preference",
                 {"notify": notify})
 
+        @self.route("POST", "/console/read-state",
+                    description="Record synced "
+                                "Devon web-console "
+                                "read state "
+                                "(owner only); "
+                                "only ever moves "
+                                "forward")
+        def console_read_state(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            read_seq = body.get("read_seq")
+            if isinstance(read_seq, bool) or \
+                    not isinstance(read_seq, int) or \
+                    read_seq < 0:
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_read_seq",
+                    "error": "read_seq must be "
+                             "a whole number; "
+                             "nothing was changed"}
+            # Only the number crosses the
+            # bridge; claimed words, devices
+            # or counts cannot ride, and the
+            # adapter max-merges.
+            return server._console_call(
+                "POST", "/console/read-state",
+                {"read_seq": read_seq})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "

@@ -1864,6 +1864,71 @@ function notifySyncStatus(want, supported,
     "still needs its own permission.";
 }
 /* notifysync:end */
+/* readsync:start — pure read-state sync
+ * logic, node-tested by extraction,
+ * identical in both UIs. The read seq (the
+ * newest synced entry this owner has seen)
+ * syncs through Devon as a number only, so
+ * reading on one device clears the unread
+ * count on every device. It only ever moves
+ * forward (max-merge): a stale device can
+ * never make a read message unread again.
+ * Unset (null) is distinct from 0 (nothing
+ * read yet is not a choice to sync). */
+function cleanReadSeq(raw) {
+  return typeof raw === "number" &&
+    isFinite(raw) && Math.floor(raw) === raw &&
+    raw >= 0 && raw <= 9007199254740991
+    ? raw : null;
+}
+function cleanReadOps(raw) {
+  /* Pending advances queued while Devon is
+   * unreachable, merged to the furthest
+   * read; junk never queues, and 0 (nothing
+   * read) is not an advance. */
+  var merged = null;
+  if (!Array.isArray(raw)) return [];
+  raw.forEach(function (op) {
+    if (op && typeof op === "object") {
+      var seq = cleanReadSeq(op.read_seq);
+      if (seq !== null && seq > 0 &&
+          (merged === null || seq > merged))
+        merged = seq;
+    }
+  });
+  return merged === null ? []
+    : [{read_seq: merged}];
+}
+function applyReadOps(base, ops) {
+  var clean = cleanReadOps(ops);
+  var seq = cleanReadSeq(base) || 0;
+  if (clean.length && clean[0].read_seq > seq)
+    seq = clean[0].read_seq;
+  return seq;
+}
+function readOpsAfterFlush(ops, sent) {
+  /* Drop only what the flush carried; a
+   * further advance made in flight stays
+   * queued. */
+  var current = cleanReadOps(ops);
+  if (!current.length || !sent ||
+      current[0].read_seq <=
+        (cleanReadSeq(sent.read_seq) || 0))
+    return [];
+  return current;
+}
+function readSeedPlan(synced, legacy) {
+  /* First sync: this browser's pre-sync
+   * read seq seeds an unset synced seq, and
+   * a further legacy read merges forward
+   * over a lower synced seq — reading more
+   * here is never lost, and a lower legacy
+   * value never pulls the synced seq back. */
+  var base = cleanReadSeq(synced) || 0;
+  var local = cleanReadSeq(legacy) || 0;
+  return local > base ? [{read_seq: local}] : [];
+}
+/* readsync:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -4365,6 +4430,163 @@ function notifyWantNoteSync(raw) {
   favouritesWrite(NOTIFY_WANT_KEY, synced);
   notifyWantApply();
   notifyWantFlush();
+}
+var READ_SEQ_KEY =
+  "devon.web.read.seq.v1";
+var READ_SEQ_OPS_KEY =
+  "devon.web.read.seq.ops.v1";
+var READ_SEQ_MERGED_KEY =
+  "devon.web.read.seq.merged.v1";
+var readSeqBase = (function () {
+  var cached = favouritesRead(
+    READ_SEQ_KEY, undefined);
+  return cached === undefined ? undefined
+    : cleanReadSeq(cached);
+})();
+var readSeqPost = null;
+var readSeqFlushing = false;
+var readSeqSyncError = "";
+var readSeqAppliers = [];
+function readSeqLegacy() {
+  /* Pre-sync the read seq lived under a
+   * per-UI key; either may hold this
+   * browser's furthest read. */
+  var best = 0;
+  ["devon.web.chat.readseq",
+   "devon.console.chat.readseq"]
+    .forEach(function (key) {
+      try {
+        var seq = cleanReadSeq(parseInt(
+          localStorage.getItem(key) || "0",
+          10));
+        if (seq !== null && seq > best)
+          best = seq;
+      } catch (e) { /* unreadable: no seed */ }
+    });
+  return best;
+}
+function readSeqOps() {
+  return cleanReadOps(favouritesRead(
+    READ_SEQ_OPS_KEY, []));
+}
+function readSeqCurrent() {
+  var seq = applyReadOps(
+    readSeqBase === undefined ? null
+      : readSeqBase, readSeqOps());
+  if (readSeqBase === undefined) {
+    var legacy = readSeqLegacy();
+    if (legacy > seq) seq = legacy;
+  }
+  return seq;
+}
+function readSeqApply() {
+  var seq = readSeqCurrent();
+  if (seq > 0) {
+    /* Keep both legacy keys at least this
+     * far so a reload (either UI) starts
+     * from the synced read, never behind
+     * it; never lower a key a this-browser
+     * clear advanced locally. */
+    ["devon.web.chat.readseq",
+     "devon.console.chat.readseq"]
+      .forEach(function (key) {
+        try {
+          var held = parseInt(
+            localStorage.getItem(key) || "0",
+            10) || 0;
+          if (seq > held)
+            localStorage.setItem(
+              key, String(seq));
+        } catch (e) { /* applies this tab */ }
+      });
+  }
+  readSeqAppliers.forEach(function (fn) {
+    fn(seq);
+  });
+  return seq;
+}
+function readSeqQueue(seq) {
+  favouritesWrite(READ_SEQ_OPS_KEY,
+    cleanReadOps(readSeqOps().concat(
+      [{read_seq: seq}])));
+}
+function readSeqRecord(seq) {
+  var clean = cleanReadSeq(seq);
+  if (!clean || clean <= readSeqCurrent())
+    return;
+  readSeqQueue(clean);
+  readSeqSyncError = "";
+  readSeqApply();
+  readSeqFlush();
+}
+function readSeqFlush() {
+  /* Never flush before the first sync that
+   * reports the read seq: a stale browser
+   * must merge with the synced seq first.
+   * The server max-merges too, so a queued
+   * advance can never pull another device
+   * back to unread. */
+  if (readSeqFlushing || !readSeqPost ||
+      readSeqBase === undefined) return;
+  var ops = readSeqOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  readSeqFlushing = true;
+  var ok = false;
+  readSeqPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(READ_SEQ_OPS_KEY,
+      readOpsAfterFlush(readSeqOps(), op));
+    if (d && "read_seq" in d) {
+      readSeqBase = cleanReadSeq(d.read_seq);
+      favouritesWrite(
+        READ_SEQ_KEY, readSeqBase);
+    }
+    readSeqSyncError = "";
+  }).catch(function () {
+    readSeqSyncError = "Read state not " +
+      "synced yet — kept in this browser " +
+      "until Devon is reachable.";
+  }).then(function () {
+    readSeqFlushing = false;
+    readSeqApply();
+    if (ok) readSeqFlush();
+  });
+}
+function readSeqNoteSync(raw) {
+  /* Undefined means the server said nothing
+   * about the read seq (older Devon): keep
+   * the local read, seed nothing. Null is
+   * unset; a number is the synced seq. */
+  if (raw === undefined) {
+    if (readSeqOps().length) {
+      readSeqSyncError = "Read state not " +
+        "synced yet — Devon did not report " +
+        "the read state.";
+      readSeqApply();
+    }
+    return;
+  }
+  var synced = cleanReadSeq(raw);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      READ_SEQ_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    readSeedPlan(synced, readSeqLegacy())
+      .forEach(function (op) {
+        readSeqQueue(op.read_seq);
+      });
+    try {
+      localStorage.setItem(
+        READ_SEQ_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue */ }
+  }
+  readSeqBase = synced;
+  favouritesWrite(READ_SEQ_KEY, synced);
+  readSeqApply();
+  readSeqFlush();
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -9888,8 +10110,8 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     });
   }
 
-  /* Unread awareness DOM: per-browser read seq + opt-in
-   * notify want synced through Devon (permission stays
+  /* Unread awareness DOM: read seq + opt-in notify
+   * want synced through Devon (permission stays
    * per-browser). Permission is requested only from the
    * explicit toggle or Allow button, never unasked. */
   var CHAT_READ_KEY = "devon.web.chat.readseq";
@@ -9924,6 +10146,10 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     if (m > unreadReadSeq) {
       unreadReadSeq = m;
       saveUnreadRead();
+      /* Viewing is reading everywhere: record
+       * the advance so other devices clear
+       * their unread count too. */
+      readSeqRecord(m);
     }
   }
   function maybeNotifyUnread(count) {
@@ -9952,6 +10178,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     if (btn) {
       btn.hidden = count <= 0;
       btn.textContent = unreadJumpLabel(count);
+      btn.title = readSeqSyncError || "";
     }
     document.title = unreadTitle(unreadBaseTitle, count);
     if (notify && count > unreadLastCount) {
@@ -10002,6 +10229,16 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       unreadNotifyOn = want;
       syncNotifyToggle();
     });
+    readSeqAppliers.push(function (seq) {
+      /* A synced read from another device
+       * clears this browser's unread too;
+       * it never moves this browser back. */
+      if (seq > unreadReadSeq) {
+        unreadReadSeq = seq;
+        saveUnreadRead();
+      }
+      refreshUnread(false);
+    });
     var box = $("chat-notify");
     if (box) box.addEventListener("change", function () {
       /* Ticking records the want everywhere; the
@@ -10028,6 +10265,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     });
     notifyWantApply();
     syncNotifyToggle();
+    readSeqApply();
     refreshUnread(false);
   }
 
@@ -10864,6 +11102,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
     return api("/console/notify-preference", {
       method: "POST",
       body: { notify: op.notify },
+    });
+  };
+  readSeqPost = function (op) {
+    return api("/console/read-state", {
+      method: "POST",
+      body: { read_seq: op.read_seq },
     });
   };
   function setSaved(id, want) {
@@ -11987,12 +12231,14 @@ function lightboxDownloadName(m){
                                  recentsRaw,
                                  emojiRecentsRaw,
                                  preferencesRaw,
-                                 notifyRaw) {
+                                 notifyRaw,
+                                 readRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
     preferencesNoteSync(preferencesRaw);
     notifyWantNoteSync(notifyRaw);
+    readSeqNoteSync(readRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -12129,7 +12375,8 @@ function lightboxDownloadName(m){
               d2 && d2.recents,
               d2 && d2.emoji_recents,
               d2 ? d2.preferences : undefined,
-            d2 ? d2.notify_want : undefined);
+            d2 ? d2.notify_want : undefined,
+            d2 ? d2.read_seq : undefined);
             noteChatCursor(d2);
           });
       }
@@ -12139,7 +12386,8 @@ function lightboxDownloadName(m){
         d && d.reminders, d && d.favourites,
         d && d.recents, d && d.emoji_recents,
         d ? d.preferences : undefined,
-          d ? d.notify_want : undefined);
+          d ? d.notify_want : undefined,
+          d ? d.read_seq : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
