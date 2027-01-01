@@ -14680,12 +14680,23 @@ return;}
 if(text.length>20000){meta.textContent=
 "Edited text is over 20000 characters — shorten it; "+
 "nothing was changed.";return;}
+save.disabled=true;cancel.disabled=true;
 call("/console/transcript/edit",{method:"POST",
 body:JSON.stringify({id:e.id,text:text,
 device:placeDevice()})}).then(function(d){
-done();applyLocalUpdate(d.entry);meta.textContent=
-"Message edited; other devices pick it up on next sync.";
-}).catch(function(err){meta.textContent=
+var plan=editSavePlan(text,box.value);
+if(plan.keepBox){
+if(openEditBoxes[e.id]){
+openEditBoxes[e.id].base=text;
+openEditBoxes[e.id].warned=false;}
+save.disabled=false;cancel.disabled=false;}
+else done();
+applyLocalUpdate(d.entry);meta.textContent=
+"Message edited; other devices pick it up on next sync."+
+editSaveKeptNote(plan);
+}).catch(function(err){
+save.disabled=false;cancel.disabled=false;
+meta.textContent=
 "Could not edit: "+err.message;});};
 row.appendChild(save);row.appendChild(cancel);
 tagEntryFocus(row,e.id);}
@@ -15755,6 +15766,27 @@ function editBoxPlan(saved,entries){
       reason:e&&e.deleted===true?"deleted":"gone"});});
   return {keep:keep,drop:drop};}
 /* editbox:end */
+
+/* editsave:start — pure edit-save race logic,
+ * node-tested by extraction; identical in both UIs.
+ * Save captures the box words but the box stays editable
+ * in flight, so success may only close a box still holding
+ * exactly the saved words; anything typed since is newer
+ * unsaved work and stays open. Junk never closes a box
+ * it cannot read. */
+function editSavePlan(sentText, currentText) {
+  if (typeof sentText !== "string" ||
+      typeof currentText !== "string")
+    return { keepBox: true };
+  return { keepBox: currentText !== sentText };
+}
+function editSaveKeptNote(plan) {
+  if (!plan || plan.keepBox !== true) return "";
+  return " Your newer words typed while saving are " +
+    "kept in the edit box, unsaved — Save edit again " +
+    "to apply them.";
+}
+/* editsave:end */
 /* panelcache:start — pure logic, identical in both UIs */
 function panelCacheLiveIds(entries,floor){
   var fl=(typeof floor==="number"&&floor>0&&isFinite(floor)&&
