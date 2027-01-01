@@ -3729,6 +3729,138 @@ function documentDownloadStateLabel(state) {
   return "Not downloaded yet";
 }
 /* documents-panel:end */
+/* images-panel:start — pure images panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists retained-window image attachments in
+ * one place with in-panel Open and Download; the
+ * gallery mixes every media kind, and Download lives
+ * only inside the lightbox after tapping a thumbnail.
+ * Descriptors only (opaque id via exportAttachment):
+ * bytes are fetched with the owner header when Open or
+ * Download is pressed, never from a credential in a URL, the
+ * saved name is sanitized, and media past its server
+ * TTL answers expired in words. Queued, undelivered,
+ * deleted and forged entries never list; words at/under
+ * the clear floor never list. */
+function imagesPanelFilter(raw) {
+  return ["you", "devon"].indexOf(raw) >= 0 ? raw : "all";
+}
+function buildImagesPanel(rawEntries, floor, query,
+    filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase();
+  var f = imagesPanelFilter(filter);
+  var rows = [], total = 0, seen = {};
+  entries.forEach(function (entry, idx) {
+    if (!entry || typeof entry !== "object" ||
+        entry.undelivered === true ||
+        entry.queued === true ||
+        entry.deleted === true) return;
+    var role = entry.role === "user" ? "you" : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+      ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    var list = [];
+    (Array.isArray(entry.attachments)
+      ? entry.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(entry.media);
+      if (single) list = [single];
+    }
+    var preview = String(entry.text || "")
+      .replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    list.forEach(function (d) {
+      if (d.kind !== "image" || seen[d.id]) return;
+      seen[d.id] = true;
+      total += 1;
+      if ((f === "you" || f === "devon") && role !== f) {
+        return;
+      }
+      var row = { index: idx, mediaId: d.id,
+        sender: role === "devon" ? "Devon" : "you",
+        role: role, name: d.name, caption: d.caption,
+        mime: d.mime, preview: preview,
+        ts: (typeof entry.ts === "number" &&
+          isFinite(entry.ts) && entry.ts > 0)
+          ? entry.ts : 0 };
+      var hay = (row.sender + " image " + row.name +
+        " " + row.caption + " " + row.mime + " " +
+        row.preview).toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      rows.push(row);
+    });
+  });
+  return { total: total, items: rows, query: q,
+    filter: f };
+}
+function imagesPanelHeader(panel) {
+  var scope = "Only images in the retained window " +
+    "in this browser are listed. Download fetches the " +
+    "bytes with your owner header; a image past its " +
+    "server expiry answers expired in words instead " +
+    "of downloading.";
+  if (!panel.total) {
+    return "Images — none in this window. " + scope;
+  }
+  var head = "Images — " + panel.total +
+    (panel.total === 1 ? " image. " : " images. ");
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No image matches that search " +
+      "or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function imageItemLabel(row) {
+  var parts = ["image · from " + row.sender];
+  if (row.caption) parts.push(row.caption);
+  if (row.name) parts.push("[" + row.name + "]");
+  if (row.mime) parts.push(row.mime);
+  if (row.preview) parts.push(row.preview);
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+function imageDownloadName(row) {
+  var raw = String((row && row.name) || "file");
+  var out = "";
+  for (var i = 0; i < raw.length && out.length < 200;
+      i += 1) {
+    var ch = raw.charAt(i);
+    var code = raw.charCodeAt(i);
+    out += (ch === "/" || code === 92 || code < 32 ||
+      code === 127) ? "-" : ch;
+  }
+  var dotsOnly = out.length > 0;
+  for (var j = 0; j < out.length; j += 1) {
+    if (out.charAt(j) !== ".") dotsOnly = false;
+  }
+  return (!out || dotsOnly) ? "file" : out;
+}
+function imageDownloadStateLabel(state) {
+  if (state === "loading") return "Fetching image…";
+  if (state === "ready") return "Download started";
+  if (state === "unavailable") {
+    return "Image unavailable";
+  }
+  return "Not downloaded yet";
+}
+/* images-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6868,6 +7000,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderQuotedPanel();
     renderVoicePanel();
     renderDocumentsPanel();
+    renderImagesPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -10177,6 +10310,185 @@ function lightboxDownloadName(m){
   if (chatDocumentsFilter) {
     chatDocumentsFilter.addEventListener("change",
       renderDocumentsPanel);
+  }
+
+  var chatImagesOpen = false;
+  var chatImagesUrls = {};
+  function jumpToImageRow(row) {
+    var entry = chatTranscript[row.index];
+    var ok = false;
+    if (entry && entry._node) {
+      var list = Array.isArray(entry.attachments)
+        ? entry.attachments
+        : (entry.media ? [entry.media] : []);
+      list.forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && d.id === row.mediaId &&
+            d.kind === "image") ok = true;
+      });
+    }
+    if (!ok) {
+      toast("That image is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderImagesPanel() {
+    var total = buildImagesPanel(
+      chatTranscript, chatSyncFloor, "", "all").total;
+    var toggle = $("chat-images-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Images (" + total + ")" : "Images";
+      toggle.setAttribute("aria-expanded",
+        chatImagesOpen ? "true" : "false");
+    }
+    var bar = $("chat-images-bar");
+    if (!bar) return;
+    bar.hidden = !chatImagesOpen;
+    if (!chatImagesOpen) return;
+    var search = $("chat-images-search");
+    var filter = $("chat-images-filter");
+    var panel = buildImagesPanel(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      filter ? filter.value : "all");
+    $("chat-images-head").textContent =
+      imagesPanelHeader(panel);
+    var list = $("chat-images-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = imageItemLabel(row);
+      div.appendChild(label);
+      var state = document.createElement("span");
+      state.textContent =
+        imageDownloadStateLabel("idle");
+      var download = document.createElement("button");
+      download.type = "button";
+      download.textContent = "Download";
+      (function (r, st, btn) {
+        btn.addEventListener("click", function () {
+          function save(url) {
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = imageDownloadName(r);
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            st.textContent =
+              imageDownloadStateLabel("ready");
+          }
+          if (chatImagesUrls[r.mediaId]) {
+            save(chatImagesUrls[r.mediaId]);
+            return;
+          }
+          st.textContent =
+            imageDownloadStateLabel("loading");
+          apiBlob("/console/media?id=" +
+            encodeURIComponent(r.mediaId))
+            .then(function (blob) {
+              var url = URL.createObjectURL(blob);
+              chatImagesUrls[r.mediaId] = url;
+              save(url);
+            })
+            .catch(function (err) {
+              st.textContent =
+                imageDownloadStateLabel("unavailable") +
+                ": " + err.message;
+            });
+        });
+      })(row, state, download);
+      div.appendChild(download);
+      div.appendChild(state);
+      var view = document.createElement("img");
+      view.alt = row.caption || row.name || "image";
+      view.hidden = true;
+      view.style.maxWidth = "100%";
+      var open = document.createElement("button");
+      open.type = "button";
+      open.textContent = "Open";
+      (function (r, st, vw, btn) {
+        btn.addEventListener("click", function () {
+          if (!vw.hidden) {
+            vw.hidden = true;
+            btn.textContent = "Open";
+            return;
+          }
+          function show(url) {
+            vw.src = url;
+            vw.hidden = false;
+            btn.textContent = "Hide";
+            st.textContent = "Image open";
+          }
+          if (chatImagesUrls[r.mediaId]) {
+            show(chatImagesUrls[r.mediaId]);
+            return;
+          }
+          st.textContent =
+            imageDownloadStateLabel("loading");
+          apiBlob("/console/media?id=" +
+            encodeURIComponent(r.mediaId))
+            .then(function (blob) {
+              var url = URL.createObjectURL(blob);
+              chatImagesUrls[r.mediaId] = url;
+              show(url);
+            })
+            .catch(function (err) {
+              st.textContent =
+                imageDownloadStateLabel("unavailable") +
+                ": " + err.message;
+            });
+        });
+      })(row, state, view, open);
+      div.appendChild(open);
+      div.appendChild(view);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (r) {
+        jump.addEventListener("click", function () {
+          jumpToImageRow(r);
+        });
+      })(row);
+      div.appendChild(jump);
+      list.appendChild(div);
+    });
+  }
+  var chatImagesToggle = $("chat-images-toggle");
+  if (chatImagesToggle) {
+    chatImagesToggle.addEventListener("click",
+      function () {
+        chatImagesOpen = !chatImagesOpen;
+        renderImagesPanel();
+      });
+  }
+  var chatImagesClose = $("chat-images-close");
+  if (chatImagesClose) {
+    chatImagesClose.addEventListener("click",
+      function () {
+        chatImagesOpen = false;
+        renderImagesPanel();
+      });
+  }
+  var chatImagesSearch = $("chat-images-search");
+  if (chatImagesSearch) {
+    chatImagesSearch.addEventListener("input",
+      renderImagesPanel);
+  }
+  var chatImagesFilter = $("chat-images-filter");
+  if (chatImagesFilter) {
+    chatImagesFilter.addEventListener("change",
+      renderImagesPanel);
   }
 
   var chatStatsOpen = false;
