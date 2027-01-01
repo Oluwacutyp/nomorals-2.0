@@ -15,9 +15,19 @@ its own HTTP in-process). Endpoints, all JSON:
 * ``POST /console/message {"text": ...}`` — one owner message into the
   runtime; replies are captured, not returned inline (the browser poll
   loop drains them — see :meth:`WebAdapter.take_parts`).
-* ``GET /console/parts`` — drain captured reply parts for ``web:console``
-  (oldest first; each part delivered once).
-* ``GET /console/typing`` — whether a typing indicator should render.
+* ``GET /console/parts?session_id=...`` — reply parts for that browser
+  session (oldest first). Capture is a bounded per-chat log and every
+  session drains from its own cursor, so two tabs polling at once each
+  receive the complete reply stream instead of splitting parts between
+  them. A session first seen on ``POST /console/message`` is registered
+  before delivery, so its reply is never behind its cursor; a brand-new
+  session starts at the end of the log (no replay into a fresh tab).
+  Parts that expire from the bounded log before a session reads them
+  are reported as ``dropped``, never silently lost. No ``session_id``
+  keeps the legacy shared-cursor drain for old clients.
+* ``GET /console/typing?session_id=...`` — whether a typing indicator
+  should render (conversation-level state; the session id only keeps
+  that session's cursor registration alive).
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
@@ -89,9 +99,10 @@ if(!r.ok){var e=new Error(d.error||("console answered "+r.status));e.status=r.st
 function fail(e){if(e.status===403){document.getElementById("tokenbox").hidden=false;
 meta.textContent="Console token needed or rejected — enter it above. It stays in this tab only, never in the URL.";}
 else meta.textContent="That did not reach Devon: "+e.message;}
-function poll(){return call("/console/parts").then(function(d){
+function poll(){return call("/console/parts?session_id="+encodeURIComponent(sid)).then(function(d){
+if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before this tab read them.)");
 (d.parts||[]).forEach(function(p){add("devon",p);});
-return call("/console/typing").then(function(t){
+return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function(t){
 meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
 document.getElementById("savetoken").onclick=function(){
 sessionStorage.setItem("devon.console.token",document.getElementById("token").value);
@@ -120,6 +131,35 @@ _MAX_BODY_BYTES = register_cap(
     1_000_000,
     area="social",
     what="largest web-console request body accepted, bytes (0 = unlimited)",
+    protective=True,
+)
+
+#: Reply-capture bounds. The per-chat parts log is trimmed to this many
+#: newest parts; a session that falls further behind is told how many
+#: parts it dropped instead of silently losing them.
+_MAX_PARTS_RETAINED = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_PARTS_RETAINED",
+    500,
+    area="social",
+    what="reply parts retained per web-console chat for session cursors",
+    protective=True,
+)
+
+#: Browser sessions tracked per adapter; the least recently seen are
+#: evicted past this, and idle sessions expire after the TTL below.
+_MAX_SESSIONS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_SESSIONS",
+    64,
+    area="social",
+    what="browser sessions tracked for web-console reply cursors",
+    protective=True,
+)
+
+_SESSION_TTL_SECONDS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_SESSION_TTL_SECONDS",
+    3600,
+    area="social",
+    what="idle seconds before a web-console browser session expires",
     protective=True,
 )
 
@@ -214,6 +254,11 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             message_id=f"web-{int(time.time() * 1000)}",
             meta=meta,
         )
+        if session_id:
+            # Register before delivery: the session cursor starts at
+            # the current end of the log, so the reply this message
+            # earns is always ahead of it, never replayed or missed.
+            adapter.note_session(adapter.chat.key, session_id)
         adapter._deliver(adapter._handler, message)
         self._send_json(200, {"ok": True, "chat": message.chat.key})
 
@@ -232,12 +277,22 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "error": "bad token"})
             return
         adapter = self.adapter
-        if path == "/console/parts":
-            self._send_json(200, {"ok": True,
-                                  "parts": adapter.take_parts(adapter.chat.key)})
-        elif path == "/console/typing":
-            self._send_json(200, {"ok": True,
-                                  "typing": adapter.typing_active(adapter.chat.key)})
+        if path in ("/console/parts", "/console/typing"):
+            query = urllib.parse.parse_qs(parsed.query)
+            session_id = query.get("session_id", [""])[0]
+            if session_id and not _SESSION_ID_RE.match(session_id):
+                self._send_json(400, {"ok": False,
+                                      "error": "invalid session_id"})
+                return
+            if path == "/console/parts":
+                parts, dropped = adapter.drain_parts(
+                    adapter.chat.key, session_id)
+                self._send_json(200, {"ok": True, "parts": parts,
+                                      "dropped": dropped})
+            else:
+                self._send_json(200, {"ok": True, "typing":
+                                      adapter.typing_active(
+                                          adapter.chat.key, session_id)})
         else:
             self._send_json(404, {"ok": False})
 
@@ -266,7 +321,15 @@ class WebAdapter(ChatAdapter):
         self.token = token
         self._server: ThreadingHTTPServer | None = None
         self._handler: IncomingHandler | None = None
-        self._parts: dict[str, list[str]] = {}
+        #: Bounded reply log per chat key: (sequence, text) oldest
+        #: first. Sessions drain from their own cursor into this log,
+        #: so concurrent tabs cannot steal parts from each other.
+        self._parts_log: dict[str, list[tuple[int, str]]] = {}
+        self._parts_seq: dict[str, int] = {}
+        #: (chat key, session id) -> {"cursor": last delivered seq,
+        #: "seen": last activity}. Session id "" is the legacy shared
+        #: cursor for clients that send none.
+        self._sessions: dict[tuple[str, str], dict[str, float]] = {}
         self._lock = threading.Lock()
         self._last_send: dict[str, float] = {}
         #: Typing indicator state per chat key: unix timestamp until which
@@ -337,21 +400,96 @@ class WebAdapter(ChatAdapter):
 
             text = render_numbered(text, buttons, chat.key)
         with self._lock:
-            self._parts.setdefault(chat.key, []).append(text)
+            seq = self._parts_seq.get(chat.key, 0) + 1
+            self._parts_seq[chat.key] = seq
+            log = self._parts_log.setdefault(chat.key, [])
+            log.append((seq, text))
+            if _MAX_PARTS_RETAINED and len(log) > _MAX_PARTS_RETAINED:
+                del log[:len(log) - _MAX_PARTS_RETAINED]
             self._last_send[chat.key] = time.time()
         self.stats["sent"] += 1
         return SendResult(ok=True, platform=self.name,
                           message_id=f"web-{int(time.time() * 1000)}")
 
-    def take_parts(self, key: str) -> list[str]:
-        """Drain captured reply parts for one chat (oldest first)."""
-        with self._lock:
-            return self._parts.pop(key, [])
+    def _session_locked(self, key: str, session_id: str,
+                        now: float) -> dict[str, float]:
+        """The session's cursor entry, registering it if new.
 
-    def pending_parts(self, key: str) -> list[str]:
-        """Peek without draining."""
+        Caller holds the lock. A named session starts at the current
+        end of the log (a fresh tab gets no replay; its POST registers
+        it before the reply exists). The legacy "" session starts at
+        the beginning, preserving the old drain-everything-pending
+        shape for clients that send no session id. Idle sessions past
+        the TTL expire and the registry is capped, evicting the least
+        recently seen — bounded memory however many tabs come and go.
+        """
+        if _SESSION_TTL_SECONDS:
+            stale = [k for k, v in self._sessions.items()
+                     if now - v["seen"] > _SESSION_TTL_SECONDS]
+            for k in stale:
+                del self._sessions[k]
+        entry = self._sessions.get((key, session_id))
+        if entry is None:
+            cursor = 0 if not session_id else self._parts_seq.get(key, 0)
+            entry = {"cursor": float(cursor), "seen": now}
+            self._sessions[(key, session_id)] = entry
+            if _MAX_SESSIONS and len(self._sessions) > _MAX_SESSIONS:
+                oldest = sorted(
+                    self._sessions.items(), key=lambda kv: kv[1]["seen"])
+                for k, _v in oldest[:len(self._sessions) - _MAX_SESSIONS]:
+                    if k != (key, session_id):
+                        del self._sessions[k]
+        else:
+            entry["seen"] = now
+        return entry
+
+    def note_session(self, key: str, session_id: str) -> None:
+        """Register/refresh a browser session without draining."""
+        if not session_id:
+            return
         with self._lock:
-            return list(self._parts.get(key, []))
+            self._session_locked(key, session_id, time.time())
+
+    def drain_parts(self, key: str,
+                    session_id: str = "") -> tuple[list[str], int]:
+        """Parts past this session's cursor, plus how many expired.
+
+        Each session advances only its own cursor: two tabs polling
+        the same chat both receive every part exactly once. ``dropped``
+        counts parts trimmed from the bounded log before this session
+        read them — reported, never silently lost.
+        """
+        with self._lock:
+            entry = self._session_locked(key, session_id, time.time())
+            cursor = int(entry["cursor"])
+            log = self._parts_log.get(key, [])
+            dropped = 0
+            if log and cursor < log[0][0] - 1:
+                dropped = (log[0][0] - 1) - cursor
+            parts = [text for seq, text in log if seq > cursor]
+            entry["cursor"] = float(self._parts_seq.get(key, 0))
+            return parts, dropped
+
+    def take_parts(self, key: str, session_id: str = "") -> list[str]:
+        """Drain captured reply parts for one session (oldest first)."""
+        return self.drain_parts(key, session_id)[0]
+
+    def pending_parts(self, key: str,
+                      session_id: str = "") -> list[str]:
+        """Peek at what this session would drain, without advancing."""
+        with self._lock:
+            entry = self._sessions.get((key, session_id))
+            if entry is None:
+                # Unregistered named session would start at the end;
+                # legacy would start at the beginning. Peek must not
+                # register (it would pin a cursor nobody owns).
+                if session_id:
+                    return []
+                cursor = 0
+            else:
+                cursor = int(entry["cursor"])
+            return [text for seq, text in self._parts_log.get(key, [])
+                    if seq > cursor]
 
     def last_send_age(self, key: str) -> float | None:
         """Seconds since the last reply part for this chat (None = never)."""
@@ -372,15 +510,22 @@ class WebAdapter(ChatAdapter):
             self._typing_until[chat.key] = time.time() + float(seconds)
         return True
 
-    def typing_active(self, key: str) -> bool:
+    def typing_active(self, key: str, session_id: str = "") -> bool:
         """True while a typing indicator should render for this chat.
 
-        Consumed by the web console's poll loop. False when no typing
-        window is open or it has expired.
+        Consumed by the web console's poll loop. Typing is
+        conversation-level (the runtime's typing signal carries no
+        session), so every tab of the operator seat sees it; passing
+        a session id only keeps that session's cursor registration
+        alive while the tab is open. False when no typing window is
+        open or it has expired.
         """
+        now = time.time()
         with self._lock:
+            if session_id:
+                self._session_locked(key, session_id, now)
             until = self._typing_until.get(key, 0.0)
-        return time.time() < until
+        return now < until
 
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "") -> SendResult:

@@ -10,8 +10,9 @@ Four views, all real, all against Devon's actual API
 (`nomorals/api/server.py`):
 
 - **Chat** — sends messages to real Devon through her web console
-  (`POST /console/message`, replies drained from `GET /console/parts`,
-  typing from `GET /console/typing`): the same partner runtime, memory,
+  (`POST /console/message`, replies drained per browser session from
+  `GET /console/parts?session_id=...`, typing from
+  `GET /console/typing?session_id=...`): the same partner runtime, memory,
   settings and slash commands as Telegram/WhatsApp chat, owner token
   required. The API server bridges to the bot process's console adapter;
   the console credential stays server-side and never reaches the browser.
@@ -173,8 +174,8 @@ settings default) with the port open.
 | `GET /health` | server.py:622 | token | Version, schema, uptime, providers, runtime beacon |
 | `GET /ready` | server.py:607 | token | Database answers? |
 | `POST /console/message` | server.py (web-real-entry) | owner only | Message real Devon via the console runtime |
-| `GET /console/parts` | server.py (web-real-entry) | owner only | Drain Devon reply parts |
-| `GET /console/typing` | server.py (web-real-entry) | owner only | Devon typing state |
+| `GET /console/parts?session_id=` | server.py (web-session-parts) | owner only | Drain this browser session's Devon reply parts (own cursor) |
+| `GET /console/typing?session_id=` | server.py (web-session-parts) | owner only | Devon typing state |
 | `GET /events` | server.py:823 | `DB_READ` | Recent activity (polled) |
 | `GET /tools` | server.py:685 | token (filtered to grant) | Tools the token may call |
 | `GET /browser/sessions` | server.py (ux-session1) | `SYS_CONFIG` (owner) | Live browser session cards |
@@ -188,8 +189,14 @@ Pairing actions (`nomorals/social/pairing_web.py:238`): `pair_whatsapp`
 
 Chat flow: `POST /console/message {text, session_id}` returns
 `{ok, chat: "web:console"}` once the runtime has the turn; replies are
-captured parts drained by polling `GET /console/parts` (each part once),
-with `GET /console/typing` driving the typing line. Bridge failures are
+captured parts drained by polling
+`GET /console/parts?session_id=...` — capture is a bounded log and each
+browser session drains from its own cursor, so concurrent tabs each
+receive the complete reply stream exactly once instead of splitting
+parts; parts that expire before a tab reads them come back as
+`dropped` and the UI says so. `GET /console/typing?session_id=...`
+drives the typing line. The session id is per-tab (`sessionStorage`);
+the transcript persists in `localStorage` as shared history. Bridge failures are
 distinct honest codes — `console_not_configured`, `console_misconfigured`,
 `console_unreachable`, `console_auth_failed`, `console_upstream_error` —
 and a failed send stays visible in the transcript labelled undelivered.
@@ -204,9 +211,12 @@ as a header, never in the URL).
   is faked — if the connection is not set up, the page says so and names the
   cause instead of showing a spinner forever.
 - Chat is the full runtime on the `web:console` operator seat: slash
-  commands, memory and settings apply. Reply capture is chat-scoped, so
-  two browser tabs polling at once can split parts between them — one
-  active tab is the supported shape today. Media replies render as a
+  commands, memory and settings apply. Reply capture is per-session:
+  concurrent tabs each drain their own cursor over the bounded parts
+  log (500 parts retained, sessions capped and idle-expired), so no
+  tab steals another's reply; a tab opened after a reply landed gets
+  no replay, and expired parts are reported as dropped, not lost
+  silently. Media replies render as a
   `[media]` line (server paths are never leaked to the browser).
 - The status view polls; it is not a live stream (see "What it is not").
 - The token is stored in the browser. That is the standard approach for a

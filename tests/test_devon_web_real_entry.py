@@ -52,8 +52,8 @@ def _http(method, url, body=None, headers=None):
 class WebUiWiringTests(unittest.TestCase):
     def test_ui_talks_to_console_not_model_router(self):
         self.assertIn('api("/console/message"', JS)
-        self.assertIn('api("/console/parts")', JS)
-        self.assertIn('api("/console/typing")', JS)
+        self.assertIn('api("/console/parts" + q)', JS)
+        self.assertIn('api("/console/typing" + q)', JS)
         self.assertNotIn('api("/chat"', JS)
         self.assertNotIn("chatMessages", JS)
         self.assertNotIn("chat-temp", JS)

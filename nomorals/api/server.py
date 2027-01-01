@@ -782,7 +782,8 @@ class APIServer:
                                       "matches in both processes"}
             return 502, {"ok": False, "code": "console_upstream_error",
                          "error": f"Devon's console answered "
-                                  f"{exc.code} for {method} {path}"}
+                                  f"{exc.code} for {method} "
+                                  f"{path.split('?', 1)[0]}"}
         except (urllib.error.URLError, TimeoutError, OSError):
             return 503, {"ok": False, "code": "console_unreachable",
                          "error": "Devon's console is unreachable: is "
@@ -1560,21 +1561,33 @@ class APIServer:
             return server._console_call(
                 "POST", "/console/message", forwarded)
 
+        def _console_poll(path: str, query: dict[str, str]) -> Any:
+            # The browser session id selects that tab's reply cursor
+            # upstream, so concurrent tabs each drain their own
+            # complete stream. It is validated here and never treated
+            # as identity — owner auth already happened above.
+            server._require_owner()
+            session_id = str(query.get("session_id", "") or "")
+            if session_id and not _CONSOLE_SESSION_RE.match(session_id):
+                return 400, {"ok": False, "code": "invalid_session_id",
+                             "error": "invalid session_id"}
+            if session_id:
+                path = f"{path}?session_id={session_id}"
+            return server._console_call("GET", path)
+
         @self.route("GET", "/console/parts",
                     description="Drain Devon web-console reply parts "
-                                "(owner only)")
+                                "for one browser session (owner only)")
         def console_parts(body: dict[str, Any],
                           query: dict[str, str]) -> Any:
-            server._require_owner()
-            return server._console_call("GET", "/console/parts")
+            return _console_poll("/console/parts", query)
 
         @self.route("GET", "/console/typing",
                     description="Devon web-console typing state "
                                 "(owner only)")
         def console_typing(body: dict[str, Any],
                            query: dict[str, str]) -> Any:
-            server._require_owner()
-            return server._console_call("GET", "/console/typing")
+            return _console_poll("/console/typing", query)
 
         @self.route("POST", "/memory/remember", description="Store a memory record")
         def remember(body: dict[str, Any], query: dict[str, str]) -> dict[str, Any]:

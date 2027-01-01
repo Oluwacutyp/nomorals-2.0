@@ -7,8 +7,10 @@
  *   GET  /health       version, schema, uptime, providers, runtime beacon
  *   GET  /ready        {"ok": true} when the database answers, else 503
  *   POST /console/message {text, session_id} -> {ok, chat} (owner only)
- *   GET  /console/parts   -> {ok, parts:[...]} drained reply parts
- *   GET  /console/typing  -> {ok, typing} — the real Devon runtime
+ *   GET  /console/parts?session_id=... -> {ok, parts:[...], dropped}
+ *        this tab's own reply cursor — concurrent tabs each receive
+ *        the complete stream instead of splitting parts between them
+ *   GET  /console/typing?session_id=... -> {ok, typing}
  *                      (same memory/settings/commands as chat), bridged
  *                      by the API server to the bot process console;
  *                      NOT the raw model router (POST /chat).
@@ -239,15 +241,17 @@
   /* ── chat (real Devon via the web console bridge) ────────── */
 
   var CHAT_LS_KEY = "devon.web.chat.v1";
+  var CHAT_TAB_KEY = "devon.web.tab.session.v1";
   var chatTranscript = []; /* [{role, text}] this browser only */
+  /* Per-TAB session id (sessionStorage): two tabs of this browser
+   * must not share a reply cursor or they steal parts from each
+   * other. The transcript stays in localStorage, shared as history;
+   * only the cursor identity is per tab. Reloading this tab keeps
+   * its sessionStorage, so its cursor survives the reload. */
   var chatSessionId = "";
   var chatPollTimer = null;
   var chatWaitingSince = 0;
 
-  function newChatSession() {
-    chatSessionId = "web-" + Math.random().toString(36).slice(2) +
-      Date.now().toString(36);
-  }
   function loadChatState() {
     try {
       var raw = localStorage.getItem(CHAT_LS_KEY);
@@ -259,19 +263,28 @@
               typeof r.text === "string";
           }).slice(-100);
         }
-        if (typeof saved.sessionId === "string" &&
-            /^[A-Za-z0-9_-]{1,64}$/.test(saved.sessionId)) {
-          chatSessionId = saved.sessionId;
-        }
+        /* saved.sessionId (pre per-tab builds) is deliberately not
+         * reused: it was shared across tabs via localStorage, which
+         * is exactly the cursor collision this fixes. */
       }
     } catch (e) { /* private mode: transcript just doesn't persist */ }
-    if (!chatSessionId) newChatSession();
+    try {
+      var tab = sessionStorage.getItem(CHAT_TAB_KEY);
+      if (typeof tab === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(tab)) {
+        chatSessionId = tab;
+      }
+    } catch (e) { /* fall through to minting */ }
+    if (!chatSessionId) {
+      chatSessionId = "web-" + Math.random().toString(36).slice(2) +
+        Date.now().toString(36);
+      try { sessionStorage.setItem(CHAT_TAB_KEY, chatSessionId); }
+      catch (e) { /* cursor just won't survive reload */ }
+    }
   }
   function saveChatState() {
     try {
       localStorage.setItem(CHAT_LS_KEY, JSON.stringify({
         transcript: chatTranscript.slice(-100),
-        sessionId: chatSessionId,
       }));
     } catch (e) { /* ignore */ }
   }
@@ -292,15 +305,22 @@
     }
   }
 
-  /* One poll drains reply parts + typing. Parts are delivered once
-   * by the console, so a single poller owns draining; late replies
-   * after the wait window still render instead of being lost. */
+  /* One poll drains this tab's reply parts + typing. The session id
+   * selects this tab's own cursor server-side, so another tab
+   * polling at the same time receives its own complete stream and
+   * neither steals parts from the other; late replies after the
+   * wait window still render instead of being lost. */
   function pollConsole() {
-    return api("/console/parts").then(function (resp) {
+    var q = "?session_id=" + encodeURIComponent(chatSessionId);
+    return api("/console/parts" + q).then(function (resp) {
       var parts = (resp && resp.parts) || [];
+      if (resp && resp.dropped) {
+        chatAdd("devon", "(" + resp.dropped + " earlier reply part(s) " +
+          "expired before this tab read them.)", false);
+      }
       parts.forEach(function (part) { chatAdd("devon", String(part)); });
       if (parts.length) chatWaitingSince = 0;
-      return api("/console/typing").then(function (t) {
+      return api("/console/typing" + q).then(function (t) {
         if (t && t.typing) {
           $("chat-meta").textContent = "Devon is typing…";
         } else if (chatWaitingSince &&
