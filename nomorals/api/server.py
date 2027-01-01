@@ -2443,6 +2443,44 @@ class APIServer:
                 {"draft": draft,
                  "base_rev": base_rev})
 
+        @self.route("POST", "/console/outbox",
+                    description="Sync a queued-send "
+                                "preview / cancel "
+                                "(owner only); "
+                                "payload bytes "
+                                "never cross")
+        def console_outbox(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            action = body.get("action")
+            client_id = body.get("client_id")
+            item = body.get("item")
+            if action not in ("register", "remove",
+                              "cancel", "ack") or \
+                    not isinstance(client_id, str) or \
+                    (item is not None and
+                     not isinstance(item, dict)):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_outbox",
+                    "error": "action must be "
+                             "register, remove, "
+                             "cancel or ack with "
+                             "a send id; nothing "
+                             "was changed"}
+            # Only action + id + preview cross
+            # the bridge; the adapter strips
+            # payload bytes and re-validates.
+            return server._console_call(
+                "POST", "/console/outbox",
+                {"action": action,
+                 "client_id": client_id,
+                 "item": item})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "

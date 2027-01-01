@@ -49,7 +49,7 @@ class PendingOverviewLogicTests(unittest.TestCase):
             return "\n".join(
                 _extract(source, m) for m in (
                     "scheduled", "remind", "reply-quote",
-                    "outbox", "outbox-panel",
+                    "outbox", "outbox-panel", "outboxsync",
                     "undelivered-panel",
                     "pending-overview"))
         blocks = [block(JS), block(web_mod._CONSOLE_PAGE)]
@@ -208,7 +208,7 @@ console.log(JSON.stringify(out));
                       "2 queued, 2 undelivered", lines)
         self.assertIn("5 held by Devon (synced), "
                       "4 in this browser only", lines)
-        self.assertIn("have not reached Devon", lines)
+        self.assertIn("has not reached Devon", lines)
         self.assertIn("1 timed item(s) are due", lines)
         self.assertIn("Next due: scheduled message",
                       lines)

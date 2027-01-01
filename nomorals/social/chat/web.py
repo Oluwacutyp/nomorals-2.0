@@ -250,6 +250,27 @@ its own HTTP in-process). Endpoints, all JSON:
   draft: it is unsent words, not a
   message (its quote may then refuse
   honestly at send).
+* ``POST /console/outbox {"action", "client_id",
+  "item"?}`` syncs a preview of each queued
+  offline send (capped words + attachment
+  descriptors only — payload bytes never leave
+  the browser that queued it, and the send
+  retries only there). ``register`` upserts the
+  preview, ``remove`` drops it when the origin
+  device delivered or finally failed it,
+  ``cancel`` from any device drops it and
+  leaves a tombstone the message intake
+  refuses, so a late retry cannot deliver a
+  cancelled send, and ``ack`` lets the origin
+  device clear its tombstone. The list rides
+  every ``GET /console/transcript`` as
+  ``outbox_items`` + ``outbox_cancelled``, so
+  another device sees what is still queued and
+  can cancel it. Delivery stays exactly-once
+  through the ``client_id`` dedupe; cancelling
+  an already-delivered send refuses in words.
+  Clear-everywhere keeps the registry: queued
+  sends are not messages yet.
 * ``POST /console/reminders {"id", "remind_at"}`` sets a
   remind-me on any synced entry (either role; bounded count
   with an honest cap refusal, forged ids refuse, a deleted
@@ -5037,6 +5058,133 @@ if (typeof window !== "undefined" &&
       draftSyncFlush();
     });
 }
+var OUTBOX_SYNC_OPS_KEY =
+  "devon.outbox.sync.ops.v1";
+var outboxSyncBase = undefined;
+var outboxSyncPost = null;
+var outboxSyncFlushing = false;
+var outboxSyncError = "";
+var outboxSyncLocal = null;
+var outboxSyncDrop = null;
+var outboxSyncRender = null;
+function outboxSyncOps() {
+  return cleanOutboxOps(favouritesRead(
+    OUTBOX_SYNC_OPS_KEY, []));
+}
+function outboxSyncQueue(op) {
+  favouritesWrite(OUTBOX_SYNC_OPS_KEY,
+    outboxOpsQueue(outboxSyncOps(), op));
+}
+function outboxSyncRecord(action, itemOrId) {
+  var op = action === "register"
+    ? { action: action,
+        client_id: itemOrId &&
+          itemOrId.client_id,
+        item: outboxMetadata(itemOrId) }
+    : { action: action, client_id: itemOrId };
+  if (!cleanOutboxOp(op)) return;
+  outboxSyncQueue(op);
+  outboxSyncError = "";
+  outboxSyncFlush();
+}
+function outboxSyncItems() {
+  return outboxSyncBase
+    ? outboxSyncBase.items : undefined;
+}
+function outboxSyncFlush() {
+  /* Never flush before the first sync
+   * that reports the outbox: a stale
+   * browser must merge (and honour
+   * cancels) first. */
+  if (outboxSyncFlushing || !outboxSyncPost ||
+      outboxSyncBase === undefined) return;
+  var ops = outboxSyncOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  outboxSyncFlushing = true;
+  var ok = false;
+  outboxSyncPost(op).then(function (d) {
+    ok = true;
+    if (d && Array.isArray(d.outbox_items)) {
+      outboxSyncBase = {
+        items: cleanSyncedOutbox(d.outbox_items),
+        cancelled: cleanOutboxCancelled(
+          d.outbox_cancelled) };
+    }
+    favouritesWrite(OUTBOX_SYNC_OPS_KEY,
+      outboxSyncOps().filter(function (o) {
+        return JSON.stringify(o) !==
+          JSON.stringify(op);
+      }));
+    outboxSyncError = "";
+  }).catch(function (err) {
+    var code = err && err.data && err.data.code;
+    if (err && err.status === 409 &&
+        (code === "outbox_already_delivered" ||
+         code === "outbox_cancelled" ||
+         code === "outbox_limit")) {
+      if (err.data &&
+          Array.isArray(err.data.outbox_items)) {
+        outboxSyncBase = {
+          items: cleanSyncedOutbox(
+            err.data.outbox_items),
+          cancelled: cleanOutboxCancelled(
+            err.data.outbox_cancelled) };
+      }
+      favouritesWrite(OUTBOX_SYNC_OPS_KEY,
+        outboxSyncOps().filter(function (o) {
+          return JSON.stringify(o) !==
+            JSON.stringify(op);
+        }));
+      outboxSyncError = err.message || "";
+      ok = true;
+      return;
+    }
+    outboxSyncError = "Queued preview not " +
+      "synced yet — kept in this browser " +
+      "until Devon is reachable.";
+  }).then(function () {
+    outboxSyncFlushing = false;
+    if (outboxSyncRender) outboxSyncRender();
+    if (ok && outboxSyncOps().length)
+      outboxSyncFlush();
+  });
+}
+function outboxSyncNoteSync(itemsRaw,
+                            cancelledRaw) {
+  /* Undefined means the server said
+   * nothing about the outbox (older
+   * Devon): keep the local queue, flush
+   * nothing blind. */
+  if (itemsRaw === undefined) {
+    if (outboxSyncOps().length)
+      outboxSyncError = "Queued preview " +
+        "not synced yet — Devon did not " +
+        "report the outbox.";
+    return;
+  }
+  outboxSyncBase = {
+    items: cleanSyncedOutbox(itemsRaw),
+    cancelled: cleanOutboxCancelled(
+      cancelledRaw) };
+  var local = outboxSyncLocal
+    ? outboxSyncLocal() : [];
+  var plan = outboxSyncPlan(local,
+    outboxSyncBase.items,
+    outboxSyncBase.cancelled);
+  if (plan.drop.length && outboxSyncDrop)
+    outboxSyncDrop(plan.drop);
+  plan.register.forEach(function (meta) {
+    outboxSyncQueue({ action: "register",
+      client_id: meta.client_id, item: meta });
+  });
+  plan.ack.forEach(function (id) {
+    outboxSyncQueue({ action: "ack",
+      client_id: id });
+  });
+  if (outboxSyncRender) outboxSyncRender();
+  outboxSyncFlush();
+}
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
@@ -6522,16 +6670,25 @@ function queuedEntryText(label) {
  * and attachment descriptors only — payload bytes never
  * enter a row. Retry now exists only for the head, so
  * order is never leapfrogged; cancelling a queued send
- * means it is not sent. Scope is this browser only:
- * queued sends do not sync to other devices. */
+ * means it is not sent. A preview of each queued send
+ * syncs to other devices (payload bytes never do), so
+ * another device sees it and can cancel it; the send
+ * itself still retries only from the browser that
+ * queued it. */
 function outboxPanelPreview(item) {
   var label = String(item.label || item.payload.text || "")
     .replace(/\s+/g, " ").trim();
   if (label.length > 140) label = label.slice(0, 139) + "…";
   return label || "[attachment]";
 }
-function buildOutboxPanel(rawItems, query, busy) {
+function buildOutboxPanel(rawItems, query, busy,
+                          syncedRaw) {
   var queue = cleanOutbox(rawItems);
+  var synced = cleanSyncedOutbox(syncedRaw);
+  var syncedIds = {};
+  synced.forEach(function (item) {
+    syncedIds[item.client_id] = true;
+  });
   var q = String(query || "").trim().toLowerCase();
   var rows = [];
   queue.forEach(function (item, idx) {
@@ -6553,21 +6710,57 @@ function buildOutboxPanel(rawItems, query, busy) {
       attempts: item.attempts,
       queued_ts: item.queued_ts || 0,
       reply: !!item.payload.reply_to,
-      attachments: atts,
+      attachments: atts, mine: true,
+      synced: !!syncedIds[item.client_id],
       sending: idx === 0 && busy === true });
   });
-  return { total: queue.length, items: rows,
+  var localIds = {};
+  queue.forEach(function (item) {
+    localIds[item.client_id] = true;
+  });
+  synced.forEach(function (item) {
+    if (localIds[item.client_id]) return;
+    var atts = (item.attachments || []).map(
+      function (a) {
+        return { name: a.name, voice: a.voice,
+          kind: a.voice ? "voice"
+            : String(a.mime || "").split("/")[0] ||
+              "file" };
+      });
+    var hay = (item.preview + " " + atts.map(
+      function (a) {
+        return a.name + " " + a.kind;
+      }).join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push({ client_id: item.client_id,
+      position: rows.length + 1, head: false,
+      preview: outboxPanelPreview(
+        { label: item.preview, payload: {} }),
+      attempts: item.attempts,
+      queued_ts: item.queued_ts || 0,
+      reply: item.reply === true,
+      attachments: atts, mine: false,
+      synced: true, sending: false });
+  });
+  return { total: queue.length +
+      synced.filter(function (item) {
+        return !localIds[item.client_id];
+      }).length,
+    mine: queue.length,
+    items: rows,
     bytes: outboxBytes(queue), busy: busy === true,
     query: q };
 }
 function outboxPanelHeader(panel) {
-  var scope = "Queued in this browser only — these sends " +
-    "have not reached Devon yet and do not sync to " +
-    "other devices. They send in order, head first, " +
-    "automatically when Devon is reachable; Retry now " +
-    "tries the head immediately and never leapfrogs " +
-    "earlier queued messages. Cancel queued means that " +
-    "message is not sent.";
+  var scope = "Queued payloads live in this browser only — " +
+    "these sends have not reached Devon yet. A preview " +
+    "syncs to your other devices so you can see and " +
+    "cancel them there, but each send retries only " +
+    "from the browser that queued it, in order, head " +
+    "first, automatically when Devon is reachable; " +
+    "Retry now tries the head immediately and never " +
+    "leapfrogs earlier queued messages. Cancel queued " +
+    "means that message is not sent.";
   if (!panel.total) {
     return "Outbox — nothing queued. " + scope;
   }
@@ -6598,7 +6791,10 @@ function outboxItemLabel(row) {
     parts.push("queued " +
       new Date(row.queued_ts).toLocaleString());
   }
-  if (row.sending) parts.push("sending now…");
+  if (row.mine === false) {
+    parts.push("queued on another device — its " +
+      "payload stays there; cancelling here stops it");
+  } else if (row.sending) parts.push("sending now…");
   else if (!row.head) {
     parts.push("waiting behind earlier queued messages");
   }
@@ -6610,6 +6806,169 @@ function removeOutboxItem(items, clientId) {
   });
 }
 /* outbox-panel:end */
+/* outboxsync:start — pure outbox sync
+ * logic, node-tested by extraction. A
+ * preview of each queued send (words
+ * capped, attachment descriptors only,
+ * never payload bytes) syncs through
+ * Devon, so another device sees what is
+ * still queued and can cancel it. The
+ * payload stays in the browser that
+ * queued it and retries only there;
+ * delivery stays exactly-once through
+ * the client_id dedupe, and a cancel
+ * tombstone refuses a late retry. */
+var OUTBOX_SYNC_MAX_ITEMS = 60;
+function cleanSyncedOutboxItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(
+        raw.client_id) ||
+      typeof raw.preview !== "string" ||
+      raw.preview.length > 500) return null;
+  var atts = [];
+  if (raw.attachments !== undefined) {
+    if (!Array.isArray(raw.attachments) ||
+        raw.attachments.length > 10) return null;
+    for (var i = 0; i < raw.attachments.length;
+         i++) {
+      var a = raw.attachments[i];
+      if (!a || typeof a !== "object") return null;
+      atts.push({
+        name: String(a.name || "file").slice(0, 200),
+        mime: String(a.mime || "").slice(0, 100),
+        voice: a.voice === true });
+    }
+  }
+  if (!raw.preview.trim() && !atts.length)
+    return null;
+  var item = { client_id: raw.client_id,
+    preview: raw.preview,
+    attempts: Math.max(0,
+      Math.floor(raw.attempts) || 0),
+    queued_ts: typeof raw.queued_ts === "number" &&
+      isFinite(raw.queued_ts) && raw.queued_ts > 0
+      ? raw.queued_ts : 0,
+    reply: raw.reply === true };
+  if (atts.length) item.attachments = atts;
+  return item;
+}
+function cleanSyncedOutbox(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (entry) {
+    var item = cleanSyncedOutboxItem(entry);
+    if (item && !seen[item.client_id] &&
+        out.length < OUTBOX_SYNC_MAX_ITEMS) {
+      seen[item.client_id] = true;
+      out.push(item);
+    }
+  });
+  return out;
+}
+function cleanOutboxCancelled(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (id) {
+    if (typeof id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !seen[id] && out.length < 500) {
+      seen[id] = true;
+      out.push(id);
+    }
+  });
+  return out;
+}
+function outboxMetadata(item) {
+  var clean = cleanOutboxItem(item);
+  if (!clean) return null;
+  var meta = { client_id: clean.client_id,
+    preview: String(clean.label || "").slice(0, 500),
+    attempts: clean.attempts,
+    queued_ts: clean.queued_ts || 0,
+    reply: !!clean.payload.reply_to };
+  var atts = (clean.payload.attachments || []).map(
+    function (a) {
+      return { name: a.name, mime: a.mime,
+        voice: a.voice === true };
+    });
+  if (atts.length) meta.attachments = atts;
+  return cleanSyncedOutboxItem(meta);
+}
+function cleanOutboxOp(raw) {
+  if (!raw || typeof raw !== "object" ||
+      ["register", "remove", "cancel", "ack"]
+        .indexOf(raw.action) < 0 ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(
+        raw.client_id)) return null;
+  var op = { action: raw.action,
+    client_id: raw.client_id };
+  if (raw.action === "register") {
+    var item = cleanSyncedOutboxItem(raw.item);
+    if (!item ||
+        item.client_id !== raw.client_id)
+      return null;
+    op.item = item;
+  }
+  return op;
+}
+function cleanOutboxOps(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  raw.forEach(function (entry) {
+    var op = cleanOutboxOp(entry);
+    if (op) out = outboxOpsQueue(out, op);
+  });
+  return out;
+}
+function outboxOpsQueue(ops, rawOp) {
+  var op = cleanOutboxOp(rawOp);
+  var kept = (Array.isArray(ops) ? ops : [])
+    .map(cleanOutboxOp).filter(Boolean);
+  if (!op) return kept;
+  var prior = kept.filter(function (o) {
+    return o.client_id === op.client_id;
+  })[0];
+  /* A queued cancel is sticky: a later
+   * register/remove for the same send
+   * must not quietly undo it. Only the
+   * origin device's ack clears it. */
+  if (prior && prior.action === "cancel" &&
+      op.action !== "ack") return kept;
+  return kept.filter(function (o) {
+    return o.client_id !== op.client_id;
+  }).concat([op]);
+}
+function outboxSyncPlan(localItems, syncedRaw,
+                        cancelledRaw) {
+  var local = cleanOutbox(localItems);
+  var synced = cleanSyncedOutbox(syncedRaw);
+  var cancelled = cleanOutboxCancelled(
+    cancelledRaw);
+  var syncedById = {}, cancelledIds = {};
+  synced.forEach(function (item) {
+    syncedById[item.client_id] = item;
+  });
+  cancelled.forEach(function (id) {
+    cancelledIds[id] = true;
+  });
+  var drop = [], register = [], ack = [];
+  local.forEach(function (item) {
+    if (cancelledIds[item.client_id]) {
+      drop.push(item.client_id);
+      ack.push(item.client_id);
+      return;
+    }
+    var held = syncedById[item.client_id];
+    if (!held || held.attempts !== item.attempts)
+      register.push(outboxMetadata(item));
+  });
+  return { drop: drop,
+    register: register.filter(Boolean),
+    ack: ack };
+}
+/* outboxsync:end */
 /* undelivered-panel:start — pure undelivered-panel logic,
  * identical in both UIs, node-tested by extraction. The
  * panel lists this browser's own sends that finally failed
@@ -7930,9 +8289,10 @@ function activityRowLabel(row) {
  * logic, identical in both UIs, node-tested by
  * extraction. One view over everything still
  * pending: scheduled messages and reminders held
- * by Devon (synced to every device), plus queued
- * and undelivered sends that live in this browser
- * only and have not reached Devon. Before this,
+ * by Devon (synced to every device), queued sends
+ * whose preview syncs (payload in the browser that
+ * queued it), and undelivered sends that live in
+ * this browser only. Before this,
  * each kind lived in its own panel with its own
  * count, so nothing answered "what is still
  * pending, what is due next, and what never left
@@ -7961,7 +8321,7 @@ function pendingPreview(text) {
 }
 function buildPendingOverview(scheduled, reminders,
     floor, outboxItems, entries, nowMs, query, kind,
-    busy) {
+    busy, syncedOutboxRaw) {
   var now = (typeof nowMs === "number" &&
     isFinite(nowMs)) ? nowMs : Date.now();
   var q = String(query || "").trim().toLowerCase()
@@ -8026,16 +8386,20 @@ function buildPendingOverview(scheduled, reminders,
         when: reminderWhenText(
           item.remind_at * 1000, now) });
     });
-  buildOutboxPanel(outboxItems, "", busy).items
+  buildOutboxPanel(outboxItems, "", busy,
+      syncedOutboxRaw).items
     .forEach(function (row) {
       rows.push({ kind: "queued",
-        id: row.client_id, due: 0, scope: "browser",
+        id: row.client_id, due: 0,
+        scope: row.synced ? "synced" : "browser",
         preview: row.preview,
         position: row.position, head: row.head,
         attempts: row.attempts, reply: row.reply,
-        sending: row.sending,
+        sending: row.sending, mine: row.mine,
         attachments: row.attachments,
-        when: row.sending ? "sending now"
+        when: row.mine === false
+          ? "queued on another device"
+          : row.sending ? "sending now"
           : row.head ? "next to send when Devon " +
               "is reachable"
           : "waiting behind earlier queued messages" });
@@ -8084,9 +8448,12 @@ function buildPendingOverview(scheduled, reminders,
     }
     return 0;
   });
+  var syncedCount = rows.filter(function (row) {
+    return row.scope === "synced";
+  }).length;
   return { total: rows.length, counts: counts,
-    synced: counts.scheduled + counts.reminder,
-    browser: counts.queued + counts.undelivered,
+    synced: syncedCount,
+    browser: rows.length - syncedCount,
     overdue: overdue, next: next, items: items,
     query: q, kind: kf, now: now };
 }
@@ -8095,8 +8462,10 @@ function pendingOverviewLines(ov) {
   var c = o.counts || {};
   var scope = "Scheduled messages and reminders " +
     "are held by Devon and synced to every device; " +
-    "queued and undelivered sends live in this " +
-    "browser only and have not reached Devon. " +
+    "a queued send's preview syncs too, but its " +
+    "payload stays in the browser that queued it " +
+    "and it has not reached Devon yet; undelivered " +
+    "sends live in this browser only. " +
     "Cancel, reschedule, snooze, retry, resend and " +
     "dismiss stay in each kind's own panel.";
   if (!o.total) {
@@ -11828,9 +12197,14 @@ if(item.quote)e.quote=item.quote;
 transcript.push(e);changed=true;}});
 if(changed)saveTranscript();}
 function cancelQueued(clientId){
+var mine=outbox.some(function(q){
+return q.client_id===clientId;});
+if(!mine){outboxSyncRecord("cancel",clientId);
+meta.textContent="Cancelling that queued message on your other device — it will not be sent.";
+renderOutboxPanel();return;}
 outbox=outbox.filter(function(q){
 return q.client_id!==clientId;});
-saveOutbox();
+saveOutbox();outboxSyncRecord("remove",clientId);
 transcript=transcript.filter(function(e){
 return e.client_id!==clientId;});
 saveTranscript();renderAll();
@@ -11848,6 +12222,7 @@ mine.queued=true;mine.client_id=item.client_id;
 if(item.queued_ts)mine.ts=item.queued_ts/1000;
 delete mine.undelivered;
 saveTranscript();renderAll();
+outboxSyncRecord("register",item);
 scheduleOutbox(outboxBackoffMs(item.attempts));
 return {ok:true};}
 function scheduleOutbox(ms){
@@ -11885,21 +12260,31 @@ payload.attachments=item.payload.attachments;
 var proceed=false;
 call("/console/message",{method:"POST",
 body:JSON.stringify(payload)}).then(function(d){
-outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();proceed=true;
+outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
+outboxSyncRecord("remove",item.client_id);proceed=true;
 var mine=queuedEntry(item);
 if(mine)applySendSuccess(mine,d,item.payload.text,
 item.quote);
 meta.textContent="Devon is working…";poll();
 }).catch(function(e){
-if(isRetryableSendError(e)){
+if(e&&e.data&&e.data.code==="outbox_cancelled"){
+outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
+outboxSyncRecord("ack",item.client_id);proceed=true;
+transcript=transcript.filter(function(en){
+return en.client_id!==item.client_id;});
+saveTranscript();renderAll();
+meta.textContent="Queued message cancelled on your other device — it was not sent.";
+}else if(isRetryableSendError(e)){
 item.attempts=(item.attempts||0)+1;saveOutbox();
+outboxSyncRecord("register",item);
 if(e.status===403)
 document.getElementById("tokenbox").hidden=false;
 meta.textContent="Queued — Devon unreachable, retrying "+
 "automatically ("+outbox.length+" queued).";
 scheduleOutbox(outboxBackoffMs(item.attempts));
 }else{
-outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();proceed=true;
+outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
+outboxSyncRecord("remove",item.client_id);proceed=true;
 var mine=queuedEntry(item);
 if(mine){delete mine.queued;delete mine.client_id;
 mine.undelivered=true;
@@ -12457,19 +12842,20 @@ var outboxOpen=false;
 function renderOutboxPanel(){
 renderPendingOverview();
 var toggle=document.getElementById("outboxtoggle");
-if(toggle){toggle.textContent=outbox.length?
-"Outbox ("+outbox.length+")":"Outbox";
+var panelTotal=buildOutboxPanel(outbox,"",outboxBusy,outboxSyncItems()).total;
+if(toggle){toggle.textContent=panelTotal?
+"Outbox ("+panelTotal+")":"Outbox";
 toggle.setAttribute("aria-expanded",
 outboxOpen?"true":"false");}
 var bar=document.getElementById("outboxbar");if(!bar)return;
 bar.hidden=!outboxOpen;if(!outboxOpen)return;
 var search=document.getElementById("outboxsearch");
 var panel=buildOutboxPanel(outbox,
-search?search.value:"",outboxBusy);
+search?search.value:"",outboxBusy,outboxSyncItems());
 document.getElementById("outboxhead").textContent=
-outboxPanelHeader(panel);
+outboxPanelHeader(panel)+(outboxSyncError?" "+outboxSyncError:"");
 var retry=document.getElementById("outboxretry");
-if(retry){retry.disabled=!panel.total||panel.busy;
+if(retry){retry.disabled=!panel.mine||panel.busy;
 retry.textContent=panel.busy?"Sending…":"Retry now";}
 var list=document.getElementById("outboxlist");
 list.textContent="";
@@ -13394,7 +13780,7 @@ function renderPendingOverview(){
 renderHomeOverview();
 var ov0=buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),"","all",
-outboxBusy);
+outboxBusy,outboxSyncItems());
 var toggle=document.getElementById("pendingtoggle");
 if(toggle){toggle.textContent=ov0.total?
 "Pending ("+ov0.total+")":"Pending";
@@ -13409,7 +13795,7 @@ var kind=document.getElementById("pendingkind");
 var ov=buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),
 search?search.value:"",kind?kind.value:"all",
-outboxBusy);
+outboxBusy,outboxSyncItems());
 var head=document.getElementById("pendinghead");
 head.textContent="";
 pendingOverviewLines(ov).forEach(function(line){
@@ -13657,7 +14043,7 @@ function homeParts(){
 return {
 pending:buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),"","all",
-outboxBusy),
+outboxBusy,outboxSyncItems()),
 marks:buildMarksOverview(transcript,savedList,pins,
 reactions,syncFloor,"","all",tzName),
 activity:buildActivityOverview(transcript,syncFloor,
@@ -13851,7 +14237,11 @@ preferencesPost=function(op){return call("/console/preferences",{method:"POST",b
 notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
 readSeqPost=function(op){return call("/console/read-state",{method:"POST",body:JSON.stringify({read_seq:op.read_seq})});};
 draftSyncPost=function(op){return call("/console/draft",{method:"POST",body:JSON.stringify({draft:op.draft,base_rev:op.base_rev})});};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);var known={},changed=false;
+outboxSyncPost=function(op){return call("/console/outbox",{method:"POST",body:JSON.stringify(op)});};
+outboxSyncLocal=function(){return outbox;};
+outboxSyncRender=function(){renderOutboxPanel();};
+outboxSyncDrop=function(ids){var before=outbox.length;outbox=outbox.filter(function(q){return ids.indexOf(q.client_id)<0;});saveOutbox();transcript=transcript.filter(function(e){return !e.client_id||ids.indexOf(e.client_id)<0;});saveTranscript();renderAll();if(outbox.length!==before)meta.textContent="Queued message cancelled on your other device — it was not sent.";scheduleOutbox(0);};
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -13910,10 +14300,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -15533,6 +15923,93 @@ def _clean_composer_draft(
     return {"rev": 0, "draft": None}
 
 
+_OUTBOX_SYNC_MAX_ITEMS = 60
+_OUTBOX_CANCELLED_MAX = 500
+
+
+def _clean_synced_outbox_item(
+        raw: Any) -> dict[str, Any] | None:
+    """One queued-send preview, or None.
+
+    Capped words + attachment descriptors
+    only — payload bytes, claimed labels
+    and device claims are stripped, never
+    stored. Mirrors the UIs'
+    ``cleanSyncedOutboxItem``."""
+    if not isinstance(raw, dict):
+        return None
+    client_id = raw.get("client_id")
+    preview = raw.get("preview")
+    if not isinstance(client_id, str) or \
+            not _ENTRY_ID_RE.match(client_id) or \
+            not isinstance(preview, str) or \
+            len(preview) > 500:
+        return None
+    atts: list[dict[str, Any]] = []
+    raw_atts = raw.get("attachments")
+    if raw_atts is not None:
+        if not isinstance(raw_atts, list) or \
+                len(raw_atts) > 10:
+            return None
+        for att in raw_atts:
+            if not isinstance(att, dict):
+                return None
+            atts.append({
+                "name": str(
+                    att.get("name") or "file")[:200],
+                "mime": str(
+                    att.get("mime") or "")[:100],
+                "voice": att.get("voice") is True})
+    if not preview.strip() and not atts:
+        return None
+    attempts = raw.get("attempts")
+    queued_ts = raw.get("queued_ts")
+    item: dict[str, Any] = {
+        "client_id": client_id,
+        "preview": preview,
+        "attempts": attempts if isinstance(
+            attempts, int) and not isinstance(
+            attempts, bool) and attempts >= 0 else 0,
+        "queued_ts": float(queued_ts) if isinstance(
+            queued_ts, (int, float)) and not isinstance(
+            queued_ts, bool) and queued_ts > 0 else 0,
+        "reply": raw.get("reply") is True}
+    if atts:
+        item["attachments"] = atts
+    return item
+
+
+def _clean_synced_outbox(
+        raw: Any) -> list[dict[str, Any]]:
+    """Persisted previews, re-validated."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if isinstance(raw, list):
+        for entry in raw:
+            item = _clean_synced_outbox_item(entry)
+            if item and item["client_id"] not in seen \
+                    and len(out) < \
+                    _OUTBOX_SYNC_MAX_ITEMS:
+                seen.add(item["client_id"])
+                out.append(item)
+    return out
+
+
+def _clean_outbox_cancelled(raw: Any) -> list[str]:
+    """Persisted cancel tombstones, re-validated."""
+    out: list[str] = []
+    seen: set[str] = set()
+    if isinstance(raw, list):
+        for entry in raw:
+            if isinstance(entry, str) and \
+                    _ENTRY_ID_RE.match(entry) and \
+                    entry not in seen and \
+                    len(out) < _OUTBOX_CANCELLED_MAX:
+                seen.add(entry)
+                out.append(entry)
+    return out
+
+
 def _clean_preferences(
         raw: Any) -> dict[str, Any] | None:
     """A full synced choice, or None for unset
@@ -16255,6 +16732,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/notify-preference",
                         "/console/read-state",
                         "/console/draft",
+                        "/console/outbox",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/scheduled/reschedule",
@@ -16645,6 +17123,18 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 payload.get("base_rev"))
             self._send_json(status, result)
             return
+        if path == "/console/outbox":
+            # Only action + client_id + preview
+            # cross into the adapter; claimed
+            # labels/devices/payload bytes are
+            # stripped or ignored — the adapter
+            # re-validates descriptors only.
+            status, result = adapter.set_outbox(
+                payload.get("action"),
+                payload.get("client_id"),
+                payload.get("item"))
+            self._send_json(status, result)
+            return
         if path == "/console/transcript/react":
             entry_id = payload.get("id")
             if not isinstance(entry_id, str) or \
@@ -16723,6 +17213,15 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     "ok": False, "code": "invalid_client_id",
                     "error": "client_id must be a send id; "
                              "nothing was sent"})
+                return
+            if adapter.outbox_cancelled(client_id):
+                self._send_json(409, {
+                    "ok": False,
+                    "code": "outbox_cancelled",
+                    "error": "that queued message "
+                             "was cancelled on "
+                             "another device — it "
+                             "was not sent"})
                 return
             duplicate = adapter.delivered_reply(client_id)
             if duplicate is not None:
@@ -17196,6 +17695,18 @@ class WebAdapter(ChatAdapter):
         #: Edits land only on their base rev.
         self._composer_draft: dict[str, Any] = {
             "rev": 0, "draft": None}
+        #: Synced queued-send previews
+        #: [{client_id, preview, attempts,
+        #: queued_ts, reply, attachments?}] —
+        #: descriptors only, never payload
+        #: bytes; the send retries only from
+        #: the browser that queued it.
+        self._outbox_items: list[dict[str, Any]] = []
+        #: Cancel tombstones [client_id]: a
+        #: send cancelled from another device
+        #: is refused at message intake, so a
+        #: late retry cannot deliver it.
+        self._outbox_cancelled: list[str] = []
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -17560,6 +18071,8 @@ class WebAdapter(ChatAdapter):
             "notify_want": self._notify_want,
             "read_seq": self._read_seq,
             "composer_draft": self._composer_draft,
+            "outbox_items": self._outbox_items,
+            "outbox_cancelled": self._outbox_cancelled,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -17781,6 +18294,11 @@ class WebAdapter(ChatAdapter):
         self._composer_draft = \
             _clean_composer_draft(
                 parsed.get("composer_draft"))
+        self._outbox_items = _clean_synced_outbox(
+            parsed.get("outbox_items"))
+        self._outbox_cancelled = \
+            _clean_outbox_cancelled(
+                parsed.get("outbox_cancelled"))
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -18773,6 +19291,11 @@ class WebAdapter(ChatAdapter):
                         self._composer_draft["rev"],
                     "draft":
                         self._composer_draft["draft"]},
+                "outbox_items": [
+                    dict(i) for i in
+                    self._outbox_items],
+                "outbox_cancelled":
+                    list(self._outbox_cancelled),
                 "reminders":
                     self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
@@ -19488,6 +20011,165 @@ class WebAdapter(ChatAdapter):
                         self._composer_draft["rev"],
                     "draft": clean},
                 **base}
+
+    def _outbox_snapshot_locked(
+            self) -> dict[str, Any]:
+        return {
+            "outbox_items": [
+                dict(i) for i in self._outbox_items],
+            "outbox_cancelled":
+                list(self._outbox_cancelled),
+            "latest_seq": self._transcript_seq,
+            "epoch": self._transcript_epoch}
+
+    def outbox_cancelled(self, client_id: str) -> bool:
+        """Whether this send was cancelled
+        from another device (tombstone)."""
+        with self._lock:
+            return client_id in self._outbox_cancelled
+
+    def set_outbox(
+            self, raw_action: Any,
+            raw_client_id: Any,
+            raw_item: Any = None
+            ) -> tuple[int, dict[str, Any]]:
+        """Sync one queued-send preview.
+
+        ``register`` upserts the preview
+        (capped words + descriptors only,
+        re-validated; payload bytes are
+        stripped, never stored), ``remove``
+        drops it when the origin device
+        delivered or finally failed it,
+        ``cancel`` drops it and leaves a
+        tombstone the message intake
+        refuses, and ``ack`` clears a
+        tombstone the origin device has
+        honoured. Cancelling or registering
+        an already-delivered send refuses:
+        exactly-once already happened.
+        Junk refuses and is never stored
+        or echoed."""
+        if raw_action not in (
+                "register", "remove", "cancel",
+                "ack") or not isinstance(
+                raw_client_id, str) or \
+                not _ENTRY_ID_RE.match(raw_client_id):
+            return 400, {
+                "ok": False, "code": "invalid_outbox",
+                "error": "action must be register, "
+                         "remove, cancel or ack "
+                         "with a send id; nothing "
+                         "was changed"}
+        item = None
+        if raw_action == "register":
+            item = _clean_synced_outbox_item(raw_item)
+            if item is None or \
+                    item["client_id"] != raw_client_id:
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_outbox",
+                    "error": "item must be a "
+                             "queued-send preview "
+                             "(capped words, "
+                             "attachment descriptors "
+                             "only); nothing was "
+                             "changed"}
+        with self._lock:
+            delivered = any(
+                r["client_id"] == raw_client_id
+                for r in self._delivered)
+            if raw_action in ("register", "cancel") \
+                    and delivered:
+                return 409, {
+                    "ok": False,
+                    "code":
+                        "outbox_already_delivered",
+                    "error": "that queued message "
+                             "already reached Devon "
+                             "— it cannot be "
+                             "cancelled or queued "
+                             "again",
+                    **self._outbox_snapshot_locked()}
+            if raw_action == "register" and \
+                    raw_client_id in \
+                    self._outbox_cancelled:
+                return 409, {
+                    "ok": False,
+                    "code": "outbox_cancelled",
+                    "error": "that queued message "
+                             "was cancelled on "
+                             "another device — it "
+                             "will not be sent",
+                    **self._outbox_snapshot_locked()}
+            if raw_action == "register":
+                assert item is not None
+                existing = [
+                    i for i in self._outbox_items
+                    if i["client_id"] == raw_client_id]
+                if not existing and len(
+                        self._outbox_items) >= \
+                        _OUTBOX_SYNC_MAX_ITEMS:
+                    return 409, {
+                        "ok": False,
+                        "code": "outbox_limit",
+                        "error": "at most "
+                                 f"{_OUTBOX_SYNC_MAX_ITEMS} "
+                                 "queued previews can "
+                                 "sync at once — "
+                                 "nothing was changed",
+                        **self._outbox_snapshot_locked()}
+                if existing and existing[0] == item:
+                    return 200, {
+                        "ok": True,
+                        "already_set": True,
+                        **self._outbox_snapshot_locked()}
+                self._outbox_items = [
+                    i for i in self._outbox_items
+                    if i["client_id"] != raw_client_id
+                ] + [item]
+                self._outbox_items.sort(
+                    key=lambda i: (
+                        i.get("queued_ts") or 0,
+                        i["client_id"]))
+            elif raw_action == "remove":
+                kept = [
+                    i for i in self._outbox_items
+                    if i["client_id"] != raw_client_id]
+                if len(kept) == len(self._outbox_items):
+                    return 200, {
+                        "ok": True,
+                        "already_set": True,
+                        **self._outbox_snapshot_locked()}
+                self._outbox_items = kept
+            elif raw_action == "cancel":
+                self._outbox_items = [
+                    i for i in self._outbox_items
+                    if i["client_id"] != raw_client_id]
+                if raw_client_id not in \
+                        self._outbox_cancelled:
+                    self._outbox_cancelled.append(
+                        raw_client_id)
+                    cap = _OUTBOX_CANCELLED_MAX
+                    if len(self._outbox_cancelled) > cap:
+                        del self._outbox_cancelled[
+                            :len(self._outbox_cancelled)
+                            - cap]
+            else:  # ack
+                kept_ids = [
+                    c for c in self._outbox_cancelled
+                    if c != raw_client_id]
+                if len(kept_ids) == len(
+                        self._outbox_cancelled):
+                    return 200, {
+                        "ok": True,
+                        "already_set": True,
+                        **self._outbox_snapshot_locked()}
+                self._outbox_cancelled = kept_ids
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                **self._outbox_snapshot_locked()}
 
     def _reaction_snapshots_locked(
             self) -> list[dict[str, Any]]:

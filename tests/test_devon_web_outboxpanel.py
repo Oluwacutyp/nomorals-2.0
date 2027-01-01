@@ -43,7 +43,8 @@ class OutboxPanelLogicTests(unittest.TestCase):
             blocks.append(
                 _extract(source, "reply-quote") + "\n" +
                 _extract(source, "outbox") + "\n" +
-                _extract(source, "outbox-panel"))
+                _extract(source, "outbox-panel") + "\n" +
+                _extract(source, "outboxsync"))
         # Pure panel block byte-identical in both UIs.
         self.assertEqual(
             _extract(JS, "outbox-panel"),

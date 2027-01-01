@@ -4940,6 +4940,133 @@ if (typeof window !== "undefined" &&
       draftSyncFlush();
     });
 }
+var OUTBOX_SYNC_OPS_KEY =
+  "devon.outbox.sync.ops.v1";
+var outboxSyncBase = undefined;
+var outboxSyncPost = null;
+var outboxSyncFlushing = false;
+var outboxSyncError = "";
+var outboxSyncLocal = null;
+var outboxSyncDrop = null;
+var outboxSyncRender = null;
+function outboxSyncOps() {
+  return cleanOutboxOps(favouritesRead(
+    OUTBOX_SYNC_OPS_KEY, []));
+}
+function outboxSyncQueue(op) {
+  favouritesWrite(OUTBOX_SYNC_OPS_KEY,
+    outboxOpsQueue(outboxSyncOps(), op));
+}
+function outboxSyncRecord(action, itemOrId) {
+  var op = action === "register"
+    ? { action: action,
+        client_id: itemOrId &&
+          itemOrId.client_id,
+        item: outboxMetadata(itemOrId) }
+    : { action: action, client_id: itemOrId };
+  if (!cleanOutboxOp(op)) return;
+  outboxSyncQueue(op);
+  outboxSyncError = "";
+  outboxSyncFlush();
+}
+function outboxSyncItems() {
+  return outboxSyncBase
+    ? outboxSyncBase.items : undefined;
+}
+function outboxSyncFlush() {
+  /* Never flush before the first sync
+   * that reports the outbox: a stale
+   * browser must merge (and honour
+   * cancels) first. */
+  if (outboxSyncFlushing || !outboxSyncPost ||
+      outboxSyncBase === undefined) return;
+  var ops = outboxSyncOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  outboxSyncFlushing = true;
+  var ok = false;
+  outboxSyncPost(op).then(function (d) {
+    ok = true;
+    if (d && Array.isArray(d.outbox_items)) {
+      outboxSyncBase = {
+        items: cleanSyncedOutbox(d.outbox_items),
+        cancelled: cleanOutboxCancelled(
+          d.outbox_cancelled) };
+    }
+    favouritesWrite(OUTBOX_SYNC_OPS_KEY,
+      outboxSyncOps().filter(function (o) {
+        return JSON.stringify(o) !==
+          JSON.stringify(op);
+      }));
+    outboxSyncError = "";
+  }).catch(function (err) {
+    var code = err && err.data && err.data.code;
+    if (err && err.status === 409 &&
+        (code === "outbox_already_delivered" ||
+         code === "outbox_cancelled" ||
+         code === "outbox_limit")) {
+      if (err.data &&
+          Array.isArray(err.data.outbox_items)) {
+        outboxSyncBase = {
+          items: cleanSyncedOutbox(
+            err.data.outbox_items),
+          cancelled: cleanOutboxCancelled(
+            err.data.outbox_cancelled) };
+      }
+      favouritesWrite(OUTBOX_SYNC_OPS_KEY,
+        outboxSyncOps().filter(function (o) {
+          return JSON.stringify(o) !==
+            JSON.stringify(op);
+        }));
+      outboxSyncError = err.message || "";
+      ok = true;
+      return;
+    }
+    outboxSyncError = "Queued preview not " +
+      "synced yet — kept in this browser " +
+      "until Devon is reachable.";
+  }).then(function () {
+    outboxSyncFlushing = false;
+    if (outboxSyncRender) outboxSyncRender();
+    if (ok && outboxSyncOps().length)
+      outboxSyncFlush();
+  });
+}
+function outboxSyncNoteSync(itemsRaw,
+                            cancelledRaw) {
+  /* Undefined means the server said
+   * nothing about the outbox (older
+   * Devon): keep the local queue, flush
+   * nothing blind. */
+  if (itemsRaw === undefined) {
+    if (outboxSyncOps().length)
+      outboxSyncError = "Queued preview " +
+        "not synced yet — Devon did not " +
+        "report the outbox.";
+    return;
+  }
+  outboxSyncBase = {
+    items: cleanSyncedOutbox(itemsRaw),
+    cancelled: cleanOutboxCancelled(
+      cancelledRaw) };
+  var local = outboxSyncLocal
+    ? outboxSyncLocal() : [];
+  var plan = outboxSyncPlan(local,
+    outboxSyncBase.items,
+    outboxSyncBase.cancelled);
+  if (plan.drop.length && outboxSyncDrop)
+    outboxSyncDrop(plan.drop);
+  plan.register.forEach(function (meta) {
+    outboxSyncQueue({ action: "register",
+      client_id: meta.client_id, item: meta });
+  });
+  plan.ack.forEach(function (id) {
+    outboxSyncQueue({ action: "ack",
+      client_id: id });
+  });
+  if (outboxSyncRender) outboxSyncRender();
+  outboxSyncFlush();
+}
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
@@ -6425,16 +6552,25 @@ function queuedEntryText(label) {
  * and attachment descriptors only — payload bytes never
  * enter a row. Retry now exists only for the head, so
  * order is never leapfrogged; cancelling a queued send
- * means it is not sent. Scope is this browser only:
- * queued sends do not sync to other devices. */
+ * means it is not sent. A preview of each queued send
+ * syncs to other devices (payload bytes never do), so
+ * another device sees it and can cancel it; the send
+ * itself still retries only from the browser that
+ * queued it. */
 function outboxPanelPreview(item) {
   var label = String(item.label || item.payload.text || "")
     .replace(/\s+/g, " ").trim();
   if (label.length > 140) label = label.slice(0, 139) + "…";
   return label || "[attachment]";
 }
-function buildOutboxPanel(rawItems, query, busy) {
+function buildOutboxPanel(rawItems, query, busy,
+                          syncedRaw) {
   var queue = cleanOutbox(rawItems);
+  var synced = cleanSyncedOutbox(syncedRaw);
+  var syncedIds = {};
+  synced.forEach(function (item) {
+    syncedIds[item.client_id] = true;
+  });
   var q = String(query || "").trim().toLowerCase();
   var rows = [];
   queue.forEach(function (item, idx) {
@@ -6456,21 +6592,57 @@ function buildOutboxPanel(rawItems, query, busy) {
       attempts: item.attempts,
       queued_ts: item.queued_ts || 0,
       reply: !!item.payload.reply_to,
-      attachments: atts,
+      attachments: atts, mine: true,
+      synced: !!syncedIds[item.client_id],
       sending: idx === 0 && busy === true });
   });
-  return { total: queue.length, items: rows,
+  var localIds = {};
+  queue.forEach(function (item) {
+    localIds[item.client_id] = true;
+  });
+  synced.forEach(function (item) {
+    if (localIds[item.client_id]) return;
+    var atts = (item.attachments || []).map(
+      function (a) {
+        return { name: a.name, voice: a.voice,
+          kind: a.voice ? "voice"
+            : String(a.mime || "").split("/")[0] ||
+              "file" };
+      });
+    var hay = (item.preview + " " + atts.map(
+      function (a) {
+        return a.name + " " + a.kind;
+      }).join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push({ client_id: item.client_id,
+      position: rows.length + 1, head: false,
+      preview: outboxPanelPreview(
+        { label: item.preview, payload: {} }),
+      attempts: item.attempts,
+      queued_ts: item.queued_ts || 0,
+      reply: item.reply === true,
+      attachments: atts, mine: false,
+      synced: true, sending: false });
+  });
+  return { total: queue.length +
+      synced.filter(function (item) {
+        return !localIds[item.client_id];
+      }).length,
+    mine: queue.length,
+    items: rows,
     bytes: outboxBytes(queue), busy: busy === true,
     query: q };
 }
 function outboxPanelHeader(panel) {
-  var scope = "Queued in this browser only — these sends " +
-    "have not reached Devon yet and do not sync to " +
-    "other devices. They send in order, head first, " +
-    "automatically when Devon is reachable; Retry now " +
-    "tries the head immediately and never leapfrogs " +
-    "earlier queued messages. Cancel queued means that " +
-    "message is not sent.";
+  var scope = "Queued payloads live in this browser only — " +
+    "these sends have not reached Devon yet. A preview " +
+    "syncs to your other devices so you can see and " +
+    "cancel them there, but each send retries only " +
+    "from the browser that queued it, in order, head " +
+    "first, automatically when Devon is reachable; " +
+    "Retry now tries the head immediately and never " +
+    "leapfrogs earlier queued messages. Cancel queued " +
+    "means that message is not sent.";
   if (!panel.total) {
     return "Outbox — nothing queued. " + scope;
   }
@@ -6501,7 +6673,10 @@ function outboxItemLabel(row) {
     parts.push("queued " +
       new Date(row.queued_ts).toLocaleString());
   }
-  if (row.sending) parts.push("sending now…");
+  if (row.mine === false) {
+    parts.push("queued on another device — its " +
+      "payload stays there; cancelling here stops it");
+  } else if (row.sending) parts.push("sending now…");
   else if (!row.head) {
     parts.push("waiting behind earlier queued messages");
   }
@@ -6513,6 +6688,169 @@ function removeOutboxItem(items, clientId) {
   });
 }
 /* outbox-panel:end */
+/* outboxsync:start — pure outbox sync
+ * logic, node-tested by extraction. A
+ * preview of each queued send (words
+ * capped, attachment descriptors only,
+ * never payload bytes) syncs through
+ * Devon, so another device sees what is
+ * still queued and can cancel it. The
+ * payload stays in the browser that
+ * queued it and retries only there;
+ * delivery stays exactly-once through
+ * the client_id dedupe, and a cancel
+ * tombstone refuses a late retry. */
+var OUTBOX_SYNC_MAX_ITEMS = 60;
+function cleanSyncedOutboxItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(
+        raw.client_id) ||
+      typeof raw.preview !== "string" ||
+      raw.preview.length > 500) return null;
+  var atts = [];
+  if (raw.attachments !== undefined) {
+    if (!Array.isArray(raw.attachments) ||
+        raw.attachments.length > 10) return null;
+    for (var i = 0; i < raw.attachments.length;
+         i++) {
+      var a = raw.attachments[i];
+      if (!a || typeof a !== "object") return null;
+      atts.push({
+        name: String(a.name || "file").slice(0, 200),
+        mime: String(a.mime || "").slice(0, 100),
+        voice: a.voice === true });
+    }
+  }
+  if (!raw.preview.trim() && !atts.length)
+    return null;
+  var item = { client_id: raw.client_id,
+    preview: raw.preview,
+    attempts: Math.max(0,
+      Math.floor(raw.attempts) || 0),
+    queued_ts: typeof raw.queued_ts === "number" &&
+      isFinite(raw.queued_ts) && raw.queued_ts > 0
+      ? raw.queued_ts : 0,
+    reply: raw.reply === true };
+  if (atts.length) item.attachments = atts;
+  return item;
+}
+function cleanSyncedOutbox(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (entry) {
+    var item = cleanSyncedOutboxItem(entry);
+    if (item && !seen[item.client_id] &&
+        out.length < OUTBOX_SYNC_MAX_ITEMS) {
+      seen[item.client_id] = true;
+      out.push(item);
+    }
+  });
+  return out;
+}
+function cleanOutboxCancelled(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (id) {
+    if (typeof id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !seen[id] && out.length < 500) {
+      seen[id] = true;
+      out.push(id);
+    }
+  });
+  return out;
+}
+function outboxMetadata(item) {
+  var clean = cleanOutboxItem(item);
+  if (!clean) return null;
+  var meta = { client_id: clean.client_id,
+    preview: String(clean.label || "").slice(0, 500),
+    attempts: clean.attempts,
+    queued_ts: clean.queued_ts || 0,
+    reply: !!clean.payload.reply_to };
+  var atts = (clean.payload.attachments || []).map(
+    function (a) {
+      return { name: a.name, mime: a.mime,
+        voice: a.voice === true };
+    });
+  if (atts.length) meta.attachments = atts;
+  return cleanSyncedOutboxItem(meta);
+}
+function cleanOutboxOp(raw) {
+  if (!raw || typeof raw !== "object" ||
+      ["register", "remove", "cancel", "ack"]
+        .indexOf(raw.action) < 0 ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(
+        raw.client_id)) return null;
+  var op = { action: raw.action,
+    client_id: raw.client_id };
+  if (raw.action === "register") {
+    var item = cleanSyncedOutboxItem(raw.item);
+    if (!item ||
+        item.client_id !== raw.client_id)
+      return null;
+    op.item = item;
+  }
+  return op;
+}
+function cleanOutboxOps(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  raw.forEach(function (entry) {
+    var op = cleanOutboxOp(entry);
+    if (op) out = outboxOpsQueue(out, op);
+  });
+  return out;
+}
+function outboxOpsQueue(ops, rawOp) {
+  var op = cleanOutboxOp(rawOp);
+  var kept = (Array.isArray(ops) ? ops : [])
+    .map(cleanOutboxOp).filter(Boolean);
+  if (!op) return kept;
+  var prior = kept.filter(function (o) {
+    return o.client_id === op.client_id;
+  })[0];
+  /* A queued cancel is sticky: a later
+   * register/remove for the same send
+   * must not quietly undo it. Only the
+   * origin device's ack clears it. */
+  if (prior && prior.action === "cancel" &&
+      op.action !== "ack") return kept;
+  return kept.filter(function (o) {
+    return o.client_id !== op.client_id;
+  }).concat([op]);
+}
+function outboxSyncPlan(localItems, syncedRaw,
+                        cancelledRaw) {
+  var local = cleanOutbox(localItems);
+  var synced = cleanSyncedOutbox(syncedRaw);
+  var cancelled = cleanOutboxCancelled(
+    cancelledRaw);
+  var syncedById = {}, cancelledIds = {};
+  synced.forEach(function (item) {
+    syncedById[item.client_id] = item;
+  });
+  cancelled.forEach(function (id) {
+    cancelledIds[id] = true;
+  });
+  var drop = [], register = [], ack = [];
+  local.forEach(function (item) {
+    if (cancelledIds[item.client_id]) {
+      drop.push(item.client_id);
+      ack.push(item.client_id);
+      return;
+    }
+    var held = syncedById[item.client_id];
+    if (!held || held.attempts !== item.attempts)
+      register.push(outboxMetadata(item));
+  });
+  return { drop: drop,
+    register: register.filter(Boolean),
+    ack: ack };
+}
+/* outboxsync:end */
 /* undelivered-panel:start — pure undelivered-panel logic,
  * identical in both UIs, node-tested by extraction. The
  * panel lists this browser's own sends that finally failed
@@ -7833,9 +8171,10 @@ function activityRowLabel(row) {
  * logic, identical in both UIs, node-tested by
  * extraction. One view over everything still
  * pending: scheduled messages and reminders held
- * by Devon (synced to every device), plus queued
- * and undelivered sends that live in this browser
- * only and have not reached Devon. Before this,
+ * by Devon (synced to every device), queued sends
+ * whose preview syncs (payload in the browser that
+ * queued it), and undelivered sends that live in
+ * this browser only. Before this,
  * each kind lived in its own panel with its own
  * count, so nothing answered "what is still
  * pending, what is due next, and what never left
@@ -7864,7 +8203,7 @@ function pendingPreview(text) {
 }
 function buildPendingOverview(scheduled, reminders,
     floor, outboxItems, entries, nowMs, query, kind,
-    busy) {
+    busy, syncedOutboxRaw) {
   var now = (typeof nowMs === "number" &&
     isFinite(nowMs)) ? nowMs : Date.now();
   var q = String(query || "").trim().toLowerCase()
@@ -7929,16 +8268,20 @@ function buildPendingOverview(scheduled, reminders,
         when: reminderWhenText(
           item.remind_at * 1000, now) });
     });
-  buildOutboxPanel(outboxItems, "", busy).items
+  buildOutboxPanel(outboxItems, "", busy,
+      syncedOutboxRaw).items
     .forEach(function (row) {
       rows.push({ kind: "queued",
-        id: row.client_id, due: 0, scope: "browser",
+        id: row.client_id, due: 0,
+        scope: row.synced ? "synced" : "browser",
         preview: row.preview,
         position: row.position, head: row.head,
         attempts: row.attempts, reply: row.reply,
-        sending: row.sending,
+        sending: row.sending, mine: row.mine,
         attachments: row.attachments,
-        when: row.sending ? "sending now"
+        when: row.mine === false
+          ? "queued on another device"
+          : row.sending ? "sending now"
           : row.head ? "next to send when Devon " +
               "is reachable"
           : "waiting behind earlier queued messages" });
@@ -7987,9 +8330,12 @@ function buildPendingOverview(scheduled, reminders,
     }
     return 0;
   });
+  var syncedCount = rows.filter(function (row) {
+    return row.scope === "synced";
+  }).length;
   return { total: rows.length, counts: counts,
-    synced: counts.scheduled + counts.reminder,
-    browser: counts.queued + counts.undelivered,
+    synced: syncedCount,
+    browser: rows.length - syncedCount,
     overdue: overdue, next: next, items: items,
     query: q, kind: kf, now: now };
 }
@@ -7998,8 +8344,10 @@ function pendingOverviewLines(ov) {
   var c = o.counts || {};
   var scope = "Scheduled messages and reminders " +
     "are held by Devon and synced to every device; " +
-    "queued and undelivered sends live in this " +
-    "browser only and have not reached Devon. " +
+    "a queued send's preview syncs too, but its " +
+    "payload stays in the browser that queued it " +
+    "and it has not reached Devon yet; undelivered " +
+    "sends live in this browser only. " +
     "Cancel, reschedule, snooze, retry, resend and " +
     "dismiss stay in each kind's own panel.";
   if (!o.total) {
@@ -11525,6 +11873,35 @@ function searchFilterStatusText(rawQuery, rawFilters,
         base_rev: op.base_rev },
     });
   };
+  outboxSyncPost = function (op) {
+    return api("/console/outbox", {
+      method: "POST", body: op,
+    });
+  };
+  outboxSyncLocal = function () { return outbox; };
+  outboxSyncRender = function () {
+    renderOutboxPanel();
+  };
+  outboxSyncDrop = function (ids) {
+    var before = outbox.length;
+    outbox = outbox.filter(function (q) {
+      return ids.indexOf(q.client_id) < 0;
+    });
+    saveOutbox();
+    chatTranscript = chatTranscript.filter(
+      function (e) {
+        return !e.client_id ||
+          ids.indexOf(e.client_id) < 0;
+      });
+    saveChatState();
+    renderChatAll();
+    if (outbox.length !== before) {
+      $("chat-meta").textContent =
+        "Queued message cancelled on your " +
+        "other device — it was not sent.";
+    }
+    scheduleOutbox(0);
+  };
   function setSaved(id, want) {
     return api("/console/transcript/save", {
       method: "POST", body: { id: id, saved: want },
@@ -12648,7 +13025,9 @@ function lightboxDownloadName(m){
                                  preferencesRaw,
                                  notifyRaw,
                                  readRaw,
-                                 draftRaw) {
+                                 draftRaw,
+                                 outboxRaw,
+                                 outboxCancelledRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -12656,6 +13035,8 @@ function lightboxDownloadName(m){
     notifyWantNoteSync(notifyRaw);
     readSeqNoteSync(readRaw);
     draftSyncNoteSync(draftRaw);
+    outboxSyncNoteSync(outboxRaw,
+      outboxCancelledRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -12794,7 +13175,9 @@ function lightboxDownloadName(m){
               d2 ? d2.preferences : undefined,
             d2 ? d2.notify_want : undefined,
             d2 ? d2.read_seq : undefined,
-            d2 ? d2.composer_draft : undefined);
+            d2 ? d2.composer_draft : undefined,
+            d2 ? d2.outbox_items : undefined,
+            d2 ? d2.outbox_cancelled : undefined);
             noteChatCursor(d2);
           });
       }
@@ -12806,7 +13189,9 @@ function lightboxDownloadName(m){
         d ? d.preferences : undefined,
           d ? d.notify_want : undefined,
           d ? d.read_seq : undefined,
-          d ? d.composer_draft : undefined);
+          d ? d.composer_draft : undefined,
+          d ? d.outbox_items : undefined,
+          d ? d.outbox_cancelled : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -13060,10 +13445,23 @@ function lightboxDownloadName(m){
     if (changed) saveChatState();
   }
   function cancelQueued(clientId) {
+    var mine = outbox.some(function (q) {
+      return q.client_id === clientId;
+    });
+    if (!mine) {
+      outboxSyncRecord("cancel", clientId);
+      $("chat-meta").textContent =
+        "Cancelling that queued message on " +
+        "your other device — it will not " +
+        "be sent.";
+      renderOutboxPanel();
+      return;
+    }
     outbox = outbox.filter(function (q) {
       return q.client_id !== clientId;
     });
     saveOutbox();
+    outboxSyncRecord("remove", clientId);
     chatTranscript = chatTranscript.filter(function (e) {
       return e.client_id !== clientId;
     });
@@ -13091,6 +13489,7 @@ function lightboxDownloadName(m){
     delete mine.undelivered;
     saveChatState();
     renderChatAll();
+    outboxSyncRecord("register", item);
     scheduleOutbox(outboxBackoffMs(item.attempts));
     return { ok: true };
   }
@@ -13168,6 +13567,7 @@ function lightboxDownloadName(m){
       { method: "POST", body: payload }).then(function (resp) {
       outbox = removeOutboxItem(outbox, item.client_id);
       saveOutbox();
+      outboxSyncRecord("remove", item.client_id);
       proceed = true;
       var mine = queuedEntry(item);
       if (mine) {
@@ -13179,9 +13579,25 @@ function lightboxDownloadName(m){
       scheduleConsolePoll();
       return pollConsole();
     }).catch(function (err) {
-      if (isRetryableSendError(err)) {
+      if (err && err.code === "outbox_cancelled") {
+        outbox = removeOutboxItem(outbox,
+          item.client_id);
+        saveOutbox();
+        outboxSyncRecord("ack", item.client_id);
+        proceed = true;
+        chatTranscript = chatTranscript.filter(
+          function (e) {
+            return e.client_id !== item.client_id;
+          });
+        saveChatState();
+        renderChatAll();
+        $("chat-meta").textContent =
+          "Queued message cancelled on your " +
+          "other device — it was not sent.";
+      } else if (isRetryableSendError(err)) {
         item.attempts = (item.attempts || 0) + 1;
         saveOutbox();
+        outboxSyncRecord("register", item);
         $("chat-meta").textContent =
           "Queued — Devon unreachable, retrying " +
           "automatically (" + outbox.length + " queued).";
@@ -13189,6 +13605,7 @@ function lightboxDownloadName(m){
       } else {
         outbox = removeOutboxItem(outbox, item.client_id);
         saveOutbox();
+        outboxSyncRecord("remove", item.client_id);
         proceed = true;
         var mine = queuedEntry(item);
         if (mine) {
@@ -15065,9 +15482,11 @@ function lightboxDownloadName(m){
   function renderOutboxPanel() {
     renderPendingOverview();
     var toggle = $("chat-outbox-toggle");
+    var panelTotal = buildOutboxPanel(outbox, "",
+      outboxBusy, outboxSyncItems()).total;
     if (toggle) {
-      toggle.textContent = outbox.length
-        ? "Outbox (" + outbox.length + ")" : "Outbox";
+      toggle.textContent = panelTotal
+        ? "Outbox (" + panelTotal + ")" : "Outbox";
       toggle.setAttribute("aria-expanded",
         chatOutboxOpen ? "true" : "false");
     }
@@ -15077,12 +15496,14 @@ function lightboxDownloadName(m){
     if (!chatOutboxOpen) return;
     var search = $("chat-outbox-search");
     var panel = buildOutboxPanel(outbox,
-      search ? search.value : "", outboxBusy);
+      search ? search.value : "", outboxBusy,
+      outboxSyncItems());
     $("chat-outbox-head").textContent =
-      outboxPanelHeader(panel);
+      outboxPanelHeader(panel) +
+      (outboxSyncError ? " " + outboxSyncError : "");
     var retry = $("chat-outbox-retry");
     if (retry) {
-      retry.disabled = !panel.total || panel.busy;
+      retry.disabled = !panel.mine || panel.busy;
       retry.textContent = panel.busy
         ? "Sending…" : "Retry now";
     }
@@ -16503,7 +16924,7 @@ function lightboxDownloadName(m){
     var ov0 = buildPendingOverview(schedItems,
       chatReminders, chatSyncFloor, outbox,
       chatTranscript, Date.now(), "", "all",
-      outboxBusy);
+      outboxBusy, outboxSyncItems());
     var toggle = $("chat-pending-toggle");
     if (toggle) {
       toggle.textContent = ov0.total
@@ -16521,7 +16942,8 @@ function lightboxDownloadName(m){
       chatReminders, chatSyncFloor, outbox,
       chatTranscript, Date.now(),
       search ? search.value : "",
-      kind ? kind.value : "all", outboxBusy);
+      kind ? kind.value : "all", outboxBusy,
+      outboxSyncItems());
     var head = $("chat-pending-head");
     head.textContent = "";
     pendingOverviewLines(ov).forEach(function (line) {
@@ -16875,7 +17297,7 @@ function lightboxDownloadName(m){
       pending: buildPendingOverview(schedItems,
         chatReminders, chatSyncFloor, outbox,
         chatTranscript, Date.now(), "", "all",
-        outboxBusy),
+        outboxBusy, outboxSyncItems()),
       marks: buildMarksOverview(chatTranscript,
         chatSaved, chatPins, chatReactions,
         chatSyncFloor, "", "all", chatTimezone),
