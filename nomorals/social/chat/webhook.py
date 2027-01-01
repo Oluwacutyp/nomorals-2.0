@@ -19,10 +19,14 @@ Authentication, strongest first:
   window and the body cannot be altered. This is the mode that makes
   the payload's ``sender`` trustworthy — without it, anyone who can
   reach the port can claim any sender.
-* else ``chat.webhook_token`` set: ``X-Webhook-Token`` header (or the
-  legacy ``?token=`` query param, which leaks into logs — prefer the
-  header) must match. The token authenticates the caller, not the
-  body; a captured request replays forever.
+* else ``chat.webhook_token`` set: the ``X-Webhook-Token`` header
+  must match. The token authenticates the caller, not the body; a
+  captured request replays forever.
+
+A ``?token=`` query parameter is refused outright in every mode
+(code ``token_in_query``), even alongside a valid header or
+signature — credentials in URLs leak into logs, so the refusal names
+the header migration instead of silently accepting.
 * else open: accepted, and named ``webhook_auth="open"`` in message
   meta and health so downstream never mistakes it for verified.
 
@@ -140,8 +144,21 @@ class _HookHandler(BaseHTTPRequestHandler):
         if len(raw) != length:
             self._send_json(400, {"ok": False, "error": "truncated body"})
             return
+        # A credential in the URL is refused in every auth mode,
+        # before anything else: it leaks into logs and history, and
+        # accepting it next to a valid header would keep that habit
+        # alive. The value is never echoed back.
+        query = urllib.parse.parse_qs(parsed.query,
+                                      keep_blank_values=True)
+        if "token" in query:
+            self._send_json(403, {
+                "ok": False, "code": "token_in_query",
+                "error": "credentials in the URL are refused: remove "
+                         "?token= and send the X-Webhook-Token header "
+                         "(or sign with X-Webhook-Signature) instead"})
+            return
         # Authenticate before parsing: signature over the raw bytes
-        # when a signing secret is set; else the legacy shared token;
+        # when a signing secret is set; else the shared token header;
         # else open (named as such in meta/health, never as verified).
         if adapter.signing_secret:
             reason = verify_signature(
@@ -153,15 +170,15 @@ class _HookHandler(BaseHTTPRequestHandler):
                 return
             auth = "hmac"
         elif adapter.token:
-            query = urllib.parse.parse_qs(parsed.query)
-            given = (self.headers.get("X-Webhook-Token", "")
-                     or query.get("token", [""])[0])
+            given = self.headers.get("X-Webhook-Token", "")
             # Bytes compare: compare_digest on str raises TypeError
             # for non-ASCII, which used to kill the handler thread.
             if not hmac.compare_digest(
                     given.encode("utf-8", "surrogatepass"),
                     adapter.token.encode("utf-8", "surrogatepass")):
-                self._send_json(403, {"ok": False, "error": "bad token"})
+                self._send_json(403, {"ok": False, "code": "bad_token",
+                                      "error": "bad token: send the "
+                                               "X-Webhook-Token header"})
                 return
             auth = "token"
         else:

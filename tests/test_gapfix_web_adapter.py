@@ -130,9 +130,17 @@ class WebConsoleServerTests(unittest.TestCase):
                                  {"text": "hello"})
         self.assertEqual(status, 403)
         self.assertEqual(seen, [])
+        # Header-only: the legacy ?token= shape is refused even with
+        # the right value, and nothing is delivered.
         status, payload = _http(
             "POST", self._base(adapter) + "/console/message?token=s3cret",
             {"text": "hello"})
+        self.assertEqual(status, 403, payload)
+        self.assertEqual(payload.get("code"), "token_in_query")
+        self.assertEqual(seen, [])
+        status, payload = _http(
+            "POST", self._base(adapter) + "/console/message",
+            {"text": "hello"}, {"X-Console-Token": "s3cret"})
         self.assertEqual(status, 200, payload)
         self.assertEqual(len(seen), 1)
 

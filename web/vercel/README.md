@@ -202,7 +202,11 @@ distinct honest codes — `console_not_configured`, `console_misconfigured`,
 and a failed send stays visible in the transcript labelled undelivered.
 The console adapter also serves its own page at `GET /` / `GET /console`
 on the console port for same-host use (token entered into the page, sent
-as a header, never in the URL).
+as a header, never in the URL). Auth is header-only on every console,
+webhook and bridge surface: a legacy `?token=` in the URL is refused
+with code `token_in_query` and a migration hint, even next to a valid
+header — move the credential into `Authorization: Bearer` (bridge),
+`X-Console-Token` (console) or `X-Webhook-Token` (webhook).
 
 ## Honest limits
 

@@ -40,11 +40,14 @@ its own HTTP in-process). Endpoints, all JSON:
   secret-free; the page sends the token in the ``X-Console-Token``
   header from tab storage, never in the URL).
 
-Authentication mirrors the webhook adapter: ``?token=`` or the
-``X-Console-Token`` header must match ``chat.web_console_token`` when
-one is configured. No token configured means localhost-only binding
-plus a warning at bind — the same stance as the API server's no-token
-warning.
+Authentication is header-only: the ``X-Console-Token`` header must
+match ``chat.web_console_token`` when one is configured. The legacy
+``?token=`` query shape is refused outright (code
+``token_in_query``), even alongside a valid header — credentials in
+URLs leak into logs, history and referrers, so the refusal names the
+migration instead of silently accepting. No token configured means
+localhost-only binding plus a warning at bind — the same stance as
+the API server's no-token warning.
 """
 from __future__ import annotations
 
@@ -316,14 +319,37 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _query_token_refusal(self) -> dict[str, Any] | None:
+        """Refusal payload when a credential rides the URL, else None.
+
+        Checked before everything else on every console surface
+        (page, health, message, parts, typing, media): a ``token``
+        query parameter is never accepted as auth and never echoed
+        back, even when a valid header rides alongside it — the
+        client must move the credential into the header so it stops
+        leaking into logs and browser history.
+        """
+        query = urllib.parse.parse_qs(
+            urllib.parse.urlparse(self.path).query,
+            keep_blank_values=True)
+        if "token" not in query:
+            return None
+        return {"ok": False, "code": "token_in_query",
+                "error": "credentials in the URL are refused: remove "
+                         "?token= and send the X-Console-Token header "
+                         "instead (the console page takes the token "
+                         "in its token field)"}
+
     def _authorized(self) -> bool:
         adapter = self.adapter
         if not adapter.token:
             return True
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        given = (query.get("token", [""])[0]
-                 or self.headers.get("X-Console-Token", ""))
-        return hmac.compare_digest(given, adapter.token)
+        given = self.headers.get("X-Console-Token", "")
+        # Bytes compare: compare_digest on str raises TypeError for
+        # non-ASCII header values, which would kill the handler.
+        return hmac.compare_digest(
+            given.encode("utf-8", "surrogatepass"),
+            adapter.token.encode("utf-8", "surrogatepass"))
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
         parsed = urllib.parse.urlparse(self.path)
@@ -331,8 +357,14 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
+        refusal = self._query_token_refusal()
+        if refusal is not None:
+            self._send_json(403, refusal)
+            return
         if not self._authorized():
-            self._send_json(403, {"ok": False, "error": "bad token"})
+            self._send_json(403, {"ok": False, "code": "bad_token",
+                                  "error": "bad token: send the "
+                                           "X-Console-Token header"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
@@ -387,6 +419,10 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
+        refusal = self._query_token_refusal()
+        if refusal is not None:
+            self._send_json(403, refusal)
+            return
         if path == "/health":
             self._send_json(200, {"ok": True, "platform": "web"})
             return
@@ -396,7 +432,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_page()
             return
         if not self._authorized():
-            self._send_json(403, {"ok": False, "error": "bad token"})
+            self._send_json(403, {"ok": False, "code": "bad_token",
+                                  "error": "bad token: send the "
+                                           "X-Console-Token header"})
             return
         adapter = self.adapter
         if path == "/console/media":

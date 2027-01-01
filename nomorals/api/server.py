@@ -1674,6 +1674,9 @@ class APIServer:
                                 "runtime (owner only)")
         def console_message(body: dict[str, Any],
                             query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
             server._require_owner()
             text = str(body.get("text", "") or "")
             if not text.strip():
@@ -1689,11 +1692,28 @@ class APIServer:
             return server._console_call(
                 "POST", "/console/message", forwarded)
 
+        def _query_token_refusal(
+                query: dict[str, str]) -> tuple[int, dict[str, Any]] | None:
+            # Header-only auth on the bridge too: a credential in the
+            # URL is refused before owner check or any upstream call,
+            # even next to a valid Authorization header, and is never
+            # echoed. The owner token rides Authorization: Bearer.
+            if "token" not in query:
+                return None
+            return 403, {"ok": False, "code": "token_in_query",
+                         "error": "credentials in the URL are refused: "
+                                  "remove ?token= and send the owner "
+                                  "token as Authorization: Bearer "
+                                  "instead"}
+
         def _console_poll(path: str, query: dict[str, str]) -> Any:
             # The browser session id selects that tab's reply cursor
             # upstream, so concurrent tabs each drain their own
             # complete stream. It is validated here and never treated
             # as identity — owner auth already happened above.
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
             server._require_owner()
             session_id = str(query.get("session_id", "") or "")
             if session_id and not _CONSOLE_SESSION_RE.match(session_id):
@@ -1723,6 +1743,9 @@ class APIServer:
         def console_media(body: dict[str, Any],
                           query: dict[str, str],
                           headers: dict[str, str] | None = None) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
             server._require_owner()
             media_id = str(query.get("id", "") or "")
             if not _CONSOLE_MEDIA_ID_RE.match(media_id):
