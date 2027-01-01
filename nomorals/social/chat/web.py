@@ -18699,6 +18699,25 @@ def _clean_persisted_ts(raw: Any) -> float:
     return ts if 0 <= ts < 4102444800 else 0.0
 
 
+def _clean_route_ts(raw: Any) -> float | None:
+    """A route timestamp as float, or None.
+
+    A bool / non-number refuses, and so does a
+    huge int: ``float(10**4000)`` raised
+    OverflowError in the handler and dropped
+    the connection with no JSON answer, unlike
+    every cleaner. Finite/bounds judgement
+    stays with the adapter's named refusals.
+    """
+    if isinstance(raw, bool) or \
+            not isinstance(raw, (int, float)):
+        return None
+    try:
+        return float(raw)
+    except OverflowError:
+        return None
+
+
 def _clean_synced_draft(
         raw: Any) -> dict[str, Any] | None:
     """A synced composer draft, or None.
@@ -19892,9 +19911,9 @@ def _decode_attachment(raw: Any) -> tuple[Any, ...]:
         return 413, {"ok": False, "code": "attachment_too_large",
                      "error": "attachment exceeds the "
                               f"{_MAX_UPLOAD_BYTES} byte upload limit"}
-    asserted = str(raw.get("mime") or "").split(";", 1)[0] \
-        .strip().lower()
-    raw_name = str(raw.get("name") or "file")
+    asserted = _clean_str(raw.get("mime")).split(
+        ";", 1)[0].strip().lower()
+    raw_name = _clean_str(raw.get("name"), "file") or "file"
     if asserted in _MEDIA_MIME_ALLOW:
         mime = asserted
     else:
@@ -19953,7 +19972,7 @@ def _decode_attachments(
             status, refusal = decoded
             name = ""
             if isinstance(raw, dict):
-                name = str(raw.get("name") or "")[:80]
+                name = _clean_str(raw.get("name"))[:80]
             label = f"attachment {index + 1}" + (
                 f" ({name})" if name else "")
             return status, {
@@ -20140,9 +20159,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     "error": "id must be a reminder id; "
                              "nothing was changed"})
                 return
-            remind_at = payload.get("remind_at")
-            if isinstance(remind_at, bool) or \
-                    not isinstance(remind_at, (int, float)):
+            remind_at = _clean_route_ts(
+                payload.get("remind_at"))
+            if remind_at is None:
                 self._send_json(400, {
                     "ok": False,
                     "code": "invalid_remind_at",
@@ -20151,7 +20170,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "changed"})
                 return
             status, result = adapter.snooze_reminder(
-                reminder_id, float(remind_at))
+                reminder_id, remind_at)
             self._send_json(status, result)
             return
         if path == "/console/reminders":
@@ -20168,9 +20187,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     "error": "id must be a transcript "
                              "entry id; nothing was set"})
                 return
-            remind_at = payload.get("remind_at")
-            if isinstance(remind_at, bool) or \
-                    not isinstance(remind_at, (int, float)):
+            remind_at = _clean_route_ts(
+                payload.get("remind_at"))
+            if remind_at is None:
                 self._send_json(400, {
                     "ok": False,
                     "code": "invalid_remind_at",
@@ -20178,7 +20197,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "timestamp; nothing was set"})
                 return
             status, result = adapter.add_reminder(
-                entry_id, float(remind_at),
+                entry_id, remind_at,
                 device=payload.get("device"))
             self._send_json(status, result)
             return
@@ -20208,9 +20227,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "message id; nothing was "
                              "changed"})
                 return
-            send_at = payload.get("send_at")
-            if isinstance(send_at, bool) or \
-                    not isinstance(send_at, (int, float)):
+            send_at = _clean_route_ts(
+                payload.get("send_at"))
+            if send_at is None:
                 self._send_json(400, {
                     "ok": False,
                     "code": "invalid_send_at",
@@ -20219,7 +20238,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "changed"})
                 return
             status, result = adapter.reschedule_scheduled(
-                sched_id, float(send_at))
+                sched_id, send_at)
             self._send_json(status, result)
             return
         if path == "/console/scheduled":
@@ -20249,9 +20268,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "then schedule it; nothing "
                              "was scheduled"})
                 return
-            send_at = payload.get("send_at")
-            if isinstance(send_at, bool) or \
-                    not isinstance(send_at, (int, float)):
+            send_at = _clean_route_ts(
+                payload.get("send_at"))
+            if send_at is None:
                 self._send_json(400, {
                     "ok": False, "code": "invalid_send_at",
                     "error": "send_at must be a unix "
@@ -20284,7 +20303,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                  "scheduled"})
                     return
             status, result = adapter.schedule_message(
-                sched_text, float(send_at), quote=quote,
+                sched_text, send_at, quote=quote,
                 device=payload.get("device"))
             self._send_json(status, result)
             return
@@ -20617,7 +20636,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             epoch = payload.get("epoch")
             if epoch is not None and (
                     isinstance(epoch, bool)
-                    or not isinstance(epoch, int) or epoch < 0):
+                    or not isinstance(epoch, int)
+                    or epoch < 0
+                    or epoch > 9007199254740991):
                 self._send_json(400, {
                     "ok": False, "code": "invalid_epoch",
                     "error": "epoch must be a whole number; "
@@ -20636,7 +20657,20 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, {"ok": True, **result})
             return
-        text = str(payload.get("text", "") or "")
+        raw_text = payload.get("text", "")
+        if raw_text is not None and \
+                not isinstance(raw_text, str):
+            # Never str()-coerce: a list/bool/
+            # huge-int text was delivered as
+            # "['a', 'b']" / "True" / 4000 digits,
+            # unlike edit/scheduled refusing
+            # non-string words outright.
+            self._send_json(400, {
+                "ok": False, "code": "text_required",
+                "error": "text must be words; "
+                         "nothing was sent"})
+            return
+        text = raw_text or ""
         # Offline-outbox exactly-once: the client mints a
         # client_id per send and retries with the same id when
         # the response is lost. A known id answers the original
@@ -20663,8 +20697,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 return
             duplicate = adapter.delivered_reply(client_id)
             if duplicate is not None:
-                session_id = str(
-                    payload.get("session_id", "") or "")
+                raw_session = payload.get("session_id", "")
+                session_id = raw_session if isinstance(
+                    raw_session, str) else ""
                 if session_id and \
                         _SESSION_ID_RE.match(session_id):
                     adapter.note_session(
@@ -20678,7 +20713,14 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         # wins at record time (409 transcript_cleared)
         # instead of the cleared conversation coming back.
         intake_epoch = adapter.transcript_epoch()
-        session_id = str(payload.get("session_id", "") or "")
+        raw_session = payload.get("session_id", "")
+        if raw_session is not None and \
+                not isinstance(raw_session, str):
+            self._send_json(400, {
+                "ok": False,
+                "error": "invalid session_id"})
+            return
+        session_id = raw_session or ""
         if session_id and not _SESSION_ID_RE.match(session_id):
             self._send_json(400, {"ok": False,
                                   "error": "invalid session_id"})
@@ -21067,7 +21109,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 if not match or not (match.group(1)
                                      or match.group(2)) or \
                         (not match.group(1)
-                         and int(match.group(2)) == 0):
+                         and not match.group(2).strip("0")):
                     self.send_response(416)
                     self.send_header(
                         "Content-Range", f"bytes */{total}")
@@ -21076,12 +21118,22 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     self.end_headers()
                     return
                 if match and (match.group(1) or match.group(2)):
+                    # Digit-bounded parse: int() on a
+                    # 5000-digit bound raised ValueError
+                    # (int->str limit) and dropped the
+                    # connection; over-long bounds clamp
+                    # past the end instead.
+                    def _bound(digits: str) -> int:
+                        return (int(digits)
+                                if len(digits) <= 18
+                                else total + 1)
                     if match.group(1):
-                        start = int(match.group(1))
-                        end = (int(match.group(2))
+                        start = _bound(match.group(1))
+                        end = (_bound(match.group(2))
                                if match.group(2) else total - 1)
                     else:  # suffix range: last N bytes
-                        start = max(0, total - int(match.group(2)))
+                        start = max(
+                            0, total - _bound(match.group(2)))
                     if start > end or start >= total:
                         self.send_response(416)
                         self.send_header(
@@ -22399,16 +22451,16 @@ class WebAdapter(ChatAdapter):
                     not isinstance(text, str) or \
                     not text.strip():
                 continue
-            try:
-                send_at = float(raw_item.get("send_at"))
-                created = float(
-                    raw_item.get("created_ts") or 0)
-            except (TypeError, ValueError, OverflowError):
+            # Real numbers only, like the routes:
+            # bool send_at read as 1.0 (overdue,
+            # fired at once) and a numeric string
+            # was held as a real schedule.
+            send_at = _clean_persisted_ts(
+                raw_item.get("send_at"))
+            if not send_at:
                 continue
-            if not 0 < send_at < 4102444800:
-                continue
-            if not 0 <= created < 4102444800:
-                created = 0.0
+            created = _clean_persisted_ts(
+                raw_item.get("created_ts"))
             seen.add(sched_id)
             item: dict[str, Any] = {
                 "id": sched_id,
