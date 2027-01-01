@@ -3597,6 +3597,138 @@ function voicePlayStateLabel(state) {
   return "Not played yet";
 }
 /* voice-panel:end */
+/* documents-panel:start — pure documents panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists retained-window document attachments in
+ * one place with in-panel Download; the gallery mixes
+ * every media kind and its document rows only jump, and
+ * the transcript download link uses the raw file name.
+ * Descriptors only (opaque id via exportAttachment):
+ * bytes are fetched with the owner header when Download
+ * is pressed, never from a credential in a URL, the
+ * saved name is sanitized, and media past its server
+ * TTL answers expired in words. Queued, undelivered,
+ * deleted and forged entries never list; words at/under
+ * the clear floor never list. */
+function documentsPanelFilter(raw) {
+  return ["you", "devon"].indexOf(raw) >= 0 ? raw : "all";
+}
+function buildDocumentsPanel(rawEntries, floor, query,
+    filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase();
+  var f = documentsPanelFilter(filter);
+  var rows = [], total = 0, seen = {};
+  entries.forEach(function (entry, idx) {
+    if (!entry || typeof entry !== "object" ||
+        entry.undelivered === true ||
+        entry.queued === true ||
+        entry.deleted === true) return;
+    var role = entry.role === "user" ? "you" : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+      ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    var list = [];
+    (Array.isArray(entry.attachments)
+      ? entry.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(entry.media);
+      if (single) list = [single];
+    }
+    var preview = String(entry.text || "")
+      .replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    list.forEach(function (d) {
+      if (d.kind !== "document" || seen[d.id]) return;
+      seen[d.id] = true;
+      total += 1;
+      if ((f === "you" || f === "devon") && role !== f) {
+        return;
+      }
+      var row = { index: idx, mediaId: d.id,
+        sender: role === "devon" ? "Devon" : "you",
+        role: role, name: d.name, caption: d.caption,
+        mime: d.mime, preview: preview,
+        ts: (typeof entry.ts === "number" &&
+          isFinite(entry.ts) && entry.ts > 0)
+          ? entry.ts : 0 };
+      var hay = (row.sender + " document " + row.name +
+        " " + row.caption + " " + row.mime + " " +
+        row.preview).toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      rows.push(row);
+    });
+  });
+  return { total: total, items: rows, query: q,
+    filter: f };
+}
+function documentsPanelHeader(panel) {
+  var scope = "Only documents in the retained window " +
+    "in this browser are listed. Download fetches the " +
+    "bytes with your owner header; a document past its " +
+    "server expiry answers expired in words instead " +
+    "of downloading.";
+  if (!panel.total) {
+    return "Documents — none in this window. " + scope;
+  }
+  var head = "Documents — " + panel.total +
+    (panel.total === 1 ? " document. " : " documents. ");
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No document matches that search " +
+      "or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function documentItemLabel(row) {
+  var parts = ["document · from " + row.sender];
+  if (row.caption) parts.push(row.caption);
+  if (row.name) parts.push("[" + row.name + "]");
+  if (row.mime) parts.push(row.mime);
+  if (row.preview) parts.push(row.preview);
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+function documentDownloadName(row) {
+  var raw = String((row && row.name) || "file");
+  var out = "";
+  for (var i = 0; i < raw.length && out.length < 200;
+      i += 1) {
+    var ch = raw.charAt(i);
+    var code = raw.charCodeAt(i);
+    out += (ch === "/" || code === 92 || code < 32 ||
+      code === 127) ? "-" : ch;
+  }
+  var dotsOnly = out.length > 0;
+  for (var j = 0; j < out.length; j += 1) {
+    if (out.charAt(j) !== ".") dotsOnly = false;
+  }
+  return (!out || dotsOnly) ? "file" : out;
+}
+function documentDownloadStateLabel(state) {
+  if (state === "loading") return "Fetching document…";
+  if (state === "ready") return "Download started";
+  if (state === "unavailable") {
+    return "Document unavailable";
+  }
+  return "Not downloaded yet";
+}
+/* documents-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6735,6 +6867,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderEditedPanel();
     renderQuotedPanel();
     renderVoicePanel();
+    renderDocumentsPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -9907,6 +10040,143 @@ function lightboxDownloadName(m){
   if (chatVoiceFilter) {
     chatVoiceFilter.addEventListener("change",
       renderVoicePanel);
+  }
+
+  var chatDocumentsOpen = false;
+  var chatDocumentsUrls = {};
+  function jumpToDocumentRow(row) {
+    var entry = chatTranscript[row.index];
+    var ok = false;
+    if (entry && entry._node) {
+      var list = Array.isArray(entry.attachments)
+        ? entry.attachments
+        : (entry.media ? [entry.media] : []);
+      list.forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && d.id === row.mediaId &&
+            d.kind === "document") ok = true;
+      });
+    }
+    if (!ok) {
+      toast("That document is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderDocumentsPanel() {
+    var total = buildDocumentsPanel(
+      chatTranscript, chatSyncFloor, "", "all").total;
+    var toggle = $("chat-documents-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Documents (" + total + ")" : "Documents";
+      toggle.setAttribute("aria-expanded",
+        chatDocumentsOpen ? "true" : "false");
+    }
+    var bar = $("chat-documents-bar");
+    if (!bar) return;
+    bar.hidden = !chatDocumentsOpen;
+    if (!chatDocumentsOpen) return;
+    var search = $("chat-documents-search");
+    var filter = $("chat-documents-filter");
+    var panel = buildDocumentsPanel(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      filter ? filter.value : "all");
+    $("chat-documents-head").textContent =
+      documentsPanelHeader(panel);
+    var list = $("chat-documents-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = documentItemLabel(row);
+      div.appendChild(label);
+      var state = document.createElement("span");
+      state.textContent =
+        documentDownloadStateLabel("idle");
+      var download = document.createElement("button");
+      download.type = "button";
+      download.textContent = "Download";
+      (function (r, st, btn) {
+        btn.addEventListener("click", function () {
+          function save(url) {
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = documentDownloadName(r);
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            st.textContent =
+              documentDownloadStateLabel("ready");
+          }
+          if (chatDocumentsUrls[r.mediaId]) {
+            save(chatDocumentsUrls[r.mediaId]);
+            return;
+          }
+          st.textContent =
+            documentDownloadStateLabel("loading");
+          apiBlob("/console/media?id=" +
+            encodeURIComponent(r.mediaId))
+            .then(function (blob) {
+              var url = URL.createObjectURL(blob);
+              chatDocumentsUrls[r.mediaId] = url;
+              save(url);
+            })
+            .catch(function (err) {
+              st.textContent =
+                documentDownloadStateLabel("unavailable") +
+                ": " + err.message;
+            });
+        });
+      })(row, state, download);
+      div.appendChild(download);
+      div.appendChild(state);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (r) {
+        jump.addEventListener("click", function () {
+          jumpToDocumentRow(r);
+        });
+      })(row);
+      div.appendChild(jump);
+      list.appendChild(div);
+    });
+  }
+  var chatDocumentsToggle = $("chat-documents-toggle");
+  if (chatDocumentsToggle) {
+    chatDocumentsToggle.addEventListener("click",
+      function () {
+        chatDocumentsOpen = !chatDocumentsOpen;
+        renderDocumentsPanel();
+      });
+  }
+  var chatDocumentsClose = $("chat-documents-close");
+  if (chatDocumentsClose) {
+    chatDocumentsClose.addEventListener("click",
+      function () {
+        chatDocumentsOpen = false;
+        renderDocumentsPanel();
+      });
+  }
+  var chatDocumentsSearch = $("chat-documents-search");
+  if (chatDocumentsSearch) {
+    chatDocumentsSearch.addEventListener("input",
+      renderDocumentsPanel);
+  }
+  var chatDocumentsFilter = $("chat-documents-filter");
+  if (chatDocumentsFilter) {
+    chatDocumentsFilter.addEventListener("change",
+      renderDocumentsPanel);
   }
 
   var chatStatsOpen = false;

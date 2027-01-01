@@ -154,6 +154,7 @@
         <button id="chat-edited-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-edited-bar">Edited &amp; deleted</button>
         <button id="chat-quoted-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-quoted-bar">Quoted</button>
         <button id="chat-voice-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-voice-bar">Voice</button>
+        <button id="chat-documents-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-documents-bar">Documents</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -223,6 +224,13 @@
         <label>Show <select id="chat-voice-filter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-voice-list"></div>
         <button id="chat-voice-close" class="btn btn-ghost" type="button">Close voice</button>
+      </div>
+      <div id="chat-documents-bar" hidden aria-label="Documents panel">
+        <div id="chat-documents-head" role="status"></div>
+        <input id="chat-documents-search" type="search" placeholder="Search documents in this window" aria-label="Search documents">
+        <label>Show <select id="chat-documents-filter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+        <div id="chat-documents-list"></div>
+        <button id="chat-documents-close" class="btn btn-ghost" type="button">Close documents</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
