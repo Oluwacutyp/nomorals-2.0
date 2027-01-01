@@ -125,6 +125,7 @@
         <button id="chat-links-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-links-bar">Links</button>
         <button id="chat-code-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-code-bar">Code</button>
         <button id="chat-reactions-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-reactions-bar">Reactions</button>
+        <button id="chat-threads-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-threads-bar">Threads</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -154,6 +155,12 @@
         <input id="chat-reactions-search" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages">
         <div id="chat-reactions-list"></div>
         <button id="chat-reactions-close" class="btn btn-ghost" type="button">Close reactions</button>
+      </div>
+      <div id="chat-threads-bar" hidden aria-label="Threads panel">
+        <div id="chat-threads-head" role="status"></div>
+        <input id="chat-threads-search" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads">
+        <div id="chat-threads-list"></div>
+        <button id="chat-threads-close" class="btn btn-ghost" type="button">Close threads</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>

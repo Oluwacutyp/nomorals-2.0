@@ -2065,6 +2065,188 @@ function threadTitle(thread) {
     " in this browser's retained window";
 }
 /* thread:end */
+/* threads-panel:start — pure threads-panel logic,
+ * node-tested by extraction, identical in both UIs. Every
+ * reply thread in the retained window in this browser
+ * (synced entries included): root, message count and latest
+ * reply, newest activity first. A reply whose parent is
+ * outside the window is a partial thread and says so; its
+ * parent's words are never invented. Deleted entries are
+ * wordless members. Words at/under the clear floor, forged,
+ * queued and undelivered entries never list. */
+function threadPreview(entry) {
+  if (entry.deleted === true) {
+    return "This message was deleted.";
+  }
+  var text = typeof entry.text === "string" ? entry.text : "";
+  if (!text.trim()) {
+    var list = Array.isArray(entry.attachments) &&
+      entry.attachments.length ? entry.attachments
+      : (entry.media ? [entry.media] : []);
+    var first = list[0];
+    if (first && typeof first.caption === "string" &&
+        first.caption.trim()) {
+      text = first.caption;
+    } else if (first) {
+      var kind = ["image", "audio", "video", "document"]
+        .indexOf(first.kind) >= 0 ? first.kind : "file";
+      var name = String(first.name || "file").slice(0, 80);
+      text = "[" + kind + ": " + name + "]";
+    }
+  }
+  var flat = text.slice(0, 2000).replace(/\s+/g, " ").trim();
+  return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
+}
+function threadWhen(entry, tz) {
+  var p = stampParts(entry.ts, tz);
+  return p ? p.day + " " + p.time + " (" + p.zone + ")"
+    : "Time not recorded";
+}
+function buildThreadsPanel(entries, floor, query, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var byId = {}, order = [];
+  (Array.isArray(entries) ? entries : [])
+    .slice(0, 500).forEach(function (e, idx) {
+      if (!e || typeof e !== "object") return;
+      var role = e.role === "user" ? "you" : e.role;
+      if (role !== "you" && role !== "devon") return;
+      var id = threadEntryId(e);
+      if (!id || byId[id]) return;
+      var seq = (typeof e.seq === "number" && e.seq > 0)
+        ? Math.floor(e.seq) : 0;
+      if (seq && fl && seq <= fl) return;
+      if (e.undelivered === true || e.queued === true) return;
+      byId[id] = { entry: e, role: role, seq: seq, idx: idx };
+      order.push(id);
+    });
+  var parent = {}, missing = {}, children = {};
+  order.forEach(function (id) {
+    var p = threadParent(byId[id].entry);
+    if (!p) return;
+    if (byId[p.id]) {
+      parent[id] = p.id;
+      if (!children[p.id]) children[p.id] = [];
+      children[p.id].push(id);
+    } else {
+      missing[id] = p.deleted ? "deleted"
+        : p.unresolved ? "unresolved" : "aged-out";
+    }
+  });
+  var seen = {}, threads = [];
+  order.forEach(function (id) {
+    if (seen[id]) return;
+    var members = [], stack = [id];
+    seen[id] = true;
+    while (stack.length) {
+      var cur = stack.pop();
+      members.push(cur);
+      var near = (children[cur] || []).slice();
+      if (parent[cur]) near.push(parent[cur]);
+      near.forEach(function (n) {
+        if (!seen[n]) { seen[n] = true; stack.push(n); }
+      });
+    }
+    var partial = members.some(function (m) {
+      return !!missing[m];
+    });
+    if (members.length < 2 && !partial) return;
+    members.sort(function (a, b) {
+      return byId[a].idx - byId[b].idx;
+    });
+    var roots = members.filter(function (m) {
+      return !parent[m];
+    });
+    var cycle = roots.length === 0;
+    var rootId = cycle ? members[0] : roots[0];
+    var latestId = members[0];
+    members.forEach(function (m) {
+      if (byId[m].seq > byId[latestId].seq ||
+          (byId[m].seq === byId[latestId].seq &&
+           byId[m].idx > byId[latestId].idx)) {
+        latestId = m;
+      }
+    });
+    var root = byId[rootId], latest = byId[latestId];
+    var item = { rootId: rootId, entryId: rootId,
+      rootRole: root.role,
+      rootPreview: threadPreview(root.entry),
+      rootWhen: threadWhen(root.entry, tz),
+      rootDeleted: root.entry.deleted === true,
+      missing: missing[rootId] || "",
+      cycle: cycle, count: members.length,
+      latestId: latestId, latestRole: latest.role,
+      latestPreview: threadPreview(latest.entry),
+      latestWhen: threadWhen(latest.entry, tz),
+      latestSeq: latest.seq, latestIdx: latest.idx };
+    var hay = members.map(function (m) {
+      var hit = byId[m];
+      return (hit.role === "you" ? "you" : "devon") + " " +
+        (hit.entry.deleted === true ? ""
+          : threadPreview(hit.entry));
+    }).join(" ").toLowerCase();
+    item._hay = hay;
+    threads.push(item);
+  });
+  threads.sort(function (a, b) {
+    if (b.latestSeq !== a.latestSeq) {
+      return b.latestSeq - a.latestSeq;
+    }
+    return b.latestIdx - a.latestIdx;
+  });
+  var total = threads.length;
+  var shown = q ? threads.filter(function (t) {
+    return t._hay.indexOf(q) !== -1;
+  }) : threads;
+  shown.forEach(function (t) { delete t._hay; });
+  return { threads: shown, total: total,
+    matching: shown.length, query: q };
+}
+function threadsHeader(panel) {
+  var p = panel || {};
+  var head = "Reply threads in the retained window only: " +
+    (p.total || 0) + " thread(s) kept in this browser " +
+    "(synced entries included). Older, cleared or aged-out " +
+    "messages are not listed.";
+  if (!p.total) {
+    return head + " Nothing here yet — reply to a message " +
+      "and its thread will show up here.";
+  }
+  if (p.query) {
+    head += " Showing " + (p.matching || 0) +
+      " matching \"" + p.query + "\".";
+    if (!p.matching) {
+      head += " No reply thread in this window matches " +
+        "that search.";
+    }
+  }
+  return head;
+}
+function threadItemLabel(item) {
+  var t = item || {};
+  var who = t.rootRole === "you" ? "You" : "Devon";
+  var latestWho = t.latestRole === "you" ? "You" : "Devon";
+  var label = who + " · " + (t.rootWhen ||
+    "Time not recorded") + " · " + (t.count || 0) +
+    ((t.count === 1) ? " message" : " messages") +
+    (t.rootPreview ? " · " + t.rootPreview : "");
+  if (t.missing === "deleted") {
+    label += " · Earlier message was deleted.";
+  } else if (t.missing) {
+    label += " · Earlier message is no longer in this " +
+      "window.";
+  }
+  if (t.cycle) label += " · Reply chain loops back.";
+  if (t.latestId && t.latestId !== t.rootId) {
+    label += " · Latest: " + latestWho + " · " +
+      (t.latestWhen || "Time not recorded") +
+      (t.latestPreview ? " · " + t.latestPreview : "");
+  }
+  return label;
+}
+/* threads-panel:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -5359,6 +5541,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderLinks();
     renderCode();
     renderReactionsPanel();
+    renderThreadsPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -7814,6 +7997,75 @@ function lightboxDownloadName(m){
   if (chatReactionsSearch) {
     chatReactionsSearch.addEventListener("input",
       renderReactionsPanel);
+  }
+
+  var chatThreadsOpen = false;
+  function renderThreadsPanel() {
+    var bar = $("chat-threads-bar");
+    if (!bar) return;
+    bar.hidden = !chatThreadsOpen;
+    var toggle = $("chat-threads-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-expanded",
+        chatThreadsOpen ? "true" : "false");
+    }
+    if (!chatThreadsOpen) return;
+    var search = $("chat-threads-search");
+    var panel = buildThreadsPanel(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      chatTimezone);
+    $("chat-threads-head").textContent =
+      threadsHeader(panel);
+    var list = $("chat-threads-list");
+    list.textContent = "";
+    panel.threads.forEach(function (item) {
+      var row = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = threadItemLabel(item);
+      row.appendChild(label);
+      var open = document.createElement("button");
+      open.type = "button";
+      open.textContent = "Open thread";
+      (function (it) {
+        open.addEventListener("click", function () {
+          var entry = null;
+          chatTranscript.forEach(function (e) {
+            if (e.id === it.rootId) entry = e;
+          });
+          openThread(entry || { id: it.rootId });
+        });
+      })(item);
+      row.appendChild(open);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (it) {
+        jump.addEventListener("click", function () {
+          jumpToGalleryItem(it);
+        });
+      })(item);
+      row.appendChild(jump);
+      list.appendChild(row);
+    });
+  }
+  var chatThreadsToggle = $("chat-threads-toggle");
+  if (chatThreadsToggle) {
+    chatThreadsToggle.addEventListener("click", function () {
+      chatThreadsOpen = !chatThreadsOpen;
+      renderThreadsPanel();
+    });
+  }
+  var chatThreadsClose = $("chat-threads-close");
+  if (chatThreadsClose) {
+    chatThreadsClose.addEventListener("click", function () {
+      chatThreadsOpen = false;
+      renderThreadsPanel();
+    });
+  }
+  var chatThreadsSearch = $("chat-threads-search");
+  if (chatThreadsSearch) {
+    chatThreadsSearch.addEventListener("input",
+      renderThreadsPanel);
   }
 
   var chatStatsOpen = false;

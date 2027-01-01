@@ -431,12 +431,14 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
 <div id="linksbar" hidden aria-label="Links panel"><div id="linkshead" role="status"></div><input id="linkssearch" type="search" placeholder="Search links in this window" aria-label="Search links"><div id="linkslist"></div><button id="linksclose" type="button">Close links</button></div>
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
+<div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
 <div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -2119,6 +2121,188 @@ function threadTitle(thread) {
     " in this browser's retained window";
 }
 /* thread:end */
+/* threads-panel:start — pure threads-panel logic,
+ * node-tested by extraction, identical in both UIs. Every
+ * reply thread in the retained window in this browser
+ * (synced entries included): root, message count and latest
+ * reply, newest activity first. A reply whose parent is
+ * outside the window is a partial thread and says so; its
+ * parent's words are never invented. Deleted entries are
+ * wordless members. Words at/under the clear floor, forged,
+ * queued and undelivered entries never list. */
+function threadPreview(entry) {
+  if (entry.deleted === true) {
+    return "This message was deleted.";
+  }
+  var text = typeof entry.text === "string" ? entry.text : "";
+  if (!text.trim()) {
+    var list = Array.isArray(entry.attachments) &&
+      entry.attachments.length ? entry.attachments
+      : (entry.media ? [entry.media] : []);
+    var first = list[0];
+    if (first && typeof first.caption === "string" &&
+        first.caption.trim()) {
+      text = first.caption;
+    } else if (first) {
+      var kind = ["image", "audio", "video", "document"]
+        .indexOf(first.kind) >= 0 ? first.kind : "file";
+      var name = String(first.name || "file").slice(0, 80);
+      text = "[" + kind + ": " + name + "]";
+    }
+  }
+  var flat = text.slice(0, 2000).replace(/\\s+/g, " ").trim();
+  return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
+}
+function threadWhen(entry, tz) {
+  var p = stampParts(entry.ts, tz);
+  return p ? p.day + " " + p.time + " (" + p.zone + ")"
+    : "Time not recorded";
+}
+function buildThreadsPanel(entries, floor, query, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var byId = {}, order = [];
+  (Array.isArray(entries) ? entries : [])
+    .slice(0, 500).forEach(function (e, idx) {
+      if (!e || typeof e !== "object") return;
+      var role = e.role === "user" ? "you" : e.role;
+      if (role !== "you" && role !== "devon") return;
+      var id = threadEntryId(e);
+      if (!id || byId[id]) return;
+      var seq = (typeof e.seq === "number" && e.seq > 0)
+        ? Math.floor(e.seq) : 0;
+      if (seq && fl && seq <= fl) return;
+      if (e.undelivered === true || e.queued === true) return;
+      byId[id] = { entry: e, role: role, seq: seq, idx: idx };
+      order.push(id);
+    });
+  var parent = {}, missing = {}, children = {};
+  order.forEach(function (id) {
+    var p = threadParent(byId[id].entry);
+    if (!p) return;
+    if (byId[p.id]) {
+      parent[id] = p.id;
+      if (!children[p.id]) children[p.id] = [];
+      children[p.id].push(id);
+    } else {
+      missing[id] = p.deleted ? "deleted"
+        : p.unresolved ? "unresolved" : "aged-out";
+    }
+  });
+  var seen = {}, threads = [];
+  order.forEach(function (id) {
+    if (seen[id]) return;
+    var members = [], stack = [id];
+    seen[id] = true;
+    while (stack.length) {
+      var cur = stack.pop();
+      members.push(cur);
+      var near = (children[cur] || []).slice();
+      if (parent[cur]) near.push(parent[cur]);
+      near.forEach(function (n) {
+        if (!seen[n]) { seen[n] = true; stack.push(n); }
+      });
+    }
+    var partial = members.some(function (m) {
+      return !!missing[m];
+    });
+    if (members.length < 2 && !partial) return;
+    members.sort(function (a, b) {
+      return byId[a].idx - byId[b].idx;
+    });
+    var roots = members.filter(function (m) {
+      return !parent[m];
+    });
+    var cycle = roots.length === 0;
+    var rootId = cycle ? members[0] : roots[0];
+    var latestId = members[0];
+    members.forEach(function (m) {
+      if (byId[m].seq > byId[latestId].seq ||
+          (byId[m].seq === byId[latestId].seq &&
+           byId[m].idx > byId[latestId].idx)) {
+        latestId = m;
+      }
+    });
+    var root = byId[rootId], latest = byId[latestId];
+    var item = { rootId: rootId, entryId: rootId,
+      rootRole: root.role,
+      rootPreview: threadPreview(root.entry),
+      rootWhen: threadWhen(root.entry, tz),
+      rootDeleted: root.entry.deleted === true,
+      missing: missing[rootId] || "",
+      cycle: cycle, count: members.length,
+      latestId: latestId, latestRole: latest.role,
+      latestPreview: threadPreview(latest.entry),
+      latestWhen: threadWhen(latest.entry, tz),
+      latestSeq: latest.seq, latestIdx: latest.idx };
+    var hay = members.map(function (m) {
+      var hit = byId[m];
+      return (hit.role === "you" ? "you" : "devon") + " " +
+        (hit.entry.deleted === true ? ""
+          : threadPreview(hit.entry));
+    }).join(" ").toLowerCase();
+    item._hay = hay;
+    threads.push(item);
+  });
+  threads.sort(function (a, b) {
+    if (b.latestSeq !== a.latestSeq) {
+      return b.latestSeq - a.latestSeq;
+    }
+    return b.latestIdx - a.latestIdx;
+  });
+  var total = threads.length;
+  var shown = q ? threads.filter(function (t) {
+    return t._hay.indexOf(q) !== -1;
+  }) : threads;
+  shown.forEach(function (t) { delete t._hay; });
+  return { threads: shown, total: total,
+    matching: shown.length, query: q };
+}
+function threadsHeader(panel) {
+  var p = panel || {};
+  var head = "Reply threads in the retained window only: " +
+    (p.total || 0) + " thread(s) kept in this browser " +
+    "(synced entries included). Older, cleared or aged-out " +
+    "messages are not listed.";
+  if (!p.total) {
+    return head + " Nothing here yet — reply to a message " +
+      "and its thread will show up here.";
+  }
+  if (p.query) {
+    head += " Showing " + (p.matching || 0) +
+      " matching \\"" + p.query + "\\".";
+    if (!p.matching) {
+      head += " No reply thread in this window matches " +
+        "that search.";
+    }
+  }
+  return head;
+}
+function threadItemLabel(item) {
+  var t = item || {};
+  var who = t.rootRole === "you" ? "You" : "Devon";
+  var latestWho = t.latestRole === "you" ? "You" : "Devon";
+  var label = who + " · " + (t.rootWhen ||
+    "Time not recorded") + " · " + (t.count || 0) +
+    ((t.count === 1) ? " message" : " messages") +
+    (t.rootPreview ? " · " + t.rootPreview : "");
+  if (t.missing === "deleted") {
+    label += " · Earlier message was deleted.";
+  } else if (t.missing) {
+    label += " · Earlier message is no longer in this " +
+      "window.";
+  }
+  if (t.cycle) label += " · Reply chain loops back.";
+  if (t.latestId && t.latestId !== t.rootId) {
+    label += " · Latest: " + latestWho + " · " +
+      (t.latestWhen || "Time not recorded") +
+      (t.latestPreview ? " · " + t.latestPreview : "");
+  }
+  return label;
+}
+/* threads-panel:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -5044,7 +5228,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -5647,6 +5831,47 @@ reactionsOpen=false;renderReactionsPanel();};
 var reactionsSearch=document.getElementById("reactionssearch");
 if(reactionsSearch)reactionsSearch.oninput=function(){
 renderReactionsPanel();};
+var threadsOpen=false;
+function renderThreadsPanel(){
+var bar=document.getElementById("threadsbar");if(!bar)return;
+bar.hidden=!threadsOpen;
+var toggle=document.getElementById("threadstoggle");
+if(toggle)toggle.setAttribute("aria-expanded",
+threadsOpen?"true":"false");
+if(!threadsOpen)return;
+var search=document.getElementById("threadssearch");
+var panel=buildThreadsPanel(transcript,syncFloor,
+search?search.value:"",tzName);
+document.getElementById("threadshead").textContent=
+threadsHeader(panel);
+var list=document.getElementById("threadslist");
+list.textContent="";
+panel.threads.forEach(function(item){
+var row=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=threadItemLabel(item);
+row.appendChild(label);
+var open=document.createElement("button");
+open.type="button";open.textContent="Open thread";
+(function(it){open.onclick=function(){
+var entry=null;transcript.forEach(function(e){
+if(e.id===it.rootId)entry=e;});
+openThread(entry||{id:it.rootId});};})(item);
+row.appendChild(open);
+var jump=document.createElement("button");
+jump.type="button";jump.textContent="Jump to message";
+(function(it){jump.onclick=function(){
+jumpToGalleryItem(it);};})(item);
+row.appendChild(jump);list.appendChild(row);});}
+var threadsToggle=document.getElementById("threadstoggle");
+if(threadsToggle)threadsToggle.onclick=function(){
+threadsOpen=!threadsOpen;renderThreadsPanel();};
+var threadsClose=document.getElementById("threadsclose");
+if(threadsClose)threadsClose.onclick=function(){
+threadsOpen=false;renderThreadsPanel();};
+var threadsSearch=document.getElementById("threadssearch");
+if(threadsSearch)threadsSearch.oninput=function(){
+renderThreadsPanel();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;
