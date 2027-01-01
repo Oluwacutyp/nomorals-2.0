@@ -126,7 +126,7 @@ console.log(JSON.stringify(out));
                 'ev.key === "ArrowRight"',
                 'ev.key === "Tab"',
                 "if (ev.target === box) closeLightbox()",
-                "lightboxImages(chatTranscript)",
+                "lightboxImages(chatTranscript, presenceSynced)",
                 "dl.download = lightboxDownloadName(m)"):
             self.assertIn(needle, JS)
         for needle in (".chat-lightbox", ".chat-media-open",
@@ -148,7 +148,7 @@ console.log(JSON.stringify(out));
                 'ev.key==="ArrowRight"',
                 'ev.key==="Tab"',
                 "if(ev.target===box)closeLightbox()",
-                "lightboxImages(transcript)",
+                "lightboxImages(transcript,presenceSynced)",
                 "dl.download=lightboxDownloadName(m)"):
             self.assertIn(needle, CONSOLE)
         for needle in ("#lightbox{", "button.mediaopen",
