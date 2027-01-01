@@ -6575,6 +6575,14 @@ function draftSyncFlush() {
       : null;
     if (synced) {
       var prevBase = draftSyncBase;
+      var revPlan = draftRevPlan(
+        prevBase ? prevBase.rev : undefined,
+        synced.rev);
+      if (revPlan.action === "stale") {
+        favouritesWrite(DRAFT_SYNC_OPS_KEY,
+          draftOpsAfterFlush(
+            draftSyncOps(), op, prevBase.rev));
+      } else {
       draftSyncBase = synced;
       favouritesWrite(
         DRAFT_SYNC_KEY, synced);
@@ -6595,6 +6603,7 @@ function draftSyncFlush() {
           !draftSyncOps().length)
         draftSyncApplySynced(
           prevBase, synced);
+      }
     }
     draftSyncError = "";
   }).catch(function (err) {
@@ -6610,6 +6619,16 @@ function draftSyncFlush() {
        * next keystroke records against the
        * new revision. */
       var prevBase = draftSyncBase;
+      var revPlan = draftRevPlan(
+        prevBase ? prevBase.rev : undefined,
+        synced.rev);
+      if (revPlan.action === "stale") {
+        favouritesWrite(DRAFT_SYNC_OPS_KEY,
+          draftOpsAfterFlush(
+            draftSyncOps(), op, prevBase.rev));
+        draftSyncError = "";
+        return;
+      }
       draftSyncBase = synced;
       favouritesWrite(
         DRAFT_SYNC_KEY, synced);
@@ -6652,6 +6671,11 @@ function draftSyncNoteSync(raw) {
   var synced = cleanSyncedDraft(raw);
   if (!synced) return;
   var prevBase = draftSyncBase;
+  var revPlan = draftRevPlan(
+    prevBase ? prevBase.rev : undefined,
+    synced.rev);
+  if (revPlan.action === "stale" ||
+      revPlan.action === "ignore") return;
   var merged = false;
   try {
     merged = localStorage.getItem(
@@ -6685,7 +6709,8 @@ function draftSyncNoteSync(raw) {
         synced.draft))
       return;
   }
-  draftSyncApplySynced(prevBase, synced);
+  if (revPlan.action !== "same")
+    draftSyncApplySynced(prevBase, synced);
 }
 if (typeof document !== "undefined" &&
     document.addEventListener) {
@@ -8211,6 +8236,38 @@ function markListMutationSettlePlan(mutations, kind,
     captured === current };
 }
 /* marklist:end */
+/* draftrev:start — pure draft revision race logic,
+ * identical in both UIs. The synced composer draft was
+ * applied unconditionally from every door, so a slow
+ * transcript sync begun at draft rev 5 could settle
+ * after a typing flush landed rev 6: the base regressed
+ * to rev 5, queued ops based on rev 6 were dropped as
+ * mismatched, and the older draft was applied over the
+ * composer (it equalled the newer base), silently
+ * reverting the user's words. A flush or 409 settle
+ * arriving after a newer sync regressed the base the
+ * same way. A synced draft older than the known base
+ * is stale and ignored (a stale flush settle retires
+ * only its op); an equal revision may flush queued ops
+ * but is never re-applied; only a newer or first
+ * revision applies. Junk revisions never apply. */
+function draftRevClean(rev) {
+  return (typeof rev === "number" && isFinite(rev) &&
+    rev >= 0 && rev <= 9007199254740991 &&
+    Math.floor(rev) === rev) ? rev : null;
+}
+function draftRevPlan(baseRev, syncedRev) {
+  var synced = draftRevClean(syncedRev);
+  if (synced === null)
+    return { action: "ignore", apply: false };
+  var base = draftRevClean(baseRev);
+  if (base === null || synced > base)
+    return { action: "newer", apply: true };
+  if (synced === base)
+    return { action: "same", apply: false };
+  return { action: "stale", apply: false };
+}
+/* draftrev:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
