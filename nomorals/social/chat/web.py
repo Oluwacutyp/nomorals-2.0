@@ -13817,7 +13817,10 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
  * sync change never drops keyboard focus to the page
  * body. If that exact action is gone but the entry
  * remains, focus lands on the same entry's first
- * remaining action — never another entry's button. */
+ * remaining action — never another entry's button.
+ * Anchors (rich-text links, media downloads) keep theirs
+ * too: identity is a hash of the href / file name, never
+ * the words, and never a per-fetch blob URL. */
 var ENTRY_FOCUS_ACTIONS = ["reply", "copy", "copy-link",
   "listen", "cancel-queued", "edit", "edit-save",
   "edit-cancel", "delete", "pin", "save", "remind",
@@ -13857,6 +13860,53 @@ function entryFocusAction(className, text, emoji) {
   }
   return null;
 }
+function entryFocusAnchorAction(className, identity,
+                                occurrence) {
+  var tokens = typeof className === "string"
+    ? className.split(" ") : [];
+  function has(t) { return tokens.indexOf(t) >= 0; }
+  var kind = null;
+  if (has("chat-rich-link") || has("richlink"))
+    kind = "link";
+  else if (has("chat-media-download") ||
+           has("mediadownload"))
+    kind = "download";
+  if (!kind || typeof identity !== "string" ||
+      !identity || identity.length > 4096)
+    return null;
+  if (typeof occurrence !== "number" ||
+      occurrence !== Math.floor(occurrence) ||
+      occurrence < 0 || occurrence > 999)
+    return null;
+  var hash = 2166136261;
+  for (var i = 0; i < identity.length; i++) {
+    hash ^= identity.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  var hex = (hash >>> 0).toString(16);
+  while (hex.length < 8) hex = "0" + hex;
+  return kind + ":" + hex + ":" + occurrence;
+}
+function entryFocusAnchorValid(action) {
+  if (typeof action !== "string") return false;
+  var parts = action.split(":");
+  if (parts.length !== 3) return false;
+  if (parts[0] !== "link" && parts[0] !== "download")
+    return false;
+  if (parts[1].length !== 8) return false;
+  for (var i = 0; i < 8; i++) {
+    if ("0123456789abcdef".indexOf(parts[1][i]) < 0)
+      return false;
+  }
+  if (!parts[2] || parts[2].length > 3) return false;
+  if (parts[2].length > 1 && parts[2][0] === "0")
+    return false;
+  for (var j = 0; j < parts[2].length; j++) {
+    if ("0123456789".indexOf(parts[2][j]) < 0)
+      return false;
+  }
+  return true;
+}
 function entryFocusKey(id, action) {
   if (typeof id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
@@ -13865,6 +13915,8 @@ function entryFocusKey(id, action) {
   if (typeof action === "string" &&
       action.indexOf("react:") === 0 &&
       action.length > 6 && action.length <= 22)
+    return id + "|" + action;
+  if (entryFocusAnchorValid(action))
     return id + "|" + action;
   return null;
 }
@@ -13956,8 +14008,9 @@ if(rec.line&&rec.line.parentNode)
 rec.line.parentNode.removeChild(rec.line);});
 searchPainted=[];
 transcript.forEach(function(e){
-if(e._body&&typeof e._displayText==="string")
+if(e._body&&typeof e._displayText==="string"){
 renderRichText(e._body,e._displayText);
+if(e._node&&e.id)tagEntryFocus(e._node,e.id);}
 if(e._node&&e._node.classList)e._node.classList.remove("searchcurrent");});}
 function currentSearchFilters(){
 var role=document.getElementById("searchrole");
@@ -13996,7 +14049,7 @@ e._node.scrollIntoView({block:"center",behavior:"smooth"});}}
 function applyTranscriptSearch(jumpFirst){
 var input=document.getElementById("search");
 var q=searchQuery(input?input.value:"");
-clearSearchPaint();
+stashEntryFocus();clearSearchPaint();
 var filters=currentSearchFilters();
 var prevMatches=searchMatches,prevPos=searchPos;
 searchMatches=findFilteredMatches(transcript,q,filters,
@@ -14006,7 +14059,8 @@ Date.now()/1000,tzName,presenceSynced);
 if(typeof searchDeepLinkMirror==="function")
 searchDeepLinkMirror();
 if(!q&&!searchFiltersActive(filters)){
-searchPos=-1;searchStatusLine(q);return;}
+searchPos=-1;searchStatusLine(q);restoreEntryFocus();
+return;}
 searchPos=jumpFirst?(searchMatches.length?0:-1):
 searchCurrentPlan(prevMatches,prevPos,searchMatches);
 searchMatches.forEach(function(m){
@@ -14029,7 +14083,7 @@ e._node.appendChild(line);
 searchPainted.push({entry:e,line:line});}});
 if(searchPos>=0&&searchMatches.length)
 markSearchCurrent(jumpFirst);
-searchStatusLine(q);
+searchStatusLine(q);restoreEntryFocus();
 if(typeof searchDeepLinkMirror==="function")
 searchDeepLinkMirror();}
 function jumpTranscriptSearch(delta){
@@ -14255,11 +14309,20 @@ tagEntryFocus(row,e.id);}
 var entryFocusStash=null;
 function tagEntryFocus(container,entryId){
 if(!container||!container.querySelectorAll||!entryId)return;
+var anchorSeen={};
 Array.prototype.forEach.call(
-container.querySelectorAll("button"),function(b){
-var key=entryFocusKey(entryId,
-entryFocusAction(b.className,b.textContent,
-b.getAttribute&&b.getAttribute("data-emoji")));
+container.querySelectorAll("button, a"),function(b){
+var action=entryFocusAction(b.className,b.textContent,
+b.getAttribute&&b.getAttribute("data-emoji"));
+if(!action&&b.tagName==="A"){
+var identity=(b.className||"").indexOf(
+"mediadownload")>=0?b.textContent:
+(b.getAttribute&&b.getAttribute("href"));
+var probe=entryFocusAnchorAction(b.className,identity,0);
+if(probe){var base=probe.slice(0,probe.lastIndexOf(":"));
+var occ=anchorSeen[base]||0;anchorSeen[base]=occ+1;
+action=entryFocusAnchorAction(b.className,identity,occ);}}
+var key=entryFocusKey(entryId,action);
 if(key)b.setAttribute("data-entry-focus",key);});}
 function stashEntryFocus(){entryFocusStash=null;
 var a=document.activeElement;
@@ -15407,6 +15470,7 @@ inlinePlayerKey(String(m.id),m.kind));
 node.setAttribute("aria-label",mediaLabel);}
 node.controls=true;node.preload="metadata";}
 else{node=document.createElement("a");
+node.className="mediadownload";
 if(node.setAttribute)node.setAttribute("aria-label","Download "+mediaLabel);
 node.textContent="Download "+(m.name||"file");
 node.download=m.name||"download";}
