@@ -5420,6 +5420,7 @@ function placeFlush() {
     }
     if (d && d.current_place !== undefined) {
       placeSynced = d.current_place;
+      syncSnapBump("place");
     }
     placeSyncError = "";
   }).catch(function () {
@@ -5432,8 +5433,14 @@ function placeFlush() {
     if (ok) placeFlush();
   });
 }
-function placeNoteSync(raw) {
+function placeNoteSync(raw, snap) {
   if (raw === undefined) return;
+  if (snap && !syncSnapSyncApplyPlan(
+      syncSnapMutations, snap, "place").apply) {
+    placeRender();
+    placeFlush();
+    return;
+  }
   placeSynced = raw;
   placeRender();
   placeFlush();
@@ -5448,6 +5455,7 @@ function placeVisibilitySync() {
         placeDevice(), entry.hash)) {
       favouritesWrite(PLACE_OP_KEY, {
         hash: entry.hash, device: placeDevice()});
+      syncSnapBump("place");
       placeSyncError = "";
     }
   }
@@ -6091,6 +6099,7 @@ function preferencesRecord(op) {
     ? clean
     : applyPreferenceOps(preferencesLocal(),
         [clean]));
+  syncSnapBump("preferences");
   preferencesSyncError = "";
   preferencesWriteLocal(preferencesCurrent());
   preferencesFlush();
@@ -6117,6 +6126,7 @@ function preferencesFlush() {
         cleanPreferences(d.preferences);
       favouritesWrite(PREFERENCES_KEY,
         preferencesBase);
+      syncSnapBump("preferences");
     }
     preferencesSyncError = "";
   }).catch(function () {
@@ -6130,7 +6140,7 @@ function preferencesFlush() {
     if (ok) preferencesFlush();
   });
 }
-function preferencesNoteSync(raw) {
+function preferencesNoteSync(raw, snap) {
   /* Undefined means the server said nothing
    * about preferences (older Devon): keep
    * local choices, seed nothing. Null is
@@ -6141,6 +6151,12 @@ function preferencesNoteSync(raw) {
         "— Devon did not report preferences.";
       preferencesApplyAll();
     }
+    return;
+  }
+  if (snap && !syncSnapSyncApplyPlan(
+      syncSnapMutations, snap,
+      "preferences").apply) {
+    preferencesFlush();
     return;
   }
   var synced = cleanPreferences(raw);
@@ -6232,6 +6248,7 @@ function notifyWantRecord(want) {
   if (want !== true && want !== false)
     return;
   notifyWantQueue(want);
+  syncSnapBump("notify");
   notifyWantSyncError = "";
   notifyWantApply();
   notifyWantFlush();
@@ -6258,6 +6275,7 @@ function notifyWantFlush() {
         cleanNotifyWant(d.notify_want);
       favouritesWrite(NOTIFY_WANT_KEY,
         notifyWantBase);
+      syncSnapBump("notify");
     }
     notifyWantSyncError = "";
   }).catch(function () {
@@ -6270,7 +6288,7 @@ function notifyWantFlush() {
     if (ok) notifyWantFlush();
   });
 }
-function notifyWantNoteSync(raw) {
+function notifyWantNoteSync(raw, snap) {
   /* Undefined means the server said nothing
    * about the want (older Devon): keep the
    * local choice, seed nothing. Null is
@@ -6282,6 +6300,11 @@ function notifyWantNoteSync(raw) {
         "notification choice.";
       notifyWantApply();
     }
+    return;
+  }
+  if (snap && !syncSnapSyncApplyPlan(
+      syncSnapMutations, snap, "notify").apply) {
+    notifyWantFlush();
     return;
   }
   var synced = cleanNotifyWant(raw);
@@ -8268,6 +8291,65 @@ function draftRevPlan(baseRev, syncedRev) {
   return { action: "stale", apply: false };
 }
 /* draftrev:end */
+/* syncsnap:start — pure stale sync snapshot race
+ * logic, identical in both UIs. Preferences, the
+ * notification want and the current place arrived in
+ * the transcript-sync snapshot with no server revision
+ * and were applied unconditionally, so a slow sync
+ * begun before the user changed theme (or the notify
+ * want, or moved place) could settle after that change
+ * had flushed and landed: the base regressed to the
+ * older snapshot, the queued op was already gone, and
+ * theme/text-size/audio-speed (or the notify want, or
+ * the elsewhere place) visibly reverted, with the
+ * legacy keys rewritten to match. Every local record
+ * and every flush settle bumps its kind's counter;
+ * sync captures the counters when it begins (epoch
+ * refetch captures fresh) and a kind's snapshot
+ * applies only if no mutation of that kind began
+ * since capture. Junk kinds/generations never apply
+ * and never wedge the next sync. */
+function syncSnapCleanGen(gen) {
+  return (typeof gen === "number" &&
+    isFinite(gen) && Math.floor(gen) === gen && gen > 0)
+    ? gen : 0;
+}
+function syncSnapKinds() {
+  return ["preferences", "notify", "place"];
+}
+function syncSnapSnapshotPlan(mutations) {
+  var out = { preferences: 0, notify: 0, place: 0 };
+  if (!mutations || typeof mutations !== "object")
+    return out;
+  syncSnapKinds().forEach(function (kind) {
+    out[kind] = syncSnapCleanGen(mutations[kind]);
+  });
+  return out;
+}
+function syncSnapBumpPlan(mutations, kind) {
+  var out = syncSnapSnapshotPlan(mutations);
+  if (syncSnapKinds().indexOf(kind) >= 0)
+    out[kind] = out[kind] + 1;
+  return out;
+}
+function syncSnapSyncApplyPlan(mutations, snapshot,
+    kind) {
+  if (syncSnapKinds().indexOf(kind) < 0 ||
+      !snapshot || typeof snapshot !== "object")
+    return { apply: false };
+  var current = syncSnapSnapshotPlan(mutations)[kind];
+  var captured = snapshot[kind];
+  return { apply: typeof captured === "number" &&
+    syncSnapCleanGen(captured) === captured &&
+    captured === current };
+}
+/* syncsnap:end */
+var syncSnapMutations = { preferences: 0, notify: 0,
+  place: 0 };
+function syncSnapBump(kind) {
+  syncSnapMutations =
+    syncSnapBumpPlan(syncSnapMutations, kind);
+}
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -18456,7 +18538,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
 if(Array.isArray(pinList)&&markListSyncApplyPlan(markListMutations,markSnap,"pin").apply){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -18518,14 +18600,14 @@ if(d&&d.has_more===true&&typeof d.next_after==="number"&&
 d.next_after>cursor&&left>1)return step(d.next_after,left-1);
 return pages;});}
 return step(after,50);}
-function mergeTranscriptPages(pages,markSnap){pages.forEach(function(d){
+function mergeTranscriptPages(pages,markSnap,syncSnap){pages.forEach(function(d){
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined,d?d.owner_dictating:undefined,markSnap);});
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined,d?d.owner_dictating:undefined,markSnap,syncSnap);});
 var last=pages[pages.length-1];
 if(last&&last.has_more!==true)noteCursor(last);}
 function syncTranscript(){if(syncBusy)return Promise.resolve();
 syncBusy=true;
-var markSnap=markListSnapshotPlan(markListMutations);
+var markSnap=markListSnapshotPlan(markListMutations);var syncSnap=syncSnapSnapshotPlan(syncSnapMutations);
 return importLegacy().then(function(){
 return fetchTranscriptPages(maxSeq());
 }).then(function(pages){var d=pages[0];
@@ -18542,10 +18624,10 @@ unreadReadSeq=0;saveUnreadRead();
 try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
 syncCursor=0;
-var markSnap2=markListSnapshotPlan(markListMutations);
+var markSnap2=markListSnapshotPlan(markListMutations);var syncSnap2=syncSnapSnapshotPlan(syncSnapMutations);
 return fetchTranscriptPages(0)
-.then(function(pages2){mergeTranscriptPages(pages2,markSnap2);});}
-mergeTranscriptPages(pages,markSnap);
+.then(function(pages2){mergeTranscriptPages(pages2,markSnap2,syncSnap2);});}
+mergeTranscriptPages(pages,markSnap,syncSnap);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
