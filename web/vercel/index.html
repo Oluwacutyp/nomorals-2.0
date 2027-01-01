@@ -123,6 +123,7 @@
         <button id="chat-export-json" class="btn btn-ghost" type="button">Export JSON</button>
         <button id="chat-gallery-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-gallery-bar">Gallery</button>
         <button id="chat-links-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-links-bar">Links</button>
+        <button id="chat-code-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-code-bar">Code</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -140,6 +141,12 @@
         <input id="chat-links-search" type="search" placeholder="Search links in this window" aria-label="Search links">
         <div id="chat-links-list"></div>
         <button id="chat-links-close" class="btn btn-ghost" type="button">Close links</button>
+      </div>
+      <div id="chat-code-bar" hidden aria-label="Code snippets panel">
+        <div id="chat-code-head" role="status"></div>
+        <input id="chat-code-search" type="search" placeholder="Search code in this window" aria-label="Search code snippets">
+        <div id="chat-code-list"></div>
+        <button id="chat-code-close" class="btn btn-ghost" type="button">Close code</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>

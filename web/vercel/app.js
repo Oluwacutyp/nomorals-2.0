@@ -3204,6 +3204,102 @@ function copyFeedbackText(ok) {
     : "Copy failed — select the code and copy it manually";
 }
 /* code-render:end */
+/* code-panel:start — pure code-snippets logic, node-tested
+ * by extraction, identical in both UIs. Snippets come only
+ * from fenced blocks in the retained transcript window in
+ * this browser (synced entries included); older, cleared or
+ * aged-out messages contribute nothing. Inline code is not
+ * a snippet. Words at/under the clear floor never list from
+ * a stale copy; forged roles are dropped; deleted entries
+ * list nothing; empty blocks list nothing. */
+function extractEntryCode(text) {
+  var s = String(text === undefined || text === null ? "" : text)
+    .slice(0, 20000);
+  var out = [];
+  parseCodeSegments(s).forEach(function (seg) {
+    if (seg.type !== "code") return;
+    var code = String(seg.code || "").slice(0, 20000);
+    if (!code.trim()) return;
+    out.push({ lang: codeBlockLabel(seg.lang), code: code });
+  });
+  return out;
+}
+function buildCodePanel(entries, floor, query, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var items = [], total = 0;
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    var role = e.role === "user" ? "you" : e.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof e.seq === "number" && e.seq > 0)
+      ? Math.floor(e.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    if (e.deleted === true) return;
+    var entryId = (typeof e.id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) ? e.id : "";
+    var words = [typeof e.text === "string" ? e.text : ""];
+    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
+      : []).forEach(function (a) {
+        if (a && typeof a.caption === "string") {
+          words.push(a.caption);
+        }
+      });
+    if (e.media && typeof e.media.caption === "string") {
+      words.push(e.media.caption);
+    }
+    var found = [];
+    words.forEach(function (w) {
+      extractEntryCode(w).forEach(function (c) {
+        found.push(c);
+      });
+    });
+    var p = stampParts(e.ts, tz);
+    var when = p ? p.day + " " + p.time + " (" + p.zone + ")"
+      : "Time not recorded";
+    found.forEach(function (c) {
+      total += 1;
+      var lines = c.code.split("\n").length;
+      var item = { lang: c.lang, code: c.code, lines: lines,
+        role: role, entryId: entryId, when: when };
+      if (q && (c.lang + " " + c.code + " " +
+          (role === "you" ? "you" : "devon"))
+          .toLowerCase().indexOf(q) === -1) return;
+      items.push(item);
+    });
+  });
+  return { items: items, total: total, query: q };
+}
+function codeHeader(panel) {
+  var p = panel || {};
+  var head = "Code snippets in the retained window only: " +
+    (p.total || 0) + " fenced block(s) kept in this browser " +
+    "(synced entries included). Older, cleared or aged-out " +
+    "messages are not listed; inline code is not a snippet.";
+  if (!p.total) {
+    return head + " Nothing here yet — a message with a " +
+      "fenced code block will show up here.";
+  }
+  if (p.query) {
+    head += " Showing " + (p.items || []).length +
+      " matching \"" + p.query + "\".";
+    if (!(p.items || []).length) {
+      head += " No snippet in this window matches that search.";
+    }
+  }
+  return head;
+}
+function codeItemLabel(item) {
+  var c = item || {};
+  var who = c.role === "you" ? "You" : "Devon";
+  var n = c.lines || 1;
+  return (c.lang || "code") + " · " + n + " line" +
+    (n === 1 ? "" : "s") + " · from " + who + " · " +
+    (c.when || "Time not recorded");
+}
+/* code-panel:end */
 /* rich-render:start — pure rich-text parsing, node-tested by
  * extraction, identical in both UIs. Links, bold/italic, lists,
  * headings and blockquotes are split out of the raw reply text
@@ -5152,6 +5248,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderStats();
     renderGallery();
     renderLinks();
+    renderCode();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -7464,6 +7561,71 @@ function lightboxDownloadName(m){
   var chatLinksSearch = $("chat-links-search");
   if (chatLinksSearch) {
     chatLinksSearch.addEventListener("input", renderLinks);
+  }
+
+  var chatCodeOpen = false;
+  function renderCode() {
+    var bar = $("chat-code-bar");
+    if (!bar) return;
+    bar.hidden = !chatCodeOpen;
+    var toggle = $("chat-code-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-expanded",
+        chatCodeOpen ? "true" : "false");
+    }
+    if (!chatCodeOpen) return;
+    var search = $("chat-code-search");
+    var panel = buildCodePanel(chatTranscript, chatSyncFloor,
+      search ? search.value : "", chatTimezone);
+    $("chat-code-head").textContent = codeHeader(panel);
+    var list = $("chat-code-list");
+    list.textContent = "";
+    panel.items.forEach(function (item) {
+      var row = document.createElement("div");
+      var head = document.createElement("div");
+      head.textContent = codeItemLabel(item);
+      row.appendChild(head);
+      var pre = document.createElement("pre");
+      pre.textContent = item.code;
+      row.appendChild(pre);
+      var copy = document.createElement("button");
+      copy.type = "button";
+      copy.textContent = "Copy";
+      (function (it, btn) {
+        copy.addEventListener("click", function () {
+          copyCodeText(it.code, btn);
+        });
+      })(item, copy);
+      row.appendChild(copy);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (it) {
+        jump.addEventListener("click", function () {
+          jumpToGalleryItem(it);
+        });
+      })(item);
+      row.appendChild(jump);
+      list.appendChild(row);
+    });
+  }
+  var chatCodeToggle = $("chat-code-toggle");
+  if (chatCodeToggle) {
+    chatCodeToggle.addEventListener("click", function () {
+      chatCodeOpen = !chatCodeOpen;
+      renderCode();
+    });
+  }
+  var chatCodeClose = $("chat-code-close");
+  if (chatCodeClose) {
+    chatCodeClose.addEventListener("click", function () {
+      chatCodeOpen = false;
+      renderCode();
+    });
+  }
+  var chatCodeSearch = $("chat-code-search");
+  if (chatCodeSearch) {
+    chatCodeSearch.addEventListener("input", renderCode);
   }
 
   var chatStatsOpen = false;
