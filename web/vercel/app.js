@@ -677,17 +677,58 @@ function cleanDraftRev(raw) {
     isFinite(raw) && raw >= 0 &&
     Math.floor(raw) === raw ? raw : null;
 }
+function cleanDraftDevice(raw) {
+  /* Only the random per-browser tag rides
+   * the draft, so another device can name
+   * where it was written from the label
+   * already synced with presence. Claimed
+   * names never ride; junk strips. */
+  return typeof raw === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw)
+    ? raw : "";
+}
+function cleanDraftDeviceName(raw) {
+  /* Same label grammar as presence: bounded,
+   * never markup, address, URL, long digit
+   * run or single long token. */
+  if (typeof raw !== "string") return "";
+  var label = raw.replace(/\s+/g, " ").trim();
+  if (!label || label.length > 24 ||
+      label.indexOf("://") !== -1 ||
+      (label.length >= 20 &&
+       label.indexOf(" ") === -1)) return "";
+  var bad = "<>&@" + String.fromCharCode(92);
+  for (var i = 0; i < bad.length; i++) {
+    if (label.indexOf(bad.charAt(i)) !== -1)
+      return "";
+  }
+  var digits = 0;
+  for (var j = 0; j < label.length; j++) {
+    var ch = label.charAt(j);
+    digits = ch >= "0" && ch <= "9"
+      ? digits + 1 : 0;
+    if (digits >= 7) return "";
+  }
+  return label;
+}
 function cleanSyncedDraft(raw) {
   if (!raw || typeof raw !== "object")
     return null;
   var rev = cleanDraftRev(raw.rev);
   if (rev === null) return null;
+  var device = cleanDraftDevice(raw.device);
   if (raw.draft === null ||
       raw.draft === undefined)
-    return { rev: rev, draft: null };
+    return device
+      ? { rev: rev, draft: null,
+          device: device }
+      : { rev: rev, draft: null };
   var draft = cleanDraft(raw.draft);
   if (!draft) return null;
-  return { rev: rev, draft: draft };
+  return device
+    ? { rev: rev, draft: draft,
+        device: device }
+    : { rev: rev, draft: draft };
 }
 function draftEqual(a, b) {
   var da = a ? cleanDraft(a) : null;
@@ -721,7 +762,11 @@ function cleanDraftOps(raw) {
     var draft = op.draft === null
       ? null : cleanDraft(op.draft);
     if (op.draft !== null && !draft) return;
-    out = [{ draft: draft, base_rev: baseRev }];
+    var opOut = { draft: draft,
+      base_rev: baseRev };
+    var device = cleanDraftDevice(op.device);
+    if (device) opOut.device = device;
+    out = [opOut];
   });
   return out;
 }
@@ -736,16 +781,21 @@ function draftOpsAfterFlush(current, sent,
    * flight on this device: the newer edit
    * is based on the revision just landed. */
   var rev = cleanDraftRev(newRev);
-  return [{ draft: ops[0].draft,
+  var rest = { draft: ops[0].draft,
     base_rev: rev === null
-      ? ops[0].base_rev : rev }];
+      ? ops[0].base_rev : rev };
+  if (ops[0].device) rest.device = ops[0].device;
+  return [rest];
 }
-function draftSeedPlan(synced, local) {
+function draftSeedPlan(synced, local, device) {
   var clean = cleanSyncedDraft(synced);
   var draft = local ? cleanDraft(local) : null;
   if (!clean || clean.rev !== 0 ||
       clean.draft || !draft) return [];
-  return [{ draft: draft, base_rev: 0 }];
+  var op = { draft: draft, base_rev: 0 };
+  var tag = cleanDraftDevice(device);
+  if (tag) op.device = tag;
+  return [op];
 }
 function draftAdoptPlan(composer, base,
                         syncedDraft) {
@@ -757,12 +807,19 @@ function draftAdoptPlan(composer, base,
     return "apply";
   return "conflict";
 }
-function draftSyncNotice(draft) {
+function draftSyncNotice(draft, deviceName) {
   var d = cleanDraft(draft);
-  if (!d) return "Draft cleared on your " +
-    "other device - nothing was sent.";
-  var parts = ["Draft restored from your " +
-    "other device - it has not been sent."];
+  var name = cleanDraftDeviceName(deviceName);
+  if (!d) return name
+    ? "Draft cleared on " + name +
+      " - nothing was sent."
+    : "Draft cleared on your " +
+      "other device - nothing was sent.";
+  var parts = [name
+    ? "Draft restored from " + name +
+      " - it has not been sent."
+    : "Draft restored from your " +
+      "other device - it has not been sent."];
   if (d.quote) parts.push(
     "Its reply quote came back too.");
   if (d.attach) parts.push(d.attach +
@@ -774,9 +831,11 @@ function draftSyncNotice(draft) {
     "were kept.");
   return parts.join(" ");
 }
-function draftConflictNote() {
+function draftConflictNote(deviceName) {
+  var name = cleanDraftDeviceName(deviceName);
   return "A different draft is saved on " +
-    "your other device - yours is kept " +
+    (name || "your other device") +
+    " - yours is kept " +
     "here and has not been sent. Keep " +
     "typing to make yours the synced " +
     "draft.";
@@ -4966,6 +5025,9 @@ function presenceNoteSync(raw) {
   if (typeof editedNameRender === "function" &&
       editedNameRender)
     editedNameRender();
+  if (typeof draftNameRender === "function" &&
+      draftNameRender)
+    draftNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -5808,10 +5870,12 @@ function draftSyncOps() {
   return cleanDraftOps(favouritesRead(
     DRAFT_SYNC_OPS_KEY, []));
 }
-function draftSyncQueue(draft, baseRev) {
+function draftSyncQueue(draft, baseRev,
+                        device) {
   favouritesWrite(DRAFT_SYNC_OPS_KEY,
     cleanDraftOps([{ draft: draft,
-      base_rev: baseRev }]));
+      base_rev: baseRev,
+      device: device }]));
 }
 function draftSyncRecord(draft) {
   var clean = draft ? cleanDraft(draft)
@@ -5823,10 +5887,16 @@ function draftSyncRecord(draft) {
   if (draftSyncBase !== undefined &&
       draftEqual(clean,
         draftSyncBase.draft) &&
-      !ops.length)
+      !ops.length &&
+      (!draftSyncBase.device ||
+       draftSyncBase.device ===
+         (typeof placeDevice === "function"
+           ? placeDevice() : "")))
     return;
   draftSyncQueue(clean, draftSyncBase
-    ? draftSyncBase.rev : 0);
+    ? draftSyncBase.rev : 0,
+    typeof placeDevice === "function"
+      ? placeDevice() : "");
   draftSyncError = "";
   draftSyncSchedule(!clean);
 }
@@ -5846,7 +5916,7 @@ function draftSyncApplySynced(prevBase,
     synced.draft);
   if (plan === "same") return;
   draftSyncAppliers.forEach(function (fn) {
-    fn(plan, synced.draft);
+    fn(plan, synced.draft, synced.device);
   });
 }
 function draftSyncFlush() {
@@ -5953,10 +6023,12 @@ function draftSyncNoteSync(raw) {
   } catch (e) { /* treat as unmerged */ }
   if (!merged) {
     draftSeedPlan(synced,
-        draftSyncLegacy())
+        draftSyncLegacy(),
+        typeof placeDevice === "function"
+          ? placeDevice() : "")
       .forEach(function (op) {
         draftSyncQueue(op.draft,
-          op.base_rev);
+          op.base_rev, op.device);
       });
     try {
       localStorage.setItem(
@@ -6009,6 +6081,7 @@ var savedNameRender = null;
 var pinNameRender = null;
 var reactionNameRender = null;
 var editedNameRender = null;
+var draftNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -13033,7 +13106,30 @@ function searchFilterStatusText(rawQuery, rawFilters,
     return buildDraft(input ? input.value : "",
       pendingReply, draftAttachCount(), 0);
   };
-  draftSyncAppliers.push(function (plan, synced) {
+  var lastDraftNotice = null;
+  function draftDeviceName(device) {
+    return (typeof deviceLabelFor ===
+      "function")
+      ? deviceLabelFor(device, presenceSynced)
+      : "";
+  }
+  draftNameRender = function () {
+    if (!lastDraftNotice) return;
+    var status = $("chat-draft-status");
+    if (!status || status.textContent !==
+        lastDraftNotice.text) return;
+    var text = lastDraftNotice.plan ===
+        "conflict"
+      ? draftConflictNote(draftDeviceName(
+          lastDraftNotice.device))
+      : draftSyncNotice(lastDraftNotice.synced,
+          draftDeviceName(
+            lastDraftNotice.device));
+    lastDraftNotice.text = text;
+    status.textContent = text;
+  };
+  draftSyncAppliers.push(function (plan, synced,
+                                   device) {
     var status = $("chat-draft-status");
     if (plan === "error") {
       if (status) status.textContent =
@@ -13041,8 +13137,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
       return;
     }
     if (plan === "conflict") {
+      var conflictText = draftConflictNote(
+        draftDeviceName(device));
+      lastDraftNotice = { plan: plan,
+        synced: synced, device: device,
+        text: conflictText };
       if (status) status.textContent =
-        draftConflictNote();
+        conflictText;
       return;
     }
     if (plan === "saved") {
@@ -13079,8 +13180,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
             localStorage.removeItem(key);
         });
     } catch (e) { /* applies this tab */ }
+    var noticeText = draftSyncNotice(synced,
+      draftDeviceName(device));
+    lastDraftNotice = { plan: plan,
+      synced: synced, device: device,
+      text: noticeText };
     if (status) status.textContent =
-      draftSyncNotice(synced);
+      noticeText;
   });
   function saveDraft() {
     var input = $("chat-input");
@@ -13434,7 +13540,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     return api("/console/draft", {
       method: "POST",
       body: { draft: op.draft,
-        base_rev: op.base_rev },
+        base_rev: op.base_rev,
+        device: op.device || "" },
     });
   };
   outboxSyncPost = function (op) {

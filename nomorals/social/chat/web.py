@@ -295,10 +295,15 @@ its own HTTP in-process). Endpoints, all JSON:
   message can be wrongly read. Clearing in
   one browser only never records a read.
 * ``POST /console/draft {"draft",
-  "base_rev"}`` records the composer
-  draft (text + pending reply quote +
-  attachment count only — files and
-  recordings are never stored) under a
+  "base_rev", "device"?}`` records the
+  composer draft (text + pending reply
+  quote + attachment count only — files
+  and recordings are never stored, and
+  only the random per-browser device tag
+  rides so another device can name where
+  it was written from the presence label;
+  claimed names never ride, junk strips)
+  under a
   server revision. An edit only lands
   on the revision it was based on: a
   stale device gets a 409 with the
@@ -895,17 +900,58 @@ function cleanDraftRev(raw) {
     isFinite(raw) && raw >= 0 &&
     Math.floor(raw) === raw ? raw : null;
 }
+function cleanDraftDevice(raw) {
+  /* Only the random per-browser tag rides
+   * the draft, so another device can name
+   * where it was written from the label
+   * already synced with presence. Claimed
+   * names never ride; junk strips. */
+  return typeof raw === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw)
+    ? raw : "";
+}
+function cleanDraftDeviceName(raw) {
+  /* Same label grammar as presence: bounded,
+   * never markup, address, URL, long digit
+   * run or single long token. */
+  if (typeof raw !== "string") return "";
+  var label = raw.replace(/\s+/g, " ").trim();
+  if (!label || label.length > 24 ||
+      label.indexOf("://") !== -1 ||
+      (label.length >= 20 &&
+       label.indexOf(" ") === -1)) return "";
+  var bad = "<>&@" + String.fromCharCode(92);
+  for (var i = 0; i < bad.length; i++) {
+    if (label.indexOf(bad.charAt(i)) !== -1)
+      return "";
+  }
+  var digits = 0;
+  for (var j = 0; j < label.length; j++) {
+    var ch = label.charAt(j);
+    digits = ch >= "0" && ch <= "9"
+      ? digits + 1 : 0;
+    if (digits >= 7) return "";
+  }
+  return label;
+}
 function cleanSyncedDraft(raw) {
   if (!raw || typeof raw !== "object")
     return null;
   var rev = cleanDraftRev(raw.rev);
   if (rev === null) return null;
+  var device = cleanDraftDevice(raw.device);
   if (raw.draft === null ||
       raw.draft === undefined)
-    return { rev: rev, draft: null };
+    return device
+      ? { rev: rev, draft: null,
+          device: device }
+      : { rev: rev, draft: null };
   var draft = cleanDraft(raw.draft);
   if (!draft) return null;
-  return { rev: rev, draft: draft };
+  return device
+    ? { rev: rev, draft: draft,
+        device: device }
+    : { rev: rev, draft: draft };
 }
 function draftEqual(a, b) {
   var da = a ? cleanDraft(a) : null;
@@ -939,7 +985,11 @@ function cleanDraftOps(raw) {
     var draft = op.draft === null
       ? null : cleanDraft(op.draft);
     if (op.draft !== null && !draft) return;
-    out = [{ draft: draft, base_rev: baseRev }];
+    var opOut = { draft: draft,
+      base_rev: baseRev };
+    var device = cleanDraftDevice(op.device);
+    if (device) opOut.device = device;
+    out = [opOut];
   });
   return out;
 }
@@ -954,16 +1004,21 @@ function draftOpsAfterFlush(current, sent,
    * flight on this device: the newer edit
    * is based on the revision just landed. */
   var rev = cleanDraftRev(newRev);
-  return [{ draft: ops[0].draft,
+  var rest = { draft: ops[0].draft,
     base_rev: rev === null
-      ? ops[0].base_rev : rev }];
+      ? ops[0].base_rev : rev };
+  if (ops[0].device) rest.device = ops[0].device;
+  return [rest];
 }
-function draftSeedPlan(synced, local) {
+function draftSeedPlan(synced, local, device) {
   var clean = cleanSyncedDraft(synced);
   var draft = local ? cleanDraft(local) : null;
   if (!clean || clean.rev !== 0 ||
       clean.draft || !draft) return [];
-  return [{ draft: draft, base_rev: 0 }];
+  var op = { draft: draft, base_rev: 0 };
+  var tag = cleanDraftDevice(device);
+  if (tag) op.device = tag;
+  return [op];
 }
 function draftAdoptPlan(composer, base,
                         syncedDraft) {
@@ -975,12 +1030,19 @@ function draftAdoptPlan(composer, base,
     return "apply";
   return "conflict";
 }
-function draftSyncNotice(draft) {
+function draftSyncNotice(draft, deviceName) {
   var d = cleanDraft(draft);
-  if (!d) return "Draft cleared on your " +
-    "other device - nothing was sent.";
-  var parts = ["Draft restored from your " +
-    "other device - it has not been sent."];
+  var name = cleanDraftDeviceName(deviceName);
+  if (!d) return name
+    ? "Draft cleared on " + name +
+      " - nothing was sent."
+    : "Draft cleared on your " +
+      "other device - nothing was sent.";
+  var parts = [name
+    ? "Draft restored from " + name +
+      " - it has not been sent."
+    : "Draft restored from your " +
+      "other device - it has not been sent."];
   if (d.quote) parts.push(
     "Its reply quote came back too.");
   if (d.attach) parts.push(d.attach +
@@ -992,9 +1054,11 @@ function draftSyncNotice(draft) {
     "were kept.");
   return parts.join(" ");
 }
-function draftConflictNote() {
+function draftConflictNote(deviceName) {
+  var name = cleanDraftDeviceName(deviceName);
   return "A different draft is saved on " +
-    "your other device - yours is kept " +
+    (name || "your other device") +
+    " - yours is kept " +
     "here and has not been sent. Keep " +
     "typing to make yours the synced " +
     "draft.";
@@ -5183,6 +5247,9 @@ function presenceNoteSync(raw) {
   if (typeof editedNameRender === "function" &&
       editedNameRender)
     editedNameRender();
+  if (typeof draftNameRender === "function" &&
+      draftNameRender)
+    draftNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6025,10 +6092,12 @@ function draftSyncOps() {
   return cleanDraftOps(favouritesRead(
     DRAFT_SYNC_OPS_KEY, []));
 }
-function draftSyncQueue(draft, baseRev) {
+function draftSyncQueue(draft, baseRev,
+                        device) {
   favouritesWrite(DRAFT_SYNC_OPS_KEY,
     cleanDraftOps([{ draft: draft,
-      base_rev: baseRev }]));
+      base_rev: baseRev,
+      device: device }]));
 }
 function draftSyncRecord(draft) {
   var clean = draft ? cleanDraft(draft)
@@ -6040,10 +6109,16 @@ function draftSyncRecord(draft) {
   if (draftSyncBase !== undefined &&
       draftEqual(clean,
         draftSyncBase.draft) &&
-      !ops.length)
+      !ops.length &&
+      (!draftSyncBase.device ||
+       draftSyncBase.device ===
+         (typeof placeDevice === "function"
+           ? placeDevice() : "")))
     return;
   draftSyncQueue(clean, draftSyncBase
-    ? draftSyncBase.rev : 0);
+    ? draftSyncBase.rev : 0,
+    typeof placeDevice === "function"
+      ? placeDevice() : "");
   draftSyncError = "";
   draftSyncSchedule(!clean);
 }
@@ -6063,7 +6138,7 @@ function draftSyncApplySynced(prevBase,
     synced.draft);
   if (plan === "same") return;
   draftSyncAppliers.forEach(function (fn) {
-    fn(plan, synced.draft);
+    fn(plan, synced.draft, synced.device);
   });
 }
 function draftSyncFlush() {
@@ -6170,10 +6245,12 @@ function draftSyncNoteSync(raw) {
   } catch (e) { /* treat as unmerged */ }
   if (!merged) {
     draftSeedPlan(synced,
-        draftSyncLegacy())
+        draftSyncLegacy(),
+        typeof placeDevice === "function"
+          ? placeDevice() : "")
       .forEach(function (op) {
         draftSyncQueue(op.draft,
-          op.base_rev);
+          op.base_rev, op.device);
       });
     try {
       localStorage.setItem(
@@ -6226,6 +6303,7 @@ var savedNameRender = null;
 var pinNameRender = null;
 var reactionNameRender = null;
 var editedNameRender = null;
+var draftNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -13206,13 +13284,28 @@ draftSyncComposer=function(){
 var box=document.getElementById("text");
 return buildDraft(box?box.value:"",pendingReply,
 draftAttachCount(),0);};
-draftSyncAppliers.push(function(plan,synced){
+var lastDraftNotice=null;
+function draftDeviceName(device){
+return (typeof deviceLabelFor==="function")
+?deviceLabelFor(device,presenceSynced):"";}
+draftNameRender=function(){
+if(!lastDraftNotice)return;
+var status=document.getElementById("draftstatus");
+if(!status||status.textContent!==lastDraftNotice.text)return;
+var text=lastDraftNotice.plan==="conflict"
+?draftConflictNote(draftDeviceName(lastDraftNotice.device))
+:draftSyncNotice(lastDraftNotice.synced,
+draftDeviceName(lastDraftNotice.device));
+lastDraftNotice.text=text;status.textContent=text;};
+draftSyncAppliers.push(function(plan,synced,device){
 var status=document.getElementById("draftstatus");
 if(plan==="error"){
 if(status)status.textContent=draftSyncError;
 return;}
 if(plan==="conflict"){
-if(status)status.textContent=draftConflictNote();
+var conflictText=draftConflictNote(draftDeviceName(device));
+lastDraftNotice={plan:plan,synced:synced,device:device,text:conflictText};
+if(status)status.textContent=conflictText;
 return;}
 if(plan==="saved"){
 if(status&&synced)status.textContent=
@@ -13234,8 +13327,9 @@ if(synced)localStorage.setItem(key,
 JSON.stringify(synced));
 else localStorage.removeItem(key);});
 }catch(e){}
-if(status)status.textContent=
-draftSyncNotice(synced);});
+var noticeText=draftSyncNotice(synced,draftDeviceName(device));
+lastDraftNotice={plan:plan,synced:synced,device:device,text:noticeText};
+if(status)status.textContent=noticeText;});
 function saveDraft(){
 var box=document.getElementById("text");
 var draft=buildDraft(box?box.value:"",pendingReply,
@@ -15900,7 +15994,7 @@ emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST
 preferencesPost=function(op){return call("/console/preferences",{method:"POST",body:JSON.stringify(op)});};
 notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
 readSeqPost=function(op){return call("/console/read-state",{method:"POST",body:JSON.stringify({read_seq:op.read_seq})});};
-draftSyncPost=function(op){return call("/console/draft",{method:"POST",body:JSON.stringify({draft:op.draft,base_rev:op.base_rev})});};
+draftSyncPost=function(op){return call("/console/draft",{method:"POST",body:JSON.stringify({draft:op.draft,base_rev:op.base_rev,device:op.device||""})});};
 outboxSyncPost=function(op){return call("/console/outbox",{method:"POST",body:JSON.stringify(op)});};
 outboxSyncLocal=function(){return outbox;};
 outboxSyncRender=function(){renderOutboxPanel();};
@@ -17597,22 +17691,48 @@ def _clean_synced_draft(
 
 def _clean_composer_draft(
         raw: Any) -> dict[str, Any]:
-    """Persisted ``{rev, draft}``, re-validated.
+    """Persisted ``{rev, draft, device?}``.
 
-    Corrupt state reads as unset (rev 0, no
-    draft), never a guess."""
+    Re-validated; only the random device tag
+    is kept, claimed names strip. Corrupt
+    state reads as unset (rev 0, no draft),
+    never a guess."""
     if isinstance(raw, dict):
         rev = raw.get("rev")
         if isinstance(rev, int) and \
                 not isinstance(rev, bool) and \
                 rev >= 0:
+            device = raw.get("device")
+            tag = device if isinstance(
+                device, str) and \
+                _PLACE_DEVICE_RE.match(device) \
+                else ""
             draft = raw.get("draft")
             if draft is None:
-                return {"rev": rev, "draft": None}
+                out: dict[str, Any] = {
+                    "rev": rev, "draft": None}
+                if tag:
+                    out["device"] = tag
+                return out
             clean = _clean_synced_draft(draft)
             if clean is not None:
-                return {"rev": rev, "draft": clean}
+                out = {"rev": rev, "draft": clean}
+                if tag:
+                    out["device"] = tag
+                return out
     return {"rev": 0, "draft": None}
+
+
+def _composer_draft_snapshot(
+        held: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "rev": held["rev"],
+        "draft": held["draft"]}
+    device = held.get("device")
+    if isinstance(device, str) and \
+            _PLACE_DEVICE_RE.match(device):
+        out["device"] = device
+    return out
 
 
 _OUTBOX_SYNC_MAX_ITEMS = 60
@@ -19222,14 +19342,16 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             return
         if path == "/console/draft":
             # Only the draft + its base revision
-            # cross into the adapter; claimed
-            # labels/devices are ignored — the
-            # adapter re-validates and guards
-            # the revision, so a stale device
-            # cannot overwrite a newer draft.
+            # + the random device tag cross into
+            # the adapter; claimed labels are
+            # ignored — the adapter re-validates
+            # the tag and guards the revision, so
+            # a stale device cannot overwrite a
+            # newer draft.
             status, result = adapter.set_draft(
                 payload.get("draft"),
-                payload.get("base_rev"))
+                payload.get("base_rev"),
+                payload.get("device"))
             self._send_json(status, result)
             return
         if path == "/console/outbox":
@@ -21515,11 +21637,9 @@ class WebAdapter(ChatAdapter):
                     self._preferences_locked(),
                 "notify_want": self._notify_want,
                 "read_seq": self._read_seq,
-                "composer_draft": {
-                    "rev":
-                        self._composer_draft["rev"],
-                    "draft":
-                        self._composer_draft["draft"]},
+                "composer_draft":
+                    _composer_draft_snapshot(
+                        self._composer_draft),
                 "outbox_items": [
                     dict(i) for i in
                     self._outbox_items],
@@ -22475,7 +22595,8 @@ class WebAdapter(ChatAdapter):
 
     def set_draft(
             self, raw_draft: Any,
-            raw_base_rev: Any
+            raw_base_rev: Any,
+            raw_device: Any = None
             ) -> tuple[int, dict[str, Any]]:
         """Record the synced composer draft.
 
@@ -22488,10 +22609,16 @@ class WebAdapter(ChatAdapter):
         text, shape-checked quote, attachment
         count only — never bytes); junk
         refuses and is never stored or
-        echoed. It rides every transcript
-        sync, so a half-written message
-        follows the owner across devices and
-        never sends itself."""
+        echoed. Only the random per-browser
+        device tag rides with it (claimed
+        names never ride, junk strips), so
+        another device can name where the
+        draft was written or cleared from the
+        label already synced with presence.
+        It rides every transcript sync, so a
+        half-written message follows the
+        owner across devices and never sends
+        itself."""
         if isinstance(raw_base_rev, bool) or \
                 not isinstance(raw_base_rev, int) or \
                 raw_base_rev < 0:
@@ -22533,9 +22660,9 @@ class WebAdapter(ChatAdapter):
                              "yours was kept there "
                              "and nothing was "
                              "overwritten",
-                    "composer_draft": {
-                        "rev": current["rev"],
-                        "draft": current["draft"]},
+                    "composer_draft":
+                        _composer_draft_snapshot(
+                            current),
                     **base}
             held = current["draft"]
             same = (clean is None and
@@ -22550,24 +22677,42 @@ class WebAdapter(ChatAdapter):
                 held.get("quote") and
                 bool(clean.get("truncated")) ==
                 bool(held.get("truncated")))
+            tag = raw_device if isinstance(
+                raw_device, str) and \
+                _PLACE_DEVICE_RE.match(
+                    raw_device) else ""
             if same:
+                # Same words: no revision churn,
+                # but a valid tag from the device
+                # now holding the draft re-origins
+                # it; a junk tag never erases a
+                # known origin.
+                if tag and current.get(
+                        "device") != tag:
+                    self._composer_draft = {
+                        "rev": current["rev"],
+                        "draft": held,
+                        "device": tag}
+                    self._persist_transcript_locked()
                 return 200, {
                     "ok": True,
                     "already_set": True,
-                    "composer_draft": {
-                        "rev": current["rev"],
-                        "draft": held},
+                    "composer_draft":
+                        _composer_draft_snapshot(
+                            self._composer_draft),
                     **base}
-            self._composer_draft = {
+            held_draft: dict[str, Any] = {
                 "rev": current["rev"] + 1,
                 "draft": clean}
+            if tag:
+                held_draft["device"] = tag
+            self._composer_draft = held_draft
             self._persist_transcript_locked()
             return 200, {
                 "ok": True,
-                "composer_draft": {
-                    "rev":
-                        self._composer_draft["rev"],
-                    "draft": clean},
+                "composer_draft":
+                    _composer_draft_snapshot(
+                        self._composer_draft),
                 **base}
 
     def _outbox_snapshot_locked(

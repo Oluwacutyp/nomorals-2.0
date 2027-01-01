@@ -2634,15 +2634,20 @@ class APIServer:
                              "object or null with a "
                              "whole-number base_rev; "
                              "nothing was changed"}
-            # Only the draft + base revision
-            # cross the bridge; claimed labels
-            # or devices cannot ride, and the
-            # adapter re-validates + guards
+            # Only the draft + base revision +
+            # the random device tag cross the
+            # bridge; claimed labels cannot
+            # ride, and the adapter
+            # re-validates the tag + guards
             # the revision.
+            device = body.get("device")
             return server._console_call(
                 "POST", "/console/draft",
                 {"draft": draft,
-                 "base_rev": base_rev})
+                 "base_rev": base_rev,
+                 "device": device
+                 if isinstance(device, str)
+                 else ""})
 
         @self.route("POST", "/console/outbox",
                     description="Sync a queued-send "
