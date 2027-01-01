@@ -2855,6 +2855,100 @@ function transcriptStatsLines(stats) {
   return lines;
 }
 /* transcript-stats:end */
+/* media-gallery:start — pure gallery logic, node-tested by
+ * extraction, identical in both UIs. Items come only from the
+ * retained transcript window in this browser (synced entries
+ * included); older, cleared or aged-out media is not listed.
+ * Descriptors only (opaque id, kind, name, caption, mime):
+ * bytes are fetched with the owner header when a thumbnail or
+ * the lightbox needs them, never from a credential in a URL,
+ * and media past its server TTL answers expired in words.
+ * Words at/under the clear floor never list from a stale copy;
+ * forged roles are dropped; deleted entries list nothing;
+ * duplicate media ids list once; smuggled fields are dropped
+ * by the descriptor cleaner. */
+function galleryFilter(raw) {
+  return ["image", "audio", "video", "document"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function buildMediaGallery(entries, floor, filter) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var want = galleryFilter(filter);
+  var counts = { image: 0, audio: 0, video: 0, document: 0 };
+  var items = [], seen = {};
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    var role = e.role === "user" ? "you" : e.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof e.seq === "number" && e.seq > 0)
+      ? Math.floor(e.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    if (e.deleted === true) return;
+    var entryId = (typeof e.id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) ? e.id : "";
+    var list = [];
+    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
+      : []).forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(e.media);
+      if (single) list = [single];
+    }
+    list.forEach(function (d) {
+      if (seen[d.id]) return;
+      seen[d.id] = true;
+      counts[d.kind] += 1;
+      if (want !== "all" && d.kind !== want) return;
+      var item = { id: d.id, kind: d.kind, name: d.name,
+        caption: d.caption, mime: d.mime, entryId: entryId,
+        role: role };
+      if (d.voice === true) item.voice = true;
+      items.push(item);
+    });
+  });
+  var total = counts.image + counts.audio + counts.video +
+    counts.document;
+  return { items: items, counts: counts, total: total,
+    filter: want };
+}
+function galleryHeader(gallery) {
+  var g = gallery || {};
+  var c = g.counts || {};
+  var head = "Media in the retained window only: " +
+    (g.total || 0) + " item(s) kept in this browser (synced " +
+    "entries included) — images " + (c.image || 0) +
+    ", audio " + (c.audio || 0) + ", video " +
+    (c.video || 0) + ", documents " + (c.document || 0) +
+    ". Older, cleared or aged-out media is not listed, and " +
+    "bytes past their server expiry answer expired in words.";
+  if (!g.total) {
+    return head + " Nothing here yet — send or receive a " +
+      "photo, voice note, video or file and it will show up.";
+  }
+  if (g.filter && g.filter !== "all") {
+    head += " Showing " + (g.items || []).length + " " +
+      g.filter + " item(s).";
+    if (!(g.items || []).length) {
+      head += " None of that kind in this window.";
+    }
+  }
+  return head;
+}
+function galleryItemLabel(item) {
+  var m = item || {};
+  var kind = m.voice === true ? "voice" : (m.kind || "file");
+  var who = m.role === "you" ? "You" : "Devon";
+  var label = kind + " · " + (m.caption || m.name || "file") +
+    " · from " + who;
+  if (m.caption && m.name && m.caption !== m.name) {
+    label += " (" + m.name + ")";
+  }
+  return label;
+}
+/* media-gallery:end */
 /* unread-awareness:start — pure unread logic, node-tested by
  * extraction, identical in both UIs. Read state is a per-browser
  * last-read seq: Devon entries past it (and past any clear floor)
@@ -4930,6 +5024,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderReminders();
     refreshReactions();
     renderStats();
+    renderGallery();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -7060,6 +7155,131 @@ function lightboxDownloadName(m){
   if (chatExportJson) {
     chatExportJson.addEventListener("click", function () {
       downloadTranscriptExport("json");
+    });
+  }
+
+  var chatGalleryOpen = false;
+  var chatGalleryFilter = "all";
+  var chatGalleryUrls = {};
+  function jumpToGalleryItem(item) {
+    var entry = null;
+    chatTranscript.forEach(function (e) {
+      if (item.entryId && e.id === item.entryId) entry = e;
+    });
+    if (!entry || !entry._node) {
+      toast("That message is not in this browser's retained " +
+        "window — the media shows on devices that kept it.",
+        "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove("chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderGallery() {
+    var bar = $("chat-gallery-bar");
+    if (!bar) return;
+    bar.hidden = !chatGalleryOpen;
+    var toggle = $("chat-gallery-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-expanded",
+        chatGalleryOpen ? "true" : "false");
+    }
+    if (!chatGalleryOpen) return;
+    var gallery = buildMediaGallery(chatTranscript,
+      chatSyncFloor, chatGalleryFilter);
+    $("chat-gallery-head").textContent =
+      galleryHeader(gallery);
+    var grid = $("chat-gallery-grid");
+    var list = $("chat-gallery-list");
+    grid.textContent = "";
+    list.textContent = "";
+    gallery.items.forEach(function (item) {
+      if (item.kind === "image") {
+        var cell = document.createElement("span");
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.setAttribute("aria-label",
+          "View image full screen: " +
+          galleryItemLabel(item));
+        var img = document.createElement("img");
+        img.alt = item.caption || item.name || "image";
+        img.style.maxWidth = "120px";
+        btn.appendChild(img);
+        (function (it, b, im) {
+          b.addEventListener("click", function () {
+            openLightbox(it.id, b);
+          });
+          if (chatGalleryUrls[it.id]) {
+            im.src = chatGalleryUrls[it.id];
+          } else {
+            apiBlob("/console/media?id=" +
+              encodeURIComponent(it.id))
+              .then(function (blob) {
+                var url = URL.createObjectURL(blob);
+                chatGalleryUrls[it.id] = url;
+                im.src = url;
+              })
+              .catch(function (err) {
+                im.alt = "Image unavailable: " + err.message;
+                b.textContent = "Image unavailable: " +
+                  err.message;
+              });
+          }
+        })(item, btn, img);
+        cell.appendChild(btn);
+        var jumpImg = document.createElement("button");
+        jumpImg.type = "button";
+        jumpImg.textContent = "Jump to message";
+        (function (it) {
+          jumpImg.addEventListener("click", function () {
+            jumpToGalleryItem(it);
+          });
+        })(item);
+        cell.appendChild(jumpImg);
+        grid.appendChild(cell);
+      } else {
+        var row = document.createElement("div");
+        var label = document.createElement("span");
+        label.textContent = galleryItemLabel(item);
+        row.appendChild(label);
+        var jump = document.createElement("button");
+        jump.type = "button";
+        jump.textContent = "Jump to message";
+        (function (it) {
+          jump.addEventListener("click", function () {
+            jumpToGalleryItem(it);
+          });
+        })(item);
+        row.appendChild(jump);
+        list.appendChild(row);
+      }
+    });
+  }
+  var chatGalleryToggle = $("chat-gallery-toggle");
+  if (chatGalleryToggle) {
+    chatGalleryToggle.addEventListener("click", function () {
+      chatGalleryOpen = !chatGalleryOpen;
+      renderGallery();
+    });
+  }
+  var chatGalleryClose = $("chat-gallery-close");
+  if (chatGalleryClose) {
+    chatGalleryClose.addEventListener("click", function () {
+      chatGalleryOpen = false;
+      renderGallery();
+    });
+  }
+  var chatGallerySelect = $("chat-gallery-filter");
+  if (chatGallerySelect) {
+    chatGallerySelect.addEventListener("change", function () {
+      chatGalleryFilter = galleryFilter(chatGallerySelect.value);
+      renderGallery();
     });
   }
 

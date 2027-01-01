@@ -121,10 +121,18 @@
         <button id="chat-clear-all" class="btn btn-ghost" type="button">Clear everywhere</button>
         <button id="chat-export-md" class="btn btn-ghost" type="button">Export Markdown</button>
         <button id="chat-export-json" class="btn btn-ghost" type="button">Export JSON</button>
+        <button id="chat-gallery-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-gallery-bar">Gallery</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
         <span id="chat-notify-status" class="field-hint" role="status"></span>
+      </div>
+      <div id="chat-gallery-bar" hidden aria-label="Media gallery">
+        <div id="chat-gallery-head" role="status"></div>
+        <label>Show <select id="chat-gallery-filter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label>
+        <div id="chat-gallery-grid"></div>
+        <div id="chat-gallery-list"></div>
+        <button id="chat-gallery-close" class="btn btn-ghost" type="button">Close gallery</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
