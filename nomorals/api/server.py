@@ -75,7 +75,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, parse_qsl, quote, urlparse
 
 from ..llm.brain import brain_for
@@ -267,18 +267,50 @@ _CONSOLE_MEDIA_MIME_ALLOW = frozenset({
 })
 
 
-@dataclass
 class RawResponse:
     """A non-JSON dispatch payload: exact bytes + content type.
 
     The HTTP handler sends these verbatim (media relay); every other
     route keeps the JSON shape. Headers here are additive — the
     security-header block still applies on top.
+
+    A payload may instead carry a ``stream`` of byte chunks plus a
+    known ``content_length``: the handler writes each chunk as it
+    arrives, so a large media reply is never buffered whole in this
+    process. ``body`` materialises the stream on access (tests and
+    small payloads); the handler never touches it when a stream is
+    present.
     """
 
-    body: bytes
-    content_type: str = "application/octet-stream"
-    headers: dict[str, str] = field(default_factory=dict)
+    def __init__(self, body: bytes = b"",
+                 content_type: str = "application/octet-stream",
+                 headers: dict[str, str] | None = None,
+                 stream: Iterable[bytes] | None = None,
+                 content_length: int | None = None) -> None:
+        self._body = body
+        self.content_type = content_type
+        self.headers = dict(headers or {})
+        self.stream = stream
+        self.content_length = content_length
+
+    @property
+    def body(self) -> bytes:
+        if self.stream is not None:
+            self._body = b"".join(self.stream)
+            self.stream = None
+        return self._body
+
+    @body.setter
+    def body(self, value: bytes) -> None:
+        self._body = value
+        self.stream = None
+
+    def iter_chunks(self) -> Iterable[bytes]:
+        if self.stream is not None:
+            yield from self.stream
+            self.stream = None
+        elif self._body:
+            yield self._body
 
 
 def _validate_console_origin(origin: str) -> tuple[str, bool]:
@@ -881,8 +913,10 @@ class APIServer:
         console credential and origin never reach the browser, and
         expired media is a distinct 410 ``media_unavailable`` — not a
         generic upstream failure. The browser authenticates to this
-        API with its owner header and receives a blob; no credential
-        ever rides a media URL.
+        API with its owner header; no credential ever rides a media
+        URL. The body streams chunk-by-chunk from the adapter to
+        the browser (Range forwarded, 206 relayed), so progressive
+        playback and seeking work without buffering the file here.
         """
         if self._console_misconfigured:
             return 503, {"ok": False, "code": "console_misconfigured",
@@ -893,21 +927,32 @@ class APIServer:
                          "error": "web console is not configured: enable "
                                   "chat.web_console_enabled and run the "
                                   "bot process with the web surface"}
+        range_text = (range_header or "").strip()
+        if range_text:
+            match = re.match(r"^bytes=(\d*)-(\d*)$", range_text)
+            if not match or not (match.group(1) or match.group(2)) \
+                    or (not match.group(1)
+                        and int(match.group(2)) == 0):
+                # Malformed / multi-range / empty-suffix: honest
+                # 416 before upstream, never a silent full-body 200
+                # the player would misread as a seek answer.
+                return 416, {"ok": False,
+                             "code": "media_range_invalid",
+                             "error": "that byte range is outside "
+                                      "this media"}
         headers = {"Accept": "*/*"}
         if self._console_token:
             headers["X-Console-Token"] = self._console_token
-        if range_header and re.match(r"^bytes=\d*-\d*$",
-                                     range_header.strip()):
-            headers["Range"] = range_header.strip()
+        if range_text:
+            headers["Range"] = range_text
         request = urllib.request.Request(
             self.console_origin + "/console/media?id=" + media_id,
             method="GET", headers=headers)
         try:
-            with urllib.request.urlopen(
-                    request, timeout=self.console_timeout) as resp:
-                raw = resp.read(_CONSOLE_MEDIA_MAX_BYTES + 1)
-                status = resp.status
-                upstream_headers = resp.headers
+            resp = urllib.request.urlopen(
+                request, timeout=self.console_timeout)
+            status = resp.status
+            upstream_headers = resp.headers
         except urllib.error.HTTPError as exc:
             if exc.code == 403:
                 return 502, {"ok": False, "code": "console_auth_failed",
@@ -931,7 +976,23 @@ class APIServer:
                          "error": "Devon's console is unreachable: is "
                                   "the bot process running with the "
                                   "web surface enabled?"}
-        if len(raw) > _CONSOLE_MEDIA_MAX_BYTES:
+        # Bound before streaming a byte: the declared slice length
+        # and, on a 206, the declared total must both fit the cap.
+        # A larger upstream body is an honest 502, never a truncated
+        # "success" the player would treat as complete media.
+        declared = str(
+            upstream_headers.get("Content-Length", "")).strip()
+        content_length = int(declared) if declared.isdigit() else None
+        content_range = str(
+            upstream_headers.get("Content-Range", "")).strip()
+        range_match = re.match(
+            r"^bytes (\d+)-(\d+)/(\d+)$", content_range)
+        if (content_length is not None
+                and content_length > _CONSOLE_MEDIA_MAX_BYTES) or (
+                range_match
+                and int(range_match.group(3))
+                > _CONSOLE_MEDIA_MAX_BYTES):
+            resp.close()
             return 502, {"ok": False, "code": "console_upstream_error",
                          "error": "Devon's console media reply was "
                                   "oversized"}
@@ -957,13 +1018,36 @@ class APIServer:
             "Accept-Ranges": "bytes",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         }
-        content_range = str(
-            upstream_headers.get("Content-Range", "")).strip()
-        if status == 206 and re.match(
-                r"^bytes \d+-\d+/\d+$", content_range):
+        if status == 206 and range_match:
             extra["Content-Range"] = content_range
-        return status, RawResponse(body=raw, content_type=mime,
-                                   headers=extra)
+            if content_length is None:
+                content_length = (int(range_match.group(2))
+                                  - int(range_match.group(1)) + 1)
+
+        def _chunks() -> Iterable[bytes]:
+            sent = 0
+            try:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    sent += len(chunk)
+                    if sent > _CONSOLE_MEDIA_MAX_BYTES:
+                        # Upstream lied about its length: stop the
+                        # relay rather than buffer or bless it. The
+                        # short body fails the client's length check
+                        # honestly instead of posing as complete.
+                        _log.warning(
+                            "console media relay exceeded cap "
+                            "mid-stream; truncating relay")
+                        break
+                    yield chunk
+            finally:
+                resp.close()
+
+        return status, RawResponse(
+            content_type=mime, headers=extra, stream=_chunks(),
+            content_length=content_length)
 
     def dispatch(
         self,
@@ -2321,11 +2405,21 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                      extra_headers: dict[str, str] | None = None,
                      problem: bool = False) -> None:
             if isinstance(payload, RawResponse):
-                raw = payload.body
                 merged = {**payload.headers, **(extra_headers or {})}
                 self.send_response(status)
                 self.send_header("Content-Type", payload.content_type)
-                self.send_header("Content-Length", str(len(raw)))
+                if payload.content_length is not None:
+                    self.send_header(
+                        "Content-Length",
+                        str(payload.content_length))
+                elif payload.stream is None:
+                    self.send_header(
+                        "Content-Length", str(len(payload.body)))
+                else:
+                    # Unknown-length stream on HTTP/1.1: close
+                    # delimits the body honestly.
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 self._send_security_headers(
                     merged.pop("Content-Security-Policy", CSP))
                 request_id = getattr(self, "_request_id", "")
@@ -2339,7 +2433,9 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                 for name, value in merged.items():
                     self.send_header(name, value)
                 self.end_headers()
-                self.wfile.write(raw)
+                for chunk in payload.iter_chunks():
+                    if chunk:
+                        self.wfile.write(chunk)
                 return
             raw = json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
             self.send_response(status)

@@ -11,8 +11,11 @@
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
  *   GET  /console/typing?session_id=... -> {ok, typing}
- *   GET  /console/media?id=... -> media bytes (owner only); fetched
- *        as a blob with the Authorization header, never a token URL
+ *   GET  /console/media?id=... -> media bytes (owner only); in proxy
+ *        mode a service worker adds the Authorization header to the
+ *        media element's own Range requests so audio/video stream
+ *        and seek natively, else fetched as a blob with the header;
+ *        never a token URL either way
  *                      (same memory/settings/commands as chat), bridged
  *                      by the API server to the bot process console;
  *                      NOT the raw model router (POST /chat).
@@ -68,6 +71,7 @@
         mode: s.mode,
       }));
     } catch (e) { /* private mode: settings just don't persist */ }
+    if (typeof postMediaToken === "function") postMediaToken();
   }
 
   function clearSettings() {
@@ -213,6 +217,69 @@
           });
         }
         return resp.blob();
+      });
+  }
+
+  /* Progressive media (proxy mode): a media element cannot send an
+   * Authorization header, so media-sw.js holds the token in worker
+   * memory and adds it to /api/console/media requests, Range and
+   * all. Direct mode is cross-origin (no worker can intercept it)
+   * and keeps the whole-blob fetch. */
+  var mediaWorkerReady = null;
+  function postMediaToken() {
+    if (!("serviceWorker" in navigator)) return;
+    var msg = { type: "devon-media-token", token: settings.token || "" };
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage(msg);
+    }
+    navigator.serviceWorker.getRegistration("/").then(function (reg) {
+      if (reg && reg.active) reg.active.postMessage(msg);
+    }).catch(function () {});
+  }
+  function ensureMediaWorker() {
+    if (settings.mode !== "proxy" ||
+        !("serviceWorker" in navigator)) {
+      return Promise.resolve(false);
+    }
+    if (mediaWorkerReady) return mediaWorkerReady;
+    mediaWorkerReady = navigator.serviceWorker
+      .register("/media-sw.js", { scope: "/" })
+      .then(function () {
+        postMediaToken();
+        if (navigator.serviceWorker.controller) return true;
+        return new Promise(function (resolve) {
+          var done = false;
+          function finish(v) { if (!done) { done = true; resolve(v); } }
+          navigator.serviceWorker.addEventListener(
+            "controllerchange", function () {
+              postMediaToken(); finish(true);
+            });
+          setTimeout(function () {
+            finish(!!navigator.serviceWorker.controller);
+          }, 1500);
+        });
+      })
+      .catch(function () { return false; });
+    return mediaWorkerReady;
+  }
+
+  /* One-byte range probe: tells expired (410) and locked media
+   * apart honestly before handing the element a streaming URL,
+   * and proves the bridge answers ranges for this id. */
+  function probeMedia(mediaId) {
+    var headers = { "Range": "bytes=0-0" };
+    if (settings.token) headers["Authorization"] = "Bearer " + settings.token;
+    return fetch("/api/console/media?id=" + encodeURIComponent(mediaId),
+      { method: "GET", headers: headers }).then(function (resp) {
+        if (resp.body && resp.body.cancel) {
+          resp.body.cancel().catch(function () {});
+        }
+        if (resp.status === 200 || resp.status === 206) return true;
+        var err = new Error(resp.status === 410
+          ? "this media expired or is no longer available"
+          : "Devon's API answered " + resp.status + " for this media");
+        err.status = resp.status;
+        throw err;
       });
   }
 
@@ -380,9 +447,25 @@
         "Media unavailable: no media id was supplied.";
       return;
     }
-    apiBlob("/console/media?id=" + encodeURIComponent(media.id))
+    var streamable = kind === "image" || kind === "audio" ||
+      kind === "video";
+    var mediaReady = streamable && settings.mode === "proxy"
+      ? ensureMediaWorker().then(function (ready) {
+          if (!ready) {
+            return apiBlob("/console/media?id=" +
+              encodeURIComponent(media.id));
+          }
+          return probeMedia(media.id).then(function () {
+            postMediaToken();
+            return { streamUrl: "/api/console/media?id=" +
+              encodeURIComponent(media.id) };
+          });
+        })
+      : apiBlob("/console/media?id=" + encodeURIComponent(media.id));
+    mediaReady
       .then(function (blob) {
-        var url = URL.createObjectURL(blob);
+        var url = blob && blob.streamUrl
+          ? blob.streamUrl : URL.createObjectURL(blob);
         var node;
         if (kind === "image") {
           node = el("img", "chat-media-img");
@@ -390,9 +473,11 @@
         } else if (kind === "audio") {
           node = el("audio", "chat-media-audio");
           node.controls = true;
+          node.preload = "metadata";
         } else if (kind === "video") {
           node = el("video", "chat-media-video");
           node.controls = true;
+          node.preload = "metadata";
         } else {
           node = el("a", "chat-media-download",
             "Download " + name);

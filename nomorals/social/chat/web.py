@@ -33,6 +33,13 @@ its own HTTP in-process). Endpoints, all JSON:
   display name, size, caption — never the server path); the browser
   fetches the bytes with its token in a header (never the URL) and
   renders image/audio/video inline or a download link for documents.
+  Media streams: the adapter serves byte ranges from disk in chunks
+  (never whole-file in memory), and the console page registers a
+  secret-free service worker (``GET /console/media-sw.js``) that adds
+  the token header to the media element's own range requests, so
+  audio/video play progressively and seek natively with no
+  credential in any URL; without a controlling worker the page
+  falls back to the header-authenticated blob fetch.
   The registry is bounded (items, bytes, TTL) and, when a media
   store directory is configured, persisted there (bytes copied under
   the opaque id, atomic index, no original path or credential on
@@ -146,24 +153,63 @@ window.scrollTo(0,document.body.scrollHeight);return d;}
 function add(who,text,opts){var e={role:who,text:String(text)};
 if(opts&&opts.undelivered)e.undelivered=true;renderText(e);
 if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}}
+var mediaWorkerReady=null;
+function postMediaToken(){if(!("serviceWorker" in navigator))return;
+var msg={type:"devon-console-media-token",token:tok()};
+if(navigator.serviceWorker.controller)
+navigator.serviceWorker.controller.postMessage(msg);
+navigator.serviceWorker.getRegistration("/").then(function(reg){
+if(reg&&reg.active)reg.active.postMessage(msg);}).catch(function(){});}
+function ensureMediaWorker(){
+if(mediaWorkerReady)return mediaWorkerReady;
+if(!("serviceWorker" in navigator)){mediaWorkerReady=Promise.resolve(false);
+return mediaWorkerReady;}
+mediaWorkerReady=navigator.serviceWorker.register(
+"/console/media-sw.js",{scope:"/"}).then(function(reg){
+postMediaToken();
+if(navigator.serviceWorker.controller)return true;
+return new Promise(function(resolve){
+var done=false;function finish(v){if(!done){done=true;resolve(v);}}
+navigator.serviceWorker.addEventListener("controllerchange",
+function(){postMediaToken();finish(true);});
+setTimeout(function(){finish(!!navigator.serviceWorker.controller);},1500);
+});}).catch(function(){return false;});
+return mediaWorkerReady;}
+function mediaNode(m,url){var node;
+if(m.kind==="image"){node=document.createElement("img");
+node.alt=m.caption||m.name||"image from Devon";}
+else if(m.kind==="audio"){node=document.createElement("audio");
+node.controls=true;node.preload="metadata";}
+else if(m.kind==="video"){node=document.createElement("video");
+node.controls=true;node.preload="metadata";}
+else{node=document.createElement("a");
+node.textContent="Download "+(m.name||"file");
+node.download=m.name||"download";}
+node.src=url;if(node.tagName==="A")node.href=url;return node;}
 function fetchMedia(d,label,m){label.textContent=(m.caption?m.caption+"\\n":"")+
 "Loading "+(m.name||"media")+"…";
 var headers={};if(tok())headers["X-Console-Token"]=tok();
-fetch("/console/media?id="+encodeURIComponent(m.id),{headers:headers})
-.then(function(r){if(r.status===403){document.getElementById("tokenbox").hidden=false;
+var streamable=(m.kind==="image"||m.kind==="audio"||m.kind==="video");
+var start=streamable?ensureMediaWorker():Promise.resolve(false);
+start.then(function(ready){
+var probeHeaders=Object.assign({},headers);
+if(ready)probeHeaders["Range"]="bytes=0-0";
+return fetch("/console/media?id="+encodeURIComponent(m.id),
+{headers:probeHeaders}).then(function(r){
+if(r.status===403){document.getElementById("tokenbox").hidden=false;
 label.textContent=(m.caption?m.caption+"\\n":"")+
 "Media locked: enter the console token above and it will load here.";
 lockedMedia.push(function(){fetchMedia(d,label,m);});
 throw new Error("locked");}
 if(!r.ok)throw new Error(r.status===410?
 "this media expired or is no longer available":"console answered "+r.status);
-return r.blob();}).then(function(b){var url=URL.createObjectURL(b);var node;
-if(m.kind==="image"){node=document.createElement("img");node.alt=m.caption||m.name||"image from Devon";}
-else if(m.kind==="audio"){node=document.createElement("audio");node.controls=true;}
-else if(m.kind==="video"){node=document.createElement("video");node.controls=true;}
-else{node=document.createElement("a");node.textContent="Download "+(m.name||"file");
-node.download=m.name||"download";}
-node.src=url;if(node.tagName==="A")node.href=url;
+if(ready&&(r.status===206||r.status===200)){
+if(r.body&&r.body.cancel)r.body.cancel().catch(function(){});
+postMediaToken();
+return {streamUrl:"/console/media?id="+encodeURIComponent(m.id)};}
+return r.blob();});}).then(function(b){
+var url=(b&&b.streamUrl)?b.streamUrl:URL.createObjectURL(b);
+var node=mediaNode(m,url);
 label.textContent=m.caption||"";d.appendChild(node);
 window.scrollTo(0,document.body.scrollHeight);})
 .catch(function(e){if(e.message!=="locked")label.textContent=
@@ -196,6 +242,7 @@ return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function
 meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
 document.getElementById("savetoken").onclick=function(){
 sessionStorage.setItem("devon.console.token",document.getElementById("token").value);
+postMediaToken();
 document.getElementById("token").value="";document.getElementById("tokenbox").hidden=true;
 var retry=lockedMedia;lockedMedia=[];retry.forEach(function(f){f();});poll();};
 document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
@@ -211,6 +258,35 @@ document.getElementById("f").requestSubmit();}});
 poll();setInterval(poll,1500);
 </script></body></html>
 """
+
+# Secret-free service worker for progressive media: the media element
+# issues its own Range requests, which cannot carry a header, so this
+# worker (registered by the console page, token held in worker memory
+# only, posted by the page, never persisted or put in a URL) adds the
+# X-Console-Token header to /console/media requests and forwards them
+# untouched otherwise -- Range included, response streamed back.
+_MEDIA_SW_JS = """'use strict';
+var consoleToken = '';
+self.addEventListener('install', function (e) { self.skipWaiting(); });
+self.addEventListener('activate', function (e) {
+  e.waitUntil(self.clients.claim());
+});
+self.addEventListener('message', function (e) {
+  var d = e.data || {};
+  if (d.type === 'devon-console-media-token') {
+    consoleToken = String(d.token || '');
+  }
+});
+self.addEventListener('fetch', function (e) {
+  var url = new URL(e.request.url);
+  if (url.origin !== self.location.origin ||
+      url.pathname !== '/console/media') return;
+  var headers = new Headers(e.request.headers);
+  if (consoleToken) headers.set('X-Console-Token', consoleToken);
+  e.respondWith(fetch(new Request(e.request, { headers: headers })));
+});
+"""
+
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -373,7 +449,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; "
             "style-src 'unsafe-inline'; connect-src 'self'; "
-            "img-src blob:; media-src blob:; "
+            "worker-src 'self'; "
+            "img-src blob: 'self'; media-src blob: 'self'; "
             "base-uri 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(body)
@@ -498,6 +575,23 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # is entered into it and sent back as a header only.
             self._send_page()
             return
+        if path == "/console/media-sw.js":
+            # Secret-free worker script; the token reaches it only
+            # via postMessage from the page and lives in worker
+            # memory. Service-Worker-Allowed lets it control the
+            # console page at /console (outside /console/).
+            body = _MEDIA_SW_JS.encode()
+            self.send_response(200)
+            self.send_header(
+                "Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Service-Worker-Allowed", "/")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if not self._authorized():
             self._send_json(403, {"ok": False, "code": "bad_token",
                                   "error": "bad token: send the "
@@ -512,20 +606,48 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                       "error": "invalid media id",
                                       "code": "invalid_media_id"})
                 return
-            found = adapter.media_bytes(media_id)
+            found = adapter.media_stream(media_id)
             if found is None:
                 self._send_json(410, {
                     "ok": False, "code": "media_unavailable",
                     "error": "this media expired or is no longer "
                              "available"})
                 return
-            body, mime, name, kind = found
-            total = len(body)
+            handle, total, mime, name, kind = found
+            try:
+                self._serve_media(handle, total, mime, name, kind)
+            finally:
+                handle.close()
+            return
+        self._serve_parts_typing(parsed, path)
+
+    def _serve_media(self, handle: Any, total: int, mime: str,
+                     name: str, kind: str) -> None:
+        """Stream one media reply (or its requested byte range).
+
+        Reads from disk in bounded chunks and writes each chunk as
+        it goes -- a 25 MB video is never held whole in memory, and
+        a Range request seeks instead of slicing a loaded body.
+        Malformed or unsatisfiable ranges answer an honest 416
+        with ``Content-Range: bytes */total``.
+        """
+        if True:
             start, end, status = 0, total - 1, 200
             range_header = self.headers.get("Range", "")
             if range_header:
                 match = re.match(r"^bytes=(\d*)-(\d*)$",
                                  range_header.strip())
+                if not match or not (match.group(1)
+                                     or match.group(2)) or \
+                        (not match.group(1)
+                         and int(match.group(2)) == 0):
+                    self.send_response(416)
+                    self.send_header(
+                        "Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.end_headers()
+                    return
                 if match and (match.group(1) or match.group(2)):
                     if match.group(1):
                         start = int(match.group(1))
@@ -542,14 +664,14 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         return
                     end = min(end, total - 1)
                     status = 206
-            chunk = body[start:end + 1]
+            length = max(0, end - start + 1) if total else 0
             disposition = ("inline" if kind in ("image", "audio",
                                                 "video")
                            or mime == "application/pdf"
                            else "attachment")
             self.send_response(status)
             self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(chunk)))
+            self.send_header("Content-Length", str(length))
             self.send_header(
                 "Content-Disposition",
                 f'{disposition}; filename="{name}"')
@@ -564,8 +686,18 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self.send_header(
                 "Content-Security-Policy", "default-src 'none'; sandbox")
             self.end_headers()
-            self.wfile.write(chunk)
+            handle.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = handle.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
             return
+
+    def _serve_parts_typing(self, parsed: Any, path: str) -> None:
+        adapter = self.adapter
         if path in ("/console/parts", "/console/typing"):
             query = urllib.parse.parse_qs(parsed.query)
             session_id = query.get("session_id", [""])[0]
@@ -1164,13 +1296,11 @@ class WebAdapter(ChatAdapter):
         return SendResult(ok=True, platform=self.name,
                           message_id=f"web-{int(time.time() * 1000)}")
 
-    def media_bytes(self, media_id: str,
-                    ) -> tuple[bytes, str, str, str] | None:
-        """Bytes + mime + name + kind for one media id, or ``None``.
+    def _media_entry(self, media_id: str) -> dict[str, Any] | None:
+        """Live registry entry for one media id, or ``None``.
 
-        ``None`` covers unknown, expired, evicted, vanished and
-        grown-past-the-cap alike — the caller answers one honest
-        410 and no path or reason detail leaks to the browser.
+        ``None`` covers unknown and expired alike -- the caller
+        answers one honest 410 and no path or reason detail leaks.
         """
         now = time.time()
         with self._lock:
@@ -1189,34 +1319,64 @@ class WebAdapter(ChatAdapter):
                 else:
                     self._media.pop(media_id, None)
                 return None
-            entry = dict(entry)
+            return dict(entry)
+
+    def _drop_media_entry(self, media_id: str) -> None:
+        """Drop a vanished/grown/corrupt entry so later fetches
+        answer the same honest 410 without re-reading a broken
+        store."""
+        with self._lock:
+            if self._drop_media_locked(media_id):
+                self._persist_media_index_locked()
+            else:
+                self._media.pop(media_id, None)
+
+    def media_stream(self, media_id: str,
+                     ) -> tuple[Any, int, str, str, str] | None:
+        """Open handle + size + mime + name + kind, or ``None``.
+
+        The streaming twin of :meth:`media_bytes`: the caller seeks
+        and reads bounded chunks, so a large video is never loaded
+        whole. The caller owns and must close the handle. ``None``
+        covers unknown, expired, evicted, vanished and
+        grown-past-the-cap alike.
+        """
+        entry = self._media_entry(media_id)
+        if entry is None:
+            return None
         try:
             if not os.path.isfile(entry["path"]):
-                body = None
-            else:
-                size = os.path.getsize(entry["path"])
-                if _MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES:
-                    body = None
-                else:
-                    with open(entry["path"], "rb") as handle:
-                        body = handle.read(
-                            (_MAX_MEDIA_BYTES or size) + 1)
+                raise OSError("vanished")
+            size = os.path.getsize(entry["path"])
+            if _MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES:
+                raise OSError("grown past cap")
+            if entry.get("stored") and size != int(entry["size"]):
+                raise OSError("stored size mismatch")
+            handle = open(entry["path"], "rb")
         except OSError:
-            body = None
-        if body is None or (_MAX_MEDIA_BYTES
-                            and len(body) > _MAX_MEDIA_BYTES) \
-                or (entry.get("stored")
-                    and len(body) != int(entry["size"])):
-            # Vanished, grown or corrupt stored bytes: drop the
-            # entry (and its index row) so later fetches answer the
-            # same honest 410 without re-reading a broken store.
-            with self._lock:
-                if self._drop_media_locked(media_id):
-                    self._persist_media_index_locked()
-                else:
-                    self._media.pop(media_id, None)
+            self._drop_media_entry(media_id)
             return None
-        return body, entry["mime"], entry["name"], entry["kind"]
+        return handle, size, entry["mime"], entry["name"], entry["kind"]
+
+    def media_bytes(self, media_id: str,
+                    ) -> tuple[bytes, str, str, str] | None:
+        """Bytes + mime + name + kind for one media id, or ``None``.
+
+        Kept for callers that genuinely need the whole body; the
+        HTTP surfaces stream via :meth:`media_stream` instead.
+        """
+        found = self.media_stream(media_id)
+        if found is None:
+            return None
+        handle, _size, mime, name, kind = found
+        try:
+            body = handle.read((_MAX_MEDIA_BYTES or _size) + 1)
+        finally:
+            handle.close()
+        if _MAX_MEDIA_BYTES and len(body) > _MAX_MEDIA_BYTES:
+            self._drop_media_entry(media_id)
+            return None
+        return body, mime, name, kind
 
     def console_url(self) -> str:
         """The base URL the browser console talks to."""

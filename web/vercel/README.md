@@ -222,9 +222,12 @@ header — move the credential into `Authorization: Bearer` (bridge),
   no replay, and expired parts are reported as dropped, not lost
   silently. Media replies render for real: images inline, audio and
   video playable, other files as download links. The part carries an
-  opaque id only (server paths are never leaked); bytes are fetched
-  from `GET /console/media` as a blob with the owner Authorization
-  header, never a token in a URL. Media is bounded (25 MB, 128 items,
+  opaque id only (server paths are never leaked); in proxy mode a
+  service worker (`media-sw.js`, token in worker memory only) adds
+  the owner Authorization header to the media element's own range
+  requests so audio/video stream progressively and seek natively,
+  and in direct mode bytes are fetched from `GET /console/media`
+  as a blob with the header — never a token in a URL either way. Media is bounded (25 MB, 128 items,
   1 h TTL by default); expired or oversized media renders an honest
   unavailable note, and view-once media is refused on web.
 - The status view polls; it is not a live stream (see "What it is not").
