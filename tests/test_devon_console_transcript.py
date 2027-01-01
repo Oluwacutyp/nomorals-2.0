@@ -86,6 +86,9 @@ global.document = {
   body: { scrollHeight: 0 },
 };
 global.window = { scrollTo() {}, addEventListener() {} };
+// Clear-this-browser/everywhere confirm first (audit30/32);
+// harness scenarios that click clear mean to confirm.
+global.confirm = () => true;
 global.setInterval = () => 0;
 const realSetTimeout = setTimeout;
 global.setTimeout = (fn, ms, ...a) =>

@@ -2013,14 +2013,17 @@ function markFocusPlan(savedKey, panel, ids) {
   return null;
 }
 /* markfocus:end */
-/* clearconfirm:start — pure clear-everywhere
- * confirmation logic, node-tested by extraction;
- * identical in both UIs. Deleting one message asks
- * first; clearing everywhere (synced transcript on
- * every device, pins/saved/reactions removed,
- * reminders cancelled, irreversible) must ask too,
- * and must name that scheduled messages are NOT
- * cancelled and will still send. */
+/* clearconfirm:start — pure clear confirmation
+ * logic, node-tested by extraction; identical in
+ * both UIs. Deleting one message asks first;
+ * clearing everywhere (synced transcript on every
+ * device, pins/saved/reactions removed, reminders
+ * cancelled, irreversible) must ask too, and must
+ * name that scheduled messages are NOT cancelled
+ * and will still send. Clearing this browser asks
+ * too: the persisted local floor hides the history
+ * here with no undo, even though the synced copy
+ * stays on Devon and other devices. */
 function clearConfirmCount(n) {
   if (typeof n !== "number" || !isFinite(n) || n <= 0)
     return 0;
@@ -2045,6 +2048,23 @@ function clearEverywhereConfirmText(scheduledCount,
         "do not want them to send.",
     "Undelivered notes stay on the device that wrote " +
       "them. Devon's memory and session are untouched."
+  ];
+  return lines.join("\n\n");
+}
+function clearLocalConfirmText(messageCount) {
+  var m = clearConfirmCount(messageCount);
+  var lines = [
+    "Clear " + (m ? m + " message(s) " : "the history ") +
+      "in this browser only? This cannot be undone " +
+      "here — there is no undo in this browser.",
+    "The synced transcript still exists on Devon and " +
+      "other devices, and new messages will appear " +
+      "here. Pins, saved messages and reminders for " +
+      "the cleared messages stop showing here.",
+    "Queued and undelivered messages stay. Scheduled " +
+      "messages are not cancelled — they will still " +
+      "send at their time.",
+    "Devon's memory is untouched."
   ];
   return lines.join("\n\n");
 }
@@ -21377,6 +21397,10 @@ function panelCacheLive(id,entries,floor){
     });
   }
   $("chat-clear").addEventListener("click", function () {
+    if (!confirm(clearLocalConfirmText(
+        chatTranscript.filter(function (e) {
+          return !e.queued;
+        }).length))) return;
     chatSyncFloor = chatMaxSeq();
     unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
     saveUnreadRead();
