@@ -1188,6 +1188,60 @@ function richInlineTokens(text, allowLinks) {
 function parseRichInline(text) {
   return richInlineTokens(text, true);
 }
+function splitTableRow(line) {
+  var s = String(line === undefined || line === null ? "" : line).trim();
+  if (s.charAt(0) === "|") s = s.slice(1);
+  if (s.length && s.charAt(s.length - 1) === "|" &&
+      s.charAt(s.length - 2) !== "\\") s = s.slice(0, -1);
+  var cells = [], cur = "", code = false;
+  for (var i = 0; i < s.length; i++) {
+    var ch = s.charAt(i);
+    if (ch === "\\" && s.charAt(i + 1) === "|") {
+      cur += "|"; i++; continue;
+    }
+    if (ch === "`") { code = !code; cur += ch; continue; }
+    if (ch === "|" && !code) {
+      cells.push(cur.trim()); cur = ""; continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+function tableAlign(cell) {
+  if (!/^:?-+:?$/.test(cell)) return undefined;
+  var left = cell.charAt(0) === ":";
+  var right = cell.charAt(cell.length - 1) === ":";
+  return left && right ? "center" : right ? "right"
+    : left ? "left" : null;
+}
+function parseTableAt(lines, idx) {
+  if (idx + 1 >= lines.length) return null;
+  var headLine = lines[idx], delimLine = lines[idx + 1];
+  if (headLine.indexOf("|") === -1) return null;
+  if (!/^[\s|:-]+$/.test(delimLine) ||
+      delimLine.indexOf("-") === -1) return null;
+  var header = splitTableRow(headLine);
+  var delim = splitTableRow(delimLine);
+  if (!header.length || header.length !== delim.length) return null;
+  if (!header.some(function (c) { return c; })) return null;
+  var align = [];
+  for (var k = 0; k < delim.length; k++) {
+    var a = tableAlign(delim[k]);
+    if (a === undefined) return null;
+    align.push(a);
+  }
+  var rows = [], j = idx + 2;
+  while (j < lines.length && lines[j].trim() &&
+      lines[j].indexOf("|") !== -1) {
+    var cells = splitTableRow(lines[j]);
+    while (cells.length < header.length) cells.push("");
+    rows.push(cells.slice(0, header.length));
+    j++;
+  }
+  return { block: { type: "table", header: header,
+    align: align, rows: rows }, next: j };
+}
 function parseRichBlocks(text) {
   var s = String(text === undefined || text === null ? "" : text);
   var lines = s.split("\n"), out = [], i = 0;
@@ -1218,6 +1272,10 @@ function parseRichBlocks(text) {
       out.push({ type: "quote", text: quote.join("\n") });
       continue;
     }
+    var table = parseTableAt(lines, i);
+    if (table) {
+      out.push(table.block); i = table.next; continue;
+    }
     var ordered = /^\s{0,6}[0-9]{1,9}[.)]\s+\S/.test(line);
     if (ordered || /^\s{0,6}[-*+]\s+\S/.test(line)) {
       var items = [], start = 1;
@@ -1246,7 +1304,7 @@ function parseRichBlocks(text) {
     }
     var para = [line]; i++;
     while (i < lines.length && lines[i].trim() &&
-        !isBlockStart(lines[i])) {
+        !isBlockStart(lines[i]) && !parseTableAt(lines, i)) {
       para.push(lines[i]); i++;
     }
     out.push({ type: "paragraph", text: para.join("\n") });
@@ -1300,6 +1358,33 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         list.appendChild(li);
       });
       parent.appendChild(list);
+    } else if (b.type === "table") {
+      var wrap = document.createElement("div");
+      wrap.className = prefix + "table-wrap";
+      var tbl = document.createElement("table");
+      tbl.className = prefix + "table";
+      function tableRow(cells, tag, cls) {
+        var tr = document.createElement("tr");
+        cells.forEach(function (cell, idx) {
+          var td = document.createElement(tag);
+          td.className = prefix + cls;
+          if (b.align[idx]) td.style.textAlign = b.align[idx];
+          appendRichInline(td, parseRichInline(cell),
+            prefix, codeClass);
+          tr.appendChild(td);
+        });
+        return tr;
+      }
+      var thead = document.createElement("thead");
+      thead.appendChild(tableRow(b.header, "th", "th"));
+      tbl.appendChild(thead);
+      var tbody = document.createElement("tbody");
+      b.rows.forEach(function (row) {
+        tbody.appendChild(tableRow(row, "td", "td"));
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      parent.appendChild(wrap);
     } else {
       var tag = b.type === "heading" ? "h" + b.level
         : b.type === "quote" ? "blockquote" : "p";

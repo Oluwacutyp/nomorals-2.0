@@ -493,3 +493,11 @@ h6.chat-rich-heading { font-size: 1.02em; }
 .chat-rich-rule { border: none;
   border-top: 1px solid currentColor; opacity: 0.35;
   margin: 0.6em 0; }
+
+.chat-rich-table-wrap { overflow-x: auto; margin: 0.4em 0; }
+.chat-rich-table { border-collapse: collapse; }
+.chat-rich-th, .chat-rich-td {
+  border: 1px solid currentColor; padding: 4px 8px;
+  text-align: left; vertical-align: top; }
+.chat-rich-th { font-weight: 700;
+  background: rgba(127, 127, 127, 0.18); }
