@@ -1661,6 +1661,10 @@ function scheduledCleanList(raw) {
     var clean = { id: item.id,
       text: item.text.slice(0, 20000),
       send_at: item.send_at };
+    if (typeof item.device === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(item.device)) {
+      clean.device = item.device;
+    }
     if (item.quote && typeof item.quote === "object" &&
         typeof item.quote.text === "string" &&
         item.quote.text.trim()) {
@@ -1671,11 +1675,15 @@ function scheduledCleanList(raw) {
   out.sort(function (a, b) { return a.send_at - b.send_at; });
   return out;
 }
-function scheduledLabel(item, nowMs) {
+function scheduledLabel(item, nowMs, presenceRaw) {
   var words = String(item.text || "").replace(/\s+/g, " ");
   if (words.length > 80) words = words.slice(0, 80) + "...";
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(item.device, presenceRaw) : "";
   return scheduledWhenText(item.send_at * 1000, nowMs) +
-    " - " + words;
+    " - " + words +
+    (deviceName ? " · set on " + deviceName : "");
 }
 function scheduledDayStartMs(ms) {
   var d = new Date(ms);
@@ -1696,7 +1704,8 @@ function scheduledWhenBucket(sendAtMs, nowMs) {
   if (sendAtMs < today + 7 * 86400000) return "week";
   return "later";
 }
-function filterScheduled(items, query, when, nowMs) {
+function filterScheduled(items, query, when, nowMs,
+    presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var want = when;
@@ -1711,8 +1720,12 @@ function filterScheduled(items, query, when, nowMs) {
       item.send_at * 1000, nowMs);
     if (want !== "all" && bucket !== want) return false;
     if (q) {
+      var deviceName = (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw) : "";
       var hay = [item.text, item.quote_text || "",
-        bucket, scheduledWhenText(item.send_at * 1000,
+        bucket, deviceName,
+        scheduledWhenText(item.send_at * 1000,
           nowMs)].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
@@ -4929,11 +4942,18 @@ function presenceNoteSync(raw) {
   ownerRecordingRender();
   ownerDictatingRender();
   /* A label arriving on sync renames the
-   * other-device outbox/undelivered rows. */
+   * other-device outbox/undelivered rows and
+   * the scheduled/reminder origin rows. */
   if (typeof outboxSyncRender === "function")
     outboxSyncRender();
   if (typeof undeliveredSyncRender === "function")
     undeliveredSyncRender();
+  if (typeof scheduledNameRender === "function" &&
+      scheduledNameRender)
+    scheduledNameRender();
+  if (typeof reminderNameRender === "function" &&
+      reminderNameRender)
+    reminderNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -5971,6 +5991,8 @@ var outboxSyncError = "";
 var outboxSyncLocal = null;
 var outboxSyncDrop = null;
 var outboxSyncRender = null;
+var scheduledNameRender = null;
+var reminderNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -6798,6 +6820,10 @@ function cleanReminderItem(raw) {
   var base = { reminder_id: raw.reminder_id, id: raw.id,
     remind_at: raw.remind_at };
   if (seq) base.seq = seq;
+  if (typeof raw.device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
+    base.device = raw.device;
+  }
   if (raw.deleted === true) {
     base.deleted = true;
     return base;
@@ -6857,16 +6883,21 @@ function reminderWhenText(remindAtMs, nowMs) {
   var days = Math.round(diff / 86400000);
   return "in " + days + (days === 1 ? " day" : " days");
 }
-function reminderLabel(item, nowMs) {
+function reminderLabel(item, nowMs, presenceRaw) {
   var p = cleanReminderItem(item);
   if (!p) return "";
   var when = reminderWhenText(p.remind_at * 1000, nowMs);
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(p.device, presenceRaw) : "";
+  var setOn = deviceName
+    ? " · set on " + deviceName : "";
   if (p.deleted) {
-    return "⏰ " + when + " · message was deleted";
+    return "⏰ " + when + " · message was deleted" + setOn;
   }
   if (p.unavailable) {
     return "⏰ " + when + " · message is no longer in " +
-      "the synced transcript";
+      "the synced transcript" + setOn;
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
@@ -6883,7 +6914,7 @@ function reminderLabel(item, nowMs) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "⏰ " + when + " · " + who + ": " + text +
-    (p.edited ? " (edited)" : "");
+    (p.edited ? " (edited)" : "") + setOn;
 }
 function remindValidate(remindAtMs, nowMs) {
   if (typeof remindAtMs !== "number" ||
@@ -6949,7 +6980,7 @@ function reminderHasMedia(item) {
      p.attachment_count));
 }
 function filterReminders(reminders, floor, query, role,
-    media, retainedIds) {
+    media, retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var wantRole = role === "user" ? "you" : role;
@@ -6995,6 +7026,9 @@ function filterReminders(reminders, floor, query, role,
         gone ? "" : (item.attachment_kind || ""),
         item.edited === true ? "edited" : "",
         isRetained ? "retained" : "outside retained",
+        (typeof deviceLabelFor === "function")
+          ? deviceLabelFor(item.device, presenceRaw)
+          : "",
       ].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return;
     }
@@ -9607,6 +9641,9 @@ function buildPendingOverview(scheduled, reminders,
       due: item.send_at, scope: "synced",
       preview: pendingPreview(item.text),
       quote: !!item.quote_text,
+      deviceName: (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw) : "",
       when: scheduledWhenText(item.send_at * 1000, now) });
   });
   visibleReminders(reminders, floor)
@@ -9640,6 +9677,10 @@ function buildPendingOverview(scheduled, reminders,
       rows.push({ kind: "reminder",
         id: item.reminder_id, entryId: item.id,
         due: item.remind_at, scope: "synced",
+        deviceName: (typeof deviceLabelFor ===
+            "function")
+          ? deviceLabelFor(item.device, presenceRaw)
+          : "",
         preview: pendingPreview(preview),
         retained: !!retained[item.id],
         gone: item.deleted === true ||
@@ -9698,7 +9739,8 @@ function buildPendingOverview(scheduled, reminders,
     if (kf !== "all" && row.kind !== kf) return false;
     if (!q) return true;
     var hay = (row.kind + " " + row.scope + " " +
-      row.when + " " + row.preview).toLowerCase();
+      row.when + " " + row.preview + " " +
+      (row.deviceName || "")).toLowerCase();
     return hay.indexOf(q) >= 0;
   });
   items.sort(function (a, b) {
@@ -9784,6 +9826,9 @@ function pendingRowLabel(row) {
       : "not tried yet");
   } else {
     parts.push(row.preview);
+  }
+  if (row.deviceName) {
+    parts.push("set on " + row.deviceName);
   }
   if (row.quote) parts.push("(replying to a message)");
   if (row.reply) parts.push("(reply)");
@@ -13303,6 +13348,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
   outboxSyncRender = function () {
     renderOutboxPanel();
   };
+  scheduledNameRender = function () {
+    renderScheduled();
+  };
+  reminderNameRender = function () {
+    renderReminders();
+  };
   outboxSyncDrop = function (ids) {
     var before = outbox.length;
     outbox = outbox.filter(function (q) {
@@ -13520,7 +13571,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var panel = filterReminders(chatReminders,
       chatSyncFloor, search ? search.value : "",
       role ? role.value : "all",
-      media ? media.value : "all", retainedIds);
+      media ? media.value : "all", retainedIds,
+      presenceSynced);
     var status = $("chat-remind-status");
     if (status) {
       status.textContent = reminderSearchHeader(panel);
@@ -13538,7 +13590,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     panel.items.forEach(function (item) {
       var row = el("div", "chat-remind-item");
       var jump = el("button", "chat-remind-jump",
-        reminderLabel(item, Date.now()) +
+        reminderLabel(item, Date.now(),
+          presenceSynced) +
         (item.retained ? ""
           : " · outside this browser's retained window"));
       jump.type = "button";
@@ -13622,7 +13675,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var id = remindTarget.id;
     api("/console/reminders", {
       method: "POST",
-      body: { id: id, remind_at: atMs / 1000 },
+      body: { id: id, remind_at: atMs / 1000,
+        device: placeDevice() },
     }).then(function (d) {
       chatReminders = cleanReminders(d && d.reminders);
       renderReminders();
@@ -15629,7 +15683,8 @@ function lightboxDownloadName(m){
     var filters = $("chat-sched-filters");
     var panel = filterScheduled(schedItems,
       search ? search.value : "",
-      whenF ? whenF.value : "all", Date.now());
+      whenF ? whenF.value : "all", Date.now(),
+      presenceSynced);
     if (filters) filters.hidden = !panel.total;
     var status = $("chat-sched-status");
     if (status) {
@@ -15647,7 +15702,8 @@ function lightboxDownloadName(m){
       var row = document.createElement("div");
       var label = document.createElement("span");
       label.textContent = "Scheduled: " +
-        scheduledLabel(item, Date.now()) + " ";
+        scheduledLabel(item, Date.now(),
+          presenceSynced) + " ";
       row.appendChild(label);
       [["1h", "Reschedule +1h"],
        ["tomorrow", "Reschedule tomorrow 9am"]]
@@ -15731,7 +15787,9 @@ function lightboxDownloadName(m){
       var check = scheduledValidate(text, sendAtMs,
         Date.now(), attachCount);
       if (!check.ok) { setSchedState(check.error); return; }
-      var payload = { text: text, send_at: sendAtMs / 1000 };
+      var payload = { text: text,
+        send_at: sendAtMs / 1000,
+        device: placeDevice() };
       if (typeof pendingReply !== "undefined" &&
           pendingReply && pendingReply.id)
         payload.reply_to = pendingReply.id;

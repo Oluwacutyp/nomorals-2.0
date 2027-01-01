@@ -1868,6 +1868,10 @@ function scheduledCleanList(raw) {
     var clean = { id: item.id,
       text: item.text.slice(0, 20000),
       send_at: item.send_at };
+    if (typeof item.device === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(item.device)) {
+      clean.device = item.device;
+    }
     if (item.quote && typeof item.quote === "object" &&
         typeof item.quote.text === "string" &&
         item.quote.text.trim()) {
@@ -1878,11 +1882,15 @@ function scheduledCleanList(raw) {
   out.sort(function (a, b) { return a.send_at - b.send_at; });
   return out;
 }
-function scheduledLabel(item, nowMs) {
+function scheduledLabel(item, nowMs, presenceRaw) {
   var words = String(item.text || "").replace(/\s+/g, " ");
   if (words.length > 80) words = words.slice(0, 80) + "...";
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(item.device, presenceRaw) : "";
   return scheduledWhenText(item.send_at * 1000, nowMs) +
-    " - " + words;
+    " - " + words +
+    (deviceName ? " · set on " + deviceName : "");
 }
 function scheduledDayStartMs(ms) {
   var d = new Date(ms);
@@ -1903,7 +1911,8 @@ function scheduledWhenBucket(sendAtMs, nowMs) {
   if (sendAtMs < today + 7 * 86400000) return "week";
   return "later";
 }
-function filterScheduled(items, query, when, nowMs) {
+function filterScheduled(items, query, when, nowMs,
+    presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var want = when;
@@ -1918,8 +1927,12 @@ function filterScheduled(items, query, when, nowMs) {
       item.send_at * 1000, nowMs);
     if (want !== "all" && bucket !== want) return false;
     if (q) {
+      var deviceName = (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw) : "";
       var hay = [item.text, item.quote_text || "",
-        bucket, scheduledWhenText(item.send_at * 1000,
+        bucket, deviceName,
+        scheduledWhenText(item.send_at * 1000,
           nowMs)].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
@@ -5136,11 +5149,18 @@ function presenceNoteSync(raw) {
   ownerRecordingRender();
   ownerDictatingRender();
   /* A label arriving on sync renames the
-   * other-device outbox/undelivered rows. */
+   * other-device outbox/undelivered rows and
+   * the scheduled/reminder origin rows. */
   if (typeof outboxSyncRender === "function")
     outboxSyncRender();
   if (typeof undeliveredSyncRender === "function")
     undeliveredSyncRender();
+  if (typeof scheduledNameRender === "function" &&
+      scheduledNameRender)
+    scheduledNameRender();
+  if (typeof reminderNameRender === "function" &&
+      reminderNameRender)
+    reminderNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6178,6 +6198,8 @@ var outboxSyncError = "";
 var outboxSyncLocal = null;
 var outboxSyncDrop = null;
 var outboxSyncRender = null;
+var scheduledNameRender = null;
+var reminderNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -7005,6 +7027,10 @@ function cleanReminderItem(raw) {
   var base = { reminder_id: raw.reminder_id, id: raw.id,
     remind_at: raw.remind_at };
   if (seq) base.seq = seq;
+  if (typeof raw.device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
+    base.device = raw.device;
+  }
   if (raw.deleted === true) {
     base.deleted = true;
     return base;
@@ -7064,16 +7090,21 @@ function reminderWhenText(remindAtMs, nowMs) {
   var days = Math.round(diff / 86400000);
   return "in " + days + (days === 1 ? " day" : " days");
 }
-function reminderLabel(item, nowMs) {
+function reminderLabel(item, nowMs, presenceRaw) {
   var p = cleanReminderItem(item);
   if (!p) return "";
   var when = reminderWhenText(p.remind_at * 1000, nowMs);
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(p.device, presenceRaw) : "";
+  var setOn = deviceName
+    ? " · set on " + deviceName : "";
   if (p.deleted) {
-    return "⏰ " + when + " · message was deleted";
+    return "⏰ " + when + " · message was deleted" + setOn;
   }
   if (p.unavailable) {
     return "⏰ " + when + " · message is no longer in " +
-      "the synced transcript";
+      "the synced transcript" + setOn;
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
@@ -7090,7 +7121,7 @@ function reminderLabel(item, nowMs) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "⏰ " + when + " · " + who + ": " + text +
-    (p.edited ? " (edited)" : "");
+    (p.edited ? " (edited)" : "") + setOn;
 }
 function remindValidate(remindAtMs, nowMs) {
   if (typeof remindAtMs !== "number" ||
@@ -7156,7 +7187,7 @@ function reminderHasMedia(item) {
      p.attachment_count));
 }
 function filterReminders(reminders, floor, query, role,
-    media, retainedIds) {
+    media, retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var wantRole = role === "user" ? "you" : role;
@@ -7202,6 +7233,9 @@ function filterReminders(reminders, floor, query, role,
         gone ? "" : (item.attachment_kind || ""),
         item.edited === true ? "edited" : "",
         isRetained ? "retained" : "outside retained",
+        (typeof deviceLabelFor === "function")
+          ? deviceLabelFor(item.device, presenceRaw)
+          : "",
       ].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return;
     }
@@ -9814,6 +9848,9 @@ function buildPendingOverview(scheduled, reminders,
       due: item.send_at, scope: "synced",
       preview: pendingPreview(item.text),
       quote: !!item.quote_text,
+      deviceName: (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw) : "",
       when: scheduledWhenText(item.send_at * 1000, now) });
   });
   visibleReminders(reminders, floor)
@@ -9847,6 +9884,10 @@ function buildPendingOverview(scheduled, reminders,
       rows.push({ kind: "reminder",
         id: item.reminder_id, entryId: item.id,
         due: item.remind_at, scope: "synced",
+        deviceName: (typeof deviceLabelFor ===
+            "function")
+          ? deviceLabelFor(item.device, presenceRaw)
+          : "",
         preview: pendingPreview(preview),
         retained: !!retained[item.id],
         gone: item.deleted === true ||
@@ -9905,7 +9946,8 @@ function buildPendingOverview(scheduled, reminders,
     if (kf !== "all" && row.kind !== kf) return false;
     if (!q) return true;
     var hay = (row.kind + " " + row.scope + " " +
-      row.when + " " + row.preview).toLowerCase();
+      row.when + " " + row.preview + " " +
+      (row.deviceName || "")).toLowerCase();
     return hay.indexOf(q) >= 0;
   });
   items.sort(function (a, b) {
@@ -9991,6 +10033,9 @@ function pendingRowLabel(row) {
       : "not tried yet");
   } else {
     parts.push(row.preview);
+  }
+  if (row.deviceName) {
+    parts.push("set on " + row.deviceName);
   }
   if (row.quote) parts.push("(replying to a message)");
   if (row.reply) parts.push("(reply)");
@@ -13344,7 +13389,7 @@ var retainedIds=transcript.filter(function(e){return e&&e.id&&
 .map(function(e){return e.id;});
 var panel=filterReminders(reminderList,syncFloor,
 search?search.value:"",role?role.value:"all",
-media?media.value:"all",retainedIds);
+media?media.value:"all",retainedIds,presenceSynced);
 var status=document.getElementById("remindstatus");
 if(status)status.textContent=reminderSearchHeader(panel);
 if(!panel.items.length){var empty=document.createElement("div");
@@ -13359,7 +13404,7 @@ panel.items.forEach(function(item){
 var row=document.createElement("div");row.className="reminditem";
 var jump=document.createElement("button");jump.type="button";
 jump.className="remindjump";
-jump.textContent=reminderLabel(item,Date.now())+(item.retained?
+jump.textContent=reminderLabel(item,Date.now(),presenceSynced)+(item.retained?
 "":" · outside this browser's retained window");
 jump.onclick=function(){jumpToReminder(item);};
 row.appendChild(jump);
@@ -13403,7 +13448,7 @@ var check=remindValidate(atMs,Date.now());
 if(!check.ok){meta.textContent=check.error;return;}
 var id=remindTarget.id;
 call("/console/reminders",{method:"POST",
-body:JSON.stringify({id:id,remind_at:atMs/1000})}).then(function(d){
+body:JSON.stringify({id:id,remind_at:atMs/1000,device:placeDevice()})}).then(function(d){
 reminderList=cleanReminders(d.reminders);renderReminders();
 closeRemindChooser();
 meta.textContent="Reminder set — Devon will surface that "+
@@ -15745,6 +15790,8 @@ draftSyncPost=function(op){return call("/console/draft",{method:"POST",body:JSON
 outboxSyncPost=function(op){return call("/console/outbox",{method:"POST",body:JSON.stringify(op)});};
 outboxSyncLocal=function(){return outbox;};
 outboxSyncRender=function(){renderOutboxPanel();};
+scheduledNameRender=function(){renderScheduled();};
+reminderNameRender=function(){renderReminders();};
 outboxSyncDrop=function(ids){var before=outbox.length;outbox=outbox.filter(function(q){return ids.indexOf(q.client_id)<0;});saveOutbox();transcript=transcript.filter(function(e){return !e.client_id||ids.indexOf(e.client_id)<0;});saveTranscript();renderAll();if(outbox.length!==before)meta.textContent="Queued message cancelled on your other device — it was not sent.";scheduleOutbox(0);};
 undeliveredSyncPost=function(op){return call("/console/undelivered",{method:"POST",body:JSON.stringify(op)});};
 undeliveredSyncLocal=function(){var changed=false;
@@ -16229,7 +16276,7 @@ var search=document.getElementById("schedsearch");
 var whenF=document.getElementById("schedwhenfilter");
 var filters=document.getElementById("schedfilters");
 var panel=filterScheduled(schedItems,
-search?search.value:"",whenF?whenF.value:"all",Date.now());
+search?search.value:"",whenF?whenF.value:"all",Date.now(),presenceSynced);
 if(filters)filters.hidden=!panel.total;
 var status=document.getElementById("schedstatus");
 if(status)status.textContent=scheduledSearchHeader(panel);
@@ -16242,7 +16289,7 @@ panel.items.forEach(function(item){
 var row=document.createElement("div");
 var label=document.createElement("span");
 label.textContent="Scheduled: "+
-scheduledLabel(item,Date.now())+" ";
+scheduledLabel(item,Date.now(),presenceSynced)+" ";
 row.appendChild(label);
 [["1h","Reschedule +1h"],
 ["tomorrow","Reschedule tomorrow 9am"]].forEach(function(pair){
@@ -16295,7 +16342,7 @@ pickedFiles?pickedFiles.length:0)+
 var check=scheduledValidate(text,sendAtMs,Date.now(),
 attachCount);
 if(!check.ok){setSchedState(check.error);return;}
-var payload={text:text,send_at:sendAtMs/1000};
+var payload={text:text,send_at:sendAtMs/1000,device:placeDevice()};
 if(pendingReply&&pendingReply.id)
 payload.reply_to=pendingReply.id;
 schedBtn.disabled=true;
@@ -18303,6 +18350,10 @@ def _reminder_snapshot(
     """
     out = _pin_snapshot(entry, record)
     out["reminder_id"] = str(record.get("reminder_id") or "")
+    device = record.get("device")
+    if isinstance(device, str) and \
+            _PLACE_DEVICE_RE.match(device):
+        out["device"] = device
     try:
         out["remind_at"] = float(record.get("remind_at") or 0)
     except (TypeError, ValueError):
@@ -18705,7 +18756,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "timestamp; nothing was set"})
                 return
             status, result = adapter.add_reminder(
-                entry_id, float(remind_at))
+                entry_id, float(remind_at),
+                device=payload.get("device"))
             self._send_json(status, result)
             return
         if path == "/console/scheduled/cancel":
@@ -18810,7 +18862,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                  "scheduled"})
                     return
             status, result = adapter.schedule_message(
-                sched_text, float(send_at), quote=quote)
+                sched_text, float(send_at), quote=quote,
+                device=payload.get("device"))
             self._send_json(status, result)
             return
         if path == "/console/transcript/clear":
@@ -20497,6 +20550,10 @@ class WebAdapter(ChatAdapter):
             quote = _clean_quote(raw_item.get("quote"))
             if quote is not None:
                 item["quote"] = quote
+            device = raw_item.get("device")
+            if isinstance(device, str) and \
+                    _PLACE_DEVICE_RE.match(device):
+                item["device"] = device
             items.append(item)
         items.sort(key=lambda i: i["send_at"])
         self._scheduled = items[:_MAX_SCHEDULED or 50]
@@ -20511,6 +20568,7 @@ class WebAdapter(ChatAdapter):
     def schedule_message(
             self, text: str, send_at: float, *,
             quote: dict[str, Any] | None = None,
+            device: Any = None,
             now: float | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """Hold one owner message until ``send_at`` (unix)."""
@@ -20558,6 +20616,14 @@ class WebAdapter(ChatAdapter):
             clean_quote = _clean_quote(quote)
             if clean_quote is not None:
                 item["quote"] = clean_quote
+            # Only the random origin-device tag is
+            # kept (re-validated; claimed labels
+            # never ride, junk strips) so other
+            # devices can name where it was set
+            # from the label synced with presence.
+            if isinstance(device, str) and \
+                    _PLACE_DEVICE_RE.match(device):
+                item["device"] = device
             self._scheduled.append(item)
             self._scheduled.sort(key=lambda i: i["send_at"])
             self._persist_scheduled_locked()
@@ -20839,10 +20905,15 @@ class WebAdapter(ChatAdapter):
                                   float("-inf")):
                 continue
             seen.add(reminder_id)
-            items.append({
+            record: dict[str, Any] = {
                 "reminder_id": reminder_id, "id": entry_id,
                 "seq": max(0, seq), "remind_at": remind_at,
-                "created_ts": created})
+                "created_ts": created}
+            device = raw_item.get("device")
+            if isinstance(device, str) and \
+                    _PLACE_DEVICE_RE.match(device):
+                record["device"] = device
+            items.append(record)
         items.sort(key=lambda i: i["remind_at"])
         self._reminders = items[:_MAX_REMINDERS or 50]
 
@@ -20869,6 +20940,7 @@ class WebAdapter(ChatAdapter):
 
     def add_reminder(
             self, entry_id: str, remind_at: float, *,
+            device: Any = None,
             now: float | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """Remind about one synced entry at ``remind_at``.
@@ -20945,6 +21017,9 @@ class WebAdapter(ChatAdapter):
                 "seq": int(target.get("seq") or 0),
                 "remind_at": float(remind_at),
                 "created_ts": now}
+            if isinstance(device, str) and \
+                    _PLACE_DEVICE_RE.match(device):
+                record["device"] = device
             self._reminders.append(record)
             self._reminders.sort(
                 key=lambda r: r["remind_at"])
