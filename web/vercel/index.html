@@ -34,24 +34,22 @@
     <div class="panel">
       <div class="panel-head">
         <h1>Chat</h1>
-        <p class="panel-note">Talking to Devon's model router — her language brain.
-        Slash commands and games live in Telegram and WhatsApp, not here.</p>
+        <p class="panel-note">Talking to real Devon — the same runtime, memory,
+        settings and slash commands as chat (try <code>/menu</code> or
+        <code>/settings</code>), through her web console. Owner token required.</p>
       </div>
       <div id="chat-log" class="chat-log" aria-live="polite"></div>
       <div id="chat-meta" class="chat-meta"></div>
       <form id="chat-form" class="chat-form" autocomplete="off">
         <label class="visually-hidden" for="chat-input">Message to Devon</label>
-        <input id="chat-input" type="text" placeholder="Say something to Devon…" autocomplete="off">
+        <textarea id="chat-input" rows="2" placeholder="Say something to Devon… (Enter sends, Shift+Enter for a new line)" autocomplete="off"></textarea>
         <button class="btn btn-primary" type="submit" id="chat-send">Send</button>
       </form>
       <div class="chat-controls">
-        <label>Temperature
-          <input id="chat-temp" type="number" min="0" max="2" step="0.1" value="0.7">
-        </label>
-        <label>Max tokens
-          <input id="chat-tokens" type="number" min="1" max="8192" step="1" value="1024">
-        </label>
-        <button id="chat-clear" class="btn btn-ghost" type="button">Clear conversation</button>
+        <span class="field-hint">Replies arrive as Devon sends them; typing
+        shows while she works. Clearing only clears this browser's transcript —
+        Devon's own memory and session are untouched.</span>
+        <button id="chat-clear" class="btn btn-ghost" type="button">Clear local transcript</button>
       </div>
     </div>
   </section>

@@ -6,8 +6,12 @@
  *   GET  /live         tokenless liveness probe -> {"ok": true}
  *   GET  /health       version, schema, uptime, providers, runtime beacon
  *   GET  /ready        {"ok": true} when the database answers, else 503
- *   POST /chat         {messages:[{role,content}], temperature, max_tokens}
- *                      -> LLMResponse dict {text, model, provider, ...}
+ *   POST /console/message {text, session_id} -> {ok, chat} (owner only)
+ *   GET  /console/parts   -> {ok, parts:[...]} drained reply parts
+ *   GET  /console/typing  -> {ok, typing} — the real Devon runtime
+ *                      (same memory/settings/commands as chat), bridged
+ *                      by the API server to the bot process console;
+ *                      NOT the raw model router (POST /chat).
  *   GET  /events       {events: [...]}  (EventBus snapshot)
  *   GET  /tools        {tools: [...]}   (schemas the token may call)
  *   GET  /browser/sessions {ok, scope, live, sessions[]} (owner only)
@@ -232,11 +236,47 @@
     if (hash === "pair") refreshPair();
   }
 
-  /* ── chat ─────────────────────────────────────────────────── */
+  /* ── chat (real Devon via the web console bridge) ────────── */
 
-  var chatMessages = []; /* [{role, content}] sent to POST /chat */
+  var CHAT_LS_KEY = "devon.web.chat.v1";
+  var chatTranscript = []; /* [{role, text}] this browser only */
+  var chatSessionId = "";
+  var chatPollTimer = null;
+  var chatWaitingSince = 0;
 
-  function chatAdd(role, text, meta) {
+  function newChatSession() {
+    chatSessionId = "web-" + Math.random().toString(36).slice(2) +
+      Date.now().toString(36);
+  }
+  function loadChatState() {
+    try {
+      var raw = localStorage.getItem(CHAT_LS_KEY);
+      if (raw) {
+        var saved = JSON.parse(raw);
+        if (Array.isArray(saved.transcript)) {
+          chatTranscript = saved.transcript.filter(function (r) {
+            return r && (r.role === "user" || r.role === "devon") &&
+              typeof r.text === "string";
+          }).slice(-100);
+        }
+        if (typeof saved.sessionId === "string" &&
+            /^[A-Za-z0-9_-]{1,64}$/.test(saved.sessionId)) {
+          chatSessionId = saved.sessionId;
+        }
+      }
+    } catch (e) { /* private mode: transcript just doesn't persist */ }
+    if (!chatSessionId) newChatSession();
+  }
+  function saveChatState() {
+    try {
+      localStorage.setItem(CHAT_LS_KEY, JSON.stringify({
+        transcript: chatTranscript.slice(-100),
+        sessionId: chatSessionId,
+      }));
+    } catch (e) { /* ignore */ }
+  }
+
+  function chatAdd(role, text, persist) {
     var log = $("chat-log");
     var row = el("div", "chat-row " + role);
     var who = el("div", "chat-who", role === "user" ? "You" : "Devon");
@@ -245,57 +285,63 @@
     row.appendChild(who);
     row.appendChild(bubble);
     log.appendChild(row);
-    if (meta) {
-      var m = el("div", "chat-row-meta");
-      m.textContent = meta;
-      log.appendChild(m);
-    }
     log.scrollTop = log.scrollHeight;
+    if (persist !== false) {
+      chatTranscript.push({ role: role, text: text });
+      saveChatState();
+    }
   }
 
-  function chatMetaLine(resp) {
-    var bits = [];
-    if (resp.model) bits.push("model " + resp.model);
-    if (resp.provider) bits.push("via " + resp.provider);
-    if (resp.latency_ms !== undefined) bits.push(resp.latency_ms + " ms");
-    if (resp.cost_usd) bits.push("$" + resp.cost_usd);
-    if (resp.degraded) {
-      bits.push("DEGRADED — " + (resp.fallback_note || "served by a fallback"));
-    }
-    if (resp.adaptation_note) bits.push(resp.adaptation_note);
-    return bits.join(" · ");
+  /* One poll drains reply parts + typing. Parts are delivered once
+   * by the console, so a single poller owns draining; late replies
+   * after the wait window still render instead of being lost. */
+  function pollConsole() {
+    return api("/console/parts").then(function (resp) {
+      var parts = (resp && resp.parts) || [];
+      parts.forEach(function (part) { chatAdd("devon", String(part)); });
+      if (parts.length) chatWaitingSince = 0;
+      return api("/console/typing").then(function (t) {
+        if (t && t.typing) {
+          $("chat-meta").textContent = "Devon is typing…";
+        } else if (chatWaitingSince &&
+                   Date.now() - chatWaitingSince > 180000) {
+          $("chat-meta").textContent =
+            "No reply yet after 3 minutes — Devon may still be working. " +
+            "This page keeps checking; a late reply will appear here.";
+          chatWaitingSince = Date.now(); /* re-warn at most every 3 min */
+        } else if (!chatWaitingSince) {
+          $("chat-meta").textContent = "";
+        }
+        return parts.length;
+      });
+    });
+  }
+  function scheduleConsolePoll() {
+    if (chatPollTimer) return;
+    chatPollTimer = setInterval(function () {
+      pollConsole().catch(function () { /* surfaced on send; stay quiet */ });
+    }, 1500);
   }
 
   function sendChat(text) {
     var input = $("chat-input");
     var sendBtn = $("chat-send");
-    chatMessages.push({ role: "user", content: text });
     chatAdd("user", text);
     input.value = "";
     input.disabled = true;
     sendBtn.disabled = true;
-    var temp = parseFloat($("chat-temp").value);
-    var maxTok = parseInt($("chat-tokens").value, 10);
-    var body = {
-      messages: chatMessages,
-      temperature: isNaN(temp) ? 0.7 : temp,
-      max_tokens: isNaN(maxTok) ? 1024 : maxTok,
-    };
-    $("chat-meta").textContent = "Devon is thinking…";
-    return api("/chat", { method: "POST", body: body }).then(function (resp) {
-      resp = resp || {};
-      if (resp.error) {
-        chatAdd("devon", "I could not answer that: " + resp.error +
-          (resp.failure_class ? " (" + resp.failure_class + ")" : ""));
-        $("chat-meta").textContent = chatMetaLine(resp);
-        chatMessages.pop(); /* don't keep a failed turn in context */
-        return;
-      }
-      chatMessages.push({ role: "assistant", content: resp.text || "" });
-      chatAdd("devon", resp.text || "(empty reply)", chatMetaLine(resp));
-      $("chat-meta").textContent = chatMetaLine(resp);
+    $("chat-meta").textContent = "Sending to Devon…";
+    return api("/console/message", {
+      method: "POST",
+      body: { text: text, session_id: chatSessionId },
+    }).then(function () {
+      chatWaitingSince = Date.now();
+      $("chat-meta").textContent = "Devon is working…";
+      scheduleConsolePoll();
+      return pollConsole();
     }).catch(function (err) {
-      chatMessages.pop();
+      /* Honest failure: the turn stays visible, labelled undelivered,
+       * instead of silently diverging from Devon's context. */
       chatAdd("devon", "That did not reach Devon: " + err.message);
       $("chat-meta").textContent = "";
     }).finally(function () {
@@ -748,10 +794,19 @@
     sendChat(text);
   });
   $("chat-clear").addEventListener("click", function () {
-    chatMessages = [];
+    chatTranscript = [];
+    newChatSession();
+    saveChatState();
     $("chat-log").innerHTML = "";
     $("chat-meta").textContent = "";
-    chatAdd("devon", "Conversation cleared. What would you like to talk about?");
+    chatAdd("devon", "Local transcript cleared — my memory and session are " +
+      "untouched. What would you like to talk about?", false);
+  });
+  $("chat-input").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      $("chat-form").requestSubmit();
+    }
   });
 
   $("status-refresh").addEventListener("click", function () { refreshStatus(); });
@@ -840,8 +895,15 @@
 
   /* ── boot ─────────────────────────────────────────────────── */
 
-  chatAdd("devon", "Hi — I'm Devon. This page talks to me through my API. " +
-    "Open Settings, enter my API address and token, then say something.");
+  loadChatState();
+  if (chatTranscript.length) {
+    chatTranscript.forEach(function (r) { chatAdd(r.role, r.text, false); });
+    scheduleConsolePoll(); /* drain any reply that landed while away */
+  } else {
+    chatAdd("devon", "Hi — I'm Devon, the real one: same memory, settings " +
+      "and commands as chat. Open Settings, enter my API address and " +
+      "owner token, then say something — or try /menu.", false);
+  }
   route();
   scheduleStatus();
   if (settings.apiBase || settings.mode === "proxy") {

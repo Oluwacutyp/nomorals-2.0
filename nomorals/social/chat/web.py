@@ -19,6 +19,9 @@ its own HTTP in-process). Endpoints, all JSON:
   (oldest first; each part delivered once).
 * ``GET /console/typing`` — whether a typing indicator should render.
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
+* ``GET /`` and ``GET /console`` — the console page itself (static,
+  secret-free; the page sends the token in the ``X-Console-Token``
+  header from tab storage, never in the URL).
 
 Authentication mirrors the webhook adapter: ``?token=`` or the
 ``X-Console-Token`` header must match ``chat.web_console_token`` when
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -41,6 +45,70 @@ from ...core.logging_setup import get_logger
 from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, MediaRef, SendResult
 
 __all__ = ["WebAdapter"]
+
+_CONSOLE_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devon — Web Console</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#101418;color:#e8edf2}
+main{max-width:820px;margin:0 auto;padding:20px}
+#log{display:flex;flex-direction:column;gap:10px;min-height:50vh}
+.row{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
+.you{align-self:flex-end;background:#2456a6}.devon{align-self:flex-start;background:#1d2630}
+form{display:flex;gap:8px;margin-top:14px}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
+button{border-radius:10px;padding:0 18px;cursor:pointer}#meta{color:#9fb0c0;min-height:1.4em;margin-top:8px}
+input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
+</style></head><body><main>
+<h1>Devon</h1>
+<p>Real Devon console — same runtime, memory, settings and commands as chat.
+Try <code>/menu</code> or <code>/settings</code>.</p>
+<div id="tokenbox" hidden><label>Console token
+<input id="token" type="password" autocomplete="current-password"></label>
+<button id="savetoken" type="button">Save for this tab</button></div>
+<div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
+<form id="f"><textarea id="text" placeholder="Say something to Devon…" aria-label="Message to Devon"></textarea>
+<button id="send" type="submit">Send</button></form>
+</main><script>
+"use strict";
+var log=document.getElementById("log"),meta=document.getElementById("meta");
+var sid=sessionStorage.getItem("devon.console.session");
+if(!sid){sid="web-"+Math.random().toString(36).slice(2)+Date.now().toString(36);
+sessionStorage.setItem("devon.console.session",sid);}
+function tok(){return sessionStorage.getItem("devon.console.token")||"";}
+function add(who,text){var d=document.createElement("div");d.className="row "+who;
+d.textContent=text;log.appendChild(d);window.scrollTo(0,document.body.scrollHeight);
+try{var h=JSON.parse(sessionStorage.getItem("devon.console.log")||"[]");
+h.push([who,text]);sessionStorage.setItem("devon.console.log",JSON.stringify(h.slice(-100)));}catch(e){}}
+try{JSON.parse(sessionStorage.getItem("devon.console.log")||"[]").forEach(function(r){
+var d=document.createElement("div");d.className="row "+r[0];d.textContent=r[1];log.appendChild(d);});}catch(e){}
+function call(path,opts){opts=opts||{};opts.headers={"Content-Type":"application/json"};
+if(tok())opts.headers["X-Console-Token"]=tok();
+return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){
+if(!r.ok){var e=new Error(d.error||("console answered "+r.status));e.status=r.status;throw e;}return d;});});}
+function fail(e){if(e.status===403){document.getElementById("tokenbox").hidden=false;
+meta.textContent="Console token needed or rejected — enter it above. It stays in this tab only, never in the URL.";}
+else meta.textContent="That did not reach Devon: "+e.message;}
+function poll(){return call("/console/parts").then(function(d){
+(d.parts||[]).forEach(function(p){add("devon",p);});
+return call("/console/typing").then(function(t){
+meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
+document.getElementById("savetoken").onclick=function(){
+sessionStorage.setItem("devon.console.token",document.getElementById("token").value);
+document.getElementById("token").value="";document.getElementById("tokenbox").hidden=true;poll();};
+document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
+var box=document.getElementById("text"),text=box.value.trim();if(!text)return;
+add("you",text);box.value="";meta.textContent="Sending to Devon…";
+call("/console/message",{method:"POST",body:JSON.stringify({text:text,session_id:sid})})
+.then(function(){meta.textContent="Devon is working…";poll();}).catch(fail);};
+document.getElementById("text").addEventListener("keydown",function(ev){
+if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
+document.getElementById("f").requestSubmit();}});
+poll();setInterval(poll,1500);
+</script></body></html>
+"""
+
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _log = get_logger(__name__)
 
@@ -61,6 +129,22 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args: Any) -> None:  # quiet stdlib chatter
         _log.debug("web console http: " + fmt, *args)
+
+    def _send_page(self) -> None:
+        body = _CONSOLE_PAGE.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; "
+            "style-src 'unsafe-inline'; connect-src 'self'; "
+            "base-uri 'none'; form-action 'self'")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _send_json(self, code: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode()
@@ -106,16 +190,29 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
             return
         text = str(payload.get("text", "") or "")
+        session_id = str(payload.get("session_id", "") or "")
+        if session_id and not _SESSION_ID_RE.match(session_id):
+            self._send_json(400, {"ok": False,
+                                  "error": "invalid session_id"})
+            return
         if not text.strip():
             self._send_json(400, {"ok": False, "error": "text is required"})
             return
         adapter = self.adapter
+        # Meta is built here, never taken from the client: a browser
+        # cannot assert a person_id or any other identity claim. The
+        # runtime recomputes identity from the operator seat
+        # (web:console) and applies that person's settings.
+        meta: dict[str, Any] = {"surface": "web-console"}
+        if session_id:
+            meta["web_session_id"] = session_id
         message = ChatMessage(
             chat=adapter.chat,
             incoming=True,
             text=text,
             sender="you",
             message_id=f"web-{int(time.time() * 1000)}",
+            meta=meta,
         )
         adapter._deliver(adapter._handler, message)
         self._send_json(200, {"ok": True, "chat": message.chat.key})
@@ -125,6 +222,11 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/")
         if path == "/health":
             self._send_json(200, {"ok": True, "platform": "web"})
+            return
+        if path in ("", "/console"):
+            # The page carries no secret and no user data; the token
+            # is entered into it and sent back as a header only.
+            self._send_page()
             return
         if not self._authorized():
             self._send_json(403, {"ok": False, "error": "bad token"})
@@ -282,7 +384,8 @@ class WebAdapter(ChatAdapter):
 
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "") -> SendResult:
-        text = f"[media: {media.path}]" + (f" — {caption}" if caption else "")
+        # Never leak the server filesystem path to the browser.
+        text = "[media]" + (f" — {caption}" if caption else "")
         return self.send(chat, text, reply_to="")
 
     def console_url(self) -> str:

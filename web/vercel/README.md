@@ -9,10 +9,13 @@ her own server — this page is the front, Devon is the back.
 Four views, all real, all against Devon's actual API
 (`nomorals/api/server.py`):
 
-- **Chat** — sends messages to `POST /chat` (her model router) and shows the
-  reply, with the model, provider, latency, and any degradation flag the
-  router reports. The conversation is kept in the page so follow-ups have
-  context. Temperature and max tokens are adjustable.
+- **Chat** — sends messages to real Devon through her web console
+  (`POST /console/message`, replies drained from `GET /console/parts`,
+  typing from `GET /console/typing`): the same partner runtime, memory,
+  settings and slash commands as Telegram/WhatsApp chat, owner token
+  required. The API server bridges to the bot process's console adapter;
+  the console credential stays server-side and never reaches the browser.
+  The transcript + browser session id persist in this browser only.
 - **Status** — `GET /health` (version, schema, uptime, providers, runtime
   beacon), `GET /ready` (database), `GET /events` (recent activity,
   auto-refreshes every 15s), `GET /tools` (what the saved token may call),
@@ -33,9 +36,12 @@ Four views, all real, all against Devon's actual API
 - It does **not** run Devon. She stays on her own server (EC2) with her
   database, scheduler, and bridges. Vercel is serverless and cannot host a
   persistent agent.
-- The chat talks to her **model router** (`POST /chat`), not the full chat
-  runtime. Slash commands, games, and the rest of her behaviour live in
-  Telegram and WhatsApp. This page is for conversation, status, and pairing.
+- Chat needs the bot process running with the web surface enabled
+  (`chat.web_console_enabled`, on by default) so the API bridge can reach
+  her console; if it is down or unconfigured the page says exactly that
+  (`console_unreachable` / `console_not_configured`) instead of falling
+  back to the raw model router. `POST /chat` still exists on the API as
+  the model-router endpoint for tooling — this page no longer uses it.
 - It does not use the live event stream (`GET /stream`, SSE). A browser
   `EventSource` cannot send the Bearer token the stream requires, so the
   status view polls `GET /events` instead.
@@ -166,7 +172,9 @@ settings default) with the port open.
 | `GET /live` | server.py:568 | none (public) | Is anything answering? |
 | `GET /health` | server.py:622 | token | Version, schema, uptime, providers, runtime beacon |
 | `GET /ready` | server.py:607 | token | Database answers? |
-| `POST /chat` | server.py:747 | `MODEL_CALL` | Chat with the model router |
+| `POST /console/message` | server.py (web-real-entry) | owner only | Message real Devon via the console runtime |
+| `GET /console/parts` | server.py (web-real-entry) | owner only | Drain Devon reply parts |
+| `GET /console/typing` | server.py (web-real-entry) | owner only | Devon typing state |
 | `GET /events` | server.py:823 | `DB_READ` | Recent activity (polled) |
 | `GET /tools` | server.py:685 | token (filtered to grant) | Tools the token may call |
 | `GET /browser/sessions` | server.py (ux-session1) | `SYS_CONFIG` (owner) | Live browser session cards |
@@ -178,12 +186,16 @@ Pairing actions (`nomorals/social/pairing_web.py:238`): `pair_whatsapp`
 `tgpass` `{id, password}`, `start` / `stop` / `restart` / `remove` / `use`
 `{id}`, `toggle` `{id, name, on}`. Every action returns the fresh state.
 
-Chat response shape (`nomorals/llm/base.py:440` `LLMResponse.to_dict`):
-`{text, model, provider, usage, finish_reason, latency_ms, error, degraded,
-failed_providers, fallback_note, failure_class, route_trace, cost_usd,
-adaptation_note, deferred}`. A non-empty `error` means the model call failed
-even though the HTTP status was 200 — the page shows it, and does not keep a
-failed turn in the conversation.
+Chat flow: `POST /console/message {text, session_id}` returns
+`{ok, chat: "web:console"}` once the runtime has the turn; replies are
+captured parts drained by polling `GET /console/parts` (each part once),
+with `GET /console/typing` driving the typing line. Bridge failures are
+distinct honest codes — `console_not_configured`, `console_misconfigured`,
+`console_unreachable`, `console_auth_failed`, `console_upstream_error` —
+and a failed send stays visible in the transcript labelled undelivered.
+The console adapter also serves its own page at `GET /` / `GET /console`
+on the console port for same-host use (token entered into the page, sent
+as a header, never in the URL).
 
 ## Honest limits
 
@@ -191,8 +203,11 @@ failed turn in the conversation.
   or `DEVON_API_ORIGIN` is set (proxy). Both are documented above; neither
   is faked — if the connection is not set up, the page says so and names the
   cause instead of showing a spinner forever.
-- The chat is the model router, not the full runtime. It will not run slash
-  commands or games, and it does not see Telegram/WhatsApp history.
+- Chat is the full runtime on the `web:console` operator seat: slash
+  commands, memory and settings apply. Reply capture is chat-scoped, so
+  two browser tabs polling at once can split parts between them — one
+  active tab is the supported shape today. Media replies render as a
+  `[media]` line (server paths are never leaked to the browser).
 - The status view polls; it is not a live stream (see "What it is not").
 - The token is stored in the browser. That is the standard approach for a
   personal dashboard, but it means anyone with access to that browser

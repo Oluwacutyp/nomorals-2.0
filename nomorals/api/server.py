@@ -71,6 +71,8 @@ import os
 import re
 import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
@@ -205,6 +207,42 @@ DEFAULT_GRANT = CapabilitySet.of(
 #: The principal every request resolves to when the server runs without an
 #: auth token. Explicit and bounded — never a silent ``CapabilitySet.all()``.
 DEFAULT_PRINCIPAL = Principal(name="local", grant=DEFAULT_GRANT)
+
+
+_CONSOLE_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _validate_console_origin(origin: str) -> tuple[str, bool]:
+    """Normalise the console bridge origin or refuse it.
+
+    Only a bare http(s) origin is accepted — no userinfo (credentials
+    in a URL), no path/query/fragment. Returns ``(origin, bad)``;
+    a refused origin is never echoed in any error, so a credential
+    pasted into it cannot leak back out.
+    """
+    text = str(origin or "").strip().rstrip("/")
+    if not text:
+        return "", False
+    parsed = urlparse(text)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username or parsed.password
+            or parsed.path not in ("", "/")
+            or parsed.query or parsed.fragment):
+        return "", True
+    return text, False
+
+
+def _redact_secret(value: Any, secret: str) -> Any:
+    """Strip an exact credential string out of an upstream payload."""
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, "[redacted]")
+    if isinstance(value, list):
+        return [_redact_secret(v, secret) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_secret(v, secret) for k, v in value.items()}
+    return value
 
 #: Argument names owned by the registry call frame (``actor``,
 #: ``capabilities``, ``confirmation``, ``idempotency_key``). A tool
@@ -513,6 +551,9 @@ class APIServer:
         rate_limit_per_minute: float = 0,
         rate_limits: dict[str, float] | None = None,
         cors_origins: list[str] | None = None,
+        console_origin: str | None = None,
+        console_token: str | None = None,
+        console_timeout: float = 10.0,
     ) -> None:
         self.context = context
         self.token = token
@@ -575,6 +616,34 @@ class APIServer:
         # CORS: None (default) → no CORS headers at all; a list of origins
         # (or ["*"]) enables origin echoing + the OPTIONS preflight.
         self.cors_origins = list(cors_origins) if cors_origins else None
+        # Web-console bridge: the browser talks to this API with the
+        # owner token; this server talks to the bot process's console
+        # adapter (real partner runtime) with the console credential,
+        # which therefore never reaches the browser. Defaults derive
+        # from chat.web_console_* settings; explicit args win (tests,
+        # split hosts). An invalid origin disables the bridge with an
+        # honest misconfigured verdict instead of being echoed back.
+        chat_settings = getattr(
+            getattr(context, "settings", None), "chat", None)
+        if console_origin is None:
+            if chat_settings is not None and getattr(
+                    chat_settings, "web_console_enabled", True):
+                host = str(getattr(chat_settings, "web_console_host",
+                                   "127.0.0.1") or "127.0.0.1")
+                if host in ("0.0.0.0", "::", "[::]"):
+                    host = "127.0.0.1"
+                port = int(getattr(chat_settings, "web_console_port",
+                                   8791) or 8791)
+                console_origin = f"http://{host}:{port}"
+            else:
+                console_origin = ""
+        if console_token is None:
+            console_token = str(getattr(
+                chat_settings, "web_console_token", "") or "")
+        self.console_origin, self._console_misconfigured = \
+            _validate_console_origin(console_origin)
+        self._console_token = str(console_token or "")
+        self.console_timeout = max(0.1, float(console_timeout))
         self._tls = threading.local()
         # Last GPU-attestation allocation (monotonic): /gpu/attest is
         # public like /live, so the throttle below — not bearer auth —
@@ -659,6 +728,78 @@ class APIServer:
         if principal_name == OWNER_PRINCIPAL.name:
             return 0
         return self.rate_limits.get(principal_name, self.rate_limit_per_minute)
+
+
+    # ── web console bridge (real Devon, not the model router) ──────
+
+    def _require_owner(self) -> None:
+        # The console seat is the operator seat: slash commands and
+        # owner settings run there. A bounded/local or named
+        # principal must never reach it through this bridge.
+        if self._current_principal().name != OWNER_PRINCIPAL.name:
+            raise CapabilityDenied(
+                "web console is owner-only: use the owner API token")
+
+    def _console_call(self, method: str, path: str,
+                      body: dict[str, Any] | None = None,
+                      ) -> tuple[int, dict[str, Any]]:
+        """One call to the bot process's console adapter.
+
+        Honest failure states, no credential leakage: unconfigured /
+        misconfigured / unreachable / upstream-auth / upstream-error
+        are distinct codes, and neither the console credential nor
+        the configured origin is ever returned to the browser.
+        """
+        if self._console_misconfigured:
+            return 503, {"ok": False, "code": "console_misconfigured",
+                         "error": "web console bridge is misconfigured "
+                                  "on the server (invalid console origin)"}
+        if not self.console_origin:
+            return 503, {"ok": False, "code": "console_not_configured",
+                         "error": "web console is not configured: enable "
+                                  "chat.web_console_enabled and run the "
+                                  "bot process with the web surface"}
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"Accept": "application/json"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if self._console_token:
+            headers["X-Console-Token"] = self._console_token
+        request = urllib.request.Request(
+            self.console_origin + path, data=data, method=method,
+            headers=headers)
+        try:
+            with urllib.request.urlopen(
+                    request, timeout=self.console_timeout) as resp:
+                raw = resp.read(1_000_001)
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403:
+                return 502, {"ok": False, "code": "console_auth_failed",
+                             "error": "Devon's console rejected the "
+                                      "server-side console credential; "
+                                      "check chat.web_console_token "
+                                      "matches in both processes"}
+            return 502, {"ok": False, "code": "console_upstream_error",
+                         "error": f"Devon's console answered "
+                                  f"{exc.code} for {method} {path}"}
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return 503, {"ok": False, "code": "console_unreachable",
+                         "error": "Devon's console is unreachable: is "
+                                  "the bot process running with the "
+                                  "web surface enabled?"}
+        if len(raw) > 1_000_000:
+            return 502, {"ok": False, "code": "console_upstream_error",
+                         "error": "Devon's console reply was oversized"}
+        try:
+            payload = json.loads(raw or b"{}")
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            return 502, {"ok": False, "code": "console_upstream_error",
+                         "error": "Devon's console returned a "
+                                  "non-JSON reply"}
+        return status, _redact_secret(payload, self._console_token)
 
     def dispatch(
         self,
@@ -1397,6 +1538,43 @@ class APIServer:
             )
             response = brain_for(context).chat(messages, params, task_kind="chat")
             return response.to_dict()
+
+
+        @self.route("POST", "/console/message",
+                    description="Message real Devon via the web console "
+                                "runtime (owner only)")
+        def console_message(body: dict[str, Any],
+                            query: dict[str, str]) -> Any:
+            server._require_owner()
+            text = str(body.get("text", "") or "")
+            if not text.strip():
+                return 400, {"ok": False, "code": "text_required",
+                             "error": "text is required"}
+            session_id = str(body.get("session_id", "") or "")
+            if session_id and not _CONSOLE_SESSION_RE.match(session_id):
+                return 400, {"ok": False, "code": "invalid_session_id",
+                             "error": "invalid session_id"}
+            forwarded: dict[str, Any] = {"text": text}
+            if session_id:
+                forwarded["session_id"] = session_id
+            return server._console_call(
+                "POST", "/console/message", forwarded)
+
+        @self.route("GET", "/console/parts",
+                    description="Drain Devon web-console reply parts "
+                                "(owner only)")
+        def console_parts(body: dict[str, Any],
+                          query: dict[str, str]) -> Any:
+            server._require_owner()
+            return server._console_call("GET", "/console/parts")
+
+        @self.route("GET", "/console/typing",
+                    description="Devon web-console typing state "
+                                "(owner only)")
+        def console_typing(body: dict[str, Any],
+                           query: dict[str, str]) -> Any:
+            server._require_owner()
+            return server._console_call("GET", "/console/typing")
 
         @self.route("POST", "/memory/remember", description="Store a memory record")
         def remember(body: dict[str, Any], query: dict[str, str]) -> dict[str, Any]:
