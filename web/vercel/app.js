@@ -3003,6 +3003,101 @@ function queuedEntryText(label) {
   return "Queued — will send when Devon is reachable: " + label;
 }
 /* outbox:end */
+/* outbox-panel:start — pure outbox-panel logic, identical
+ * in both UIs, node-tested by extraction with the outbox
+ * block. The panel lists this browser's queued sends in
+ * send order: position, preview, attempts, queued time
+ * and attachment descriptors only — payload bytes never
+ * enter a row. Retry now exists only for the head, so
+ * order is never leapfrogged; cancelling a queued send
+ * means it is not sent. Scope is this browser only:
+ * queued sends do not sync to other devices. */
+function outboxPanelPreview(item) {
+  var label = String(item.label || item.payload.text || "")
+    .replace(/\s+/g, " ").trim();
+  if (label.length > 140) label = label.slice(0, 139) + "…";
+  return label || "[attachment]";
+}
+function buildOutboxPanel(rawItems, query, busy) {
+  var queue = cleanOutbox(rawItems);
+  var q = String(query || "").trim().toLowerCase();
+  var rows = [];
+  queue.forEach(function (item, idx) {
+    var atts = (item.payload.attachments || []).map(
+      function (a) {
+        return { name: String(a.name || "file").slice(0, 200),
+          voice: a.voice === true,
+          kind: a.voice === true ? "voice"
+            : String(a.mime || "").split("/")[0] || "file" };
+      });
+    var hay = (item.label + " " + item.payload.text + " " +
+      atts.map(function (a) {
+        return a.name + " " + a.kind;
+      }).join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push({ client_id: item.client_id,
+      position: idx + 1, head: idx === 0,
+      preview: outboxPanelPreview(item),
+      attempts: item.attempts,
+      queued_ts: item.queued_ts || 0,
+      reply: !!item.payload.reply_to,
+      attachments: atts,
+      sending: idx === 0 && busy === true });
+  });
+  return { total: queue.length, items: rows,
+    bytes: outboxBytes(queue), busy: busy === true,
+    query: q };
+}
+function outboxPanelHeader(panel) {
+  var scope = "Queued in this browser only — these sends " +
+    "have not reached Devon yet and do not sync to " +
+    "other devices. They send in order, head first, " +
+    "automatically when Devon is reachable; Retry now " +
+    "tries the head immediately and never leapfrogs " +
+    "earlier queued messages. Cancel queued means that " +
+    "message is not sent.";
+  if (!panel.total) {
+    return "Outbox — nothing queued. " + scope;
+  }
+  var head = "Outbox — " + panel.total + " queued (" +
+    Math.max(1, Math.round(panel.bytes / 1024)) +
+    " KB of the 4 MB queued-payload limit, at most " +
+    OUTBOX_MAX_ITEMS + " messages). ";
+  if (panel.query && !panel.items.length) {
+    head += "No queued message matches that search. ";
+  } else if (panel.query) {
+    head += "Showing " + panel.items.length + " matching. ";
+  }
+  return head + scope;
+}
+function outboxItemLabel(row) {
+  var parts = ["#" + row.position + " " + row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (a) {
+      return "[" + a.kind + ": " + a.name + "]";
+    }).join(" "));
+  }
+  if (row.reply) parts.push("(reply)");
+  parts.push(row.attempts
+    ? row.attempts + (row.attempts === 1
+        ? " attempt" : " attempts")
+    : "not tried yet");
+  if (row.queued_ts) {
+    parts.push("queued " +
+      new Date(row.queued_ts).toLocaleString());
+  }
+  if (row.sending) parts.push("sending now…");
+  else if (!row.head) {
+    parts.push("waiting behind earlier queued messages");
+  }
+  return parts.join(" · ");
+}
+function removeOutboxItem(items, clientId) {
+  return cleanOutbox(items).filter(function (q) {
+    return q.client_id !== clientId;
+  });
+}
+/* outbox-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6136,6 +6231,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderCode();
     renderReactionsPanel();
     renderThreadsPanel();
+    renderOutboxPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -7056,6 +7152,7 @@ function lightboxDownloadName(m){
     ensureQueuedEntries();
     var item = outbox[0];
     outboxBusy = true;
+    renderOutboxPanel();
     var payload = { text: item.payload.text,
       session_id: chatSessionId, client_id: item.client_id };
     if (item.payload.reply_to) {
@@ -7067,7 +7164,7 @@ function lightboxDownloadName(m){
     var proceed = false;
     api("/console/message",
       { method: "POST", body: payload }).then(function (resp) {
-      outbox = outbox.slice(1);
+      outbox = removeOutboxItem(outbox, item.client_id);
       saveOutbox();
       proceed = true;
       var mine = queuedEntry(item);
@@ -7088,7 +7185,7 @@ function lightboxDownloadName(m){
           "automatically (" + outbox.length + " queued).";
         scheduleOutbox(outboxBackoffMs(item.attempts));
       } else {
-        outbox = outbox.slice(1);
+        outbox = removeOutboxItem(outbox, item.client_id);
         saveOutbox();
         proceed = true;
         var mine = queuedEntry(item);
@@ -7107,6 +7204,7 @@ function lightboxDownloadName(m){
       }
     }).then(function () {
       outboxBusy = false;
+      renderOutboxPanel();
       if (proceed && outbox.length) flushOutbox();
     });
   }
@@ -8722,6 +8820,89 @@ function lightboxDownloadName(m){
   if (chatThreadsSearch) {
     chatThreadsSearch.addEventListener("input",
       renderThreadsPanel);
+  }
+
+  var chatOutboxOpen = false;
+  function renderOutboxPanel() {
+    var toggle = $("chat-outbox-toggle");
+    if (toggle) {
+      toggle.textContent = outbox.length
+        ? "Outbox (" + outbox.length + ")" : "Outbox";
+      toggle.setAttribute("aria-expanded",
+        chatOutboxOpen ? "true" : "false");
+    }
+    var bar = $("chat-outbox-bar");
+    if (!bar) return;
+    bar.hidden = !chatOutboxOpen;
+    if (!chatOutboxOpen) return;
+    var search = $("chat-outbox-search");
+    var panel = buildOutboxPanel(outbox,
+      search ? search.value : "", outboxBusy);
+    $("chat-outbox-head").textContent =
+      outboxPanelHeader(panel);
+    var retry = $("chat-outbox-retry");
+    if (retry) {
+      retry.disabled = !panel.total || panel.busy;
+      retry.textContent = panel.busy
+        ? "Sending…" : "Retry now";
+    }
+    var list = $("chat-outbox-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = outboxItemLabel(row);
+      div.appendChild(label);
+      if (row.head && !row.sending) {
+        var rb = document.createElement("button");
+        rb.type = "button";
+        rb.textContent = "Retry now";
+        rb.addEventListener("click", function () {
+          scheduleOutbox(0);
+        });
+        div.appendChild(rb);
+      }
+      var cb = document.createElement("button");
+      cb.type = "button";
+      cb.textContent = "Cancel queued";
+      cb.disabled = row.sending;
+      if (row.sending) {
+        cb.title = "This message is sending now and " +
+          "cannot be cancelled";
+      }
+      (function (cid) {
+        cb.addEventListener("click", function () {
+          cancelQueued(cid);
+        });
+      })(row.client_id);
+      div.appendChild(cb);
+      list.appendChild(div);
+    });
+  }
+  var chatOutboxToggle = $("chat-outbox-toggle");
+  if (chatOutboxToggle) {
+    chatOutboxToggle.addEventListener("click", function () {
+      chatOutboxOpen = !chatOutboxOpen;
+      renderOutboxPanel();
+    });
+  }
+  var chatOutboxClose = $("chat-outbox-close");
+  if (chatOutboxClose) {
+    chatOutboxClose.addEventListener("click", function () {
+      chatOutboxOpen = false;
+      renderOutboxPanel();
+    });
+  }
+  var chatOutboxSearch = $("chat-outbox-search");
+  if (chatOutboxSearch) {
+    chatOutboxSearch.addEventListener("input",
+      renderOutboxPanel);
+  }
+  var chatOutboxRetry = $("chat-outbox-retry");
+  if (chatOutboxRetry) {
+    chatOutboxRetry.addEventListener("click", function () {
+      scheduleOutbox(0);
+    });
   }
 
   var chatStatsOpen = false;

@@ -439,7 +439,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
-<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
@@ -447,7 +447,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -3067,6 +3067,101 @@ function queuedEntryText(label) {
   return "Queued — will send when Devon is reachable: " + label;
 }
 /* outbox:end */
+/* outbox-panel:start — pure outbox-panel logic, identical
+ * in both UIs, node-tested by extraction with the outbox
+ * block. The panel lists this browser's queued sends in
+ * send order: position, preview, attempts, queued time
+ * and attachment descriptors only — payload bytes never
+ * enter a row. Retry now exists only for the head, so
+ * order is never leapfrogged; cancelling a queued send
+ * means it is not sent. Scope is this browser only:
+ * queued sends do not sync to other devices. */
+function outboxPanelPreview(item) {
+  var label = String(item.label || item.payload.text || "")
+    .replace(/\s+/g, " ").trim();
+  if (label.length > 140) label = label.slice(0, 139) + "…";
+  return label || "[attachment]";
+}
+function buildOutboxPanel(rawItems, query, busy) {
+  var queue = cleanOutbox(rawItems);
+  var q = String(query || "").trim().toLowerCase();
+  var rows = [];
+  queue.forEach(function (item, idx) {
+    var atts = (item.payload.attachments || []).map(
+      function (a) {
+        return { name: String(a.name || "file").slice(0, 200),
+          voice: a.voice === true,
+          kind: a.voice === true ? "voice"
+            : String(a.mime || "").split("/")[0] || "file" };
+      });
+    var hay = (item.label + " " + item.payload.text + " " +
+      atts.map(function (a) {
+        return a.name + " " + a.kind;
+      }).join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push({ client_id: item.client_id,
+      position: idx + 1, head: idx === 0,
+      preview: outboxPanelPreview(item),
+      attempts: item.attempts,
+      queued_ts: item.queued_ts || 0,
+      reply: !!item.payload.reply_to,
+      attachments: atts,
+      sending: idx === 0 && busy === true });
+  });
+  return { total: queue.length, items: rows,
+    bytes: outboxBytes(queue), busy: busy === true,
+    query: q };
+}
+function outboxPanelHeader(panel) {
+  var scope = "Queued in this browser only — these sends " +
+    "have not reached Devon yet and do not sync to " +
+    "other devices. They send in order, head first, " +
+    "automatically when Devon is reachable; Retry now " +
+    "tries the head immediately and never leapfrogs " +
+    "earlier queued messages. Cancel queued means that " +
+    "message is not sent.";
+  if (!panel.total) {
+    return "Outbox — nothing queued. " + scope;
+  }
+  var head = "Outbox — " + panel.total + " queued (" +
+    Math.max(1, Math.round(panel.bytes / 1024)) +
+    " KB of the 4 MB queued-payload limit, at most " +
+    OUTBOX_MAX_ITEMS + " messages). ";
+  if (panel.query && !panel.items.length) {
+    head += "No queued message matches that search. ";
+  } else if (panel.query) {
+    head += "Showing " + panel.items.length + " matching. ";
+  }
+  return head + scope;
+}
+function outboxItemLabel(row) {
+  var parts = ["#" + row.position + " " + row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (a) {
+      return "[" + a.kind + ": " + a.name + "]";
+    }).join(" "));
+  }
+  if (row.reply) parts.push("(reply)");
+  parts.push(row.attempts
+    ? row.attempts + (row.attempts === 1
+        ? " attempt" : " attempts")
+    : "not tried yet");
+  if (row.queued_ts) {
+    parts.push("queued " +
+      new Date(row.queued_ts).toLocaleString());
+  }
+  if (row.sending) parts.push("sending now…");
+  else if (!row.head) {
+    parts.push("waiting behind earlier queued messages");
+  }
+  return parts.join(" · ");
+}
+function removeOutboxItem(items, clientId) {
+  return cleanOutbox(items).filter(function (q) {
+    return q.client_id !== clientId;
+  });
+}
+/* outbox-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -5787,7 +5882,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -5868,7 +5963,7 @@ saveTranscript();renderAll();}}
 function flushOutbox(){
 if(outboxBusy||!outbox.length)return;
 ensureQueuedEntries();
-var item=outbox[0];outboxBusy=true;
+var item=outbox[0];outboxBusy=true;renderOutboxPanel();
 var payload={text:item.payload.text,session_id:sid,
 client_id:item.client_id};
 if(item.payload.reply_to)
@@ -5878,7 +5973,7 @@ payload.attachments=item.payload.attachments;
 var proceed=false;
 call("/console/message",{method:"POST",
 body:JSON.stringify(payload)}).then(function(d){
-outbox=outbox.slice(1);saveOutbox();proceed=true;
+outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();proceed=true;
 var mine=queuedEntry(item);
 if(mine)applySendSuccess(mine,d,item.payload.text,
 item.quote);
@@ -5892,7 +5987,7 @@ meta.textContent="Queued — Devon unreachable, retrying "+
 "automatically ("+outbox.length+" queued).";
 scheduleOutbox(outboxBackoffMs(item.attempts));
 }else{
-outbox=outbox.slice(1);saveOutbox();proceed=true;
+outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();proceed=true;
 var mine=queuedEntry(item);
 if(mine){delete mine.queued;delete mine.client_id;
 mine.undelivered=true;
@@ -5900,7 +5995,7 @@ if(!mine.ts)mine.ts=Date.now()/1000;
 saveTranscript();renderAll();}
 add("devon","That queued message did not reach Devon: "+
 e.message,{undelivered:true,ts:Date.now()/1000});}
-}).then(function(){outboxBusy=false;
+}).then(function(){outboxBusy=false;renderOutboxPanel();
 if(proceed&&outbox.length)flushOutbox();});}
 window.addEventListener("online",function(){
 scheduleOutbox(0);});
@@ -6431,6 +6526,55 @@ threadsOpen=false;renderThreadsPanel();};
 var threadsSearch=document.getElementById("threadssearch");
 if(threadsSearch)threadsSearch.oninput=function(){
 renderThreadsPanel();};
+var outboxOpen=false;
+function renderOutboxPanel(){
+var toggle=document.getElementById("outboxtoggle");
+if(toggle){toggle.textContent=outbox.length?
+"Outbox ("+outbox.length+")":"Outbox";
+toggle.setAttribute("aria-expanded",
+outboxOpen?"true":"false");}
+var bar=document.getElementById("outboxbar");if(!bar)return;
+bar.hidden=!outboxOpen;if(!outboxOpen)return;
+var search=document.getElementById("outboxsearch");
+var panel=buildOutboxPanel(outbox,
+search?search.value:"",outboxBusy);
+document.getElementById("outboxhead").textContent=
+outboxPanelHeader(panel);
+var retry=document.getElementById("outboxretry");
+if(retry){retry.disabled=!panel.total||panel.busy;
+retry.textContent=panel.busy?"Sending…":"Retry now";}
+var list=document.getElementById("outboxlist");
+list.textContent="";
+panel.items.forEach(function(row){
+var div=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=outboxItemLabel(row);
+div.appendChild(label);
+if(row.head&&!row.sending){
+var rb=document.createElement("button");
+rb.type="button";rb.textContent="Retry now";
+rb.onclick=function(){scheduleOutbox(0);};
+div.appendChild(rb);}
+var cb=document.createElement("button");
+cb.type="button";cb.textContent="Cancel queued";
+cb.disabled=row.sending;
+if(row.sending)cb.title="This message is sending now "+
+"and cannot be cancelled";
+(function(cid){cb.onclick=function(){
+cancelQueued(cid);};})(row.client_id);
+div.appendChild(cb);list.appendChild(div);});}
+var outboxToggle=document.getElementById("outboxtoggle");
+if(outboxToggle)outboxToggle.onclick=function(){
+outboxOpen=!outboxOpen;renderOutboxPanel();};
+var outboxClose=document.getElementById("outboxclose");
+if(outboxClose)outboxClose.onclick=function(){
+outboxOpen=false;renderOutboxPanel();};
+var outboxSearch=document.getElementById("outboxsearch");
+if(outboxSearch)outboxSearch.oninput=function(){
+renderOutboxPanel();};
+var outboxRetry=document.getElementById("outboxretry");
+if(outboxRetry)outboxRetry.onclick=function(){
+scheduleOutbox(0);};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;

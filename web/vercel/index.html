@@ -149,6 +149,7 @@
         <button id="chat-code-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-code-bar">Code</button>
         <button id="chat-reactions-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-reactions-bar">Reactions</button>
         <button id="chat-threads-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-threads-bar">Threads</button>
+        <button id="chat-outbox-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-outbox-bar">Outbox</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -184,6 +185,13 @@
         <input id="chat-threads-search" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads">
         <div id="chat-threads-list"></div>
         <button id="chat-threads-close" class="btn btn-ghost" type="button">Close threads</button>
+      </div>
+      <div id="chat-outbox-bar" hidden aria-label="Outbox panel">
+        <div id="chat-outbox-head" role="status"></div>
+        <input id="chat-outbox-search" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages">
+        <button id="chat-outbox-retry" class="btn btn-ghost" type="button">Retry now</button>
+        <div id="chat-outbox-list"></div>
+        <button id="chat-outbox-close" class="btn btn-ghost" type="button">Close outbox</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
