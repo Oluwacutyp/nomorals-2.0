@@ -3634,6 +3634,57 @@ function cleanCurrentPlace(raw) {
   return {hash: entry.hash, label: entry.label,
     device: device, ts: ts};
 }
+function deviceLabelFor(device, presenceRaw) {
+  /* The chosen label already syncs with
+   * presence; activity and Elsewhere bars
+   * compose from it by the same random tag,
+   * so no new words ride anywhere. Same
+   * label grammar as presence: bounded,
+   * never markup, address, URL, long digit
+   * run or single long token; the freshest
+   * labelled row wins. */
+  var tag = cleanPlaceDevice(device);
+  if (!tag || !Array.isArray(presenceRaw))
+    return "";
+  var best = null;
+  presenceRaw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object")
+      return;
+    if (cleanPlaceDevice(entry.device) !== tag)
+      return;
+    if (typeof entry.label !== "string") return;
+    var label = entry.label;
+    [9, 10, 13].forEach(function (code) {
+      label = label.split(
+        String.fromCharCode(code)).join(" ");
+    });
+    label = label.trim();
+    while (label.indexOf("  ") !== -1)
+      label = label.split("  ").join(" ");
+    if (!label || label.length > 24 ||
+        label.indexOf("://") !== -1 ||
+        (label.length >= 20 &&
+         label.indexOf(" ") === -1)) return;
+    var bad = "<>&@" + String.fromCharCode(92);
+    for (var i = 0; i < bad.length; i++) {
+      if (label.indexOf(bad.charAt(i)) !== -1)
+        return;
+    }
+    var digits = 0;
+    for (var j = 0; j < label.length; j++) {
+      var ch = label.charAt(j);
+      digits = ch >= "0" && ch <= "9"
+        ? digits + 1 : 0;
+      if (digits >= 7) return;
+    }
+    var ts = typeof entry.last_seen === "number" &&
+      isFinite(entry.last_seen)
+      ? entry.last_seen : 0;
+    if (!best || ts >= best.ts)
+      best = {label: label, ts: ts};
+  });
+  return best ? best.label : "";
+}
 function placeAgeText(ts, now) {
   var age = Math.max(0, now - ts);
   if (age < 60) return "just now";
@@ -3646,7 +3697,7 @@ function placeAgeText(ts, now) {
   return Math.floor(age / 86400) + "d ago";
 }
 function elsewherePlace(raw, ownDevice, ownHash,
-    now) {
+    now, presenceRaw) {
   var place = cleanCurrentPlace(raw);
   if (!place) return null;
   if (place.device ===
@@ -3656,6 +3707,9 @@ function elsewherePlace(raw, ownDevice, ownHash,
   if (now - place.ts > PLACE_FRESH_SECONDS ||
       place.ts - now > 300) return null;
   return {hash: place.hash, label: place.label,
+    device: place.device,
+    deviceName: deviceLabelFor(place.device,
+      presenceRaw),
     age: placeAgeText(place.ts, now)};
 }
 function placeShouldRecord(raw, ownDevice, hash) {
@@ -3800,6 +3854,14 @@ function presenceSummaryText(raw, ownDevice,
   return parts.join(" · ") + (others ? ""
     : " — no other device seen yet");
 }
+function deviceActivityName(row, presenceRaw) {
+  var kind = row.ui === "web" ? "Web"
+    : "Console";
+  var label = deviceLabelFor(row.device,
+    presenceRaw);
+  return label ? label + " (" + kind + ")"
+    : kind;
+}
 function presenceNoteText() {
   return "Devices shows a random tag per " +
     "browser, which Devon page it uses and " +
@@ -3866,11 +3928,11 @@ function ownerTypingRows(raw, ownDevice, now) {
     });
 }
 function ownerTypingSummaryText(raw, ownDevice,
-    now) {
+    now, presenceRaw) {
   var rows = ownerTypingRows(raw, ownDevice, now);
   if (!rows.length) return "";
   var names = rows.map(function (row) {
-    return row.ui === "web" ? "Web" : "Console";
+    return deviceActivityName(row, presenceRaw);
   });
   return "Typing on " + names.join(" and ") +
     " now";
@@ -3940,12 +4002,12 @@ function ownerRecordingRows(raw, ownDevice, now) {
     });
 }
 function ownerRecordingSummaryText(raw, ownDevice,
-    now) {
+    now, presenceRaw) {
   var rows = ownerRecordingRows(raw, ownDevice,
     now);
   if (!rows.length) return "";
   var names = rows.map(function (row) {
-    return row.ui === "web" ? "Web" : "Console";
+    return deviceActivityName(row, presenceRaw);
   });
   return "Recording a voice note on " +
     names.join(" and ") + " now";
@@ -4017,12 +4079,12 @@ function ownerDictatingRows(raw, ownDevice, now) {
     });
 }
 function ownerDictatingSummaryText(raw, ownDevice,
-    now) {
+    now, presenceRaw) {
   var rows = ownerDictatingRows(raw, ownDevice,
     now);
   if (!rows.length) return "";
   var names = rows.map(function (row) {
-    return row.ui === "web" ? "Web" : "Console";
+    return deviceActivityName(row, presenceRaw);
   });
   return "Dictating on " +
     names.join(" and ") + " now";
@@ -4694,7 +4756,7 @@ function placeRender() {
   if (!nav) return;
   var other = elsewherePlace(placeSynced,
     placeDevice(), location.hash || "",
-    Date.now() / 1000);
+    Date.now() / 1000, presenceSynced);
   nav.textContent = "";
   if (!other && !placeSyncError) {
     nav.hidden = true;
@@ -4702,7 +4764,9 @@ function placeRender() {
   }
   var title = document.createElement("span");
   title.className = "recent-title";
-  title.textContent = "Elsewhere";
+  title.textContent = other && other.deviceName
+    ? "Elsewhere on " + other.deviceName
+    : "Elsewhere";
   title.title = placeVisibilityNoteText();
   nav.appendChild(title);
   if (other) {
@@ -4860,6 +4924,10 @@ function presenceNoteSync(raw) {
   if (raw === undefined) return;
   presenceSynced = raw;
   presenceRender();
+  placeRender();
+  ownerTypingRender();
+  ownerRecordingRender();
+  ownerDictatingRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -4872,7 +4940,8 @@ function ownerTypingRender() {
   if (!nav) return;
   var text = ownerTypingSynced === undefined ? ""
     : ownerTypingSummaryText(ownerTypingSynced,
-        placeDevice(), Date.now() / 1000);
+        placeDevice(), Date.now() / 1000,
+        presenceSynced);
   nav.textContent = "";
   if (!text) {
     nav.hidden = true;
@@ -4944,7 +5013,7 @@ function ownerRecordingRender() {
   var text = ownerRecordingSynced === undefined
     ? "" : ownerRecordingSummaryText(
         ownerRecordingSynced, placeDevice(),
-        Date.now() / 1000);
+        Date.now() / 1000, presenceSynced);
   nav.textContent = "";
   if (!text) {
     nav.hidden = true;
@@ -5019,7 +5088,7 @@ function ownerDictatingRender() {
   var text = ownerDictatingSynced === undefined
     ? "" : ownerDictatingSummaryText(
         ownerDictatingSynced, placeDevice(),
-        Date.now() / 1000);
+        Date.now() / 1000, presenceSynced);
   nav.textContent = "";
   if (!text) {
     nav.hidden = true;
