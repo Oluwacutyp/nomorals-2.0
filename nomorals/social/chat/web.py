@@ -108,6 +108,17 @@ its own HTTP in-process). Endpoints, all JSON:
   updates together under the epoch bump. Editing the transcript
   never rewrites what Devon already received or remembers — it
   is the shared record both UIs show, labelled as edited.
+  ``POST /console/transcript/pin {"id", "pinned"}`` pins or
+  unpins any synced entry (either role; bounded count with an
+  honest cap refusal, forged ids refuse, a deleted entry
+  cannot be newly pinned). Pins are held server-side as entry
+  ids only and ride every ``GET /console/transcript`` as
+  ``pins`` snapshots rebuilt from the current entry, so pins
+  sync across devices, an edited pin shows current words
+  marked edited, and a deleted or aged-out pin shows no words
+  at all — never stale text. Clear-everywhere wipes pins with
+  the entries; a this-browser clear hides pins at/under its
+  local floor in that browser only.
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
@@ -174,7 +185,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row.undelivered{outline:1px dashed #e0a458}
 .quote{border-left:3px solid #6ea8fe;padding:2px 8px;margin-bottom:6px;
 color:#c7d5e4;background:rgba(110,168,254,.12);border-radius:6px;font-size:.92em}
-button.reply,button.editbtn,button.deletebtn{background:none;
+button.reply,button.editbtn,button.deletebtn,button.pinbtn{background:none;
 border:1px solid #33404e;color:#9fb0c0;padding:2px 10px;
 margin-top:6px;margin-right:6px;font-size:.85em}
 .row.deleted{opacity:.65;font-style:italic}
@@ -189,6 +200,12 @@ padding:8px;margin-top:6px}
 mark.searchmark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 1px}
 .searchline{margin-top:6px;font-size:.92em}
 .row.searchcurrent{outline:2px solid #6ea8fe;outline-offset:2px}
+#pinbar{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+#pinbar[hidden]{display:none}
+.pinitem{display:flex;gap:8px;align-items:center;border-left:3px solid #e0a458;padding:4px 8px;background:rgba(224,164,88,.12);border-radius:6px}
+.pinjump{background:none;border:none;color:#e8edf2;text-align:left;flex:1;padding:2px 4px}
+.pinunpin{background:none;border:1px solid #33404e;color:#9fb0c0;padding:2px 10px;font-size:.85em}
+.row.pincurrent{outline:2px solid #e0a458;outline-offset:2px}
 #clear,#clearall{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
 </style></head><body><main>
 <h1>Devon</h1>
@@ -204,6 +221,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="searchnext" type="button">Next</button>
 <button id="searchclear" type="button">Clear search</button>
 <span id="searchstatus" role="status"></span></div>
+<div id="pinbar" hidden aria-label="Pinned messages"></div>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
@@ -324,6 +342,92 @@ function applyTranscriptUpdate(entries, update) {
   return out;
 }
 /* edit-delete:end */
+/* pins:start — pure pin logic, node-tested by extraction.
+ * Pins are server-held entry ids (bounded); the snapshot shown
+ * is rebuilt server-side from the current entry on every sync,
+ * so an edited pin shows current words marked edited and a
+ * deleted/aged-out pin shows no words at all — never stale.
+ * The client only ever sends the entry id. */
+function cleanPin(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
+  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+    ? Math.floor(raw.seq) : 0;
+  if (raw.deleted === true) {
+    var gone = { id: raw.id, deleted: true };
+    if (seq) gone.seq = seq;
+    return gone;
+  }
+  if (raw.unavailable === true) {
+    var aged = { id: raw.id, unavailable: true };
+    if (seq) aged.seq = seq;
+    return aged;
+  }
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  if (typeof raw.text !== "string") return null;
+  var out = { id: raw.id, role: role,
+    text: raw.text.slice(0, 1000) };
+  if (raw.edited === true) out.edited = true;
+  if (seq) out.seq = seq;
+  if (typeof raw.attachment_name === "string" &&
+      raw.attachment_name) {
+    out.attachment_name = raw.attachment_name.slice(0, 200);
+  }
+  return out;
+}
+function cleanPins(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 20).forEach(function (item) {
+    var pin = cleanPin(item);
+    if (pin && !seen[pin.id]) {
+      seen[pin.id] = true;
+      out.push(pin);
+    }
+  });
+  return out;
+}
+function pinLabel(pin) {
+  var p = cleanPin(pin);
+  if (!p) return "";
+  if (p.deleted) return "Pinned message was deleted.";
+  if (p.unavailable) {
+    return "Pinned message is no longer in the " +
+      "synced transcript.";
+  }
+  var who = p.role === "devon" ? "Devon" : "you";
+  var text = p.text.length > 140
+    ? p.text.slice(0, 140) + "…" : p.text;
+  if (!text && p.attachment_name) {
+    text = "[" + p.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return "Pinned · " + who + ": " + text +
+    (p.edited ? " (edited)" : "");
+}
+function canPinEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true);
+}
+function isPinned(pins, id) {
+  return cleanPins(pins).some(function (p) {
+    return p.id === id;
+  });
+}
+function visiblePins(pins, floor) {
+  /* A this-browser clear sets a floor: pins at or under it
+   * stay hidden here (their words were cleared from this
+   * browser) even though the server still holds them for
+   * other devices. */
+  return cleanPins(pins).filter(function (p) {
+    return !(typeof p.seq === "number" && floor > 0 &&
+      p.seq <= floor);
+  });
+}
+/* pins:end */
 
 /* transcript-search:start — pure search logic, node-tested by
  * extraction. Search covers only the retained transcript window
@@ -502,7 +606,7 @@ function clearTranscriptSearch(){
 var input=document.getElementById("search");
 if(input)input.value="";
 searchPos=-1;applyTranscriptSearch(false);}
-var pendingReply=null;
+var pendingReply=null,pins=[];
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
 var bar=document.getElementById("replybar"),
@@ -562,6 +666,51 @@ done();applyLocalUpdate(d.entry);meta.textContent=
 }).catch(function(err){meta.textContent=
 "Could not edit: "+err.message;});};
 row.appendChild(save);row.appendChild(cancel);}
+function refreshPinButtons(){
+document.querySelectorAll("button.pinbtn").forEach(function(b){
+b.textContent=isPinned(pins,b.getAttribute("data-pin-id"))?
+"Unpin":"Pin";});}
+function jumpToPin(pin){
+var e=null;transcript.forEach(function(x){
+if(x.id===pin.id)e=x;});
+if(!e||!e._node){meta.textContent=
+"That pinned message is not in this browser's retained "+
+"window — it is still pinned on Devon and shows on devices "+
+"that kept it.";return;}
+transcript.forEach(function(x){
+if(x._node)x._node.classList.remove("pincurrent");});
+e._node.classList.add("pincurrent");
+if(e._node.scrollIntoView)
+e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+function setPin(id,want){
+return call("/console/transcript/pin",{method:"POST",
+body:JSON.stringify({id:id,pinned:want})}).then(function(d){
+pins=cleanPins(d.pins);renderPins();refreshPinButtons();
+meta.textContent=want?
+"Pinned — it now shows on every synced device.":
+"Unpinned everywhere the synced transcript shows.";
+}).catch(function(err){meta.textContent=
+"Could not "+(want?"pin":"unpin")+": "+err.message;});}
+function renderPins(){var bar=document.getElementById("pinbar");
+if(!bar)return;bar.innerHTML="";
+var shown=visiblePins(pins,syncFloor);
+bar.hidden=!shown.length;
+shown.forEach(function(pin){
+var item=document.createElement("div");item.className="pinitem";
+var jump=document.createElement("button");jump.type="button";
+jump.className="pinjump";jump.textContent=pinLabel(pin);
+jump.onclick=function(){jumpToPin(pin);};
+item.appendChild(jump);
+var un=document.createElement("button");un.type="button";
+un.className="pinunpin";un.textContent="Unpin";
+un.onclick=function(){setPin(pin.id,false);};
+item.appendChild(un);bar.appendChild(item);});}
+function pinButton(e){if(!canPinEntry(e))return null;
+var b=document.createElement("button");b.type="button";
+b.className="pinbtn";b.setAttribute("data-pin-id",e.id);
+b.textContent=isPinned(pins,e.id)?"Unpin":"Pin";
+b.onclick=function(){setPin(e.id,!isPinned(pins,e.id));};
+return b;}
 function renderText(e){var d=document.createElement("div");
 d.className="row "+e.role+(e.undelivered?" undelivered":"")+
 (e.deleted?" deleted":"");
@@ -575,6 +724,7 @@ em.className="editedmark";em.textContent="(edited)";
 d.appendChild(em);}
 var rb=replyButton(e);if(rb)d.appendChild(rb);
 editDeleteButtons(e,d);
+var pb=pinButton(e);if(pb)d.appendChild(pb);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
 Object.defineProperty(e,"_displayText",
 {value:body.textContent,configurable:true});
@@ -595,6 +745,7 @@ var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]
 if(list.length)list.forEach(function(m,i){
 renderMedia(m,e.role,e.undelivered,i===0?e:null);});else renderText(e);}
 function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);
+renderPins();
 var si=document.getElementById("search");
 if(si&&searchQuery(si.value))applyTranscriptSearch(false);}
 function maxSeq(){var m=Math.max(syncFloor,syncCursor);
@@ -670,6 +821,7 @@ if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
 var label=document.createElement("div");d.appendChild(label);
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
 editDeleteButtons(entry,d);
+var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 log.appendChild(d);
 fetchMedia(d,label,m);return d;}
@@ -711,7 +863,7 @@ try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
 transcript=[];log.innerHTML="";clearReply();
-clearTranscriptSearch();meta.textContent=
+clearTranscriptSearch();renderPins();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
 "Devon's memory and session are untouched.";};
@@ -724,8 +876,8 @@ try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 transcript=transcript.filter(function(e){return e.undelivered;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
-saveTranscript();renderAll();clearReply();
-clearTranscriptSearch();meta.textContent=
+pins=[];saveTranscript();renderAll();clearReply();
+clearTranscriptSearch();renderPins();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
 "that wrote them. Devon's memory and session are untouched.";
@@ -744,7 +896,10 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    never imports -- it never reached Devon); a server epoch bump
    (clear everywhere) drops this browser's synced copy; the local
    floor keeps a this-browser clear from being resurrected. */
-function mergeServer(entries,updates){var known={},changed=false;
+function mergeServer(entries,updates,pinList){var known={},changed=false;
+if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
+if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
+pins=cleanedPins;renderPins();refreshPinButtons();}}
 transcript.forEach(function(e){if(e.id)known[e.id]=true;});
 (entries||[]).forEach(function(raw){var e=cleanEntry(raw);
 if(!e||!e.id||known[e.id])return;
@@ -788,9 +943,9 @@ try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
-.then(function(d2){mergeServer(d2.entries,d2.updates);
+.then(function(d2){mergeServer(d2.entries,d2.updates,d2.pins);
 noteCursor(d2);});}
-mergeServer(d.entries,d.updates);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -1108,12 +1263,12 @@ var sq=cleanQuote(d.quote);if(sq)mine.quote=sq;
 saveTranscript();
 if(mine._node&&!mine._replyBtn){var rb2=replyButton(mine);
 if(rb2)mine._node.appendChild(rb2);
-editDeleteButtons(mine,mine._node);}}
+editDeleteButtons(mine,mine._node);var pb3=pinButton(mine);if(pb3)mine._node.appendChild(pb3);}}
 meta.textContent="Devon is working…";poll();})
 .catch(function(e){fail(e);mine.undelivered=true;saveTranscript();
 if(mine._node){mine._node.className+=" undelivered";
 if(mine._body)mine._body.textContent="Undelivered — "+mine.text;
-if(mine._replyBtn&&mine._replyBtn.remove)mine._replyBtn.remove();}
+if(mine._replyBtn&&mine._replyBtn.remove)mine._replyBtn.remove();var pb4=mine._node.querySelector?mine._node.querySelector(".pinbtn"):null;if(pb4)pb4.remove();}
 add("devon","That did not reach Devon: "+e.message,{undelivered:true});});};
 document.getElementById("text").addEventListener("keydown",function(ev){
 if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
@@ -1253,6 +1408,19 @@ _TRANSCRIPT_MAX_BYTES = register_cap(
     area="social",
     what="serialized bytes retained in the synced web-console "
          "transcript",
+    protective=True,
+)
+
+#: Pinned-entry bound. Pins are server-held entry ids; the
+#: snapshot is rebuilt from the current entry on every sync,
+#: so a pin never carries stale words. Over the cap, pinning
+#: refuses in words naming the bound — never a silent evict
+#: of someone else's pin.
+_MAX_PINS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_PINS",
+    20,
+    area="social",
+    what="pinned web-console transcript entries retained",
     protective=True,
 )
 
@@ -1456,6 +1624,37 @@ def _quote_snapshot(entry: dict[str, Any]) -> dict[str, Any]:
            "text": str(entry.get("text") or "")[:_QUOTE_MAX_TEXT]}
     if entry.get("edited") is True:
         out["edited"] = True
+    return out
+
+
+def _pin_snapshot(
+        entry: dict[str, Any] | None,
+        record: dict[str, Any]) -> dict[str, Any]:
+    """The server-built snapshot for one pinned entry id.
+
+    Rebuilt from the current entry on every read: an edited
+    target shows current text marked edited, a deleted target
+    is wordless, and a target trimmed from the retained window
+    is wordless ``unavailable`` — a pin never carries stale
+    words the shared record no longer holds.
+    """
+    pin_id = str(record.get("id") or "")
+    seq = int(record.get("seq") or 0)
+    if entry is None:
+        out: dict[str, Any] = {"id": pin_id, "unavailable": True}
+        if seq > 0:
+            out["seq"] = seq
+        return out
+    out = _quote_snapshot(entry)
+    entry_seq = int(entry.get("seq") or 0)
+    if entry_seq > 0:
+        out["seq"] = entry_seq
+    if entry.get("deleted") is not True:
+        attachments = entry.get("attachments") or []
+        if attachments and isinstance(attachments[0], dict):
+            name = str(attachments[0].get("name") or "")[:200]
+            if name:
+                out["attachment_name"] = name
     return out
 
 
@@ -1718,7 +1917,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/import",
                         "/console/transcript/clear",
                         "/console/transcript/edit",
-                        "/console/transcript/delete"):
+                        "/console/transcript/delete",
+                        "/console/transcript/pin"):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
@@ -1763,6 +1963,28 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         if path == "/console/transcript/clear":
             self._send_json(200, {"ok": True,
                                   **adapter.clear_transcript()})
+            return
+        if path == "/console/transcript/pin":
+            entry_id = payload.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _ENTRY_ID_RE.match(entry_id):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_entry_id",
+                    "error": "id must be a transcript entry id; "
+                             "nothing was changed"})
+                return
+            pinned = payload.get("pinned")
+            if not isinstance(pinned, bool):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_pinned",
+                    "error": "pinned must be true or false; "
+                             "nothing was changed"})
+                return
+            # Only id + pinned cross into the adapter; any
+            # client-claimed words/role are ignored — the pin
+            # snapshot is rebuilt server-side from the entry.
+            status, result = adapter.set_pin(entry_id, pinned)
+            self._send_json(status, result)
             return
         if path in ("/console/transcript/edit",
                     "/console/transcript/delete"):
@@ -2171,6 +2393,10 @@ class WebAdapter(ChatAdapter):
         #: (order), the update seq is what sync cursors advance
         #: past, so already-synced devices still honour changes.
         self._transcript_updates: list[dict[str, Any]] = []
+        #: Pinned entry records [{id, seq, pinned_ts}], ids
+        #: only — snapshots rebuild from current entries on
+        #: every sync, so pins never carry stale words.
+        self._pins: list[dict[str, Any]] = []
         self._transcript_seq = 0
         self._transcript_epoch = 0
         self._media_store_error = ""
@@ -2486,6 +2712,7 @@ class WebAdapter(ChatAdapter):
             "epoch": self._transcript_epoch,
             "entries": self._transcript,
             "updates": self._transcript_updates,
+            "pins": self._pins,
         }, sort_keys=True).encode()
         try:
             os.makedirs(self.transcript_dir, mode=0o700, exist_ok=True)
@@ -2583,6 +2810,28 @@ class WebAdapter(ChatAdapter):
                                 "entry": cleaned})
         updates.sort(key=lambda u: int(u["seq"]))
         self._transcript_updates = updates
+        pins: list[dict[str, Any]] = []
+        raw_pins = parsed.get("pins")
+        if isinstance(raw_pins, list):
+            seen_pins: set[str] = set()
+            for raw_pin in raw_pins:
+                if not isinstance(raw_pin, dict):
+                    continue
+                pin_id = str(raw_pin.get("id") or "")
+                if not _ENTRY_ID_RE.match(pin_id) or \
+                        pin_id in seen_pins:
+                    continue
+                try:
+                    pin_seq = int(raw_pin.get("seq") or 0)
+                    pinned_ts = float(
+                        raw_pin.get("pinned_ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+                seen_pins.add(pin_id)
+                pins.append({"id": pin_id,
+                             "seq": max(0, pin_seq),
+                             "pinned_ts": pinned_ts})
+        self._pins = pins[:_MAX_PINS or 20]
         self._transcript_seq = max(
             seq, entries[-1]["seq"] if entries else 0,
             updates[-1]["seq"] if updates else 0)
@@ -2656,6 +2905,7 @@ class WebAdapter(ChatAdapter):
             return {
                 "entries": fresh[:max(1, limit)],
                 "updates": updates[:max(1, limit)],
+                "pins": self._pin_snapshots_locked(),
                 "latest_seq": self._transcript_seq,
                 "epoch": self._transcript_epoch,
                 "truncated": after < oldest - 1,
@@ -2743,6 +2993,92 @@ class WebAdapter(ChatAdapter):
             self, entry_id: str) -> tuple[int, dict[str, Any]]:
         return self._mutate_transcript_entry(entry_id, "delete")
 
+    def _pin_snapshots_locked(self) -> list[dict[str, Any]]:
+        """Current pin snapshots, oldest pin first. Lock held."""
+        by_id = {e["id"]: e for e in self._transcript}
+        return [_pin_snapshot(by_id.get(str(r.get("id") or "")), r)
+                for r in self._pins]
+
+    def set_pin(
+            self, entry_id: str,
+            pinned: bool) -> tuple[int, dict[str, Any]]:
+        """Pin/unpin one synced entry; (status, payload).
+
+        Any role may be pinned — this is the owner seat's own
+        record. The client sends only the id: a forged id
+        refuses as unknown, a deleted entry cannot be newly
+        pinned, and over the bounded cap pinning refuses naming
+        the bound (never a silent evict). Unpinning a pin whose
+        target aged out still works, so a wordless tombstone
+        pin can always be removed. Pins ride every transcript
+        sync as rebuilt snapshots, so no cursor can miss them.
+        """
+        with self._lock:
+            target = None
+            for entry in self._transcript:
+                if entry.get("id") == entry_id:
+                    target = entry
+                    break
+            existing = None
+            for record in self._pins:
+                if record.get("id") == entry_id:
+                    existing = record
+                    break
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            if pinned:
+                if existing is not None:
+                    return 200, {
+                        "ok": True, "pinned": True,
+                        "already_pinned": True,
+                        "pins": self._pin_snapshots_locked(),
+                        **base}
+                if target is None:
+                    return 404, {
+                        "ok": False, "code": "entry_unknown",
+                        "error": "that message is not in the "
+                                 "synced transcript (it may "
+                                 "have been cleared or aged "
+                                 "out); nothing was pinned"}
+                if target.get("deleted") is True:
+                    return 409, {
+                        "ok": False, "code": "entry_deleted",
+                        "error": "that message was deleted; "
+                                 "it cannot be pinned"}
+                cap = _MAX_PINS or 20
+                if len(self._pins) >= cap:
+                    return 409, {
+                        "ok": False, "code": "pin_limit_reached",
+                        "error": f"at most {cap} messages can "
+                                 "be pinned; unpin one first "
+                                 "— nothing was pinned"}
+                self._pins.append({
+                    "id": entry_id,
+                    "seq": int(target.get("seq") or 0),
+                    "pinned_ts": time.time()})
+                self._persist_transcript_locked()
+                return 200, {
+                    "ok": True, "pinned": True,
+                    "pins": self._pin_snapshots_locked(), **base}
+            if existing is not None:
+                self._pins = [r for r in self._pins
+                              if r.get("id") != entry_id]
+                self._persist_transcript_locked()
+                return 200, {
+                    "ok": True, "pinned": False,
+                    "pins": self._pin_snapshots_locked(), **base}
+            if target is None:
+                return 404, {
+                    "ok": False, "code": "entry_unknown",
+                    "error": "that message is not in the synced "
+                             "transcript (it may have been "
+                             "cleared or aged out); nothing "
+                             "was changed"}
+            return 200, {
+                "ok": True, "pinned": False,
+                "already_unpinned": True,
+                "pins": self._pin_snapshots_locked(), **base}
+
     def import_transcript(
             self, raw_entries: list[Any]) -> dict[str, Any]:
         """Merge a browser's pre-sync local history, deduped by id.
@@ -2801,6 +3137,7 @@ class WebAdapter(ChatAdapter):
         with self._lock:
             self._transcript = []
             self._transcript_updates = []
+            self._pins = []
             self._transcript_epoch += 1
             self._persist_transcript_locked()
             return {"epoch": self._transcript_epoch,

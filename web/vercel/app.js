@@ -514,6 +514,92 @@ function applyTranscriptUpdate(entries, update) {
   return out;
 }
 /* edit-delete:end */
+/* pins:start — pure pin logic, node-tested by extraction.
+ * Pins are server-held entry ids (bounded); the snapshot shown
+ * is rebuilt server-side from the current entry on every sync,
+ * so an edited pin shows current words marked edited and a
+ * deleted/aged-out pin shows no words at all — never stale.
+ * The client only ever sends the entry id. */
+function cleanPin(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
+  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+    ? Math.floor(raw.seq) : 0;
+  if (raw.deleted === true) {
+    var gone = { id: raw.id, deleted: true };
+    if (seq) gone.seq = seq;
+    return gone;
+  }
+  if (raw.unavailable === true) {
+    var aged = { id: raw.id, unavailable: true };
+    if (seq) aged.seq = seq;
+    return aged;
+  }
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  if (typeof raw.text !== "string") return null;
+  var out = { id: raw.id, role: role,
+    text: raw.text.slice(0, 1000) };
+  if (raw.edited === true) out.edited = true;
+  if (seq) out.seq = seq;
+  if (typeof raw.attachment_name === "string" &&
+      raw.attachment_name) {
+    out.attachment_name = raw.attachment_name.slice(0, 200);
+  }
+  return out;
+}
+function cleanPins(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 20).forEach(function (item) {
+    var pin = cleanPin(item);
+    if (pin && !seen[pin.id]) {
+      seen[pin.id] = true;
+      out.push(pin);
+    }
+  });
+  return out;
+}
+function pinLabel(pin) {
+  var p = cleanPin(pin);
+  if (!p) return "";
+  if (p.deleted) return "Pinned message was deleted.";
+  if (p.unavailable) {
+    return "Pinned message is no longer in the " +
+      "synced transcript.";
+  }
+  var who = p.role === "devon" ? "Devon" : "you";
+  var text = p.text.length > 140
+    ? p.text.slice(0, 140) + "…" : p.text;
+  if (!text && p.attachment_name) {
+    text = "[" + p.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return "Pinned · " + who + ": " + text +
+    (p.edited ? " (edited)" : "");
+}
+function canPinEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true);
+}
+function isPinned(pins, id) {
+  return cleanPins(pins).some(function (p) {
+    return p.id === id;
+  });
+}
+function visiblePins(pins, floor) {
+  /* A this-browser clear sets a floor: pins at or under it
+   * stay hidden here (their words were cleared from this
+   * browser) even though the server still holds them for
+   * other devices. */
+  return cleanPins(pins).filter(function (p) {
+    return !(typeof p.seq === "number" && floor > 0 &&
+      p.seq <= floor);
+  });
+}
+/* pins:end */
 
 
   /* transcript-search:start — pure search logic, node-tested by
@@ -723,6 +809,7 @@ function applyTranscriptUpdate(entries, update) {
   }
 
   var pendingReply = null;
+  var chatPins = [];
   function setReply(entry) {
     if (!canReply(entry)) return;
     pendingReply = { id: entry.id,
@@ -830,6 +917,85 @@ function applyTranscriptUpdate(entries, update) {
     bubble.appendChild(cancel);
   }
 
+  function refreshPinButtons() {
+    document.querySelectorAll("button.chat-pin-btn")
+      .forEach(function (b) {
+        b.textContent = isPinned(
+          chatPins, b.getAttribute("data-pin-id"))
+          ? "Unpin" : "Pin";
+      });
+  }
+  function jumpToPin(pin) {
+    var entry = null;
+    chatTranscript.forEach(function (e) {
+      if (e.id === pin.id) entry = e;
+    });
+    if (!entry || !entry._node) {
+      toast("That pinned message is not in this browser's " +
+        "retained window — it is still pinned on Devon and " +
+        "shows on devices that kept it.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove("chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function setPin(id, want) {
+    return api("/console/transcript/pin", {
+      method: "POST", body: { id: id, pinned: want },
+    }).then(function (d) {
+      chatPins = cleanPins(d && d.pins);
+      renderPins();
+      refreshPinButtons();
+      toast(want
+        ? "Pinned — it now shows on every synced device."
+        : "Unpinned everywhere the synced transcript shows.");
+    }).catch(function (err) {
+      toast("Could not " + (want ? "pin" : "unpin") +
+        ": " + err.message, "err");
+    });
+  }
+  function renderPins() {
+    var bar = $("chat-pin-bar");
+    if (!bar) return;
+    bar.innerHTML = "";
+    var shown = visiblePins(chatPins, chatSyncFloor);
+    bar.hidden = !shown.length;
+    shown.forEach(function (pin) {
+      var item = el("div", "chat-pin-item");
+      var jump = el("button", "chat-pin-jump", pinLabel(pin));
+      jump.type = "button";
+      jump.addEventListener("click", function () {
+        jumpToPin(pin);
+      });
+      item.appendChild(jump);
+      var un = el("button",
+        "btn btn-ghost chat-pin-unpin", "Unpin");
+      un.type = "button";
+      un.addEventListener("click", function () {
+        setPin(pin.id, false);
+      });
+      item.appendChild(un);
+      bar.appendChild(item);
+    });
+  }
+  function pinButton(entry) {
+    if (!canPinEntry(entry)) return null;
+    var btn = el("button", "btn btn-ghost chat-pin-btn",
+      isPinned(chatPins, entry.id) ? "Unpin" : "Pin");
+    btn.type = "button";
+    btn.setAttribute("data-pin-id", entry.id);
+    btn.addEventListener("click", function () {
+      setPin(entry.id, !isPinned(chatPins, entry.id));
+    });
+    return btn;
+  }
+
   function cleanChatEntry(r) {
     if (!r || typeof r.text !== "string") return null;
     var role = r.role === "you" ? "user" : r.role;
@@ -921,6 +1087,7 @@ function applyTranscriptUpdate(entries, update) {
   function renderChatAll() {
     $("chat-log").innerHTML = "";
     chatTranscript.forEach(renderChatEntry);
+    renderPins();
     var input = $("chat-search");
     if (input && searchQuery(input.value)) {
       applyTranscriptSearch(false);
@@ -952,6 +1119,8 @@ function applyTranscriptUpdate(entries, update) {
     if (rb) bubble.appendChild(rb);
     if (opts && opts.entry) {
       editDeleteButtons(opts.entry, bubble);
+      var pb = pinButton(opts.entry);
+      if (pb) bubble.appendChild(pb);
     }
     row.appendChild(who);
     row.appendChild(bubble);
@@ -1010,6 +1179,8 @@ function applyTranscriptUpdate(entries, update) {
     if (rb) bubble.appendChild(rb);
     if (opts && opts.entry) {
       editDeleteButtons(opts.entry, bubble);
+      var pb = pinButton(opts.entry);
+      if (pb) bubble.appendChild(pb);
     }
     row.appendChild(bubble);
     log.appendChild(row);
@@ -1104,7 +1275,16 @@ function applyTranscriptUpdate(entries, update) {
    * imports (it never reached Devon, so it stays local, labelled);
    * an epoch bump (clear everywhere) drops this browser's synced
    * copy; the local floor keeps a this-browser clear cleared. */
-  function mergeServerTranscript(entries, updates) {
+  function mergeServerTranscript(entries, updates, pinList) {
+    if (Array.isArray(pinList)) {
+      var cleanedPins = cleanPins(pinList);
+      if (JSON.stringify(cleanedPins) !==
+          JSON.stringify(chatPins)) {
+        chatPins = cleanedPins;
+        renderPins();
+        refreshPinButtons();
+      }
+    }
     var known = {}, changed = false;
     chatTranscript.forEach(function (e) {
       if (e.id) known[e.id] = true;
@@ -1197,11 +1377,12 @@ function applyTranscriptUpdate(entries, update) {
         return api("/console/transcript?after=0&limit=200")
           .then(function (d2) {
             mergeServerTranscript(d2 && d2.entries,
-              d2 && d2.updates);
+              d2 && d2.updates, d2 && d2.pins);
             noteChatCursor(d2);
           });
       }
-      mergeServerTranscript(d && d.entries, d && d.updates);
+      mergeServerTranscript(d && d.entries, d && d.updates,
+        d && d.pins);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -1482,6 +1663,8 @@ function applyTranscriptUpdate(entries, update) {
           var rb2 = replyButton(mine);
           if (rb2) mine._bubble.appendChild(rb2);
           editDeleteButtons(mine, mine._bubble);
+          var pb2 = pinButton(mine);
+          if (pb2) mine._bubble.appendChild(pb2);
         }
       }
       chatWaitingSince = Date.now();
@@ -2284,6 +2467,7 @@ function applyTranscriptUpdate(entries, update) {
     chatTranscript = [];
     clearReply();
     clearTranscriptSearch();
+    renderPins();
     newChatSession();
     saveChatState();
     $("chat-log").innerHTML = "";
@@ -2345,10 +2529,12 @@ function applyTranscriptUpdate(entries, update) {
         chatTranscript = chatTranscript.filter(function (e) {
           return e.undelivered;
         });
+        chatPins = [];
         saveChatState();
         renderChatAll();
         clearReply();
         clearTranscriptSearch();
+        renderPins();
         chatAdd("devon", "Synced transcript cleared everywhere — " +
           "other devices drop their synced copy on next sync. " +
           "Undelivered notes stay on the device that wrote them. " +

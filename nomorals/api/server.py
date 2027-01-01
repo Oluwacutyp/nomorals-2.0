@@ -2107,6 +2107,37 @@ class APIServer:
                 "POST", "/console/transcript/delete",
                 {"id": entry_id})
 
+        @self.route("POST", "/console/transcript/pin",
+                    description="Pin or unpin one synced Devon "
+                                "web-console transcript entry "
+                                "(owner only)")
+        def console_transcript_pin(body: dict[str, Any],
+                                   query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            entry_id = body.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(entry_id):
+                return 400, {"ok": False,
+                             "code": "invalid_entry_id",
+                             "error": "id must be a transcript "
+                                      "entry id; nothing was "
+                                      "changed"}
+            pinned = body.get("pinned")
+            if not isinstance(pinned, bool):
+                return 400, {"ok": False,
+                             "code": "invalid_pinned",
+                             "error": "pinned must be true or "
+                                      "false; nothing was changed"}
+            # Only id + pinned cross the bridge; the adapter
+            # rebuilds the pin snapshot from its own synced
+            # transcript, so claimed words cannot ride along.
+            return server._console_call(
+                "POST", "/console/transcript/pin",
+                {"id": entry_id, "pinned": pinned})
+
         @self.route("POST", "/console/transcript/clear",
                     description="Clear the synced web-console "
                                 "transcript everywhere (owner only)")
