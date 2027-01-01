@@ -4875,6 +4875,182 @@ function marksRowLabel(row) {
   return parts.join(" · ");
 }
 /* marks-overview:end */
+/* conversation-overview:start — pure conversation
+ * overview logic, identical in both UIs, node-tested
+ * by extraction. One view over the shape of the
+ * conversation in this browser's retained window:
+ * reply threads, quoted replies and edited/deleted
+ * messages. Before this, each lived in its own panel
+ * with its own count, so nothing answered "how is
+ * this conversation threaded, what quotes what, and
+ * what was edited or deleted" in one place. Rows
+ * rebuild only through the existing builders
+ * (buildThreadsPanel, buildQuotedPanel,
+ * buildEditedPanel), so forged, queued and
+ * undelivered entries never list; words at/under a
+ * this-browser clear floor stay hidden here too,
+ * including a quoted parent under the floor, whose
+ * snapshot words are not shown. Deleted rows stay
+ * wordless; edited rows show current words only.
+ * No server change; the full thread, quoted and
+ * edited views stay in each kind's own panel. */
+function conversationKindFilter(raw) {
+  return ["thread", "quoted", "edited", "deleted"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function conversationVisible(entry, floor) {
+  if (!entry || typeof entry !== "object" ||
+      entry.queued === true ||
+      entry.undelivered === true) return false;
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (role !== "you" && role !== "devon") return false;
+  var seq = (typeof entry.seq === "number" &&
+    entry.seq > 0) ? Math.floor(entry.seq) : 0;
+  if (seq && floor && seq <= floor) return false;
+  return true;
+}
+function conversationEntryId(entry) {
+  return (entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id))
+    ? entry.id : "";
+}
+function buildConversationOverview(entries, floor,
+    query, kind, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase()
+    .slice(0, 200);
+  var kf = conversationKindFilter(kind);
+  var list = Array.isArray(entries) ? entries : [];
+  var rows = [];
+  var threadMessages = 0, partialThreads = 0;
+  buildThreadsPanel(list, fl, "", tz).threads
+    .forEach(function (item) {
+      threadMessages += item.count || 0;
+      var partial = !!(item.missing || item.cycle);
+      if (partial) partialThreads += 1;
+      rows.push({ kind: "thread",
+        entryId: item.rootId, index: -1,
+        count: item.count || 0, partial: partial,
+        preview: threadItemLabel(item) });
+    });
+  var quotedInWindow = 0, quotedOutside = 0;
+  buildQuotedPanel(list, "", "all").items
+    .forEach(function (row) {
+      var entry = list[row.index];
+      if (!conversationVisible(entry, fl) ||
+          entry.deleted === true) return;
+      var shown = row;
+      if (row.parentState === "in-window" &&
+          !conversationVisible(
+            list[row.parentIndex], fl)) {
+        shown = { index: row.index,
+          sender: row.sender, preview: row.preview,
+          attachments: row.attachments,
+          quoteId: row.quoteId, quoteSender: "",
+          quotePreview: "a message outside this " +
+            "window",
+          parentIndex: -1, parentState: "outside",
+          ts: row.ts };
+      }
+      if (shown.parentState === "in-window") {
+        quotedInWindow += 1;
+      } else {
+        quotedOutside += 1;
+      }
+      rows.push({ kind: "quoted",
+        entryId: conversationEntryId(entry),
+        index: row.index, quoteId: row.quoteId,
+        parentIndex: shown.parentIndex,
+        parentState: shown.parentState,
+        preview: quotedItemLabel(shown) });
+    });
+  buildEditedPanel(list, "", "all").items
+    .forEach(function (row) {
+      var entry = list[row.index];
+      if (!conversationVisible(entry, fl)) return;
+      rows.push({ kind: row.kind,
+        entryId: conversationEntryId(entry),
+        index: row.index,
+        preview: editedItemLabel(row) });
+    });
+  var counts = { thread: 0, quoted: 0,
+    edited: 0, deleted: 0 };
+  rows.forEach(function (row) {
+    counts[row.kind] += 1;
+  });
+  var order = { thread: 0, quoted: 1,
+    edited: 2, deleted: 3 };
+  var items = rows.filter(function (row) {
+    if (kf !== "all" && row.kind !== kf) return false;
+    if (!q) return true;
+    var hay = (row.kind + " " + row.preview + " " +
+      (row.partial ? "partial " : "") +
+      (row.parentState || "")).toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  items.sort(function (a, b) {
+    return order[a.kind] - order[b.kind];
+  });
+  return { total: counts.thread + counts.quoted +
+      counts.edited + counts.deleted,
+    counts: counts,
+    threadMessages: threadMessages,
+    partialThreads: partialThreads,
+    quotedInWindow: quotedInWindow,
+    quotedOutside: quotedOutside,
+    items: items, query: q, kind: kf };
+}
+function conversationOverviewLines(ov) {
+  var o = ov || {};
+  var c = o.counts || {};
+  var scope = "Only this browser's retained window " +
+    "is listed (synced entries included); older, " +
+    "cleared or aged-out messages are not. Edited " +
+    "rows show current words only — earlier wording " +
+    "is not kept. Deleted rows keep no words. " +
+    "Quoted words are the server-resolved snapshot " +
+    "on each reply. The full thread, quoted and " +
+    "edited views stay in each kind's own panel.";
+  if (!o.total) {
+    return ["Conversation — no threads, quoted " +
+      "replies or edited/deleted messages in this " +
+      "window yet. Reply to, quote or edit a " +
+      "message and it will show up here. " + scope];
+  }
+  var lines = ["Conversation — " + o.total +
+    " item(s) in this window: " + (c.thread || 0) +
+    " thread(s) covering " +
+    (o.threadMessages || 0) + " message(s), " +
+    (c.quoted || 0) + " quoted repl" +
+    ((c.quoted === 1) ? "y" : "ies") + " (" +
+    (o.quotedInWindow || 0) +
+    " quoting in this window, " +
+    (o.quotedOutside || 0) + " not), " +
+    (c.edited || 0) + " edited, " +
+    (c.deleted || 0) + " deleted. " + scope];
+  if (o.partialThreads) {
+    lines.push(o.partialThreads +
+      " thread(s) are partial — an earlier message " +
+      "is deleted, unresolved or no longer in this " +
+      "window, and its words are never invented.");
+  }
+  if ((o.query || o.kind !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No conversation item matches that search " +
+        "or filter.");
+  }
+  return lines;
+}
+function conversationRowLabel(row) {
+  var names = { thread: "Thread",
+    quoted: "Quoted reply", edited: "Edited",
+    deleted: "Deleted" };
+  return (names[row.kind] || row.kind) + " · " +
+    row.preview;
+}
+/* conversation-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -8023,6 +8199,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderActivityOverview();
     renderPendingOverview();
     renderMarksOverview();
+    renderConversationOverview();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -12245,6 +12422,105 @@ function lightboxDownloadName(m){
   if (chatMarksKind) {
     chatMarksKind.addEventListener("change",
       renderMarksOverview);
+  }
+
+  var chatConversationOpen = false;
+  function conversationRowAction(row) {
+    if (row.kind === "thread") {
+      var entry = null;
+      chatTranscript.forEach(function (e) {
+        if (!entry && e && e.id === row.entryId) {
+          entry = e;
+        }
+      });
+      openThread(entry || { id: row.entryId });
+      return;
+    }
+    if (row.kind === "quoted") {
+      jumpToQuotedReply(row);
+      return;
+    }
+    jumpToEditedItem(row);
+  }
+  function conversationActionLabel(row) {
+    if (row.kind === "thread") return "Open thread";
+    if (row.kind === "quoted") return "Jump to reply";
+    return "Jump to message";
+  }
+  function renderConversationOverview() {
+    var ov0 = buildConversationOverview(chatTranscript,
+      chatSyncFloor, "", "all", chatTimezone);
+    var toggle = $("chat-conversation-toggle");
+    if (toggle) {
+      toggle.textContent = ov0.total
+        ? "Conversation (" + ov0.total + ")"
+        : "Conversation";
+      toggle.setAttribute("aria-expanded",
+        chatConversationOpen ? "true" : "false");
+    }
+    var bar = $("chat-conversation-bar");
+    if (!bar) return;
+    bar.hidden = !chatConversationOpen;
+    if (!chatConversationOpen) return;
+    var search = $("chat-conversation-search");
+    var kind = $("chat-conversation-kind");
+    var ov = buildConversationOverview(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      kind ? kind.value : "all", chatTimezone);
+    var head = $("chat-conversation-head");
+    head.textContent = "";
+    conversationOverviewLines(ov).forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      head.appendChild(div);
+    });
+    var list = $("chat-conversation-list");
+    list.textContent = "";
+    ov.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = conversationRowLabel(row);
+      div.appendChild(label);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = conversationActionLabel(row);
+      (function (r) {
+        btn.addEventListener("click", function () {
+          conversationRowAction(r);
+        });
+      })(row);
+      div.appendChild(btn);
+      list.appendChild(div);
+    });
+  }
+  var chatConversationToggle =
+    $("chat-conversation-toggle");
+  if (chatConversationToggle) {
+    chatConversationToggle.addEventListener("click",
+      function () {
+        chatConversationOpen = !chatConversationOpen;
+        renderConversationOverview();
+      });
+  }
+  var chatConversationClose =
+    $("chat-conversation-close");
+  if (chatConversationClose) {
+    chatConversationClose.addEventListener("click",
+      function () {
+        chatConversationOpen = false;
+        renderConversationOverview();
+      });
+  }
+  var chatConversationSearch =
+    $("chat-conversation-search");
+  if (chatConversationSearch) {
+    chatConversationSearch.addEventListener("input",
+      renderConversationOverview);
+  }
+  var chatConversationKind = $("chat-conversation-kind");
+  if (chatConversationKind) {
+    chatConversationKind.addEventListener("change",
+      renderConversationOverview);
   }
 
   var chatStatsOpen = false;

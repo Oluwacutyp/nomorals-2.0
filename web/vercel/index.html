@@ -161,6 +161,7 @@
         <button id="chat-activity-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-activity-bar">Activity</button>
         <button id="chat-pending-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-pending-bar">Pending</button>
         <button id="chat-marks-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-marks-bar">Marks</button>
+        <button id="chat-conversation-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-conversation-bar">Conversation</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -283,6 +284,13 @@
         <label>Kind <select id="chat-marks-kind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label>
         <div id="chat-marks-list"></div>
         <button id="chat-marks-close" class="btn btn-ghost" type="button">Close marks</button>
+      </div>
+      <div id="chat-conversation-bar" hidden aria-label="Conversation overview">
+        <div id="chat-conversation-head" role="status"></div>
+        <input id="chat-conversation-search" type="search" placeholder="Search threads, quoted replies and edited messages" aria-label="Search conversation">
+        <label>Kind <select id="chat-conversation-kind" aria-label="Conversation kind filter"><option value="all">All conversation</option><option value="thread">Threads</option><option value="quoted">Quoted replies</option><option value="edited">Edited</option><option value="deleted">Deleted</option></select></label>
+        <div id="chat-conversation-list"></div>
+        <button id="chat-conversation-close" class="btn btn-ghost" type="button">Close conversation</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
