@@ -8042,6 +8042,34 @@ function markToggleSettlePlan(inFlight, kind, id) {
     function (x) { return x !== key; });
 }
 /* marktoggle:end */
+/* importread:start — pure import-preview file-read race
+ * logic, identical in both UIs. Picking an export started
+ * an async read with no generation guard, so a slow
+ * earlier pick settling after a newer pick replaced the
+ * preview with the wrong export and cleared the search
+ * typed for the newer one, a read settling after the
+ * user closed the preview reopened it against that
+ * explicit close, and a stale parse/read error toasted
+ * over the newer preview. Every pick and every close
+ * bumps the generation; only the latest may settle.
+ * Junk generations never apply and never wedge a pick. */
+function importReadCleanGen(gen) {
+  return (typeof gen === "number" &&
+    isFinite(gen) && Math.floor(gen) === gen && gen > 0)
+    ? gen : 0;
+}
+function importReadBeginPlan(currentGen) {
+  return importReadCleanGen(currentGen) + 1;
+}
+function importReadClosePlan(currentGen) {
+  return importReadCleanGen(currentGen) + 1;
+}
+function importReadSettlePlan(currentGen, readGen) {
+  var current = importReadCleanGen(currentGen);
+  var read = importReadCleanGen(readGen);
+  return { apply: current > 0 && read === current };
+}
+/* importread:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -18052,6 +18080,7 @@ var statsClose=document.getElementById("statsclose");
 if(statsClose)statsClose.onclick=function(){
 statsOpen=false;renderStats();};
 var importPreview=null;
+var importReadGen=0;
 function renderImportPreview(){
 var bar=document.getElementById("importbar");if(!bar)return;
 if(!importPreview){bar.hidden=true;return;}
@@ -18075,10 +18104,13 @@ var importFile=document.getElementById("importfile");
 if(importFile)importFile.onchange=function(){
 var file=importFile.files&&importFile.files[0];
 importFile.value="";if(!file)return;
+importReadGen=importReadBeginPlan(importReadGen);
+var readGen=importReadGen;
 if(file.size>10000000){meta.textContent=
 "That file is over 10 MB — too large for a transcript "+
 "export preview.";return;}
 file.text().then(function(text){
+if(!importReadSettlePlan(importReadGen,readGen).apply)return;
 var parsed=parseTranscriptImport(text);
 if(!parsed.ok){meta.textContent=parsed.error;return;}
 importPreview=parsed.preview;
@@ -18086,13 +18118,16 @@ document.getElementById("importsearch").value="";
 renderImportPreview();
 meta.textContent="Previewing that export read-only — "+
 "nothing merged into this chat, nothing sent.";
-}).catch(function(){meta.textContent=
+}).catch(function(){
+if(!importReadSettlePlan(importReadGen,readGen).apply)return;
+meta.textContent=
 "Could not read that file — choose the exported JSON "+
 "again.";});};
 var importSearch=document.getElementById("importsearch");
 if(importSearch)importSearch.oninput=renderImportPreview;
 var importClose=document.getElementById("importclose");
 if(importClose)importClose.onclick=function(){
+importReadGen=importReadClosePlan(importReadGen);
 importPreview=null;renderImportPreview();
 meta.textContent="Import preview closed — this chat was "+
 "never changed.";};

@@ -7823,6 +7823,34 @@ function markToggleSettlePlan(inFlight, kind, id) {
     function (x) { return x !== key; });
 }
 /* marktoggle:end */
+/* importread:start — pure import-preview file-read race
+ * logic, identical in both UIs. Picking an export started
+ * an async read with no generation guard, so a slow
+ * earlier pick settling after a newer pick replaced the
+ * preview with the wrong export and cleared the search
+ * typed for the newer one, a read settling after the
+ * user closed the preview reopened it against that
+ * explicit close, and a stale parse/read error toasted
+ * over the newer preview. Every pick and every close
+ * bumps the generation; only the latest may settle.
+ * Junk generations never apply and never wedge a pick. */
+function importReadCleanGen(gen) {
+  return (typeof gen === "number" &&
+    isFinite(gen) && Math.floor(gen) === gen && gen > 0)
+    ? gen : 0;
+}
+function importReadBeginPlan(currentGen) {
+  return importReadCleanGen(currentGen) + 1;
+}
+function importReadClosePlan(currentGen) {
+  return importReadCleanGen(currentGen) + 1;
+}
+function importReadSettlePlan(currentGen, readGen) {
+  var current = importReadCleanGen(currentGen);
+  var read = importReadCleanGen(readGen);
+  return { apply: current > 0 && read === current };
+}
+/* importread:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -21951,6 +21979,7 @@ function pickRemoveConfirmText(item) {
   }
 
   var chatImportPreview = null;
+  var chatImportReadGen = 0;
   function renderImportPreview() {
     var bar = $("chat-import-bar");
     if (!bar) return;
@@ -21980,12 +22009,17 @@ function pickRemoveConfirmText(item) {
       var file = chatImportFile.files && chatImportFile.files[0];
       chatImportFile.value = "";
       if (!file) return;
+      chatImportReadGen =
+        importReadBeginPlan(chatImportReadGen);
+      var readGen = chatImportReadGen;
       if (file.size > 10000000) {
         toast("That file is over 10 MB — too large for a " +
           "transcript export preview.", "err");
         return;
       }
       file.text().then(function (text) {
+        if (!importReadSettlePlan(chatImportReadGen,
+            readGen).apply) return;
         var parsed = parseTranscriptImport(text);
         if (!parsed.ok) { toast(parsed.error, "err"); return; }
         chatImportPreview = parsed.preview;
@@ -21994,6 +22028,8 @@ function pickRemoveConfirmText(item) {
         toast("Previewing that export read-only — nothing " +
           "merged into this chat, nothing sent.");
       }).catch(function () {
+        if (!importReadSettlePlan(chatImportReadGen,
+            readGen).apply) return;
         toast("Could not read that file — choose the " +
           "exported JSON again.", "err");
       });
@@ -22006,6 +22042,8 @@ function pickRemoveConfirmText(item) {
   var chatImportClose = $("chat-import-close");
   if (chatImportClose) {
     chatImportClose.addEventListener("click", function () {
+      chatImportReadGen =
+        importReadClosePlan(chatImportReadGen);
       chatImportPreview = null;
       renderImportPreview();
       toast("Import preview closed — this chat was never " +
