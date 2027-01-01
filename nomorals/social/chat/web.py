@@ -2232,6 +2232,22 @@ function markFocusPlan(savedKey, panel, ids) {
   return null;
 }
 /* markfocus:end */
+/* partfloor:start — pure cleared-part logic,
+ * node-tested by extraction; identical in both UIs.
+ * Clear-this-browser persists a local floor; an unread
+ * reply part at or below that floor must never render
+ * the cleared words back into this browser. A part
+ * shows only above the floor; junk seq cannot prove
+ * it is new once a floor exists, and a junk floor
+ * degrades to no floor. */
+function partFloorShow(seq, floor) {
+  var f = (typeof floor === "number" && isFinite(floor) &&
+    floor > 0) ? Math.floor(floor) : 0;
+  if (!f) return true;
+  return typeof seq === "number" && isFinite(seq) &&
+    seq > f;
+}
+/* partfloor:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -17774,6 +17790,7 @@ if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before th
 var ids=d.entry_ids||[],seqs=d.entry_seqs||[],
 tss=d.entry_ts||[];
 (d.parts||[]).forEach(function(p,i){
+if(!partFloorShow(seqs[i],syncFloor))return;
 if(ids[i]&&transcript.some(function(e){return e.id===ids[i];}))return;
 if(p&&typeof p==="object"&&p.kind==="media")
 addMedia(p.media||{},ids[i],seqs[i],"devon",tss[i]);

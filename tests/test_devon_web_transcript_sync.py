@@ -335,7 +335,9 @@ class TranscriptUiWiringTests(unittest.TestCase):
         self.assertIn("mergeServerTranscript", JS)
         self.assertIn("chatSyncFloor", JS)
         self.assertIn("chat-clear-all", JS)
-        self.assertIn("function newChatSession()", JS)
+        # Clear-this-browser must not rotate the session
+        # its done note calls untouched (audit33).
+        self.assertNotIn("function newChatSession()", JS)
         self.assertIn("Clear this browser", HTML)
         self.assertIn("Clear everywhere", HTML)
         self.assertIn("syncs across your devices", HTML)

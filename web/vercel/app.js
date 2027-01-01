@@ -2013,6 +2013,22 @@ function markFocusPlan(savedKey, panel, ids) {
   return null;
 }
 /* markfocus:end */
+/* partfloor:start — pure cleared-part logic,
+ * node-tested by extraction; identical in both UIs.
+ * Clear-this-browser persists a local floor; an unread
+ * reply part at or below that floor must never render
+ * the cleared words back into this browser. A part
+ * shows only above the floor; junk seq cannot prove
+ * it is new once a floor exists, and a junk floor
+ * degrades to no floor. */
+function partFloorShow(seq, floor) {
+  var f = (typeof floor === "number" && isFinite(floor) &&
+    floor > 0) ? Math.floor(floor) : 0;
+  if (!f) return true;
+  return typeof seq === "number" && isFinite(seq) &&
+    seq > f;
+}
+/* partfloor:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -15776,13 +15792,6 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     msgDeepLinkPaint();
     threadDeepLinkPaint();
   }
-  function newChatSession() {
-    chatSessionId = "web-" + Math.random().toString(36).slice(2) +
-      Date.now().toString(36);
-    try { sessionStorage.setItem(CHAT_TAB_KEY, chatSessionId); }
-    catch (e) { /* cursor just won't survive reload */ }
-  }
-
   function chatAdd(role, text, persist, opts) {
     var log = $("chat-log");
     var row = el("div", "chat-row " + role);
@@ -16839,6 +16848,8 @@ function panelCacheLive(id,entries,floor){
       var entrySeqs = (resp && resp.entry_seqs) || [];
       var entryTss = (resp && resp.entry_ts) || [];
       parts.forEach(function (part, i) {
+        if (!partFloorShow(entrySeqs[i], chatSyncFloor))
+          return; /* cleared in this browser — no resurrect */
         if (entryIds[i] && chatTranscript.some(function (e) {
           return e.id === entryIds[i];
         })) return; /* already merged from sync — never twice */
@@ -21419,7 +21430,6 @@ function panelCacheLive(id,entries,floor){
     renderSaved();
     renderReminders();
     refreshReactions();
-    newChatSession();
     saveChatState();
     renderChatAll();
     $("chat-meta").textContent = "";
