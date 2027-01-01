@@ -21587,7 +21587,8 @@ class WebAdapter(ChatAdapter):
                 "id": sched_id,
                 "text": text[:_TRANSCRIPT_MAX_TEXT],
                 "send_at": send_at, "created_ts": created}
-            quote = _clean_quote(raw_item.get("quote"))
+            quote = self._pending_quote_locked(
+                raw_item.get("quote"))
             if quote is not None:
                 item["quote"] = quote
             device = raw_item.get("device")
@@ -21599,11 +21600,25 @@ class WebAdapter(ChatAdapter):
         self._scheduled = items[:_MAX_SCHEDULED or 50]
 
     def list_scheduled(self) -> list[dict[str, Any]]:
-        """Pending scheduled sends, soonest first (copies)."""
+        """Pending scheduled sends, soonest first (copies).
+
+        Quote snapshots rebuild from the current entry, so
+        the panel/search never match edited-out or deleted
+        words while a send is still pending.
+        """
         with self._lock:
-            return [dict(i) for i in sorted(
-                self._scheduled,
-                key=lambda i: i["send_at"])]
+            out = []
+            for item in sorted(
+                    self._scheduled,
+                    key=lambda i: i["send_at"]):
+                copy = dict(item)
+                if isinstance(copy.get("quote"), dict):
+                    rebuilt = self._pending_quote_locked(
+                        copy["quote"])
+                    if rebuilt is not None:
+                        copy["quote"] = rebuilt
+                out.append(copy)
+            return out
 
     def schedule_message(
             self, text: str, send_at: float, *,
@@ -21662,7 +21677,7 @@ class WebAdapter(ChatAdapter):
                 "text": text[:_TRANSCRIPT_MAX_TEXT],
                 "send_at": float(send_at),
                 "created_ts": now}
-            clean_quote = _clean_quote(quote)
+            clean_quote = self._pending_quote_locked(quote)
             if clean_quote is not None:
                 item["quote"] = clean_quote
             # Only the random origin-device tag is
@@ -21803,7 +21818,9 @@ class WebAdapter(ChatAdapter):
                             if i["id"] != item["id"]]
                         self._persist_scheduled_locked()
                     continue
-                quote = _clean_quote(item.get("quote"))
+                with self._lock:
+                    quote = self._pending_quote_locked(
+                        item.get("quote"))
                 meta: dict[str, Any] = {
                     "surface": "web-console",
                     "web_client_id": item["id"],
@@ -21811,7 +21828,8 @@ class WebAdapter(ChatAdapter):
                     "scheduled_late_seconds": max(
                         0.0, now - item["send_at"]),
                 }
-                if quote is not None:
+                if quote is not None and \
+                        isinstance(quote.get("text"), str):
                     from .notification_ledger import (
                         redact_phones)
                     quoted_text = redact_phones(quote["text"])
@@ -22313,6 +22331,73 @@ class WebAdapter(ChatAdapter):
                         record["reminder_id"])
         return fired
 
+    def _pending_quote_locked(
+            self, quote: Any) -> dict[str, Any] | None:
+        """A pending quote rebuilt from the current entry.
+
+        Scheduled sends and the synced draft freeze a quote
+        snapshot when they are set; the quoted entry may be
+        edited or deleted (or cleared/aged out) before the
+        pending words are used. Rebuild from the retained
+        transcript so edited-out or deleted words never ride
+        a pending quote: edited targets quote current text
+        marked edited, deleted targets are wordless, and a
+        target no longer retained is unresolved. Claimed
+        snapshot words are never trusted. Lock held.
+        """
+        clean = _clean_quote(quote)
+        if clean is None:
+            return None
+        for entry in self._transcript:
+            if entry.get("id") == clean["id"]:
+                return _quote_snapshot(entry)
+        return {"id": clean["id"], "unresolved": True}
+
+    def _rebuild_pending_quotes_locked(
+            self, entry_id: str = "") -> bool:
+        """Rewrite stored pending quotes from current state.
+
+        Covers scheduled items and the composer draft, either
+        for one mutated entry or (entry_id="") all of them,
+        e.g. after clear-everywhere. Returns True when a
+        scheduled item changed and its store needs writing.
+        Lock held.
+        """
+        changed = False
+        for item in self._scheduled:
+            quote = item.get("quote")
+            if not isinstance(quote, dict):
+                continue
+            if entry_id and quote.get("id") != entry_id:
+                continue
+            rebuilt = self._pending_quote_locked(quote)
+            if rebuilt is not None and rebuilt != quote:
+                item["quote"] = rebuilt
+                changed = True
+        held = self._composer_draft.get("draft")
+        if isinstance(held, dict):
+            quote = held.get("quote")
+            if isinstance(quote, dict) and (
+                    not entry_id
+                    or quote.get("id") == entry_id):
+                rebuilt = self._pending_quote_locked(quote)
+                if rebuilt is not None:
+                    held["quote"] = rebuilt
+        return changed
+
+    def _draft_snapshot_locked(self) -> dict[str, Any]:
+        """Composer-draft snapshot, quote rebuilt current.
+
+        Lock held.
+        """
+        self._rebuild_pending_quotes_locked()
+        held = self._composer_draft
+        draft = held.get("draft")
+        snapshot_held = dict(held)
+        if isinstance(draft, dict):
+            snapshot_held["draft"] = dict(draft)
+        return _composer_draft_snapshot(snapshot_held)
+
     def resolve_quote(
             self, entry_id: str) -> dict[str, Any] | None:
         """Server-built quote snapshot for a transcript entry id.
@@ -22416,8 +22501,7 @@ class WebAdapter(ChatAdapter):
                 "notify_want": self._notify_want,
                 "read_seq": self._read_seq,
                 "composer_draft":
-                    _composer_draft_snapshot(
-                        self._composer_draft),
+                    self._draft_snapshot_locked(),
                 "outbox_items": [
                     dict(i) for i in
                     self._outbox_items],
@@ -22565,6 +22649,28 @@ class WebAdapter(ChatAdapter):
                 if isinstance(quote, dict) and \
                         quote.get("id") == entry_id:
                     entry["quote"] = dict(snapshot)
+            # Earlier updates for this entry (and quotes of
+            # it inside other updates) carry superseded
+            # words; rewrite them to the current state so
+            # sync payloads and the store stop carrying
+            # edited-out or deleted text.
+            for update in self._transcript_updates:
+                uentry = update.get("entry")
+                if not isinstance(uentry, dict):
+                    continue
+                if uentry.get("id") == entry_id:
+                    update["entry"] = dict(target)
+                elif isinstance(
+                        uentry.get("quote"), dict) and \
+                        uentry["quote"].get(
+                            "id") == entry_id:
+                    uentry["quote"] = dict(snapshot)
+            # Pending quotes (scheduled sends, synced draft)
+            # follow the same state: edited-out or deleted
+            # words must not fire or restore later.
+            if self._rebuild_pending_quotes_locked(
+                    entry_id):
+                self._persist_scheduled_locked()
             if kind == "delete":
                 # A deleted entry carries no reaction: the
                 # words are gone, so the gesture goes too.
@@ -23484,6 +23590,16 @@ class WebAdapter(ChatAdapter):
         with self._lock:
             base = {"latest_seq": self._transcript_seq,
                     "epoch": self._transcript_epoch}
+            if isinstance(clean, dict) and \
+                    isinstance(clean.get("quote"), dict):
+                # Never store claimed/stale quote words: the
+                # snapshot rebuilds from the current entry,
+                # so a stale device cannot resurrect words
+                # edited out or deleted since it drafted.
+                rebuilt = self._pending_quote_locked(
+                    clean["quote"])
+                if rebuilt is not None:
+                    clean["quote"] = rebuilt
             current = self._composer_draft
             if raw_base_rev != current["rev"]:
                 return 409, {
@@ -23495,8 +23611,7 @@ class WebAdapter(ChatAdapter):
                              "and nothing was "
                              "overwritten",
                     "composer_draft":
-                        _composer_draft_snapshot(
-                            current),
+                        self._draft_snapshot_locked(),
                     **base}
             held = current["draft"]
             same = (clean is None and
@@ -23532,8 +23647,7 @@ class WebAdapter(ChatAdapter):
                     "ok": True,
                     "already_set": True,
                     "composer_draft":
-                        _composer_draft_snapshot(
-                            self._composer_draft),
+                        self._draft_snapshot_locked(),
                     **base}
             held_draft: dict[str, Any] = {
                 "rev": current["rev"] + 1,
@@ -23545,8 +23659,7 @@ class WebAdapter(ChatAdapter):
             return 200, {
                 "ok": True,
                 "composer_draft":
-                    _composer_draft_snapshot(
-                        self._composer_draft),
+                    self._draft_snapshot_locked(),
                 **base}
 
     def _outbox_snapshot_locked(
@@ -24085,6 +24198,8 @@ class WebAdapter(ChatAdapter):
             self._reactions = []
             self._reminders = []
             self._persist_reminders_locked()
+            if self._rebuild_pending_quotes_locked():
+                self._persist_scheduled_locked()
             self._transcript_epoch += 1
             self._persist_transcript_locked()
             return {"epoch": self._transcript_epoch,
