@@ -439,7 +439,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
-<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
@@ -447,7 +447,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -3283,6 +3283,108 @@ function undeliveredDismissIndexes(entries, index) {
   return out;
 }
 /* undelivered-panel:end */
+/* edited-panel:start — pure edited/deleted panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists edited and deleted entries in the retained
+ * window only. An edited row shows the current words; the
+ * earlier wording is not kept anywhere and is never
+ * invented. A deleted row is wordless whatever text a
+ * forged entry smuggles in. The recorded time is the
+ * original send time — edit and deletion times are not
+ * recorded. Queued and undelivered sends never list. */
+function editedPanelKind(entry) {
+  if (!entry || entry.undelivered === true ||
+      entry.queued === true) return "";
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (role !== "you" && role !== "devon") return "";
+  if (entry.deleted === true) return "deleted";
+  if (entry.edited === true &&
+      typeof entry.text === "string") return "edited";
+  return "";
+}
+function buildEditedPanel(rawEntries, query, filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var q = String(query || "").trim().toLowerCase();
+  var f = (filter === "edited" || filter === "deleted")
+    ? filter : "all";
+  var rows = [], edited = 0, deleted = 0;
+  entries.forEach(function (entry, idx) {
+    var kind = editedPanelKind(entry);
+    if (!kind) return;
+    if (kind === "edited") edited += 1;
+    else deleted += 1;
+    if (f !== "all" && f !== kind) return;
+    var sender = (entry.role === "devon")
+      ? "Devon" : "you";
+    var atts = (kind === "edited" &&
+        Array.isArray(entry.attachments))
+      ? entry.attachments
+      : (kind === "edited" && entry.media
+        ? [entry.media] : []);
+    var names = atts.map(function (m) {
+      return String((m && m.name) || "file").slice(0, 200);
+    });
+    var preview = kind === "deleted"
+      ? "This message was deleted."
+      : entry.text.replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var hay = (kind + " " + sender + " " + preview +
+      " " + names.join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push({ index: idx, kind: kind, sender: sender,
+      preview: preview || "[attachment]",
+      attachments: names,
+      ts: (typeof entry.ts === "number" &&
+        isFinite(entry.ts) && entry.ts > 0)
+        ? entry.ts : 0 });
+  });
+  return { total: edited + deleted, edited: edited,
+    deleted: deleted, items: rows, query: q, filter: f };
+}
+function editedPanelHeader(panel) {
+  var scope = "Only the retained window in this " +
+    "browser is listed. Edited rows show the current " +
+    "words only — the earlier wording is not kept. " +
+    "Deleted rows keep no words. Times are the " +
+    "original send times; edit and deletion times " +
+    "are not recorded.";
+  if (!panel.total) {
+    return "Edited & deleted — none in this window. " +
+      scope;
+  }
+  var head = "Edited & deleted — " + panel.edited +
+    " edited, " + panel.deleted + " deleted. ";
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No edited or deleted message matches " +
+      "that search or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function editedItemLabel(row) {
+  var parts = [(row.kind === "edited"
+      ? "Edited" : "Deleted") + " · " + row.sender +
+    ": " + row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (n) {
+      return "[" + n + "]";
+    }).join(" "));
+  }
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  parts.push(row.kind === "edited"
+    ? "current words; earlier wording not kept"
+    : "words not kept");
+  return parts.join(" · ");
+}
+/* edited-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6003,7 +6105,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -6794,6 +6896,60 @@ var undeliveredSearch=
 document.getElementById("undeliveredsearch");
 if(undeliveredSearch)undeliveredSearch.oninput=function(){
 renderUndeliveredPanel();};
+
+var editedOpen=false;
+function jumpToEditedItem(row){
+var entry=transcript[row.index];
+if(!entry||!entry._node||
+editedPanelKind(entry)!==row.kind){
+meta.textContent="That message is no longer in this "+
+"browser's retained window.";return;}
+transcript.forEach(function(e){
+if(e._node)e._node.classList.remove("pincurrent");});
+entry._node.classList.add("pincurrent");
+if(entry._node.scrollIntoView)
+entry._node.scrollIntoView({block:"center",
+behavior:"smooth"});}
+function renderEditedPanel(){
+var total=buildEditedPanel(transcript,"","all").total;
+var toggle=document.getElementById("editedtoggle");
+if(toggle){toggle.textContent=total?
+"Edited & deleted ("+total+")":"Edited & deleted";
+toggle.setAttribute("aria-expanded",
+editedOpen?"true":"false");}
+var bar=document.getElementById("editedbar");
+if(!bar)return;
+bar.hidden=!editedOpen;if(!editedOpen)return;
+var search=document.getElementById("editedsearch");
+var filter=document.getElementById("editedfilter");
+var panel=buildEditedPanel(transcript,
+search?search.value:"",filter?filter.value:"all");
+document.getElementById("editedhead").textContent=
+editedPanelHeader(panel);
+var list=document.getElementById("editedlist");
+list.textContent="";
+panel.items.forEach(function(row){
+var div=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=editedItemLabel(row);
+div.appendChild(label);
+var jb=document.createElement("button");
+jb.type="button";jb.textContent="Jump to message";
+(function(r){jb.onclick=function(){
+jumpToEditedItem(r);};})(row);
+div.appendChild(jb);list.appendChild(div);});}
+var editedToggle=document.getElementById("editedtoggle");
+if(editedToggle)editedToggle.onclick=function(){
+editedOpen=!editedOpen;renderEditedPanel();};
+var editedClose=document.getElementById("editedclose");
+if(editedClose)editedClose.onclick=function(){
+editedOpen=false;renderEditedPanel();};
+var editedSearch=document.getElementById("editedsearch");
+if(editedSearch)editedSearch.oninput=function(){
+renderEditedPanel();};
+var editedFilter=document.getElementById("editedfilter");
+if(editedFilter)editedFilter.onchange=function(){
+renderEditedPanel();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;

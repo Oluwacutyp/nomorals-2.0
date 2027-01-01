@@ -151,6 +151,7 @@
         <button id="chat-threads-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-threads-bar">Threads</button>
         <button id="chat-outbox-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-outbox-bar">Outbox</button>
         <button id="chat-undelivered-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-undelivered-bar">Undelivered</button>
+        <button id="chat-edited-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-edited-bar">Edited &amp; deleted</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -199,6 +200,13 @@
         <input id="chat-undelivered-search" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages">
         <div id="chat-undelivered-list"></div>
         <button id="chat-undelivered-close" class="btn btn-ghost" type="button">Close undelivered</button>
+      </div>
+      <div id="chat-edited-bar" hidden aria-label="Edited and deleted panel">
+        <div id="chat-edited-head" role="status"></div>
+        <input id="chat-edited-search" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages">
+        <label>Show <select id="chat-edited-filter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label>
+        <div id="chat-edited-list"></div>
+        <button id="chat-edited-close" class="btn btn-ghost" type="button">Close edited &amp; deleted</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>

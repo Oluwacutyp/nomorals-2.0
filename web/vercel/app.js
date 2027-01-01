@@ -3219,6 +3219,108 @@ function undeliveredDismissIndexes(entries, index) {
   return out;
 }
 /* undelivered-panel:end */
+/* edited-panel:start — pure edited/deleted panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists edited and deleted entries in the retained
+ * window only. An edited row shows the current words; the
+ * earlier wording is not kept anywhere and is never
+ * invented. A deleted row is wordless whatever text a
+ * forged entry smuggles in. The recorded time is the
+ * original send time — edit and deletion times are not
+ * recorded. Queued and undelivered sends never list. */
+function editedPanelKind(entry) {
+  if (!entry || entry.undelivered === true ||
+      entry.queued === true) return "";
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (role !== "you" && role !== "devon") return "";
+  if (entry.deleted === true) return "deleted";
+  if (entry.edited === true &&
+      typeof entry.text === "string") return "edited";
+  return "";
+}
+function buildEditedPanel(rawEntries, query, filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var q = String(query || "").trim().toLowerCase();
+  var f = (filter === "edited" || filter === "deleted")
+    ? filter : "all";
+  var rows = [], edited = 0, deleted = 0;
+  entries.forEach(function (entry, idx) {
+    var kind = editedPanelKind(entry);
+    if (!kind) return;
+    if (kind === "edited") edited += 1;
+    else deleted += 1;
+    if (f !== "all" && f !== kind) return;
+    var sender = (entry.role === "devon")
+      ? "Devon" : "you";
+    var atts = (kind === "edited" &&
+        Array.isArray(entry.attachments))
+      ? entry.attachments
+      : (kind === "edited" && entry.media
+        ? [entry.media] : []);
+    var names = atts.map(function (m) {
+      return String((m && m.name) || "file").slice(0, 200);
+    });
+    var preview = kind === "deleted"
+      ? "This message was deleted."
+      : entry.text.replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var hay = (kind + " " + sender + " " + preview +
+      " " + names.join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push({ index: idx, kind: kind, sender: sender,
+      preview: preview || "[attachment]",
+      attachments: names,
+      ts: (typeof entry.ts === "number" &&
+        isFinite(entry.ts) && entry.ts > 0)
+        ? entry.ts : 0 });
+  });
+  return { total: edited + deleted, edited: edited,
+    deleted: deleted, items: rows, query: q, filter: f };
+}
+function editedPanelHeader(panel) {
+  var scope = "Only the retained window in this " +
+    "browser is listed. Edited rows show the current " +
+    "words only — the earlier wording is not kept. " +
+    "Deleted rows keep no words. Times are the " +
+    "original send times; edit and deletion times " +
+    "are not recorded.";
+  if (!panel.total) {
+    return "Edited & deleted — none in this window. " +
+      scope;
+  }
+  var head = "Edited & deleted — " + panel.edited +
+    " edited, " + panel.deleted + " deleted. ";
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No edited or deleted message matches " +
+      "that search or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function editedItemLabel(row) {
+  var parts = [(row.kind === "edited"
+      ? "Edited" : "Deleted") + " · " + row.sender +
+    ": " + row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (n) {
+      return "[" + n + "]";
+    }).join(" "));
+  }
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  parts.push(row.kind === "edited"
+    ? "current words; earlier wording not kept"
+    : "words not kept");
+  return parts.join(" · ");
+}
+/* edited-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6354,6 +6456,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderThreadsPanel();
     renderOutboxPanel();
     renderUndeliveredPanel();
+    renderEditedPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -9174,6 +9277,93 @@ function lightboxDownloadName(m){
   if (chatUndeliveredSearch) {
     chatUndeliveredSearch.addEventListener("input",
       renderUndeliveredPanel);
+  }
+
+  var chatEditedOpen = false;
+  function jumpToEditedItem(row) {
+    var entry = chatTranscript[row.index];
+    if (!entry || !entry._node ||
+        editedPanelKind(entry) !== row.kind) {
+      toast("That message is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderEditedPanel() {
+    var total = buildEditedPanel(
+      chatTranscript, "", "all").total;
+    var toggle = $("chat-edited-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Edited & deleted (" + total + ")"
+        : "Edited & deleted";
+      toggle.setAttribute("aria-expanded",
+        chatEditedOpen ? "true" : "false");
+    }
+    var bar = $("chat-edited-bar");
+    if (!bar) return;
+    bar.hidden = !chatEditedOpen;
+    if (!chatEditedOpen) return;
+    var search = $("chat-edited-search");
+    var filter = $("chat-edited-filter");
+    var panel = buildEditedPanel(chatTranscript,
+      search ? search.value : "",
+      filter ? filter.value : "all");
+    $("chat-edited-head").textContent =
+      editedPanelHeader(panel);
+    var list = $("chat-edited-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = editedItemLabel(row);
+      div.appendChild(label);
+      var jb = document.createElement("button");
+      jb.type = "button";
+      jb.textContent = "Jump to message";
+      (function (r) {
+        jb.addEventListener("click", function () {
+          jumpToEditedItem(r);
+        });
+      })(row);
+      div.appendChild(jb);
+      list.appendChild(div);
+    });
+  }
+  var chatEditedToggle = $("chat-edited-toggle");
+  if (chatEditedToggle) {
+    chatEditedToggle.addEventListener("click",
+      function () {
+        chatEditedOpen = !chatEditedOpen;
+        renderEditedPanel();
+      });
+  }
+  var chatEditedClose = $("chat-edited-close");
+  if (chatEditedClose) {
+    chatEditedClose.addEventListener("click",
+      function () {
+        chatEditedOpen = false;
+        renderEditedPanel();
+      });
+  }
+  var chatEditedSearch = $("chat-edited-search");
+  if (chatEditedSearch) {
+    chatEditedSearch.addEventListener("input",
+      renderEditedPanel);
+  }
+  var chatEditedFilter = $("chat-edited-filter");
+  if (chatEditedFilter) {
+    chatEditedFilter.addEventListener("change",
+      renderEditedPanel);
   }
 
   var chatStatsOpen = false;
