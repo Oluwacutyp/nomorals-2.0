@@ -923,6 +923,7 @@ function draftSavedNote(draft) {
 function cleanDraftRev(raw) {
   return typeof raw === "number" &&
     isFinite(raw) && raw >= 0 &&
+    raw <= 9007199254740991 &&
     Math.floor(raw) === raw ? raw : null;
 }
 function cleanDraftDevice(raw) {
@@ -18401,6 +18402,13 @@ _EMOJI_CATALOG = frozenset({
 })
 
 
+def _clean_str(raw: Any, default: str = "") -> str:
+    """A string field, or default: non-strings (incl.
+    huge ints whose str() crashes past the int->str
+    digit limit) never convert, never crash."""
+    return raw if isinstance(raw, str) else default
+
+
 def _clean_emoji_recent(raw: Any) -> str:
     """One catalog emoji, or empty: anything
     else (claimed names, junk, credential-
@@ -18437,11 +18445,13 @@ def _clean_preference_partial(
         return None
     out: dict[str, Any] = {}
     if "theme" in raw:
-        if raw["theme"] not in _PREFERENCE_THEMES:
+        if not isinstance(raw["theme"], str) or \
+                raw["theme"] not in _PREFERENCE_THEMES:
             return None
         out["theme"] = raw["theme"]
     if "text_size" in raw:
-        if raw["text_size"] not in \
+        if not isinstance(raw["text_size"], str) or \
+                raw["text_size"] not in \
                 _PREFERENCE_TEXT_SIZES:
             return None
         out["text_size"] = raw["text_size"]
@@ -18555,7 +18565,7 @@ def _clean_composer_draft(
         rev = raw.get("rev")
         if isinstance(rev, int) and \
                 not isinstance(rev, bool) and \
-                rev >= 0:
+                0 <= rev <= 9007199254740991:
             device = raw.get("device")
             tag = device if isinstance(
                 device, str) and \
@@ -18624,10 +18634,11 @@ def _clean_synced_outbox_item(
             if not isinstance(att, dict):
                 return None
             atts.append({
-                "name": str(
-                    att.get("name") or "file")[:200],
-                "mime": str(
-                    att.get("mime") or "")[:100],
+                "name": _clean_str(
+                    att.get("name"), "file")[:200]
+                    or "file",
+                "mime": _clean_str(
+                    att.get("mime"))[:100],
                 "voice": att.get("voice") is True})
     if not preview.strip() and not atts:
         return None
@@ -18720,10 +18731,11 @@ def _clean_synced_undelivered_item(
             if not isinstance(att, dict):
                 return None
             atts.append({
-                "name": str(
-                    att.get("name") or "file")[:200],
-                "mime": str(
-                    att.get("mime") or "")[:100],
+                "name": _clean_str(
+                    att.get("name"), "file")[:200]
+                    or "file",
+                "mime": _clean_str(
+                    att.get("mime"))[:100],
                 "voice": att.get("voice") is True})
     if not text.strip() and not atts:
         return None
@@ -19275,20 +19287,22 @@ def _clean_media_descriptor(raw: Any) -> dict[str, Any] | None:
     """
     if not isinstance(raw, dict):
         return None
-    media_id = str(raw.get("id") or "")
+    media_id = _clean_str(raw.get("id"))
     if not _DESCRIPTOR_ID_RE.match(media_id):
         return None
-    kind = str(raw.get("kind") or raw.get("media_kind") or "")
+    kind = _clean_str(raw.get("kind")) or _clean_str(
+        raw.get("media_kind"))
     if kind not in ("image", "audio", "video", "document"):
         kind = "document"
     name = "".join(
-        c for c in os.path.basename(str(raw.get("name") or "file"))
+        c for c in os.path.basename(
+            _clean_str(raw.get("name"), "file") or "file")
         if c.isprintable() and c not in '"\\/').strip(" .")[:120]
-    caption = str(raw.get("caption") or "")
+    caption = _clean_str(raw.get("caption"))
     descriptor = {
         "id": media_id, "kind": kind, "name": name or "file",
         "caption": caption[:2000],
-        "mime": str(raw.get("mime") or "")[:100],
+        "mime": _clean_str(raw.get("mime"))[:100],
     }
     # A cut caption is named, never presented whole; a
     # claimed flag under the cap strips, exact cap with
@@ -19339,14 +19353,14 @@ def _clean_quote(raw: Any) -> dict[str, Any] | None:
     """
     if not isinstance(raw, dict):
         return None
-    quote_id = str(raw.get("id") or "")
+    quote_id = _clean_str(raw.get("id"))
     if not _ENTRY_ID_RE.match(quote_id):
         return None
     if raw.get("unresolved") is True:
         return {"id": quote_id, "unresolved": True}
     if raw.get("deleted") is True:
         return {"id": quote_id, "deleted": True}
-    role = str(raw.get("role") or "")
+    role = _clean_str(raw.get("role"))
     if role == "user":
         role = "you"
     if role not in ("you", "devon"):
@@ -19513,7 +19527,7 @@ def _clean_transcript_entry(
     """
     if not isinstance(raw, dict) or raw.get("undelivered") is True:
         return None
-    role = str(raw.get("role") or "")
+    role = _clean_str(raw.get("role"))
     if role == "user":
         role = "you"
     if role not in ("you", "devon"):
@@ -19521,7 +19535,7 @@ def _clean_transcript_entry(
     text = raw.get("text")
     if not isinstance(text, str):
         return None
-    entry_id = str(raw.get("id") or "")
+    entry_id = _clean_str(raw.get("id"))
     if raw.get("deleted") is True:
         # Tombstones only ever come from this adapter's own
         # persisted store (allow_deleted) — an import claiming a

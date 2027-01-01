@@ -694,6 +694,7 @@ function draftSavedNote(draft) {
 function cleanDraftRev(raw) {
   return typeof raw === "number" &&
     isFinite(raw) && raw >= 0 &&
+    raw <= 9007199254740991 &&
     Math.floor(raw) === raw ? raw : null;
 }
 function cleanDraftDevice(raw) {
