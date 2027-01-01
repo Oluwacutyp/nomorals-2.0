@@ -1965,6 +1965,12 @@ class APIServer:
                 return 400, {"ok": False, "code": "text_required",
                              "error": "text is required"}
             forwarded: dict[str, Any] = {"text": text}
+            # Only the random sending-device tag crosses
+            # the bridge; the adapter re-validates it and
+            # claimed labels never ride.
+            device = body.get("device")
+            if isinstance(device, str):
+                forwarded["device"] = device
             if session_id:
                 forwarded["session_id"] = session_id
             if reply_to:

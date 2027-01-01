@@ -1154,8 +1154,15 @@ function stampDivider(prevDay, entry, tz, nowTs) {
   return { day: p.day,
     label: stampDayLabel(p.day, today ? today.day : "") };
 }
-function entryStamp(entry, tz) {
+function entryStamp(entry, tz, deviceName) {
   var e = entry || {};
+  var sentName = (typeof deviceName === "string" &&
+    deviceName.length >= 1 && deviceName.length <= 24 &&
+    deviceName.indexOf("@") < 0 &&
+    deviceName.indexOf("<") < 0 &&
+    deviceName.indexOf(">") < 0 &&
+    !e.queued && !e.undelivered && !e.deleted)
+    ? deviceName : "";
   var state = e.queued ? "Queued"
     : (e.undelivered ? "Undelivered" : "");
   var p = stampParts(e.ts, tz);
@@ -1177,7 +1184,9 @@ function entryStamp(entry, tz) {
     title += " Deleted since; the deletion time is not " +
       "recorded.";
   }
-  return { text: (state ? state + " \\u00b7 " : "") + p.time,
+  if (sentName) title += " Sent on " + sentName + ".";
+  return { text: (state ? state + " \\u00b7 " : "") + p.time +
+      (sentName ? " \\u00b7 sent on " + sentName : ""),
     title: title };
 }
 function timezoneNote(tz) {
@@ -5253,6 +5262,9 @@ function presenceNoteSync(raw) {
   if (typeof draftNameRender === "function" &&
       draftNameRender)
     draftNameRender();
+  if (typeof sentNameRender === "function" &&
+      sentNameRender)
+    sentNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -13131,6 +13143,9 @@ if(typeof r.deleted_device==="string"&&
 t.deleted_device=r.deleted_device;
 return t.id?t:null;}
 var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
+if(r.role==="you"&&typeof r.sent_device==="string"&&
+/^[A-Za-z0-9_-]{8,64}$/.test(r.sent_device))
+e.sent_device=r.sent_device;
 if(r.edited===true){e.edited=true;
 if(typeof r.edited_device==="string"&&
 /^[A-Za-z0-9_-]{8,64}$/.test(r.edited_device))
@@ -13838,8 +13853,17 @@ if(!div.label)return;
 var node=document.createElement("div");
 node.className="datedivider";node.textContent=div.label;
 node.title=timezoneNote(tzName);log.appendChild(node);}
+var sentNameSig=null;
+function sentNameRender(){
+var sig=transcript.map(function(e){return e.sent_device?
+e.sent_device+":"+(typeof deviceLabelFor==="function"?
+deviceLabelFor(e.sent_device,presenceSynced):""):"";}).join("|");
+if(sig===sentNameSig)return;sentNameSig=sig;
+if(transcript.length)renderAll();}
 function stampNode(like){
-var stamp=entryStamp(like,tzName);
+var stamp=entryStamp(like,tzName,
+like&&like.sent_device&&typeof deviceLabelFor==="function"?
+deviceLabelFor(like.sent_device,presenceSynced):"");
 var node=document.createElement("div");
 node.className="stamp";node.textContent=stamp.text;
 node.title=stamp.title;
@@ -13994,6 +14018,7 @@ if(outboxBusy||!outbox.length)return;
 ensureQueuedEntries();
 var item=outbox[0];outboxBusy=true;renderOutboxPanel();
 var payload={text:item.payload.text,session_id:sid,
+device:item.payload.device||placeDevice(),
 client_id:item.client_id};
 if(item.payload.reply_to)
 payload.reply_to=item.payload.reply_to;
@@ -14673,6 +14698,7 @@ renderUndeliveredPanel();}
 if(outbox.length){queueIt(0,new Error(
 "earlier messages are still queued"));done();return;}
 var payload={text:entry.text,session_id:sid,
+device:placeDevice(),
 client_id:clientId};
 if(replyTarget)payload.reply_to=replyTarget.id;
 call("/console/message",{method:"POST",
@@ -16615,7 +16641,8 @@ var prepare=Promise.all(items.map(function(it){
 return fileB64(it.file).then(function(b64){return{name:it.name||it.file.name,
 mime:it.file.type||"application/octet-stream",data_b64:b64,
 voice:!!it.voice};});})).then(function(attachments){
-var payload={text:text,session_id:sid,client_id:clientId};
+var payload={text:text,session_id:sid,client_id:clientId,
+device:placeDevice()};
 if(replyTarget)payload.reply_to=replyTarget.id;
 if(attachments.length)payload.attachments=attachments;return payload;});
 function captured(){clearReply();
@@ -16632,6 +16659,7 @@ add("devon",note||("That did not reach Devon: "+e.message),
 {undelivered:true,ts:Date.now()/1000});}
 function tryQueue(payload,attempts,cause){
 var stored={text:payload.text};
+if(payload.device)stored.device=payload.device;
 if(payload.reply_to)stored.reply_to=payload.reply_to;
 if(payload.attachments)stored.attachments=payload.attachments;
 var item={client_id:clientId,label:label,attempts:attempts,
@@ -18669,6 +18697,15 @@ def _clean_transcript_entry(
         return tombstone
     entry: dict[str, Any] = {
         "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
+    # The sending-device tag only ever comes from this
+    # adapter's own persisted store (allow_deleted) on an
+    # owner entry; an import claiming one is stripped, so
+    # a browser cannot attribute a send to another device.
+    sent_device = raw.get("sent_device")
+    if allow_deleted and role == "you" and \
+            isinstance(sent_device, str) and \
+            _PLACE_DEVICE_RE.match(sent_device):
+        entry["sent_device"] = sent_device
     if raw.get("edited") is True:
         entry["edited"] = True
         # The origin-device tag only ever comes from this
@@ -19644,7 +19681,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 f"[{d['kind']}: {d['name']}]" for d in descriptors)
         entry = adapter.record_transcript(
             "you", entry_text, media=descriptors or None,
-            quote=quote)
+            quote=quote, device=payload.get("device"))
         # Remember before delivery: the recorded entry is the
         # delivery claim a retry dedupes against, and _deliver
         # isolates handler errors rather than raising here.
@@ -21096,7 +21133,8 @@ class WebAdapter(ChatAdapter):
                     message_id=f"web-{int(now * 1000)}",
                     meta=meta)
                 entry = self.record_transcript(
-                    "you", item["text"], quote=quote)
+                    "you", item["text"], quote=quote,
+                    device=item.get("device"))
                 self.remember_delivered(
                     item["id"], entry, [], quote)
                 self._deliver(self._handler, message)
@@ -21594,7 +21632,8 @@ class WebAdapter(ChatAdapter):
             self, role: str, text: str, *,
             media: dict[str, Any] | list[dict[str, Any]] | None = None,
             entry_id: str = "",
-            quote: dict[str, Any] | None = None) -> dict[str, Any]:
+            quote: dict[str, Any] | None = None,
+            device: Any = None) -> dict[str, Any]:
         """Append one entry with the next seq; returns a copy."""
         with self._lock:
             self._transcript_seq += 1
@@ -21611,6 +21650,12 @@ class WebAdapter(ChatAdapter):
             if attachments:
                 entry["media"] = attachments[0]
                 entry["attachments"] = attachments
+            # Only the random sending-device tag is kept
+            # on owner entries (re-validated; claimed
+            # labels never ride, junk strips unnamed).
+            if role == "you" and isinstance(device, str) \
+                    and _PLACE_DEVICE_RE.match(device):
+                entry["sent_device"] = device
             clean_quote = _clean_quote(quote)
             if clean_quote is not None and \
                     clean_quote["id"] != entry["id"]:
@@ -21750,7 +21795,8 @@ class WebAdapter(ChatAdapter):
                 for field in ("text", "media", "attachments",
                               "quote", "edited", "edited_ts",
                               "edited_device",
-                              "deleted_device"):
+                              "deleted_device",
+                              "sent_device"):
                     target.pop(field, None)
                 target["text"] = ""
                 target["deleted"] = True

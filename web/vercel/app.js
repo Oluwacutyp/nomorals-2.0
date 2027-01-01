@@ -928,8 +928,15 @@ function stampDivider(prevDay, entry, tz, nowTs) {
   return { day: p.day,
     label: stampDayLabel(p.day, today ? today.day : "") };
 }
-function entryStamp(entry, tz) {
+function entryStamp(entry, tz, deviceName) {
   var e = entry || {};
+  var sentName = (typeof deviceName === "string" &&
+    deviceName.length >= 1 && deviceName.length <= 24 &&
+    deviceName.indexOf("@") < 0 &&
+    deviceName.indexOf("<") < 0 &&
+    deviceName.indexOf(">") < 0 &&
+    !e.queued && !e.undelivered && !e.deleted)
+    ? deviceName : "";
   var state = e.queued ? "Queued"
     : (e.undelivered ? "Undelivered" : "");
   var p = stampParts(e.ts, tz);
@@ -951,7 +958,9 @@ function entryStamp(entry, tz) {
     title += " Deleted since; the deletion time is not " +
       "recorded.";
   }
-  return { text: (state ? state + " \u00b7 " : "") + p.time,
+  if (sentName) title += " Sent on " + sentName + ".";
+  return { text: (state ? state + " \u00b7 " : "") + p.time +
+      (sentName ? " \u00b7 sent on " + sentName : ""),
     title: title };
 }
 function timezoneNote(tz) {
@@ -5028,6 +5037,9 @@ function presenceNoteSync(raw) {
   if (typeof draftNameRender === "function" &&
       draftNameRender)
     draftNameRender();
+  if (typeof sentNameRender === "function" &&
+      sentNameRender)
+    sentNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -14167,6 +14179,11 @@ function searchFilterStatusText(rawQuery, rawFilters,
       return t.id ? t : null;
     }
     var e = { role: role, text: r.text.slice(0, 20000) };
+    if (role === "user" &&
+        typeof r.sent_device === "string" &&
+        /^[A-Za-z0-9_-]{8,64}$/.test(r.sent_device)) {
+      e.sent_device = r.sent_device;
+    }
     if (r.edited === true) {
       e.edited = true;
       if (typeof r.edited_device === "string" &&
@@ -14254,6 +14271,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var ts = stampTs(opts && opts.ts) || stampTs(entry.ts) ||
       (persist === false ? Date.now() / 1000 : 0);
     return { ts: ts, queued: !!entry.queued,
+      sent_device: entry.role === "user"
+        ? entry.sent_device : undefined,
       undelivered: !!(opts && opts.undelivered) ||
         !!entry.undelivered,
       edited: !!entry.edited,
@@ -14268,8 +14287,24 @@ function searchFilterStatusText(rawQuery, rawFilters,
     node.title = timezoneNote(chatTimezone);
     log.appendChild(node);
   }
+  var sentNameSig = null;
+  function sentNameRender() {
+    var sig = chatTranscript.map(function (e) {
+      return e.sent_device ? e.sent_device + ":" +
+        (typeof deviceLabelFor === "function"
+          ? deviceLabelFor(e.sent_device,
+              presenceSynced) : "") : "";
+    }).join("|");
+    if (sig === sentNameSig) return;
+    sentNameSig = sig;
+    if (chatTranscript.length) renderChatAll();
+  }
   function stampNode(like) {
-    var stamp = entryStamp(like, chatTimezone);
+    var stamp = entryStamp(like, chatTimezone,
+      like && like.sent_device &&
+        typeof deviceLabelFor === "function"
+        ? deviceLabelFor(like.sent_device,
+            presenceSynced) : "");
     var node = el("div", "chat-stamp", stamp.text);
     node.title = stamp.title;
     node.setAttribute("aria-label", stamp.title);
@@ -15340,7 +15375,8 @@ function lightboxDownloadName(m){
     outboxBusy = true;
     renderOutboxPanel();
     var payload = { text: item.payload.text,
-      session_id: chatSessionId, client_id: item.client_id };
+      session_id: chatSessionId, client_id: item.client_id,
+      device: item.payload.device || placeDevice() };
     if (item.payload.reply_to) {
       payload.reply_to = item.payload.reply_to;
     }
@@ -15441,7 +15477,7 @@ function lightboxDownloadName(m){
       });
     })).then(function (attachments) {
       var payload = { text: text, session_id: chatSessionId,
-        client_id: clientId };
+        client_id: clientId, device: placeDevice() };
       if (replyTarget) payload.reply_to = replyTarget.id;
       if (attachments.length) payload.attachments = attachments;
       return payload;
@@ -15476,6 +15512,7 @@ function lightboxDownloadName(m){
     }
     function tryQueue(payload, attempts, cause) {
       var stored = { text: payload.text };
+      if (payload.device) stored.device = payload.device;
       if (payload.reply_to) stored.reply_to = payload.reply_to;
       if (payload.attachments) {
         stored.attachments = payload.attachments;
@@ -17397,6 +17434,7 @@ function lightboxDownloadName(m){
     function queueIt(attempts, cause) {
       var oldId = entry.client_id;
       var stored = { text: entry.text };
+      stored.device = placeDevice();
       if (replyTarget) stored.reply_to = replyTarget.id;
       var item = { client_id: clientId,
         label: entry.text, attempts: attempts,
@@ -17424,7 +17462,8 @@ function lightboxDownloadName(m){
       return;
     }
     var payload = { text: entry.text,
-      session_id: chatSessionId, client_id: clientId };
+      session_id: chatSessionId, client_id: clientId,
+      device: placeDevice() };
     if (replyTarget) payload.reply_to = replyTarget.id;
     api("/console/message",
       { method: "POST", body: payload }).then(
