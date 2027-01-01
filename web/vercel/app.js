@@ -7780,6 +7780,49 @@ function remindRowSettlePlan(inFlight, id) {
     function (x) { return x !== id; });
 }
 /* remindrow:end */
+/* marktoggle:start — pure pin/save/reaction toggle race
+ * logic, identical in both UIs. Toggle buttons stayed live
+ * while a toggle was in flight and each click computed its
+ * want from the stale local mark list, so a double-click
+ * Pin sent pinned=true twice and ended pinned instead of
+ * toggling back, a double-click reaction resent the same
+ * emoji instead of removing it, and opposite pairs let
+ * server/response order decide the final mark. One toggle
+ * per mark per message in flight; other marks and messages
+ * stay live; settle frees only its key. Junk never blocks
+ * and is never tracked. */
+function markToggleKey(kind, id) {
+  if (["pin", "saved", "react"].indexOf(kind) < 0)
+    return "";
+  if (typeof id !== "string" || !id.length) return "";
+  return kind + ":" + id;
+}
+function markToggleCleanKeys(inFlight) {
+  if (!Array.isArray(inFlight)) return [];
+  return inFlight.filter(function (k) {
+    return typeof k === "string" && k.length > 0;
+  });
+}
+function markToggleBeginPlan(inFlight, kind, id) {
+  var keys = markToggleCleanKeys(inFlight);
+  var key = markToggleKey(kind, id);
+  if (!key) return { send: true, note: "", inFlight: keys };
+  if (keys.indexOf(key) >= 0)
+    return { send: false, inFlight: keys,
+      note: "Already updating that " +
+        (kind === "react" ? "reaction" :
+          kind === "saved" ? "saved mark" : "pin") +
+        " — this change was not sent. Wait for it " +
+        "to land, then act again." };
+  return { send: true, note: "",
+    inFlight: keys.concat([key]) };
+}
+function markToggleSettlePlan(inFlight, kind, id) {
+  var key = markToggleKey(kind, id);
+  return markToggleCleanKeys(inFlight).filter(
+    function (x) { return x !== key; });
+}
+/* marktoggle:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -14930,11 +14973,18 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         behavior: "smooth" });
     }
   }
+  var markToggleInFlight = [];
   function setPin(id, want) {
+    var begin = markToggleBeginPlan(markToggleInFlight,
+      "pin", id);
+    if (!begin.send) { toast(begin.note, "err"); return; }
+    markToggleInFlight = begin.inFlight;
     return api("/console/transcript/pin", {
       method: "POST", body: { id: id, pinned: want,
         device: placeDevice() },
     }).then(function (d) {
+      markToggleInFlight = markToggleSettlePlan(
+        markToggleInFlight, "pin", id);
       chatPins = cleanPins(d && d.pins);
       renderPins();
       refreshPinButtons();
@@ -14942,6 +14992,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         ? "Pinned — it now shows on every synced device."
         : "Unpinned everywhere the synced transcript shows.");
     }).catch(function (err) {
+      markToggleInFlight = markToggleSettlePlan(
+        markToggleInFlight, "pin", id);
       toast("Could not " + (want ? "pin" : "unpin") +
         ": " + err.message, "err");
     });
@@ -15238,10 +15290,16 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       "on your other device.";
   };
   function setSaved(id, want) {
+    var begin = markToggleBeginPlan(markToggleInFlight,
+      "saved", id);
+    if (!begin.send) { toast(begin.note, "err"); return; }
+    markToggleInFlight = begin.inFlight;
     return api("/console/transcript/save", {
       method: "POST", body: { id: id, saved: want,
         device: placeDevice() },
     }).then(function (d) {
+      markToggleInFlight = markToggleSettlePlan(
+        markToggleInFlight, "saved", id);
       chatSaved = cleanSaved(d && d.saved_list);
       renderSaved();
       refreshSaveButtons();
@@ -15249,6 +15307,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         ? "Saved — find it under Saved on every synced device."
         : "Unsaved everywhere the synced transcript shows.");
     }).catch(function (err) {
+      markToggleInFlight = markToggleSettlePlan(
+        markToggleInFlight, "saved", id);
       toast("Could not " + (want ? "save" : "unsave") +
         ": " + err.message, "err");
     });
@@ -15829,10 +15889,16 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     renderReactionsPanel();
   }
   function setReaction(id, emoji) {
+    var begin = markToggleBeginPlan(markToggleInFlight,
+      "react", id);
+    if (!begin.send) { toast(begin.note, "err"); return; }
+    markToggleInFlight = begin.inFlight;
     return api("/console/transcript/react", {
       method: "POST", body: { id: id, emoji: emoji,
         device: placeDevice() },
     }).then(function (d) {
+      markToggleInFlight = markToggleSettlePlan(
+        markToggleInFlight, "react", id);
       chatReactions = cleanReactions(d && d.reactions);
       refreshReactions();
       toast(d && d.emoji
@@ -15841,6 +15907,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         : "Reaction removed everywhere the synced " +
           "transcript shows.");
     }).catch(function (err) {
+      markToggleInFlight = markToggleSettlePlan(
+        markToggleInFlight, "react", id);
       toast("Could not react: " + err.message, "err");
     });
   }
