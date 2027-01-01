@@ -2102,6 +2102,29 @@ function pendingRestoreText(current, words) {
   return draft.replace(/\s+$/, "") + "\n\n" + held;
 }
 /* pendingrestore:end */
+/* recorddiscard:start — pure recording-discard
+ * confirmation logic, node-tested by extraction;
+ * identical in both UIs. A finished voice note lives
+ * only in this browser until Send, so Discard,
+ * Re-record and Record voice again all ask first and
+ * name that fate; junk action still asks and junk
+ * numbers degrade safely. */
+function recordDiscardConfirmText(action, ms, bytes) {
+  var verb = action === "rerecord" ? "Re-record and replace"
+    : action === "record" ? "Record a new voice note and replace"
+    : "Discard";
+  var secs = typeof ms === "number" && isFinite(ms) && ms > 0
+    ? Math.floor(ms / 1000) : 0;
+  var when = secs ? " (" + Math.floor(secs / 60) + ":" +
+    (secs % 60 < 10 ? "0" : "") + (secs % 60) + ")" : "";
+  var size = typeof bytes === "number" && isFinite(bytes) &&
+    bytes > 0 ? ", " + Math.max(1, Math.round(bytes / 1024)) +
+    " KB" : "";
+  return verb + " this voice note" + when + size +
+    "? It has not been sent, this browser holds the " +
+    "only copy, and it cannot be undone.";
+}
+/* recorddiscard:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -17555,7 +17578,8 @@ function panelCacheLive(id,entries,floor){
   var MAX_UPLOAD_BYTES = 20000000;
   var recorder = null, recordStream = null, recordChunks = [],
       recordBytes = 0, recordStarted = 0, recordTimer = null,
-      recordedFile = null, recordedUrl = "", recordDiscard = false,
+      recordedFile = null, recordedUrl = "", recordedMs = 0,
+      recordDiscard = false,
       recordDiscardMsg = "";
 
   function recordSupported() {
@@ -17595,6 +17619,7 @@ function panelCacheLive(id,entries,floor){
   }
   function clearRecording() {
     recordedFile = null;
+    recordedMs = 0;
     if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     recordedUrl = "";
     var preview = $("chat-record-preview");
@@ -17603,6 +17628,11 @@ function panelCacheLive(id,entries,floor){
     if (audio) { audio.removeAttribute("src"); }
     setRecordState("");
     saveDraft();
+  }
+  function confirmRecordDiscard(action) {
+    if (!recordedFile) return true;
+    return confirm(recordDiscardConfirmText(action,
+      recordedMs, recordedFile.size));
   }
   function stopRecordTracks() {
     ownerRecordingActivity(false);
@@ -17661,23 +17691,25 @@ function panelCacheLive(id,entries,floor){
     if (audio) audio.src = recordedUrl;
     var preview = $("chat-record-preview");
     if (preview) preview.hidden = false;
+    recordedMs = Date.now() - recordStarted;
     saveDraft();
     setRecordState("Voice note ready (" +
-      fmtRecordTime(Date.now() - recordStarted) + ", " +
+      fmtRecordTime(recordedMs) + ", " +
       Math.max(1, Math.round(blob.size / 1024)) +
       " KB) — preview it, then Send.");
   }
-  function startRecording() {
+  function startRecording(action) {
     if (!recordSupported()) {
       setRecordState("Voice recording isn't supported in this " +
         "browser — attach an audio file instead and flag it as " +
         "a voice note.");
       return;
     }
+    if (!confirmRecordDiscard(action || "record")) return;
     if (typeof stopDictation === "function") stopDictation();
-    clearRecording();
     navigator.mediaDevices.getUserMedia({ audio: true })
       .then(function (stream) {
+        clearRecording();
         recordStream = stream;
         recordChunks = [];
         recordBytes = 0;
@@ -18877,7 +18909,7 @@ function panelCacheLive(id,entries,floor){
       if (recorder && recorder.state === "recording") {
         recordDiscard = true;
         recorder.stop();
-      } else {
+      } else if (confirmRecordDiscard("discard")) {
         clearRecording();
       }
     });
@@ -18885,8 +18917,7 @@ function panelCacheLive(id,entries,floor){
   var chatRecordAgain = $("chat-record-again");
   if (chatRecordAgain) {
     chatRecordAgain.addEventListener("click", function () {
-      clearRecording();
-      startRecording();
+      startRecording("rerecord");
     });
   }
   function downloadTranscriptExport(ext) {

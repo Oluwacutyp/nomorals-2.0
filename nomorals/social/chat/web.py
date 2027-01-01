@@ -2321,6 +2321,29 @@ function pendingRestoreText(current, words) {
   return draft.replace(/\\s+$/, "") + "\\n\\n" + held;
 }
 /* pendingrestore:end */
+/* recorddiscard:start — pure recording-discard
+ * confirmation logic, node-tested by extraction;
+ * identical in both UIs. A finished voice note lives
+ * only in this browser until Send, so Discard,
+ * Re-record and Record voice again all ask first and
+ * name that fate; junk action still asks and junk
+ * numbers degrade safely. */
+function recordDiscardConfirmText(action, ms, bytes) {
+  var verb = action === \"rerecord\" ? \"Re-record and replace\"
+    : action === \"record\" ? \"Record a new voice note and replace\"
+    : \"Discard\";
+  var secs = typeof ms === \"number\" && isFinite(ms) && ms > 0
+    ? Math.floor(ms / 1000) : 0;
+  var when = secs ? \" (\" + Math.floor(secs / 60) + \":\" +
+    (secs % 60 < 10 ? \"0\" : \"\") + (secs % 60) + \")\" : \"\";
+  var size = typeof bytes === \"number\" && isFinite(bytes) &&
+    bytes > 0 ? \", \" + Math.max(1, Math.round(bytes / 1024)) +
+    \" KB\" : \"\";
+  return verb + \" this voice note\" + when + size +
+    \"? It has not been sent, this browser holds the \" +
+    \"only copy, and it cannot be undone.\";
+}
+/* recorddiscard:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -18038,7 +18061,7 @@ return btoa(out);});}
    words; nothing sends until Send. */
 var MAX_RECORD_MS=300000,MAX_UPLOAD_BYTES=20000000;
 var recorder=null,recordStream=null,recordChunks=[],recordBytes=0,
-recordStarted=0,recordTimer=null,recordedFile=null,recordedUrl="",
+recordStarted=0,recordTimer=null,recordedFile=null,recordedUrl="",recordedMs=0,
 recordDiscard=false,recordDiscardMsg="";
 function recordSupported(){return !!(navigator.mediaDevices&&
 navigator.mediaDevices.getUserMedia&&
@@ -18056,12 +18079,13 @@ function fmtRecordTime(ms){var t=Math.floor(ms/1000),m=Math.floor(t/60),
 sec=t%60;return m+":"+(sec<10?"0":"")+sec;}
 function setRecordState(msg){var el=document.getElementById("recstate");
 if(el)el.textContent=msg||"";}
-function clearRecording(){recordedFile=null;
+function clearRecording(){recordedFile=null;recordedMs=0;
 if(recordedUrl)URL.revokeObjectURL(recordedUrl);recordedUrl="";
 var pv=document.getElementById("recpreview");if(pv)pv.hidden=true;
 var au=document.getElementById("recaudio");
 if(au)au.removeAttribute("src");setRecordState("");
 saveDraft();}
+function confirmRecordDiscard(action){if(!recordedFile)return true;return confirm(recordDiscardConfirmText(action,recordedMs,recordedFile.size));}
 function stopRecordTracks(){ownerRecordingActivity(false);if(recordStream){
 recordStream.getTracks().forEach(function(t){t.stop();});
 recordStream=null;}
@@ -18090,17 +18114,17 @@ if(recordedUrl)URL.revokeObjectURL(recordedUrl);
 recordedUrl=URL.createObjectURL(blob);
 var au=document.getElementById("recaudio");if(au)au.src=recordedUrl;
 var pv=document.getElementById("recpreview");if(pv)pv.hidden=false;
-saveDraft();
+recordedMs=Date.now()-recordStarted;saveDraft();
 setRecordState("Voice note ready ("+
-fmtRecordTime(Date.now()-recordStarted)+", "+
+fmtRecordTime(recordedMs)+", "+
 Math.max(1,Math.round(blob.size/1024))+
 " KB) — preview it, then Send.");}
-function startRecording(){if(!recordSupported()){setRecordState(
+function startRecording(action){if(!recordSupported()){setRecordState(
 "Voice recording isn't supported in this browser — attach an "+
 "audio file instead and flag it as a voice note.");return;}
+if(!confirmRecordDiscard(action||"record"))return;
 stopDictation();
-clearRecording();
-navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){clearRecording();
 recordStream=stream;recordChunks=[];recordBytes=0;recordDiscard=false;
 var mime=pickRecordMime();
 try{recorder=mime?new MediaRecorder(stream,{mimeType:mime}):
@@ -18144,10 +18168,10 @@ else startRecording();};
 var recDiscardBtn=document.getElementById("recdiscard");
 if(recDiscardBtn)recDiscardBtn.onclick=function(){
 if(recorder&&recorder.state==="recording"){
-recordDiscard=true;recorder.stop();}else clearRecording();};
+recordDiscard=true;recorder.stop();}else if(confirmRecordDiscard("discard"))clearRecording();};
 var recAgainBtn=document.getElementById("recagain");
 if(recAgainBtn)recAgainBtn.onclick=function(){
-clearRecording();startRecording();};
+startRecording("rerecord");};
 
 /* Dictation: mic speech-to-text into the composer via
  * SpeechRecognition where available; interim live at the

@@ -177,8 +177,12 @@ console.log(JSON.stringify(out));
         self.assertIn('id="dictate"', CONSOLE)
         self.assertIn('id="dictstate"', CONSOLE)
         self.assertIn("stopDictation();\nvar box=", CONSOLE)
-        self.assertIn("stopDictation();\nclearRecording();",
-                      CONSOLE)
+        # Record start stops dictation, but only clears the
+        # old recording once the microphone is granted
+        # (audit38: a denied mic must not lose it).
+        self.assertIn(
+            "stopDictation();\n"
+            "navigator.mediaDevices.getUserMedia", CONSOLE)
 
     def test_mic_conflicts_said_in_words(self):
         for source in (JS, CONSOLE):
