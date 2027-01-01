@@ -148,7 +148,10 @@ console.log(JSON.stringify(out));
             self.assertIn("clearTranscriptSearch()", source)
         # Web UI: settings layer + search focus switches view.
         self.assertIn("closeSettings()", JS)
-        self.assertIn('location.hash = "#/chat"', JS)
+        # Search focus switches view preserving the
+        # composed panel/message/thread/search state.
+        self.assertIn(
+            "location.hash = searchDeepLinkHash(", JS)
         self.assertIn('$("chat-search")', JS)
         self.assertIn("wireShortcuts();", JS)
         # Enter sends / Shift+Enter newline preserved both UIs.

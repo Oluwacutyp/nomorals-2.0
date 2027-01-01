@@ -2153,6 +2153,90 @@ function searchDeepLinkInvalidText() {
     "so it was dropped from the address.";
 }
 /* search-deeplink:end */
+/* view-deeplink:start — pure view deep-link logic,
+ * node-tested by extraction, identical in both UIs.
+ * The current view lives in the hash as #/chat,
+ * #/status, #/browser or #/pair (chat composes its
+ * panel/message/thread/search segments after it), so
+ * a copied or bookmarked link reopens the same view.
+ * Only those four names ever enter or leave the hash
+ * — case is normalised, an unknown or
+ * credential-shaped view is dropped and named, never
+ * echoed, and extra segments on a non-chat view are
+ * dropped and counted. The console UI has only the
+ * chat view, so a non-chat view link there is named
+ * and dropped, preserving the chat state. */
+var VIEW_DEEP_LINK_VIEWS =
+  ["chat", "status", "browser", "pair"];
+var VIEW_DEEP_LINK_TITLES = {chat: "Chat",
+  status: "Status", browser: "Browser",
+  pair: "Pairing"};
+function viewDeepLinkClean(raw) {
+  if (typeof raw !== "string") return "";
+  var view = raw.trim().toLowerCase();
+  return VIEW_DEEP_LINK_VIEWS.indexOf(view) >= 0
+    ? view : "";
+}
+function viewDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  if (!raw || raw === "#" || raw === "#/") {
+    return {view: "chat", dropped: 0,
+      viewDropped: false, extra: 0, canonical: false};
+  }
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var first = parts[0] || "";
+  var clean = viewDeepLinkClean(first);
+  var view = clean || "chat";
+  var viewDropped = !clean;
+  var dropped = viewDropped ? 1 : 0;
+  var extra = 0;
+  for (var i = 1; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    if (view === "chat" && !viewDropped &&
+        (parts[i] === "panel" || parts[i] === "msg" ||
+         parts[i] === "thread" ||
+         parts[i] === "search")) { i++; continue; }
+    extra++;
+    dropped++;
+  }
+  return {view: view, dropped: dropped,
+    viewDropped: viewDropped, extra: extra,
+    canonical: first === view && !extra &&
+      !viewDropped};
+}
+function viewDeepLinkHash(view) {
+  return "#/" + (viewDeepLinkClean(view) || "chat");
+}
+function viewDeepLinkTitle(view) {
+  return VIEW_DEEP_LINK_TITLES[
+    viewDeepLinkClean(view) || "chat"] + " — Devon";
+}
+function viewDeepLinkUrl(origin, pathname, view) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path + viewDeepLinkHash(view);
+}
+function viewDeepLinkFeedback(ok) {
+  return ok ? "View link copied" :
+    "Copy failed — copy the address bar link";
+}
+function viewDeepLinkInvalidText() {
+  return "That view link was not valid, so it " +
+    "was dropped from the address.";
+}
+function viewDeepLinkExtraText() {
+  return "Extra parts of that view link were " +
+    "dropped from the address.";
+}
+function viewDeepLinkConsoleText() {
+  return "That view is not in this console — it " +
+    "only has Chat, so the view link was dropped " +
+    "from the address.";
+}
+/* view-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -11802,6 +11886,13 @@ function panelDeepLinkSync() {
 }
 function panelDeepLinkApply() {
   if (typeof location === "undefined") return;
+  var viewParsed = viewDeepLinkParse(location.hash);
+  if (viewParsed.view !== "chat" ||
+      viewParsed.viewDropped) {
+    meta.textContent = viewDeepLinkConsoleText();
+    panelDeepLinkSync();
+    return;
+  }
   var parsed = panelDeepLinkParse(location.hash);
   if (parsed.view !== "chat") return;
   var msgParsed = msgDeepLinkParse(location.hash);

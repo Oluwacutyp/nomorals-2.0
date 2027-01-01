@@ -355,25 +355,67 @@
   function route() {
     if (typeof stopReadAloud === "function") stopReadAloud();
     if (typeof stopDictation === "function") stopDictation();
-    var parsed = panelDeepLinkParse(location.hash || "#/chat");
+    var parsed = viewDeepLinkParse(location.hash || "");
     var hash = parsed.view;
-    if (VIEWS.indexOf(hash) === -1) hash = "chat";
     currentView = hash;
+    if (!parsed.canonical && hash !== "chat") {
+      try {
+        history.replaceState(null, "",
+          location.pathname + viewDeepLinkHash(hash));
+      } catch (e) { /* file:// etc: link just lags */ }
+    }
+    if (parsed.viewDropped) {
+      try {
+        history.replaceState(null, "",
+          location.pathname + "#/chat");
+      } catch (e) { /* file:// etc: link just lags */ }
+      toast(viewDeepLinkInvalidText(), "err");
+    } else if (hash !== "chat" && parsed.extra) {
+      toast(viewDeepLinkExtraText(), "err");
+    }
     VIEWS.forEach(function (v) {
       var sec = $("view-" + v);
       if (sec) sec.hidden = (v !== hash);
       var link = document.querySelector('.nav-link[data-view="' + v + '"]');
-      if (link) link.classList.toggle("active", v === hash);
+      if (link) {
+        link.classList.toggle("active", v === hash);
+        if (v === hash) {
+          link.setAttribute("aria-current", "page");
+        } else {
+          link.removeAttribute("aria-current");
+        }
+      }
     });
+    unreadBaseTitle = viewDeepLinkTitle(hash);
+    document.title = unreadBaseTitle;
     if (hash === "status") refreshStatus();
     if (hash === "browser") refreshBrowser();
     if (hash === "pair") refreshPair();
+    refreshUnread(false);
     if (hash === "chat") {
-      refreshUnread(false);
       if (typeof panelDeepLinkApply === "function") {
         panelDeepLinkApply();
       }
     }
+  }
+
+  /* Copy view link: origin + pathname + hash only, the
+   * query string dropped, so no credential can ride
+   * the link; in chat it copies the composed
+   * panel/message/thread/search state too. */
+  var viewLinkBtn = $("view-link");
+  if (viewLinkBtn) {
+    viewLinkBtn.addEventListener("click", function () {
+      var url = currentView === "chat"
+        ? searchDeepLinkUrl(location.origin,
+            location.pathname, panelNavStack,
+            msgDeepLinkId, threadDeepLinkId,
+            searchDeepLinkQuery, searchDeepLinkFilters)
+        : viewDeepLinkUrl(location.origin,
+            location.pathname, currentView);
+      copyTextToClipboard(url, viewLinkBtn,
+        viewDeepLinkFeedback, "Copy view link");
+    });
   }
 
   /* ── chat (real Devon via the web console bridge) ────────── */
@@ -2093,6 +2135,90 @@ function searchDeepLinkInvalidText() {
     "so it was dropped from the address.";
 }
 /* search-deeplink:end */
+/* view-deeplink:start — pure view deep-link logic,
+ * node-tested by extraction, identical in both UIs.
+ * The current view lives in the hash as #/chat,
+ * #/status, #/browser or #/pair (chat composes its
+ * panel/message/thread/search segments after it), so
+ * a copied or bookmarked link reopens the same view.
+ * Only those four names ever enter or leave the hash
+ * — case is normalised, an unknown or
+ * credential-shaped view is dropped and named, never
+ * echoed, and extra segments on a non-chat view are
+ * dropped and counted. The console UI has only the
+ * chat view, so a non-chat view link there is named
+ * and dropped, preserving the chat state. */
+var VIEW_DEEP_LINK_VIEWS =
+  ["chat", "status", "browser", "pair"];
+var VIEW_DEEP_LINK_TITLES = {chat: "Chat",
+  status: "Status", browser: "Browser",
+  pair: "Pairing"};
+function viewDeepLinkClean(raw) {
+  if (typeof raw !== "string") return "";
+  var view = raw.trim().toLowerCase();
+  return VIEW_DEEP_LINK_VIEWS.indexOf(view) >= 0
+    ? view : "";
+}
+function viewDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  if (!raw || raw === "#" || raw === "#/") {
+    return {view: "chat", dropped: 0,
+      viewDropped: false, extra: 0, canonical: false};
+  }
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var first = parts[0] || "";
+  var clean = viewDeepLinkClean(first);
+  var view = clean || "chat";
+  var viewDropped = !clean;
+  var dropped = viewDropped ? 1 : 0;
+  var extra = 0;
+  for (var i = 1; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    if (view === "chat" && !viewDropped &&
+        (parts[i] === "panel" || parts[i] === "msg" ||
+         parts[i] === "thread" ||
+         parts[i] === "search")) { i++; continue; }
+    extra++;
+    dropped++;
+  }
+  return {view: view, dropped: dropped,
+    viewDropped: viewDropped, extra: extra,
+    canonical: first === view && !extra &&
+      !viewDropped};
+}
+function viewDeepLinkHash(view) {
+  return "#/" + (viewDeepLinkClean(view) || "chat");
+}
+function viewDeepLinkTitle(view) {
+  return VIEW_DEEP_LINK_TITLES[
+    viewDeepLinkClean(view) || "chat"] + " — Devon";
+}
+function viewDeepLinkUrl(origin, pathname, view) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path + viewDeepLinkHash(view);
+}
+function viewDeepLinkFeedback(ok) {
+  return ok ? "View link copied" :
+    "Copy failed — copy the address bar link";
+}
+function viewDeepLinkInvalidText() {
+  return "That view link was not valid, so it " +
+    "was dropped from the address.";
+}
+function viewDeepLinkExtraText() {
+  return "Extra parts of that view link were " +
+    "dropped from the address.";
+}
+function viewDeepLinkConsoleText() {
+  return "That view is not in this console — it " +
+    "only has Chat, so the view link was dropped " +
+    "from the address.";
+}
+/* view-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -14655,6 +14781,9 @@ function lightboxDownloadName(m){
     var want = searchDeepLinkHash(panelNavStack,
       msgDeepLinkId, threadDeepLinkId,
       searchDeepLinkQuery, searchDeepLinkFilters);
+    var chatLink = document.querySelector(
+      '.nav-link[data-view="chat"]');
+    if (chatLink) chatLink.setAttribute("href", want);
     if (location.hash !== want) {
       try {
         history.replaceState(null, "",
@@ -14839,7 +14968,12 @@ function lightboxDownloadName(m){
       if (!action) return;
       if (action === "search") {
         ev.preventDefault();
-        if (currentView !== "chat") location.hash = "#/chat";
+        if (currentView !== "chat") {
+          location.hash = searchDeepLinkHash(
+            panelNavStack, msgDeepLinkId,
+            threadDeepLinkId, searchDeepLinkQuery,
+            searchDeepLinkFilters);
+        }
         var search = $("chat-search");
         search.focus();
         search.select();
