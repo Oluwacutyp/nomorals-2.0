@@ -7726,6 +7726,29 @@ function remindChooserCloseText(reason) {
     "no longer available, so no reminder was set.";
 }
 /* remindchooser:end */
+/* remindset:start — pure reminder-set race logic,
+ * identical in both UIs. One set in flight at a time: a
+ * double-click on "In 1 hour" would otherwise set two
+ * reminders (preset times differ by milliseconds, so the
+ * server's exact-time dedupe misses) and 1h-then-Tomorrow
+ * would set both. A settle only closes the chooser when
+ * it still targets the message that was sent, so cancelling
+ * and reopening for another message survives the old
+ * settle. Junk never blocks and never closes. */
+function remindSetBeginPlan(inFlight) {
+  if (inFlight === true)
+    return { send: false,
+      note: "Still setting the previous reminder — " +
+        "this pick was not sent. Wait for it to land, " +
+        "then pick again." };
+  return { send: true, note: "" };
+}
+function remindSetDonePlan(sentId, currentId) {
+  var ok = typeof sentId === "string" && sentId.length > 0 &&
+    sentId === currentId;
+  return { closeChooser: ok };
+}
+/* remindset:end */
 /* thread:start — pure reply-thread logic, node-tested by
  * extraction; identical in both UIs. A thread is the reply
  * chain around one entry, built only from entries already
@@ -14301,6 +14324,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
   var chatReminders = [];
   var chatRemindersOpen = false;
   var remindTarget = null;
+  var remindSetInFlight = false;
   var chatReactions = [];
   function setReply(entry) {
     if (!canReply(entry)) return;
@@ -15440,28 +15464,51 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       }
     }
   }
+  function setRemindChooserBusy(busy) {
+    ["chat-remind-1h", "chat-remind-tomorrow",
+     "chat-remind-custom", "chat-remind-custom-set"
+    ].forEach(function (id) {
+      var control = $(id);
+      if (control) control.disabled = !!busy;
+    });
+  }
   function setReminder(atMs) {
     if (!remindTarget) return;
+    var begin = remindSetBeginPlan(remindSetInFlight);
+    if (!begin.send) {
+      toast(begin.note, "err");
+      return;
+    }
     var check = remindValidate(atMs, Date.now());
     if (!check.ok) {
       toast(check.error, "err");
       return;
     }
     var id = remindTarget.id;
+    remindSetInFlight = true;
+    setRemindChooserBusy(true);
     api("/console/reminders", {
       method: "POST",
       body: { id: id, remind_at: atMs / 1000,
         device: placeDevice() },
     }).then(function (d) {
+      remindSetInFlight = false;
+      setRemindChooserBusy(false);
       chatReminders = cleanReminders(d && d.reminders);
       renderReminders();
-      closeRemindChooser();
+      if (remindSetDonePlan(id,
+          remindTarget && remindTarget.id).closeChooser)
+        closeRemindChooser();
       toast("Reminder set — Devon will surface that " +
         "message " + reminderWhenText(atMs, Date.now()) +
         ", on every synced device.");
     }).catch(function (err) {
+      remindSetInFlight = false;
+      setRemindChooserBusy(false);
       if (err && (err.code === "entry_deleted" ||
-          err.code === "entry_unknown")) {
+          err.code === "entry_unknown") &&
+          remindSetDonePlan(id,
+            remindTarget && remindTarget.id).closeChooser) {
         closeRemindChooser();
       }
       toast("Could not set the reminder: " + err.message,

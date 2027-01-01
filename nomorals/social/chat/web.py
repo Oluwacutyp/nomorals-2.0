@@ -7945,6 +7945,29 @@ function remindChooserCloseText(reason) {
     "no longer available, so no reminder was set.";
 }
 /* remindchooser:end */
+/* remindset:start — pure reminder-set race logic,
+ * identical in both UIs. One set in flight at a time: a
+ * double-click on "In 1 hour" would otherwise set two
+ * reminders (preset times differ by milliseconds, so the
+ * server's exact-time dedupe misses) and 1h-then-Tomorrow
+ * would set both. A settle only closes the chooser when
+ * it still targets the message that was sent, so cancelling
+ * and reopening for another message survives the old
+ * settle. Junk never blocks and never closes. */
+function remindSetBeginPlan(inFlight) {
+  if (inFlight === true)
+    return { send: false,
+      note: "Still setting the previous reminder — " +
+        "this pick was not sent. Wait for it to land, " +
+        "then pick again." };
+  return { send: true, note: "" };
+}
+function remindSetDonePlan(sentId, currentId) {
+  var ok = typeof sentId === "string" && sentId.length > 0 &&
+    sentId === currentId;
+  return { closeChooser: ok };
+}
+/* remindset:end */
 /* thread:start — pure reply-thread logic, node-tested by
  * extraction; identical in both UIs. A thread is the reply
  * chain around one entry, built only from entries already
@@ -14499,6 +14522,7 @@ if(input){input.value="";input.hidden=true;}});
 searchPos=-1;applyTranscriptSearch(false);}
 var pendingReply=null,pins=[],reactions=[],savedList=[],savedOpen=false;
 var reminderList=[],remindersOpen=false,remindTarget=null;
+var remindSetInFlight=false;
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
 if(entry.sent_device)pendingReply.device=entry.sent_device;
@@ -15087,21 +15111,35 @@ if(plan.action==="keep"){remindTarget=plan.target;
 var label=document.getElementById("remindchooserlabel");
 if(label)label.textContent=
 remindChooserLabel(remindTarget);}}
+function setRemindChooserBusy(busy){
+["remind1h","remindtomorrow","remindcustom",
+"remindcustomset"].forEach(function(id){
+var control=document.getElementById(id);
+if(control)control.disabled=!!busy;});}
 function setReminder(atMs){
 if(!remindTarget)return;
+var begin=remindSetBeginPlan(remindSetInFlight);
+if(!begin.send){meta.textContent=begin.note;return;}
 var check=remindValidate(atMs,Date.now());
 if(!check.ok){meta.textContent=check.error;return;}
 var id=remindTarget.id;
+remindSetInFlight=true;setRemindChooserBusy(true);
 call("/console/reminders",{method:"POST",
 body:JSON.stringify({id:id,remind_at:atMs/1000,device:placeDevice()})}).then(function(d){
+remindSetInFlight=false;setRemindChooserBusy(false);
 reminderList=cleanReminders(d.reminders);renderReminders();
+if(remindSetDonePlan(id,
+remindTarget&&remindTarget.id).closeChooser)
 closeRemindChooser();
 meta.textContent="Reminder set — Devon will surface that "+
 "message "+reminderWhenText(atMs,Date.now())+
 ", on every synced device.";
 }).catch(function(err){
+remindSetInFlight=false;setRemindChooserBusy(false);
 var code=err&&err.data&&err.data.code;
-if(code==="entry_deleted"||code==="entry_unknown")
+if((code==="entry_deleted"||code==="entry_unknown")&&
+remindSetDonePlan(id,
+remindTarget&&remindTarget.id).closeChooser)
 closeRemindChooser();
 meta.textContent=
 "Could not set the reminder: "+err.message;});}
