@@ -353,6 +353,7 @@
   var currentView = "chat";
 
   function route() {
+    if (typeof stopReadAloud === "function") stopReadAloud();
     var hash = (location.hash || "#/chat").replace(/^#\/?/, "");
     if (VIEWS.indexOf(hash) === -1) hash = "chat";
     currentView = hash;
@@ -1115,6 +1116,125 @@ function messageCopyFeedbackText(ok) {
       "and copy it manually";
 }
 /* message-copy:end */
+/* read-aloud:start — pure read-aloud logic, node-tested by
+ * extraction, identical in both UIs. Only Devon's own words
+ * are spoken: the raw entry text via copyEntryText (never the
+ * quote, stamp, labels, attachment descriptors, or any
+ * credential), with markdown stripped for the ear. Fenced
+ * code is announced and skipped, never read out; deleted and
+ * attachment-only entries have nothing to listen to and say
+ * so in words. Long replies are chunked at sentence bounds
+ * so one entry speaks as one chain, not one huge utterance
+ * browsers truncate. */
+function readAloudSpeechText(raw) {
+  var text = String(raw || "").slice(0, 20000);
+  text = text.replace(/```[\s\S]*?(```|$)/g,
+    " Code block skipped. ");
+  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g,
+    function (m, alt) {
+      return alt.trim() ? " Image: " + alt.trim() + ". "
+        : " Image skipped. ";
+    });
+  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  text = text.replace(/https?:\/\/[^\s)]+/g, "link");
+  text = text.replace(/`([^`]+)`/g, "$1");
+  text = text.replace(/<[^>]+>/g, " ");
+  text = text.replace(/&amp;/g, " and ")
+    .replace(/&lt;/g, " less than ")
+    .replace(/&gt;/g, " greater than ")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  var lines = text.split(String.fromCharCode(10)).map(
+    function (line) {
+      var s = line.trim();
+      if (/^(-\s*){3,}$|^(\*\s*){3,}$|^(_\s*){3,}$/.test(s)) return "";
+      if (s.indexOf("|") >= 0 &&
+          /^\|?[\s:|-]+$/.test(s) &&
+          s.indexOf("-") >= 0) return "";
+      s = s.replace(/^#{1,6}\s+/, "");
+      s = s.replace(/^>\s?/, "");
+      s = s.replace(/^[-*+]\s+\[[ xX]\]\s+/, "");
+      s = s.replace(/^[-*+]\s+/, "");
+      s = s.replace(/^\d+[.)]\s+/, "");
+      s = s.replace(/\|/g, ", ");
+      return s;
+    });
+  text = lines.join(". ");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1");
+  text = text.replace(/\s+/g, " ")
+    .replace(/\s+([,.!?;:])/g, "$1")
+    .replace(/([,.!?;:])+/g, "$1")
+    .replace(/,\s*,/g, ",")
+    .trim();
+  return text;
+}
+function readAloudChunks(text, maxLen) {
+  var max = typeof maxLen === "number" && maxLen >= 40
+    ? Math.floor(maxLen) : 240;
+  var clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  var sentences = clean.match(
+    /[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [clean];
+  var chunks = [];
+  var cur = "";
+  function pushCur() {
+    if (cur.trim()) chunks.push(cur.trim());
+    cur = "";
+  }
+  sentences.forEach(function (sentence) {
+    var s = sentence.trim();
+    while (s.length > max) {
+      var cut = s.lastIndexOf(" ", max);
+      if (cut < 40) cut = max;
+      if (cur) pushCur();
+      chunks.push(s.slice(0, cut).trim());
+      s = s.slice(cut).trim();
+    }
+    if (!s) return;
+    if (cur && (cur.length + 1 + s.length) > max) pushCur();
+    cur = cur ? cur + " " + s : s;
+  });
+  pushCur();
+  return chunks;
+}
+function readAloudPlan(entry) {
+  if (!entry || typeof entry !== "object" ||
+      entry.role !== "devon") {
+    return { ok: false, text: "", chunks: [],
+      note: "Read aloud is only for Devon's messages." };
+  }
+  if (entry.deleted === true) {
+    return { ok: false, text: "", chunks: [],
+      note: "This message was deleted — " +
+        "there is nothing to listen to." };
+  }
+  var copy = copyEntryText(entry);
+  if (!copy.ok) {
+    return { ok: false, text: "", chunks: [],
+      note: copy.note.replace("to copy", "to listen to")
+        .replace("no text", "no text") };
+  }
+  var speech = readAloudSpeechText(copy.text);
+  if (!speech) {
+    return { ok: false, text: "", chunks: [],
+      note: "This message has no text to listen to." };
+  }
+  return { ok: true, text: speech,
+    chunks: readAloudChunks(speech), note: "" };
+}
+function readAloudSupported(win) {
+  return !!(win && win.speechSynthesis &&
+    typeof win.speechSynthesis.speak === "function" &&
+    typeof win.speechSynthesis.cancel === "function" &&
+    typeof win.SpeechSynthesisUtterance === "function");
+}
+function readAloudButtonLabel(speaking, supported) {
+  if (!supported) return "Listen unavailable";
+  return speaking ? "Stop" : "Listen";
+}
+/* read-aloud:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -2220,6 +2340,119 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     });
     return btn;
   }
+
+  /* Read aloud: Listen/Stop on Devon's text entries via the
+   * browser speechSynthesis. One entry speaks at a time as a
+   * sentence-chunk chain; a new Listen, Stop, navigation
+   * (route/pagehide), or the entry leaving the transcript
+   * cancels it. Unsupported browsers say so on the button. */
+  var readAloudState = { btn: null, key: "", token: 0,
+    adopted: false };
+  function readAloudKey(entry, plan) {
+    return (entry && entry.id ? String(entry.id) : "") +
+      "|" + (plan ? plan.text.slice(0, 200) : "");
+  }
+  function resetListenButton(btn) {
+    if (!btn) return;
+    btn.textContent = readAloudButtonLabel(false,
+      readAloudSupported(window));
+    btn.setAttribute("aria-pressed", "false");
+    btn.setAttribute("aria-label", "Listen to this message");
+  }
+  function stopReadAloud() {
+    readAloudState.token += 1;
+    var btn = readAloudState.btn;
+    readAloudState.btn = null;
+    readAloudState.key = "";
+    resetListenButton(btn);
+    if (readAloudSupported(window)) {
+      try { window.speechSynthesis.cancel(); } catch (e) {}
+    }
+  }
+  function listenButton(entry) {
+    if (!entry || entry.role !== "devon") return null;
+    var supported = readAloudSupported(window);
+    var btn = el("button", "btn btn-ghost chat-listen-btn",
+      readAloudButtonLabel(false, supported));
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", "false");
+    if (!supported) {
+      btn.disabled = true;
+      btn.title = "Read aloud is not supported " +
+        "in this browser";
+      btn.setAttribute("aria-label", btn.title);
+      return btn;
+    }
+    btn.setAttribute("aria-label", "Listen to this message");
+    var plan0 = readAloudPlan(entry);
+    var key = readAloudKey(entry, plan0);
+    if (readAloudState.btn &&
+        readAloudState.key === key) {
+      /* Transcript re-rendered mid-speech: adopt the fresh
+       * button so Stop stays reachable. */
+      readAloudState.btn = btn;
+      readAloudState.adopted = true;
+      btn.textContent = readAloudButtonLabel(true, true);
+      btn.setAttribute("aria-pressed", "true");
+      btn.setAttribute("aria-label",
+        "Stop listening to this message");
+    }
+    btn.addEventListener("click", function () {
+      if (readAloudState.btn === btn) {
+        stopReadAloud();
+        return;
+      }
+      var plan = readAloudPlan(entry);
+      if (!plan.ok) {
+        toast(plan.note, "err");
+        btn.textContent = "Nothing to listen to";
+        setTimeout(function () {
+          if (readAloudState.btn !== btn) {
+            resetListenButton(btn);
+          }
+        }, 2500);
+        return;
+      }
+      stopReadAloud();
+      var token = ++readAloudState.token;
+      readAloudState.btn = btn;
+      readAloudState.key = readAloudKey(entry, plan);
+      btn.textContent = readAloudButtonLabel(true, true);
+      btn.setAttribute("aria-pressed", "true");
+      btn.setAttribute("aria-label",
+        "Stop listening to this message");
+      var index = 0;
+      function speakNext() {
+        if (token !== readAloudState.token) return;
+        if (index >= plan.chunks.length) {
+          stopReadAloud();
+          return;
+        }
+        var utter = new window.SpeechSynthesisUtterance(
+          plan.chunks[index]);
+        index += 1;
+        utter.onend = speakNext;
+        utter.onerror = function (ev) {
+          if (token !== readAloudState.token) return;
+          var err = ev && ev.error;
+          stopReadAloud();
+          if (err !== "canceled" && err !== "interrupted") {
+            toast("Read aloud failed in this browser.",
+              "err");
+          }
+        };
+        try {
+          window.speechSynthesis.speak(utter);
+        } catch (e) {
+          stopReadAloud();
+          toast("Read aloud failed in this browser.", "err");
+        }
+      }
+      speakNext();
+    });
+    return btn;
+  }
+  window.addEventListener("pagehide", stopReadAloud);
   function renderRichText(body, text) {
     body.textContent = "";
     parseCodeSegments(text).forEach(function (seg) {
@@ -3041,7 +3274,11 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     var prevTop = log ? log.scrollTop : 0;
     log.innerHTML = "";
     lastStampDay = "";
+    readAloudState.adopted = false;
     chatTranscript.forEach(renderChatEntry);
+    if (readAloudState.btn && !readAloudState.adopted) {
+      stopReadAloud();
+    }
     renderPins();
     refreshReactions();
     var input = $("chat-search");
@@ -3079,9 +3316,12 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     if (opts && opts.deleted) row.classList.add("chat-deleted");
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
-    bubble.appendChild(copyButton(
-      (opts && opts.entry) || { text: text,
-        deleted: !!(opts && opts.deleted) }));
+    var actionEntry = (opts && opts.entry) ||
+      { text: text, role: role === "user" ? "you" : "devon",
+        deleted: !!(opts && opts.deleted) };
+    bubble.appendChild(copyButton(actionEntry));
+    var listenBtn = listenButton(actionEntry);
+    if (listenBtn) bubble.appendChild(listenBtn);
     if (opts && opts.entry && opts.entry.queued &&
         opts.entry.client_id) {
       row.classList.add("chat-queued");
@@ -3331,9 +3571,14 @@ function lightboxDownloadName(m){
     if (rb) bubble.appendChild(rb);
     if (opts && opts.entry) {
       bubble.appendChild(copyButton(opts.entry));
+      var mediaListen = listenButton(opts.entry);
+      if (mediaListen) bubble.appendChild(mediaListen);
     } else if (opts && opts.copyEntry) {
-      bubble.appendChild(copyButton(
-        { text: "", attachments: [media] }));
+      var copyOnly = { text: "", attachments: [media],
+        role: role === "user" ? "you" : "devon" };
+      bubble.appendChild(copyButton(copyOnly));
+      var copyListen = listenButton(copyOnly);
+      if (copyListen) bubble.appendChild(copyListen);
     }
     if (opts && opts.entry) {
       editDeleteButtons(opts.entry, bubble);

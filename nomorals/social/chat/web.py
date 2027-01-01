@@ -228,7 +228,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row.queued{outline:1px dashed var(--queued)}
 .quote{border-left:3px solid var(--accent);padding:2px 8px;margin-bottom:6px;
 color:var(--quote-text);background:var(--accent-soft);border-radius:6px;font-size:.92em}
-button.reply,button.copybtn,button.editbtn,button.deletebtn,button.pinbtn,button.reactbtn{background:none;
+button.reply,button.copybtn,button.listenbtn,button.editbtn,button.deletebtn,button.pinbtn,button.reactbtn{background:none;
 border:1px solid var(--line);color:var(--muted);padding:2px 10px;
 margin-top:6px;margin-right:6px;font-size:.85em}
 .row.deleted{opacity:.65;font-style:italic}
@@ -1082,6 +1082,125 @@ function messageCopyFeedbackText(ok) {
       "and copy it manually";
 }
 /* message-copy:end */
+/* read-aloud:start — pure read-aloud logic, node-tested by
+ * extraction, identical in both UIs. Only Devon's own words
+ * are spoken: the raw entry text via copyEntryText (never the
+ * quote, stamp, labels, attachment descriptors, or any
+ * credential), with markdown stripped for the ear. Fenced
+ * code is announced and skipped, never read out; deleted and
+ * attachment-only entries have nothing to listen to and say
+ * so in words. Long replies are chunked at sentence bounds
+ * so one entry speaks as one chain, not one huge utterance
+ * browsers truncate. */
+function readAloudSpeechText(raw) {
+  var text = String(raw || "").slice(0, 20000);
+  text = text.replace(/```[\s\S]*?(```|$)/g,
+    " Code block skipped. ");
+  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g,
+    function (m, alt) {
+      return alt.trim() ? " Image: " + alt.trim() + ". "
+        : " Image skipped. ";
+    });
+  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  text = text.replace(/https?:\/\/[^\s)]+/g, "link");
+  text = text.replace(/`([^`]+)`/g, "$1");
+  text = text.replace(/<[^>]+>/g, " ");
+  text = text.replace(/&amp;/g, " and ")
+    .replace(/&lt;/g, " less than ")
+    .replace(/&gt;/g, " greater than ")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  var lines = text.split(String.fromCharCode(10)).map(
+    function (line) {
+      var s = line.trim();
+      if (/^(-\s*){3,}$|^(\*\s*){3,}$|^(_\s*){3,}$/.test(s)) return "";
+      if (s.indexOf("|") >= 0 &&
+          /^\|?[\s:|-]+$/.test(s) &&
+          s.indexOf("-") >= 0) return "";
+      s = s.replace(/^#{1,6}\s+/, "");
+      s = s.replace(/^>\s?/, "");
+      s = s.replace(/^[-*+]\s+\[[ xX]\]\s+/, "");
+      s = s.replace(/^[-*+]\s+/, "");
+      s = s.replace(/^\d+[.)]\s+/, "");
+      s = s.replace(/\|/g, ", ");
+      return s;
+    });
+  text = lines.join(". ");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1");
+  text = text.replace(/\s+/g, " ")
+    .replace(/\s+([,.!?;:])/g, "$1")
+    .replace(/([,.!?;:])+/g, "$1")
+    .replace(/,\s*,/g, ",")
+    .trim();
+  return text;
+}
+function readAloudChunks(text, maxLen) {
+  var max = typeof maxLen === "number" && maxLen >= 40
+    ? Math.floor(maxLen) : 240;
+  var clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  var sentences = clean.match(
+    /[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [clean];
+  var chunks = [];
+  var cur = "";
+  function pushCur() {
+    if (cur.trim()) chunks.push(cur.trim());
+    cur = "";
+  }
+  sentences.forEach(function (sentence) {
+    var s = sentence.trim();
+    while (s.length > max) {
+      var cut = s.lastIndexOf(" ", max);
+      if (cut < 40) cut = max;
+      if (cur) pushCur();
+      chunks.push(s.slice(0, cut).trim());
+      s = s.slice(cut).trim();
+    }
+    if (!s) return;
+    if (cur && (cur.length + 1 + s.length) > max) pushCur();
+    cur = cur ? cur + " " + s : s;
+  });
+  pushCur();
+  return chunks;
+}
+function readAloudPlan(entry) {
+  if (!entry || typeof entry !== "object" ||
+      entry.role !== "devon") {
+    return { ok: false, text: "", chunks: [],
+      note: "Read aloud is only for Devon's messages." };
+  }
+  if (entry.deleted === true) {
+    return { ok: false, text: "", chunks: [],
+      note: "This message was deleted — " +
+        "there is nothing to listen to." };
+  }
+  var copy = copyEntryText(entry);
+  if (!copy.ok) {
+    return { ok: false, text: "", chunks: [],
+      note: copy.note.replace("to copy", "to listen to")
+        .replace("no text", "no text") };
+  }
+  var speech = readAloudSpeechText(copy.text);
+  if (!speech) {
+    return { ok: false, text: "", chunks: [],
+      note: "This message has no text to listen to." };
+  }
+  return { ok: true, text: speech,
+    chunks: readAloudChunks(speech), note: "" };
+}
+function readAloudSupported(win) {
+  return !!(win && win.speechSynthesis &&
+    typeof win.speechSynthesis.speak === "function" &&
+    typeof win.speechSynthesis.cancel === "function" &&
+    typeof win.SpeechSynthesisUtterance === "function");
+}
+function readAloudButtonLabel(speaking, supported) {
+  if (!supported) return "Listen unavailable";
+  return speaking ? "Stop" : "Listen";
+}
+/* read-aloud:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -2162,6 +2281,77 @@ setTimeout(function(){b.textContent="Copy";},2500);
 return;}
 copyTextToClipboard(plan.text,b,messageCopyFeedbackText);};
 return b;}
+
+/* Read aloud: Listen/Stop on Devon's text entries via
+ * speechSynthesis; one entry at a time, chunk chain, stop
+ * on new Listen / pagehide / entry leaving transcript.
+ * Unsupported browsers say so on the button. */
+var readAloudState={btn:null,key:"",token:0,adopted:false};
+function readAloudKey(e,plan){return (e&&e.id?String(e.id):"")+
+"|"+(plan?plan.text.slice(0,200):"");}
+function resetListenButton(b){if(!b)return;
+b.textContent=readAloudButtonLabel(false,
+readAloudSupported(window));
+if(b.setAttribute){b.setAttribute("aria-pressed","false");
+b.setAttribute("aria-label","Listen to this message");}}
+function stopReadAloud(){readAloudState.token+=1;
+var b=readAloudState.btn;readAloudState.btn=null;
+readAloudState.key="";resetListenButton(b);
+if(readAloudSupported(window)){
+try{window.speechSynthesis.cancel();}catch(e){}}}
+function listenButton(e){
+if(!e||e.role!=="devon")return null;
+var supported=readAloudSupported(window);
+var b=document.createElement("button");b.type="button";
+b.className="listenbtn";
+b.textContent=readAloudButtonLabel(false,supported);
+if(b.setAttribute)b.setAttribute("aria-pressed","false");
+if(!supported){b.disabled=true;
+b.title="Read aloud is not supported in this browser";
+if(b.setAttribute)b.setAttribute("aria-label",b.title);
+return b;}
+if(b.setAttribute)b.setAttribute("aria-label",
+"Listen to this message");
+var key=readAloudKey(e,readAloudPlan(e));
+if(readAloudState.btn&&readAloudState.key===key){
+readAloudState.btn=b;readAloudState.adopted=true;
+b.textContent=readAloudButtonLabel(true,true);
+if(b.setAttribute){b.setAttribute("aria-pressed","true");
+b.setAttribute("aria-label",
+"Stop listening to this message");}}
+b.onclick=function(){
+if(readAloudState.btn===b){stopReadAloud();return;}
+var plan=readAloudPlan(e);
+if(!plan.ok){meta.textContent=plan.note;
+b.textContent="Nothing to listen to";
+setTimeout(function(){if(readAloudState.btn!==b)
+resetListenButton(b);},2500);return;}
+stopReadAloud();
+var token=++readAloudState.token;
+readAloudState.btn=b;
+readAloudState.key=readAloudKey(e,plan);
+b.textContent=readAloudButtonLabel(true,true);
+if(b.setAttribute){b.setAttribute("aria-pressed","true");
+b.setAttribute("aria-label",
+"Stop listening to this message");}
+var index=0;
+function speakNext(){
+if(token!==readAloudState.token)return;
+if(index>=plan.chunks.length){stopReadAloud();return;}
+var utter=new window.SpeechSynthesisUtterance(
+plan.chunks[index]);index+=1;
+utter.onend=speakNext;
+utter.onerror=function(ev){
+if(token!==readAloudState.token)return;
+var err=ev&&ev.error;stopReadAloud();
+if(err!=="canceled"&&err!=="interrupted")
+meta.textContent="Read aloud failed in this browser.";};
+try{window.speechSynthesis.speak(utter);}
+catch(err2){stopReadAloud();
+meta.textContent="Read aloud failed in this browser.";}}
+speakNext();};
+return b;}
+window.addEventListener("pagehide",stopReadAloud);
 function renderRichText(body,text){body.textContent="";
 parseCodeSegments(text).forEach(function(seg){
 if(seg.type==="code"){
@@ -2801,6 +2991,7 @@ d.appendChild(em);}
 d.appendChild(stampNode(e));
 var rb=replyButton(e);if(rb)d.appendChild(rb);
 d.appendChild(copyButton(e));
+var lb=listenButton(e);if(lb)d.appendChild(lb);
 if(e.queued&&e.client_id){var cb=document.createElement(
 "button");cb.type="button";cb.className="cancelqueued";
 cb.textContent="Cancel queued";
@@ -2835,7 +3026,10 @@ renderMedia(m,e.role,e.undelivered,i===0?e:null,e.ts);
 function renderAll(){var wasNearAll=unreadNear();
 var prevY=window.scrollY;log.innerHTML="";
 lastStampDay="";
+readAloudState.adopted=false;
 transcript.forEach(renderEntry);
+if(readAloudState.btn&&!readAloudState.adopted)
+stopReadAloud();
 renderPins();refreshReactions();
 var si=document.getElementById("search");
 if(si&&searchQuery(si.value))applyTranscriptSearch(false);
@@ -3160,6 +3354,7 @@ d.appendChild(stampNode(entry||{ts:ts,
 undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
 d.appendChild(copyButton(entry));
+var lb2=listenButton(entry);if(lb2)d.appendChild(lb2);
 editDeleteButtons(entry,d);
 var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
 var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
