@@ -4659,6 +4659,222 @@ function pendingRowLabel(row) {
   return parts.join(" · ");
 }
 /* pending-overview:end */
+/* marks-overview:start — pure marks overview
+ * logic, identical in both UIs, node-tested by
+ * extraction. One view over every mark on a
+ * message: saved, pinned and reacted, all held
+ * by Devon and synced to every device. Before
+ * this, each kind lived in its own panel with
+ * its own count, so nothing answered "what have
+ * I marked, how many distinct messages is that,
+ * and which marks point outside this browser's
+ * retained window" in one place. Rows rebuild
+ * only through the existing cleaners
+ * (visibleSaved, visiblePins, buildReactionsPanel,
+ * visibleReactions), so forged items and smuggled
+ * fields never list; deleted or aged-out saved
+ * and pinned messages stay wordless; reactions
+ * outside the window are counted, never worded;
+ * marks hidden by a this-browser clear floor
+ * stay hidden here too. No server change;
+ * unsave, unpin and reaction changes stay in
+ * each kind's own panel. */
+function marksKindFilter(raw) {
+  return ["saved", "pinned", "reaction"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function marksPreview(text) {
+  var words = String(text || "")
+    .replace(/\s+/g, " ").trim();
+  if (words.length > 140) {
+    words = words.slice(0, 139) + "…";
+  }
+  return words;
+}
+function marksSnapshotPreview(item) {
+  if (item.deleted) return "message was deleted";
+  if (item.unavailable) {
+    return "message is no longer in the " +
+      "synced transcript";
+  }
+  var preview = marksPreview(item.text);
+  if (item.attachment_kind || item.attachment_name) {
+    var media = "[" + (item.attachment_kind
+      ? item.attachment_kind + (item.attachment_name
+          ? ": " + item.attachment_name : "")
+      : item.attachment_name) + "]";
+    preview = preview ? preview + " " + media : media;
+  }
+  if (!preview) preview = "(no text)";
+  preview = (item.role === "devon" ? "Devon: "
+    : "you: ") + preview;
+  if (item.edited) preview += " (edited)";
+  return marksPreview(preview);
+}
+function buildMarksOverview(entries, saved, pins,
+    reactions, floor, query, kind, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase()
+    .slice(0, 200);
+  var kf = marksKindFilter(kind);
+  var list = Array.isArray(entries) ? entries : [];
+  var retained = {};
+  list.forEach(function (entry) {
+    if (!entry || typeof entry.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(entry.id)) return;
+    var role = entry.role === "user" ? "you" : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    if (entry.queued === true ||
+        entry.undelivered === true ||
+        entry.deleted === true) return;
+    var seq = (typeof entry.seq === "number" &&
+      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    retained[entry.id] = true;
+  });
+  var rows = [];
+  var kindsById = {};
+  function noteKind(id, kindName) {
+    if (!kindsById[id]) kindsById[id] = {};
+    kindsById[id][kindName] = true;
+  }
+  visibleSaved(saved, fl).forEach(function (item) {
+    noteKind(item.id, "saved");
+    rows.push({ kind: "saved", entryId: item.id,
+      preview: marksSnapshotPreview(item),
+      retained: !!retained[item.id],
+      gone: item.deleted === true ||
+        item.unavailable === true });
+  });
+  visiblePins(pins, fl).forEach(function (item) {
+    noteKind(item.id, "pinned");
+    rows.push({ kind: "pinned", entryId: item.id,
+      preview: marksSnapshotPreview(item),
+      retained: !!retained[item.id],
+      gone: item.deleted === true ||
+        item.unavailable === true });
+  });
+  var panel = buildReactionsPanel(list, reactions, fl,
+    "", tz);
+  panel.groups.forEach(function (group) {
+    group.items.forEach(function (item) {
+      rows.push({ kind: "reaction",
+        entryId: item.entryId, emoji: item.emoji,
+        preview: marksPreview(
+          (item.role === "devon" ? "Devon: "
+            : "you: ") + item.preview),
+        when: item.when, retained: true,
+        gone: false });
+    });
+  });
+  var reactionTotal = 0;
+  var emojiCounts = {};
+  visibleReactions(reactions, fl).forEach(function (r) {
+    reactionTotal += 1;
+    noteKind(r.id, "reaction");
+    emojiCounts[r.emoji] =
+      (emojiCounts[r.emoji] || 0) + 1;
+  });
+  var counts = { saved: 0, pinned: 0,
+    reaction: reactionTotal };
+  var retainedTotal = 0, outside = panel.outside || 0;
+  var gone = 0;
+  rows.forEach(function (row) {
+    if (row.kind !== "reaction") counts[row.kind] += 1;
+    if (row.retained) retainedTotal += 1;
+    else outside += 1;
+    if (row.gone) gone += 1;
+  });
+  var distinct = 0, multi = 0;
+  Object.keys(kindsById).forEach(function (id) {
+    distinct += 1;
+    if (Object.keys(kindsById[id]).length > 1) {
+      multi += 1;
+    }
+  });
+  var order = { saved: 0, pinned: 1, reaction: 2 };
+  var items = rows.filter(function (row) {
+    if (kf !== "all" && row.kind !== kf) return false;
+    if (!q) return true;
+    var hay = (row.kind + " " + (row.emoji || "") +
+      " " + row.preview + " " +
+      (row.retained ? "retained"
+        : "outside retained") + " " +
+      (row.gone ? "deleted aged-out" : ""))
+      .toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  items.sort(function (a, b) {
+    return order[a.kind] - order[b.kind];
+  });
+  return { total: counts.saved + counts.pinned +
+      counts.reaction,
+    counts: counts, distinct: distinct, multi: multi,
+    retained: retainedTotal, outside: outside,
+    gone: gone, emojiCounts: emojiCounts,
+    items: items, query: q, kind: kf };
+}
+function marksOverviewLines(ov) {
+  var o = ov || {};
+  var c = o.counts || {};
+  var scope = "Saved, pinned and reacted marks " +
+    "are held by Devon and synced to every device; " +
+    "a mark outside this browser's retained window " +
+    "still shows on devices that kept that message. " +
+    "Unsave, unpin and reaction changes stay in " +
+    "each kind's own panel.";
+  if (!o.total) {
+    return ["Marks — nothing marked yet. Save, Pin " +
+      "or react to a message and it will show up " +
+      "here. " + scope];
+  }
+  var lines = ["Marks — " + o.total + " mark(s) on " +
+    (o.distinct || 0) + " distinct message(s): " +
+    (c.saved || 0) + " saved, " + (c.pinned || 0) +
+    " pinned, " + (c.reaction || 0) +
+    " reaction(s). " + (o.retained || 0) +
+    " in this browser's retained window, " +
+    (o.outside || 0) + " outside it. " + scope];
+  if (o.multi) {
+    lines.push(o.multi + " message(s) carry more " +
+      "than one kind of mark.");
+  }
+  var emojis = [];
+  REACTION_EMOJIS.forEach(function (emoji) {
+    var n = o.emojiCounts && o.emojiCounts[emoji];
+    if (n) emojis.push(emoji + " ×" + n);
+  });
+  if (emojis.length) {
+    lines.push("Reactions by emoji: " +
+      emojis.join(", ") + ".");
+  }
+  if (o.gone) {
+    lines.push(o.gone + " saved or pinned " +
+      "message(s) were deleted or aged out; they " +
+      "show no words and can be removed in their " +
+      "own panel.");
+  }
+  if ((o.query || o.kind !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No mark matches that search or filter.");
+  }
+  return lines;
+}
+function marksRowLabel(row) {
+  var names = { saved: "Saved", pinned: "Pinned",
+    reaction: "Reaction" };
+  var parts = [(names[row.kind] || row.kind) +
+    (row.emoji ? " " + row.emoji : "")];
+  parts.push(row.preview);
+  if (row.when) parts.push(row.when);
+  parts.push(row.retained
+    ? "in this browser's retained window"
+    : "outside this browser's retained window");
+  return parts.join(" · ");
+}
+/* marks-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -7071,6 +7287,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     });
   }
   function renderPins() {
+    renderMarksOverview();
     var bar = $("chat-pin-bar");
     var filters = $("chat-pin-filters");
     var shown = visiblePins(chatPins, chatSyncFloor);
@@ -7175,6 +7392,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     });
   }
   function renderSaved() {
+    renderMarksOverview();
     var bar = $("chat-saved-bar");
     var toggle = $("chat-saved-toggle");
     var filters = $("chat-saved-filters");
@@ -7804,6 +8022,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderAttachmentsOverview();
     renderActivityOverview();
     renderPendingOverview();
+    renderMarksOverview();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -10250,6 +10469,7 @@ function lightboxDownloadName(m){
 
   var chatReactionsOpen = false;
   function renderReactionsPanel() {
+    renderMarksOverview();
     var bar = $("chat-reactions-bar");
     if (!bar) return;
     bar.hidden = !chatReactionsOpen;
@@ -11906,6 +12126,125 @@ function lightboxDownloadName(m){
   if (chatPendingKind) {
     chatPendingKind.addEventListener("change",
       renderPendingOverview);
+  }
+
+  var chatMarksOpen = false;
+  function marksRowAction(row) {
+    if (row.retained) {
+      var found = null;
+      chatTranscript.forEach(function (e) {
+        if (!found && e && e.id === row.entryId &&
+            e.queued !== true &&
+            e.undelivered !== true &&
+            e.deleted !== true) found = e;
+      });
+      pendingJumpToEntry(found);
+      return;
+    }
+    if (row.kind === "saved") {
+      chatSavedOpen = true;
+      renderSaved();
+      var sbar = $("chat-saved-bar");
+      if (sbar && sbar.scrollIntoView) {
+        sbar.scrollIntoView({ block: "center",
+          behavior: "smooth" });
+      }
+      return;
+    }
+    if (row.kind === "pinned") {
+      var pbar = $("chat-pin-bar");
+      if (pbar && pbar.scrollIntoView) {
+        pbar.scrollIntoView({ block: "center",
+          behavior: "smooth" });
+      }
+      return;
+    }
+    chatReactionsOpen = true;
+    renderReactionsPanel();
+    var rbar = $("chat-reactions-bar");
+    if (rbar && rbar.scrollIntoView) {
+      rbar.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function marksActionLabel(row) {
+    if (row.retained) return "Jump to message";
+    if (row.kind === "saved") return "Open saved";
+    if (row.kind === "pinned") return "Open pinned";
+    return "Open reactions";
+  }
+  function renderMarksOverview() {
+    var ov0 = buildMarksOverview(chatTranscript,
+      chatSaved, chatPins, chatReactions,
+      chatSyncFloor, "", "all", chatTimezone);
+    var toggle = $("chat-marks-toggle");
+    if (toggle) {
+      toggle.textContent = ov0.total
+        ? "Marks (" + ov0.total + ")" : "Marks";
+      toggle.setAttribute("aria-expanded",
+        chatMarksOpen ? "true" : "false");
+    }
+    var bar = $("chat-marks-bar");
+    if (!bar) return;
+    bar.hidden = !chatMarksOpen;
+    if (!chatMarksOpen) return;
+    var search = $("chat-marks-search");
+    var kind = $("chat-marks-kind");
+    var ov = buildMarksOverview(chatTranscript,
+      chatSaved, chatPins, chatReactions,
+      chatSyncFloor, search ? search.value : "",
+      kind ? kind.value : "all", chatTimezone);
+    var head = $("chat-marks-head");
+    head.textContent = "";
+    marksOverviewLines(ov).forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      head.appendChild(div);
+    });
+    var list = $("chat-marks-list");
+    list.textContent = "";
+    ov.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = marksRowLabel(row);
+      div.appendChild(label);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = marksActionLabel(row);
+      (function (r) {
+        btn.addEventListener("click", function () {
+          marksRowAction(r);
+        });
+      })(row);
+      div.appendChild(btn);
+      list.appendChild(div);
+    });
+  }
+  var chatMarksToggle = $("chat-marks-toggle");
+  if (chatMarksToggle) {
+    chatMarksToggle.addEventListener("click",
+      function () {
+        chatMarksOpen = !chatMarksOpen;
+        renderMarksOverview();
+      });
+  }
+  var chatMarksClose = $("chat-marks-close");
+  if (chatMarksClose) {
+    chatMarksClose.addEventListener("click",
+      function () {
+        chatMarksOpen = false;
+        renderMarksOverview();
+      });
+  }
+  var chatMarksSearch = $("chat-marks-search");
+  if (chatMarksSearch) {
+    chatMarksSearch.addEventListener("input",
+      renderMarksOverview);
+  }
+  var chatMarksKind = $("chat-marks-kind");
+  if (chatMarksKind) {
+    chatMarksKind.addEventListener("change",
+      renderMarksOverview);
   }
 
   var chatStatsOpen = false;

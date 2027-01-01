@@ -439,7 +439,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
-<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button><button id="voicetoggle" type="button" aria-expanded="false" aria-controls="voicebar">Voice</button><button id="documentstoggle" type="button" aria-expanded="false" aria-controls="documentsbar">Documents</button><button id="imagestoggle" type="button" aria-expanded="false" aria-controls="imagesbar">Images</button><button id="videotoggle" type="button" aria-expanded="false" aria-controls="videobar">Video</button><button id="attachmentstoggle" type="button" aria-expanded="false" aria-controls="attachmentsbar">Attachments</button><button id="activitytoggle" type="button" aria-expanded="false" aria-controls="activitybar">Activity</button><button id="pendingtoggle" type="button" aria-expanded="false" aria-controls="pendingbar">Pending</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button><button id="voicetoggle" type="button" aria-expanded="false" aria-controls="voicebar">Voice</button><button id="documentstoggle" type="button" aria-expanded="false" aria-controls="documentsbar">Documents</button><button id="imagestoggle" type="button" aria-expanded="false" aria-controls="imagesbar">Images</button><button id="videotoggle" type="button" aria-expanded="false" aria-controls="videobar">Video</button><button id="attachmentstoggle" type="button" aria-expanded="false" aria-controls="attachmentsbar">Attachments</button><button id="activitytoggle" type="button" aria-expanded="false" aria-controls="activitybar">Activity</button><button id="pendingtoggle" type="button" aria-expanded="false" aria-controls="pendingbar">Pending</button><button id="markstoggle" type="button" aria-expanded="false" aria-controls="marksbar">Marks</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
@@ -447,7 +447,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="voicebar" hidden aria-label="Voice panel"><div id="voicehead" role="status"></div><input id="voicesearch" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio"><label>Show <select id="voicefilter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="voicelist"></div><button id="voiceclose" type="button">Close voice</button></div><div id="documentsbar" hidden aria-label="Documents panel"><div id="documentshead" role="status"></div><input id="documentssearch" type="search" placeholder="Search documents in this window" aria-label="Search documents"><label>Show <select id="documentsfilter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="documentslist"></div><button id="documentsclose" type="button">Close documents</button></div><div id="imagesbar" hidden aria-label="Images panel"><div id="imageshead" role="status"></div><input id="imagessearch" type="search" placeholder="Search images in this window" aria-label="Search images"><label>Show <select id="imagesfilter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="imageslist"></div><button id="imagesclose" type="button">Close images</button></div><div id="videobar" hidden aria-label="Video panel"><div id="videohead" role="status"></div><input id="videosearch" type="search" placeholder="Search videos in this window" aria-label="Search videos"><label>Show <select id="videofilter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="videolist"></div><button id="videoclose" type="button">Close video</button></div><div id="attachmentsbar" hidden aria-label="Attachments overview"><div id="attachmentshead" role="status"></div><div id="attachmentslatest"></div><input id="attachmentssearch" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments"><label>Kind <select id="attachmentskind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label><label>From <select id="attachmentssender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="attachmentslist"></div><button id="attachmentsclose" type="button">Close attachments</button></div><div id="activitybar" hidden aria-label="Activity overview"><div id="activityhead" role="status"></div><div id="activitylatest"></div><input id="activitysearch" type="search" placeholder="Search recent activity in this window" aria-label="Search activity"><label>Day <select id="activityday" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label><label>From <select id="activitysender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="activitylist"></div><button id="activityclose" type="button">Close activity</button></div><div id="pendingbar" hidden aria-label="Pending overview"><div id="pendinghead" role="status"></div><input id="pendingsearch" type="search" placeholder="Search everything pending" aria-label="Search pending"><label>Kind <select id="pendingkind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label><div id="pendinglist"></div><button id="pendingclose" type="button">Close pending</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="voicebar" hidden aria-label="Voice panel"><div id="voicehead" role="status"></div><input id="voicesearch" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio"><label>Show <select id="voicefilter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="voicelist"></div><button id="voiceclose" type="button">Close voice</button></div><div id="documentsbar" hidden aria-label="Documents panel"><div id="documentshead" role="status"></div><input id="documentssearch" type="search" placeholder="Search documents in this window" aria-label="Search documents"><label>Show <select id="documentsfilter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="documentslist"></div><button id="documentsclose" type="button">Close documents</button></div><div id="imagesbar" hidden aria-label="Images panel"><div id="imageshead" role="status"></div><input id="imagessearch" type="search" placeholder="Search images in this window" aria-label="Search images"><label>Show <select id="imagesfilter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="imageslist"></div><button id="imagesclose" type="button">Close images</button></div><div id="videobar" hidden aria-label="Video panel"><div id="videohead" role="status"></div><input id="videosearch" type="search" placeholder="Search videos in this window" aria-label="Search videos"><label>Show <select id="videofilter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="videolist"></div><button id="videoclose" type="button">Close video</button></div><div id="attachmentsbar" hidden aria-label="Attachments overview"><div id="attachmentshead" role="status"></div><div id="attachmentslatest"></div><input id="attachmentssearch" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments"><label>Kind <select id="attachmentskind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label><label>From <select id="attachmentssender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="attachmentslist"></div><button id="attachmentsclose" type="button">Close attachments</button></div><div id="activitybar" hidden aria-label="Activity overview"><div id="activityhead" role="status"></div><div id="activitylatest"></div><input id="activitysearch" type="search" placeholder="Search recent activity in this window" aria-label="Search activity"><label>Day <select id="activityday" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label><label>From <select id="activitysender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="activitylist"></div><button id="activityclose" type="button">Close activity</button></div><div id="pendingbar" hidden aria-label="Pending overview"><div id="pendinghead" role="status"></div><input id="pendingsearch" type="search" placeholder="Search everything pending" aria-label="Search pending"><label>Kind <select id="pendingkind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label><div id="pendinglist"></div><button id="pendingclose" type="button">Close pending</button></div><div id="marksbar" hidden aria-label="Marks overview"><div id="markshead" role="status"></div><input id="markssearch" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks"><label>Kind <select id="markskind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label><div id="markslist"></div><button id="marksclose" type="button">Close marks</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -4723,6 +4723,222 @@ function pendingRowLabel(row) {
   return parts.join(" · ");
 }
 /* pending-overview:end */
+/* marks-overview:start — pure marks overview
+ * logic, identical in both UIs, node-tested by
+ * extraction. One view over every mark on a
+ * message: saved, pinned and reacted, all held
+ * by Devon and synced to every device. Before
+ * this, each kind lived in its own panel with
+ * its own count, so nothing answered "what have
+ * I marked, how many distinct messages is that,
+ * and which marks point outside this browser's
+ * retained window" in one place. Rows rebuild
+ * only through the existing cleaners
+ * (visibleSaved, visiblePins, buildReactionsPanel,
+ * visibleReactions), so forged items and smuggled
+ * fields never list; deleted or aged-out saved
+ * and pinned messages stay wordless; reactions
+ * outside the window are counted, never worded;
+ * marks hidden by a this-browser clear floor
+ * stay hidden here too. No server change;
+ * unsave, unpin and reaction changes stay in
+ * each kind's own panel. */
+function marksKindFilter(raw) {
+  return ["saved", "pinned", "reaction"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function marksPreview(text) {
+  var words = String(text || "")
+    .replace(/\s+/g, " ").trim();
+  if (words.length > 140) {
+    words = words.slice(0, 139) + "…";
+  }
+  return words;
+}
+function marksSnapshotPreview(item) {
+  if (item.deleted) return "message was deleted";
+  if (item.unavailable) {
+    return "message is no longer in the " +
+      "synced transcript";
+  }
+  var preview = marksPreview(item.text);
+  if (item.attachment_kind || item.attachment_name) {
+    var media = "[" + (item.attachment_kind
+      ? item.attachment_kind + (item.attachment_name
+          ? ": " + item.attachment_name : "")
+      : item.attachment_name) + "]";
+    preview = preview ? preview + " " + media : media;
+  }
+  if (!preview) preview = "(no text)";
+  preview = (item.role === "devon" ? "Devon: "
+    : "you: ") + preview;
+  if (item.edited) preview += " (edited)";
+  return marksPreview(preview);
+}
+function buildMarksOverview(entries, saved, pins,
+    reactions, floor, query, kind, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase()
+    .slice(0, 200);
+  var kf = marksKindFilter(kind);
+  var list = Array.isArray(entries) ? entries : [];
+  var retained = {};
+  list.forEach(function (entry) {
+    if (!entry || typeof entry.id !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(entry.id)) return;
+    var role = entry.role === "user" ? "you" : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    if (entry.queued === true ||
+        entry.undelivered === true ||
+        entry.deleted === true) return;
+    var seq = (typeof entry.seq === "number" &&
+      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    retained[entry.id] = true;
+  });
+  var rows = [];
+  var kindsById = {};
+  function noteKind(id, kindName) {
+    if (!kindsById[id]) kindsById[id] = {};
+    kindsById[id][kindName] = true;
+  }
+  visibleSaved(saved, fl).forEach(function (item) {
+    noteKind(item.id, "saved");
+    rows.push({ kind: "saved", entryId: item.id,
+      preview: marksSnapshotPreview(item),
+      retained: !!retained[item.id],
+      gone: item.deleted === true ||
+        item.unavailable === true });
+  });
+  visiblePins(pins, fl).forEach(function (item) {
+    noteKind(item.id, "pinned");
+    rows.push({ kind: "pinned", entryId: item.id,
+      preview: marksSnapshotPreview(item),
+      retained: !!retained[item.id],
+      gone: item.deleted === true ||
+        item.unavailable === true });
+  });
+  var panel = buildReactionsPanel(list, reactions, fl,
+    "", tz);
+  panel.groups.forEach(function (group) {
+    group.items.forEach(function (item) {
+      rows.push({ kind: "reaction",
+        entryId: item.entryId, emoji: item.emoji,
+        preview: marksPreview(
+          (item.role === "devon" ? "Devon: "
+            : "you: ") + item.preview),
+        when: item.when, retained: true,
+        gone: false });
+    });
+  });
+  var reactionTotal = 0;
+  var emojiCounts = {};
+  visibleReactions(reactions, fl).forEach(function (r) {
+    reactionTotal += 1;
+    noteKind(r.id, "reaction");
+    emojiCounts[r.emoji] =
+      (emojiCounts[r.emoji] || 0) + 1;
+  });
+  var counts = { saved: 0, pinned: 0,
+    reaction: reactionTotal };
+  var retainedTotal = 0, outside = panel.outside || 0;
+  var gone = 0;
+  rows.forEach(function (row) {
+    if (row.kind !== "reaction") counts[row.kind] += 1;
+    if (row.retained) retainedTotal += 1;
+    else outside += 1;
+    if (row.gone) gone += 1;
+  });
+  var distinct = 0, multi = 0;
+  Object.keys(kindsById).forEach(function (id) {
+    distinct += 1;
+    if (Object.keys(kindsById[id]).length > 1) {
+      multi += 1;
+    }
+  });
+  var order = { saved: 0, pinned: 1, reaction: 2 };
+  var items = rows.filter(function (row) {
+    if (kf !== "all" && row.kind !== kf) return false;
+    if (!q) return true;
+    var hay = (row.kind + " " + (row.emoji || "") +
+      " " + row.preview + " " +
+      (row.retained ? "retained"
+        : "outside retained") + " " +
+      (row.gone ? "deleted aged-out" : ""))
+      .toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  items.sort(function (a, b) {
+    return order[a.kind] - order[b.kind];
+  });
+  return { total: counts.saved + counts.pinned +
+      counts.reaction,
+    counts: counts, distinct: distinct, multi: multi,
+    retained: retainedTotal, outside: outside,
+    gone: gone, emojiCounts: emojiCounts,
+    items: items, query: q, kind: kf };
+}
+function marksOverviewLines(ov) {
+  var o = ov || {};
+  var c = o.counts || {};
+  var scope = "Saved, pinned and reacted marks " +
+    "are held by Devon and synced to every device; " +
+    "a mark outside this browser's retained window " +
+    "still shows on devices that kept that message. " +
+    "Unsave, unpin and reaction changes stay in " +
+    "each kind's own panel.";
+  if (!o.total) {
+    return ["Marks — nothing marked yet. Save, Pin " +
+      "or react to a message and it will show up " +
+      "here. " + scope];
+  }
+  var lines = ["Marks — " + o.total + " mark(s) on " +
+    (o.distinct || 0) + " distinct message(s): " +
+    (c.saved || 0) + " saved, " + (c.pinned || 0) +
+    " pinned, " + (c.reaction || 0) +
+    " reaction(s). " + (o.retained || 0) +
+    " in this browser's retained window, " +
+    (o.outside || 0) + " outside it. " + scope];
+  if (o.multi) {
+    lines.push(o.multi + " message(s) carry more " +
+      "than one kind of mark.");
+  }
+  var emojis = [];
+  REACTION_EMOJIS.forEach(function (emoji) {
+    var n = o.emojiCounts && o.emojiCounts[emoji];
+    if (n) emojis.push(emoji + " ×" + n);
+  });
+  if (emojis.length) {
+    lines.push("Reactions by emoji: " +
+      emojis.join(", ") + ".");
+  }
+  if (o.gone) {
+    lines.push(o.gone + " saved or pinned " +
+      "message(s) were deleted or aged out; they " +
+      "show no words and can be removed in their " +
+      "own panel.");
+  }
+  if ((o.query || o.kind !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No mark matches that search or filter.");
+  }
+  return lines;
+}
+function marksRowLabel(row) {
+  var names = { saved: "Saved", pinned: "Pinned",
+    reaction: "Reaction" };
+  var parts = [(names[row.kind] || row.kind) +
+    (row.emoji ? " " + row.emoji : "")];
+  parts.push(row.preview);
+  if (row.when) parts.push(row.when);
+  parts.push(row.retained
+    ? "in this browser's retained window"
+    : "outside this browser's retained window");
+  return parts.join(" · ");
+}
+/* marks-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -7020,7 +7236,7 @@ meta.textContent=want?
 "Unpinned everywhere the synced transcript shows.";
 }).catch(function(err){meta.textContent=
 "Could not "+(want?"pin":"unpin")+": "+err.message;});}
-function renderPins(){var bar=document.getElementById("pinbar");
+function renderPins(){renderMarksOverview();var bar=document.getElementById("pinbar");
 var filters=document.getElementById("pinfilters");
 var shown=visiblePins(pins,syncFloor);
 if(filters)filters.hidden=!shown.length;
@@ -7084,7 +7300,7 @@ meta.textContent=want?
 "Unsaved everywhere the synced transcript shows.";
 }).catch(function(err){meta.textContent=
 "Could not "+(want?"save":"unsave")+": "+err.message;});}
-function renderSaved(){var bar=document.getElementById("savedbar");
+function renderSaved(){renderMarksOverview();var bar=document.getElementById("savedbar");
 var toggle=document.getElementById("savedtoggle");
 var filters=document.getElementById("savedfilters");
 var shown=visibleSaved(savedList,syncFloor);
@@ -7443,7 +7659,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();renderMarksOverview();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -7999,6 +8215,7 @@ var codeSearch=document.getElementById("codesearch");
 if(codeSearch)codeSearch.oninput=function(){renderCode();};
 var reactionsOpen=false;
 function renderReactionsPanel(){
+renderMarksOverview();
 var bar=document.getElementById("reactionsbar");if(!bar)return;
 bar.hidden=!reactionsOpen;
 var toggle=document.getElementById("reactionstoggle");
@@ -9078,6 +9295,86 @@ renderPendingOverview();};
 var pendingKind=document.getElementById("pendingkind");
 if(pendingKind)pendingKind.onchange=function(){
 renderPendingOverview();};
+var marksOpen=false;
+function marksRowAction(row){
+if(row.retained){
+var found=null;
+transcript.forEach(function(e){
+if(!found&&e&&e.id===row.entryId&&
+e.queued!==true&&e.undelivered!==true&&
+e.deleted!==true)found=e;});
+pendingJumpToEntry(found);return;}
+if(row.kind==="saved"){
+savedOpen=true;renderSaved();
+var sbar=document.getElementById("savedbar");
+if(sbar&&sbar.scrollIntoView)
+sbar.scrollIntoView({block:"center",
+behavior:"smooth"});
+return;}
+if(row.kind==="pinned"){
+var pbar=document.getElementById("pinbar");
+if(pbar&&pbar.scrollIntoView)
+pbar.scrollIntoView({block:"center",
+behavior:"smooth"});
+return;}
+reactionsOpen=true;renderReactionsPanel();
+var rbar=document.getElementById("reactionsbar");
+if(rbar&&rbar.scrollIntoView)
+rbar.scrollIntoView({block:"center",
+behavior:"smooth"});}
+function marksActionLabel(row){
+if(row.retained)return "Jump to message";
+if(row.kind==="saved")return "Open saved";
+if(row.kind==="pinned")return "Open pinned";
+return "Open reactions";}
+function renderMarksOverview(){
+var ov0=buildMarksOverview(transcript,savedList,pins,
+reactions,syncFloor,"","all",tzName);
+var toggle=document.getElementById("markstoggle");
+if(toggle){toggle.textContent=ov0.total?
+"Marks ("+ov0.total+")":"Marks";
+toggle.setAttribute("aria-expanded",
+marksOpen?"true":"false");}
+var bar=document.getElementById("marksbar");
+if(!bar)return;
+bar.hidden=!marksOpen;
+if(!marksOpen)return;
+var search=document.getElementById("markssearch");
+var kind=document.getElementById("markskind");
+var ov=buildMarksOverview(transcript,savedList,pins,
+reactions,syncFloor,search?search.value:"",
+kind?kind.value:"all",tzName);
+var head=document.getElementById("markshead");
+head.textContent="";
+marksOverviewLines(ov).forEach(function(line){
+var div=document.createElement("div");
+div.textContent=line;head.appendChild(div);});
+var list=document.getElementById("markslist");
+list.textContent="";
+ov.items.forEach(function(row){
+var div=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=marksRowLabel(row);
+div.appendChild(label);
+var btn=document.createElement("button");
+btn.type="button";
+btn.textContent=marksActionLabel(row);
+(function(r){btn.onclick=function(){
+marksRowAction(r);};})(row);
+div.appendChild(btn);
+list.appendChild(div);});}
+var marksToggle=document.getElementById("markstoggle");
+if(marksToggle)marksToggle.onclick=function(){
+marksOpen=!marksOpen;renderMarksOverview();};
+var marksClose=document.getElementById("marksclose");
+if(marksClose)marksClose.onclick=function(){
+marksOpen=false;renderMarksOverview();};
+var marksSearch=document.getElementById("markssearch");
+if(marksSearch)marksSearch.oninput=function(){
+renderMarksOverview();};
+var marksKind=document.getElementById("markskind");
+if(marksKind)marksKind.onchange=function(){
+renderMarksOverview();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;

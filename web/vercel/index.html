@@ -160,6 +160,7 @@
         <button id="chat-attachments-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-attachments-bar">Attachments</button>
         <button id="chat-activity-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-activity-bar">Activity</button>
         <button id="chat-pending-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-pending-bar">Pending</button>
+        <button id="chat-marks-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-marks-bar">Marks</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -275,6 +276,13 @@
         <label>Kind <select id="chat-pending-kind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label>
         <div id="chat-pending-list"></div>
         <button id="chat-pending-close" class="btn btn-ghost" type="button">Close pending</button>
+      </div>
+      <div id="chat-marks-bar" hidden aria-label="Marks overview">
+        <div id="chat-marks-head" role="status"></div>
+        <input id="chat-marks-search" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks">
+        <label>Kind <select id="chat-marks-kind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label>
+        <div id="chat-marks-list"></div>
+        <button id="chat-marks-close" class="btn btn-ghost" type="button">Close marks</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
