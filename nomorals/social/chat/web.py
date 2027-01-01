@@ -779,7 +779,7 @@ syncCursor=parseInt(localStorage.getItem(CKEY)||"0",10)||0;}catch(e){}
 function cleanMedia(m){if(!m||typeof m!=="object"||typeof m.id!=="string"||
 !/^[A-Za-z0-9_-]{1,128}$/.test(m.id))return null;
 var d={id:m.id,kind:["image","audio","video","document"].indexOf(m.kind)>=0?m.kind:"document",
-name:String(m.name||"file").slice(0,200),caption:String(m.caption||"").slice(0,2000),
+name:String(m.name||"file").slice(0,200),caption:String(m.caption||"").slice(0,2000).replace(/[\\uD800-\\uDBFF]$/, ""),
 mime:String(m.mime||"").slice(0,100)};var cap=String(m.caption||"");
 if(cap.length>2000||(cap.length===2000&&m.caption_truncated===true))
 d.caption_truncated=true;
@@ -806,7 +806,7 @@ function cleanQuote(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
-    text: raw.text.slice(0, 1000) };
+    text: raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF]$/, "") };
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     out.text_truncated = true;
@@ -856,7 +856,7 @@ function canReply(entry) {
 function cleanDraft(raw) {
   if (!raw || typeof raw !== "object") return null;
   var text = typeof raw.text === "string"
-    ? raw.text.slice(0, 20000) : "";
+    ? raw.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "") : "";
   var quote = cleanQuote(raw.quote);
   var attach = typeof raw.attach === "number" &&
     isFinite(raw.attach)
@@ -1632,7 +1632,7 @@ function copyAttachments(entry) {
     var cap = String(m.caption || "");
     var item = { kind: kind,
       name: String(m.name || "file").slice(0, 200),
-      caption: cap.slice(0, 2000) };
+      caption: cap.slice(0, 2000).replace(/[\\uD800-\\uDBFF]$/, "") };
     if (cap.length > 2000 ||
         (cap.length === 2000 &&
          m.caption_truncated === true)) {
@@ -1657,7 +1657,7 @@ function copyAttachments(entry) {
           " " + label) {
       text = text.slice(0, text.length - label.length - 1);
     }
-    out[0].caption = text.slice(0, 2000);
+    out[0].caption = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF]$/, "");
     if (text.length > 2000) {
       out[0].caption_truncated = true;
     } else {
@@ -2016,7 +2016,7 @@ function scheduledCleanList(raw) {
         !isFinite(item.send_at)) continue;
     seen[item.id] = true;
     var clean = { id: item.id,
-      text: item.text.slice(0, 20000),
+      text: item.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, ""),
       send_at: item.send_at };
     if (typeof item.device === "string" &&
         /^[A-Za-z0-9_-]{8,64}$/.test(item.device)) {
@@ -2025,7 +2025,7 @@ function scheduledCleanList(raw) {
     if (item.quote && typeof item.quote === "object" &&
         typeof item.quote.text === "string" &&
         item.quote.text.trim()) {
-      clean.quote_text = item.quote.text.slice(0, 2000);
+      clean.quote_text = item.quote.text.slice(0, 2000).replace(/[\\uD800-\\uDBFF]$/, "");
     }
     out.push(clean);
   }
@@ -6770,7 +6770,7 @@ function cleanPin(raw) {
   if (!raw || typeof raw !== "object" ||
       typeof raw.id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
-  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+  var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
   var device = (typeof raw.device === "string" &&
     /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
@@ -6791,7 +6791,7 @@ function cleanPin(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
-    text: raw.text.slice(0, 1000) };
+    text: raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF]$/, "") };
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     out.text_truncated = true;
@@ -6875,7 +6875,7 @@ function visiblePins(pins, floor) {
    * browser) even though the server still holds them for
    * other devices. */
   return cleanPins(pins).filter(function (p) {
-    return !(typeof p.seq === "number" && floor > 0 &&
+    return !(typeof p.seq === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991 &&
       p.seq <= floor);
   });
 }
@@ -7001,7 +7001,7 @@ function cleanSavedItem(raw) {
   if (!raw || typeof raw !== "object" ||
       typeof raw.id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
-  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+  var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
   var savedTs = (typeof raw.saved_ts === "number" &&
     isFinite(raw.saved_ts) && raw.saved_ts > 0)
@@ -7027,7 +7027,7 @@ function cleanSavedItem(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   var out = { id: raw.id, role: role,
-    text: raw.text.slice(0, 1000) };
+    text: raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF]$/, "") };
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     out.text_truncated = true;
@@ -7114,7 +7114,7 @@ function visibleSaved(saved, floor) {
    * from this browser) even though the server still holds
    * them for other devices. */
   return cleanSaved(saved).filter(function (p) {
-    return !(typeof p.seq === "number" && floor > 0 &&
+    return !(typeof p.seq === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991 &&
       p.seq <= floor);
   });
 }
@@ -7249,7 +7249,7 @@ function cleanReminderItem(raw) {
       typeof raw.remind_at !== "number" ||
       !isFinite(raw.remind_at) || raw.remind_at <= 0)
     return null;
-  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+  var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
   var base = { reminder_id: raw.reminder_id, id: raw.id,
     remind_at: raw.remind_at };
@@ -7270,7 +7270,7 @@ function cleanReminderItem(raw) {
   if (role !== "you" && role !== "devon") return null;
   if (typeof raw.text !== "string") return null;
   base.role = role;
-  base.text = raw.text.slice(0, 1000);
+  base.text = raw.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF]$/, "");
   if (raw.text.length > 1000 ||
       raw.text_truncated === true) {
     base.text_truncated = true;
@@ -7392,7 +7392,7 @@ function visibleReminders(reminders, floor) {
    * were cleared from this browser) even though the
    * server still holds them for other devices. */
   return cleanReminders(reminders).filter(function (p) {
-    return !(typeof p.seq === "number" && floor > 0 &&
+    return !(typeof p.seq === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991 &&
       p.seq <= floor);
   });
 }
@@ -7557,7 +7557,7 @@ function threadSnapshot(entry, relation, depth,
   }
   item.role = (role === "devon") ? "devon" : "you";
   item.text = (typeof entry.text === "string")
-    ? entry.text.slice(0, 1000) : "";
+    ? entry.text.slice(0, 1000).replace(/[\\uD800-\\uDBFF]$/, "") : "";
   if ((typeof entry.text === "string" &&
        entry.text.length > 1000) ||
       entry.text_truncated === true) {
@@ -7740,7 +7740,7 @@ function threadPreview(entry) {
       text = "[" + kind + ": " + name + "]";
     }
   }
-  var flat = text.slice(0, 2000).replace(/\\s+/g, " ").trim();
+  var flat = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF]$/, "").replace(/\\s+/g, " ").trim();
   return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
 }
 function threadWhen(entry, tz) {
@@ -7756,7 +7756,7 @@ function threadDeviceName(entry, role, presenceRaw) {
 }
 function buildThreadsPanel(entries, floor, query, tz,
     presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
@@ -7768,7 +7768,7 @@ function buildThreadsPanel(entries, floor, query, tz,
       if (role !== "you" && role !== "devon") return;
       var id = threadEntryId(e);
       if (!id || byId[id]) return;
-      var seq = (typeof e.seq === "number" && e.seq > 0)
+      var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
         ? Math.floor(e.seq) : 0;
       if (seq && fl && seq <= fl) return;
       if (e.undelivered === true || e.queued === true) return;
@@ -7935,7 +7935,7 @@ function cleanReaction(raw) {
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
       REACTION_EMOJIS.indexOf(raw.emoji) < 0) return null;
   var out = { id: raw.id, emoji: raw.emoji };
-  if (typeof raw.seq === "number" && raw.seq > 0) {
+  if (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991) {
     out.seq = Math.floor(raw.seq);
   }
   if (typeof raw.device === "string" &&
@@ -7975,7 +7975,7 @@ function visibleReactions(reactions, floor) {
    * or under it stay hidden here even though the server still
    * holds them for other devices. */
   return cleanReactions(reactions).filter(function (r) {
-    return !(typeof r.seq === "number" && floor > 0 &&
+    return !(typeof r.seq === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991 &&
       r.seq <= floor);
   });
 }
@@ -8005,12 +8005,12 @@ function reactionPreview(entry) {
       text = "[" + kind + ": " + name + "]";
     }
   }
-  var flat = text.slice(0, 2000).replace(/\\s+/g, " ").trim();
+  var flat = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF]$/, "").replace(/\\s+/g, " ").trim();
   return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
 }
 function buildReactionsPanel(entries, reactions, floor,
     query, tz, presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
@@ -8021,7 +8021,7 @@ function buildReactionsPanel(entries, reactions, floor,
     if (role !== "you" && role !== "devon") return;
     if (typeof e.id !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(e.id)) return;
-    var seq = (typeof e.seq === "number" && e.seq > 0)
+    var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
       ? Math.floor(e.seq) : 0;
     if (seq && fl && seq <= fl) return;
     if (e.deleted === true || e.undelivered === true ||
@@ -8124,7 +8124,7 @@ function cleanOutboxItem(raw) {
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
       !raw.payload || typeof raw.payload !== "object" ||
       typeof raw.payload.text !== "string") return null;
-  var payload = { text: raw.payload.text.slice(0, 20000) };
+  var payload = { text: raw.payload.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "") };
   if (raw.payload.reply_to !== undefined &&
       raw.payload.reply_to !== "") {
     if (typeof raw.payload.reply_to !== "string" ||
@@ -9178,7 +9178,7 @@ function voicePanelFilter(raw) {
 function buildVoicePanel(rawEntries, floor, query,
     filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = voicePanelFilter(filter);
@@ -9190,7 +9190,7 @@ function buildVoicePanel(rawEntries, floor, query,
         entry.deleted === true) return;
     var role = entry.role === "user" ? "you" : entry.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+    var seq = (typeof entry.seq === "number" && entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
     var list = entryAttachmentList(entry);
@@ -9303,7 +9303,7 @@ function documentsPanelFilter(raw) {
 function buildDocumentsPanel(rawEntries, floor, query,
     filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = documentsPanelFilter(filter);
@@ -9315,7 +9315,7 @@ function buildDocumentsPanel(rawEntries, floor, query,
         entry.deleted === true) return;
     var role = entry.role === "user" ? "you" : entry.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+    var seq = (typeof entry.seq === "number" && entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
     var list = entryAttachmentList(entry);
@@ -9434,7 +9434,7 @@ function imagesPanelFilter(raw) {
 function buildImagesPanel(rawEntries, floor, query,
     filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = imagesPanelFilter(filter);
@@ -9446,7 +9446,7 @@ function buildImagesPanel(rawEntries, floor, query,
         entry.deleted === true) return;
     var role = entry.role === "user" ? "you" : entry.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+    var seq = (typeof entry.seq === "number" && entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
     var list = entryAttachmentList(entry);
@@ -9565,7 +9565,7 @@ function videoPanelFilter(raw) {
 function buildVideoPanel(rawEntries, floor, query,
     filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var f = videoPanelFilter(filter);
@@ -9577,7 +9577,7 @@ function buildVideoPanel(rawEntries, floor, query,
         entry.deleted === true) return;
     var role = entry.role === "user" ? "you" : entry.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+    var seq = (typeof entry.seq === "number" && entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991)
       ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
     var list = entryAttachmentList(entry);
@@ -9717,7 +9717,7 @@ function buildAttachmentsOverview(rawEntries, floor,
     query, kind, sender, presenceRaw) {
   var entries = Array.isArray(rawEntries)
     ? rawEntries : [];
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var kf = attachmentsKindFilter(kind);
@@ -9738,7 +9738,7 @@ function buildAttachmentsOverview(rawEntries, floor,
       : entry.role;
     if (role !== "you" && role !== "devon") return;
     var seq = (typeof entry.seq === "number" &&
-      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+      entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991) ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
     var list = entryAttachmentList(entry);
     if (!list.length) return;
@@ -9899,7 +9899,7 @@ function buildActivityOverview(rawEntries, floor, tz,
     nowTs, query, day, sender, presenceRaw) {
   var entries = Array.isArray(rawEntries)
     ? rawEntries : [];
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase();
   var df = activityDayFilter(day);
@@ -9933,7 +9933,7 @@ function buildActivityOverview(rawEntries, floor, tz,
       : entry.role;
     if (role !== "you" && role !== "devon") return;
     var seq = (typeof entry.seq === "number" &&
-      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+      entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991) ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
     var deleted = entry.deleted === true;
     if (!deleted && entry.queued === true) {
@@ -10149,8 +10149,8 @@ function buildPendingOverview(scheduled, reminders,
         entry.undelivered === true ||
         entry.deleted === true) return;
     var seq = (typeof entry.seq === "number" &&
-      entry.seq > 0) ? Math.floor(entry.seq) : 0;
-    if (seq && floor > 0 && seq <= floor) return;
+      entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991) ? Math.floor(entry.seq) : 0;
+    if (seq && floor > 0 && isFinite(floor) && floor <= 9007199254740991 && seq <= floor) return;
     retained[entry.id] = true;
   });
   var rows = [];
@@ -10424,7 +10424,7 @@ function marksSnapshotPreview(item) {
 }
 function buildMarksOverview(entries, saved, pins,
     reactions, floor, query, kind, tz, presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
     .slice(0, 200);
@@ -10440,7 +10440,7 @@ function buildMarksOverview(entries, saved, pins,
         entry.undelivered === true ||
         entry.deleted === true) return;
     var seq = (typeof entry.seq === "number" &&
-      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+      entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991) ? Math.floor(entry.seq) : 0;
     if (seq && fl && seq <= fl) return;
     retained[entry.id] = true;
   });
@@ -10634,7 +10634,7 @@ function conversationVisible(entry, floor) {
   var role = entry.role === "user" ? "you" : entry.role;
   if (role !== "you" && role !== "devon") return false;
   var seq = (typeof entry.seq === "number" &&
-    entry.seq > 0) ? Math.floor(entry.seq) : 0;
+    entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991) ? Math.floor(entry.seq) : 0;
   if (seq && floor && seq <= floor) return false;
   return true;
 }
@@ -10645,7 +10645,7 @@ function conversationEntryId(entry) {
 }
 function buildConversationOverview(entries, floor,
     query, kind, tz, presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
     .slice(0, 200);
@@ -10823,7 +10823,7 @@ function contentKindFilter(raw) {
 }
 function buildContentOverview(entries, floor,
     query, kind, tz, presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
     .slice(0, 200);
@@ -11354,7 +11354,7 @@ function exportAttachment(raw) {
   var cap = String(raw.caption || "");
   var out = { id: raw.id, kind: kind,
     name: String(raw.name || "file").slice(0, 200),
-    caption: cap.slice(0, 2000),
+    caption: cap.slice(0, 2000).replace(/[\\uD800-\\uDBFF]$/, ""),
     mime: String(raw.mime || "").slice(0, 100) };
   /* A cut caption is named, never presented whole; a
    * claimed flag under the cap strips, exact cap with
@@ -11388,7 +11388,7 @@ function repairEditedCaption(entry, list) {
         " " + label) {
     text = text.slice(0, text.length - label.length - 1);
   }
-  first.caption = text.slice(0, 2000);
+  first.caption = text.slice(0, 2000).replace(/[\\uD800-\\uDBFF]$/, "");
   if (text.length > 2000) {
     first.caption_truncated = true;
   } else {
@@ -11414,7 +11414,7 @@ function entryAttachmentList(entry) {
 }
 function buildTranscriptExport(entries, pins, reactions, floor,
     exportedAt, saved, reminders, presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var shownPins = visiblePins(pins, fl);
   var pinnedIds = Object.create(null);
@@ -11454,7 +11454,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof e.seq === "number" && e.seq > 0)
+    var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
       ? Math.floor(e.seq) : 0;
     /* Words cleared from this browser (at/under the local
      * floor) never export from a stale in-memory copy. */
@@ -11481,7 +11481,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
       return;
     }
     item.text = typeof e.text === "string"
-      ? e.text.slice(0, 20000) : "";
+      ? e.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "") : "";
     if (e.edited === true) item.edited = true;
     if (e.text_truncated === true &&
         e.queued !== true &&
@@ -11715,7 +11715,7 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
   var item = { role: role };
   var id = importId(raw.id);
   if (id) item.id = id;
-  if (typeof raw.seq === "number" && raw.seq > 0) {
+  if (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991) {
     item.seq = Math.floor(raw.seq);
   }
   var ts = exportTs(raw.ts);
@@ -11730,7 +11730,7 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
     item.text = "";
   } else {
     item.text = typeof raw.text === "string"
-      ? raw.text.slice(0, 20000) : "";
+      ? raw.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, "") : "";
     if (raw.edited === true) item.edited = true;
     if ((raw.text_truncated === true ||
         (typeof raw.text === "string" &&
@@ -11969,7 +11969,7 @@ function importPreviewLabel(entry) {
  * assigned a day. */
 function buildTranscriptStats(entries, pins, reactions, floor,
     tz, saved, reminders, presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var stats = { total: 0, you: 0, devon: 0, deleted: 0,
     edited: 0, queued: 0, undelivered: 0, replies: 0,
@@ -11987,7 +11987,7 @@ function buildTranscriptStats(entries, pins, reactions, floor,
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof e.seq === "number" && e.seq > 0)
+    var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
       ? Math.floor(e.seq) : 0;
     if (seq && fl && seq <= fl) return;
     stats.total += 1;
@@ -12153,7 +12153,7 @@ function galleryFilter(raw) {
 }
 function buildMediaGallery(entries, floor, filter,
     presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var want = galleryFilter(filter);
   var counts = { image: 0, audio: 0, video: 0, document: 0 };
@@ -12162,7 +12162,7 @@ function buildMediaGallery(entries, floor, filter,
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof e.seq === "number" && e.seq > 0)
+    var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
       ? Math.floor(e.seq) : 0;
     if (seq && fl && seq <= fl) return;
     if (e.deleted === true) return;
@@ -12276,7 +12276,7 @@ function extractEntryLinks(text) {
 }
 function buildLinksPanel(entries, floor, query, tz,
     presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
@@ -12285,7 +12285,7 @@ function buildLinksPanel(entries, floor, query, tz,
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof e.seq === "number" && e.seq > 0)
+    var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
       ? Math.floor(e.seq) : 0;
     if (seq && fl && seq <= fl) return;
     if (e.deleted === true) return;
@@ -12519,7 +12519,7 @@ function extractEntryCode(text) {
 }
 function buildCodePanel(entries, floor, query, tz,
     presenceRaw) {
-  var fl = (typeof floor === "number" && floor > 0)
+  var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
@@ -12528,7 +12528,7 @@ function buildCodePanel(entries, floor, query, tz,
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
     if (role !== "you" && role !== "devon") return;
-    var seq = (typeof e.seq === "number" && e.seq > 0)
+    var seq = (typeof e.seq === "number" && e.seq > 0 && isFinite(e.seq) && e.seq <= 9007199254740991)
       ? Math.floor(e.seq) : 0;
     if (seq && fl && seq <= fl) return;
     if (e.deleted === true) return;
@@ -13532,7 +13532,7 @@ function entryMatchesSearchDate(entry, raw, nowTs, tz) {
   var range = searchDateRange(raw, nowTs, tz);
   if (!range) return true;
   if (!entry || typeof entry.seq !== \"number\" ||
-      !(entry.seq > 0)) return false;
+      !(entry.seq > 0 && isFinite(entry.seq) && entry.seq <= 9007199254740991)) return false;
   var day = searchDayOf(entry.ts, tz);
   if (!day) return false;
   if (range.from && day < range.from) return false;
@@ -13647,13 +13647,13 @@ function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))t.id=r.id;
-if(typeof r.seq==="number"&&r.seq>0)t.seq=Math.floor(r.seq);
+if(typeof r.seq==="number"&&r.seq>0 && isFinite(r.seq) && r.seq <= 9007199254740991)t.seq=Math.floor(r.seq);
 if(exportTs(r.ts))t.ts=exportTs(r.ts);
 if(typeof r.deleted_device==="string"&&
 /^[A-Za-z0-9_-]{8,64}$/.test(r.deleted_device))
 t.deleted_device=r.deleted_device;
 return t.id?t:null;}
-var e={role:r.role,text:r.text.slice(0,20000)},list=entryAttachmentList(r);
+var e={role:r.role,text:r.text.slice(0,20000).replace(/[\\uD800-\\uDBFF]$/, "")},list=entryAttachmentList(r);
 if(r.role==="you"&&typeof r.sent_device==="string"&&
 /^[A-Za-z0-9_-]{8,64}$/.test(r.sent_device))
 e.sent_device=r.sent_device;
@@ -13671,7 +13671,7 @@ e.client_id=r.client_id;}
 if(!e.queued&&!e.undelivered&&(r.text_truncated===true||
 r.text.length>20000))e.text_truncated=true;
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
-if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);
+if(typeof r.seq==="number"&&r.seq>0 && isFinite(r.seq) && r.seq <= 9007199254740991)e.seq=Math.floor(r.seq);
 if(exportTs(r.ts))e.ts=exportTs(r.ts);
 var q=cleanQuote(r.quote);if(q&&q.id!==e.id)e.quote=q;return e;}
 function saveTranscript(){try{localStorage.setItem(TKEY,
@@ -14650,7 +14650,7 @@ function mediaNodeLabel(m,entry,presenceRaw){
       String(m.name||"file").slice(0,200)+"]";
     if(text===label)text="";
     caption=text;cut=text.length>2000;}
-  var base=caption.slice(0,2000)||
+  var base=caption.slice(0,2000).replace(/[\\uD800-\\uDBFF]$/, "")||
     String(m.name||"").slice(0,200)||kind;
   if(cut&&caption)base+=" (first 2000 characters kept)";
   var origin=mediaOriginLabel(entry,presenceRaw);
@@ -14686,7 +14686,7 @@ function lightboxImages(entries,presenceRaw){
         caption=text;cut=text.length>2000;}
       var item={id:id,kind:"image",
         name:String(m.name||"image").slice(0,200),
-        caption:caption.slice(0,2000),
+        caption:caption.slice(0,2000).replace(/[\\uD800-\\uDBFF]$/, ""),
         mime:String(m.mime||"").slice(0,100),
         role:role,deviceName:deviceName};
       if(cut&&caption)item.caption_truncated=true;
@@ -14698,7 +14698,7 @@ function lightboxStep(index,delta,count){
 function lightboxCaption(m){
   if(!m)return "";
   var cap=String(m.caption||"");
-  var base=cap.slice(0,2000)||String(m.name||"")||"Image";
+  var base=cap.slice(0,2000).replace(/[\\uD800-\\uDBFF]$/, "")||String(m.name||"")||"Image";
   if(cap&&(cap.length>2000||m.caption_truncated===true))
     base+=" (first 2000 characters kept)";
   if(m.role!=="you"&&m.role!=="devon")return base;
