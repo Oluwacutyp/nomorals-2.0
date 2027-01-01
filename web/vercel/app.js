@@ -15395,6 +15395,29 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
           undelivered: e.undelivered, entry: e });
     }
   }
+
+  /* Panel blob caches (gallery/voice/documents/images/
+   * video) prune against live retained media on every
+   * rebuild: deleting a message or clearing (this browser
+   * or everywhere) revokes and drops its cached bytes
+   * instead of holding deleted media in page memory. */
+  function prunePanelCaches() {
+    [typeof chatGalleryUrls !== "undefined" && chatGalleryUrls,
+     typeof chatVoiceUrls !== "undefined" && chatVoiceUrls,
+     typeof chatDocumentsUrls !== "undefined" &&
+       chatDocumentsUrls,
+     typeof chatImagesUrls !== "undefined" && chatImagesUrls,
+     typeof chatVideoUrls !== "undefined" && chatVideoUrls]
+    .forEach(function (cache) {
+      if (!cache) return;
+      panelCachePlan(Object.keys(cache), chatTranscript,
+        chatSyncFloor).prune.forEach(function (id) {
+        try { URL.revokeObjectURL(cache[id]); }
+        catch (e) { /* already gone */ }
+        delete cache[id];
+      });
+    });
+  }
   function renderChatAll() {
     var log = $("chat-log");
     var wasNear = unreadNear();
@@ -15417,6 +15440,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     renderReminders();
     refreshReactions();
     renderStats();
+    prunePanelCaches();
     renderGallery();
     renderLinks();
     renderCode();
@@ -15728,6 +15752,43 @@ function editBoxPlan(saved,entries){
       reason:e&&e.deleted===true?"deleted":"gone"});});
   return {keep:keep,drop:drop};}
 /* editbox:end */
+
+/* panelcache:start — pure logic, identical in both UIs */
+function panelCacheLiveIds(entries,floor){
+  var fl=(typeof floor==="number"&&floor>0&&isFinite(floor)&&
+    floor<=9007199254740991)?Math.floor(floor):0;
+  var live={};
+  (Array.isArray(entries)?entries:[]).forEach(function(e){
+    if(!e||typeof e!=="object"||e.deleted===true||
+       e.undelivered===true||e.queued===true)return;
+    var role=e.role==="user"?"you":e.role;
+    if(role!=="you"&&role!=="devon")return;
+    var seq=(typeof e.seq==="number"&&e.seq>0&&isFinite(e.seq)&&
+      e.seq<=9007199254740991)?Math.floor(e.seq):0;
+    if(seq&&fl&&seq<=fl)return;
+    var found=[];
+    (Array.isArray(e.attachments)?e.attachments.slice(0,10):[])
+      .forEach(function(m){
+        if(m&&typeof m.id==="string"&&
+           /^[A-Za-z0-9_-]{1,128}$/.test(m.id))found.push(m.id);});
+    if(!found.length&&e.media&&typeof e.media.id==="string"&&
+       /^[A-Za-z0-9_-]{1,128}$/.test(e.media.id))
+      found.push(e.media.id);
+    found.forEach(function(id){live[id]=true;});});
+  return live;}
+function panelCachePlan(cachedIds,entries,floor){
+  var live=panelCacheLiveIds(entries,floor);
+  var keep=[],prune=[],seen={};
+  (Array.isArray(cachedIds)?cachedIds:[]).forEach(function(id){
+    var key=typeof id==="string"?id:"junk:"+String(id);
+    if(seen[key])return;seen[key]=true;
+    if(typeof id==="string"&&live[id])keep.push(id);
+    else prune.push(id);});
+  return {keep:keep,prune:prune};}
+function panelCacheLive(id,entries,floor){
+  return typeof id==="string"&&
+    panelCacheLiveIds(entries,floor)[id]===true;}
+/* panelcache:end */
 
 
 
@@ -18488,6 +18549,12 @@ function editBoxPlan(saved,entries){
               encodeURIComponent(it.id))
               .then(function (blob) {
                 var url = URL.createObjectURL(blob);
+                if (!panelCacheLive(it.id, chatTranscript, chatSyncFloor)) {
+                  URL.revokeObjectURL(url);
+                  throw new Error(
+                    "that media is no longer in this browser's " +
+                    "retained window");
+                }
                 chatGalleryUrls[it.id] = url;
                 im.src = url;
               })
@@ -19408,6 +19475,12 @@ function editBoxPlan(saved,entries){
             encodeURIComponent(r.mediaId))
             .then(function (blob) {
               var url = URL.createObjectURL(blob);
+              if (!panelCacheLive(r.mediaId, chatTranscript, chatSyncFloor)) {
+                URL.revokeObjectURL(url);
+                throw new Error(
+                  "that media is no longer in this browser's " +
+                  "retained window");
+              }
               chatVoiceUrls[r.mediaId] = url;
               p.src = url;
               p.play();
@@ -19549,6 +19622,12 @@ function editBoxPlan(saved,entries){
             encodeURIComponent(r.mediaId))
             .then(function (blob) {
               var url = URL.createObjectURL(blob);
+              if (!panelCacheLive(r.mediaId, chatTranscript, chatSyncFloor)) {
+                URL.revokeObjectURL(url);
+                throw new Error(
+                  "that media is no longer in this browser's " +
+                  "retained window");
+              }
               chatDocumentsUrls[r.mediaId] = url;
               save(url);
             })
@@ -19686,6 +19765,12 @@ function editBoxPlan(saved,entries){
             encodeURIComponent(r.mediaId))
             .then(function (blob) {
               var url = URL.createObjectURL(blob);
+              if (!panelCacheLive(r.mediaId, chatTranscript, chatSyncFloor)) {
+                URL.revokeObjectURL(url);
+                throw new Error(
+                  "that media is no longer in this browser's " +
+                  "retained window");
+              }
               chatImagesUrls[r.mediaId] = url;
               save(url);
             })
@@ -19728,6 +19813,12 @@ function editBoxPlan(saved,entries){
             encodeURIComponent(r.mediaId))
             .then(function (blob) {
               var url = URL.createObjectURL(blob);
+              if (!panelCacheLive(r.mediaId, chatTranscript, chatSyncFloor)) {
+                URL.revokeObjectURL(url);
+                throw new Error(
+                  "that media is no longer in this browser's " +
+                  "retained window");
+              }
               chatImagesUrls[r.mediaId] = url;
               show(url);
             })
@@ -19881,6 +19972,12 @@ function editBoxPlan(saved,entries){
             encodeURIComponent(r.mediaId))
             .then(function (blob) {
               var url = URL.createObjectURL(blob);
+              if (!panelCacheLive(r.mediaId, chatTranscript, chatSyncFloor)) {
+                URL.revokeObjectURL(url);
+                throw new Error(
+                  "that media is no longer in this browser's " +
+                  "retained window");
+              }
               chatVideoUrls[r.mediaId] = url;
               p.src = url;
               p.play();
@@ -19923,6 +20020,12 @@ function editBoxPlan(saved,entries){
             encodeURIComponent(r.mediaId))
             .then(function (blob) {
               var url = URL.createObjectURL(blob);
+              if (!panelCacheLive(r.mediaId, chatTranscript, chatSyncFloor)) {
+                URL.revokeObjectURL(url);
+                throw new Error(
+                  "that media is no longer in this browser's " +
+                  "retained window");
+              }
               chatVideoUrls[r.mediaId] = url;
               save(url);
             })
