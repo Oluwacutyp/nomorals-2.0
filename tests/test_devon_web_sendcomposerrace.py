@@ -142,7 +142,7 @@ console.log("ok");
         # Vercel sendChat captures sent identity, plans in
         # captured(), and never clears unconditionally.
         j = JS.index("function sendChat(text, items)")
-        seg = JS[j:j + 4200]
+        seg = JS[j:j + 7600]
         self.assertIn("sentPicks", seg)
         self.assertIn("sentRecorded", seg)
         self.assertIn("sendCapturedPlan(", seg)
@@ -155,7 +155,7 @@ console.log("ok");
         # Console submit handler, same shape.
         con = web_mod._CONSOLE_PAGE
         k = con.index('document.getElementById("f").onsubmit')
-        seg = con[k:k + 4200]
+        seg = con[k:k + 7600]
         self.assertIn("sentPicks", seg)
         self.assertIn("sentRecorded", seg)
         self.assertIn("sendCapturedPlan(", seg)

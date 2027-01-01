@@ -180,6 +180,7 @@
     if (settings.token) headers["Authorization"] = "Bearer " + settings.token;
     var init = { method: method, headers: headers };
     if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
+    if (opts.signal) init.signal = opts.signal;
     return fetch(base + path, init).then(function (resp) {
       return resp.text().then(function (raw) {
         var data = null;
@@ -195,6 +196,7 @@
         return data;
       });
     }).catch(function (err) {
+      if (err && err.name === "AbortError") throw err;
       if (err.http || err.status) throw err;
       /* fetch itself rejected: unreachable, or the browser refused a
        * cross-origin call. In direct mode that refusal is almost always
@@ -9172,6 +9174,62 @@ function isLegacyImportable(entry) {
     !entry.client_id);
 }
 /* sending-recovery:end */
+/* sendcancel:start — pure in-flight send cancel
+ * logic, identical in both UIs, node-tested by
+ * extraction. A send in flight had no cancel door
+ * and the fetch no timeout, so a hung connection
+ * locked the composer until reload (and boot
+ * recovery then re-queued words the user may have
+ * wanted to stop). Stopping while still preparing
+ * is a true not-sent: nothing was dispatched, the
+ * entry goes and words/attachments stay in the
+ * composer. Stopping after dispatch aborts the
+ * fetch, but abort is not unsend -- Devon may
+ * already have it -- so the entry stays
+ * undelivered/unconfirmed under its original
+ * client_id and a resend dedupes server-side;
+ * attachment sends name that files must be
+ * attached again. A settled send offers no door. */
+function sendCancelPlan(phase, hasAttachments) {
+  if (phase === "preparing") {
+    return { action: "notsent",
+      confirm: "Stop this send before it leaves " +
+        "this browser? Nothing has been sent yet; " +
+        "your words" +
+        (hasAttachments ? " and attachments" : "") +
+        " stay in the message box, unsent.",
+      note: "Send stopped before it left this " +
+        "browser — nothing was sent; your words " +
+        "are back in the message box, unsent." };
+  }
+  if (phase === "sending") {
+    return { action: "unconfirmed",
+      confirm: "Stop waiting for this send? It " +
+        "may already have reached Devon — stopping " +
+        "here does not unsend it. It will stay in " +
+        "the transcript as undelivered/unconfirmed; " +
+        "resending reuses the same identity, so " +
+        "Devon cannot get it twice" +
+        (hasAttachments
+          ? ", but its attachments must be " +
+            "attached again before resending"
+          : "") + ".",
+      note: "Stopped waiting — this may already " +
+        "have reached Devon, so it is kept as " +
+        "undelivered/unconfirmed, not as never " +
+        "sent. Resending reuses the same identity, " +
+        "so Devon cannot get it twice" +
+        (hasAttachments
+          ? "; its attachments must be attached " +
+            "again before resending"
+          : "") + "." };
+  }
+  return { action: "none", confirm: "", note: "" };
+}
+function sendCancelIsAbort(name, cancelled) {
+  return cancelled === true && name === "AbortError";
+}
+/* sendcancel:end */
 /* outbox-panel:start — pure outbox-panel logic, identical
  * in both UIs, node-tested by extraction with the outbox
  * block. The panel lists this browser's queued sends in
@@ -18679,6 +18737,62 @@ function pickRemoveConfirmText(item) {
     sendBtn.disabled = true;
     $("chat-meta").textContent =
       items.length ? "Uploading to Devon…" : "Sending to Devon…";
+    /* Stop send door: preparing is a true not-sent,
+     * dispatched abort is honest unconfirmed (pure
+     * sendcancel plan). The button is created once
+     * and re-armed per send; a stale settle never
+     * hides a newer send's door. */
+    var sendPhase = "preparing";
+    var sendCancelled = false;
+    var sendController =
+      typeof AbortController !== "undefined"
+        ? new AbortController() : null;
+    var cancelBtn = $("chat-send-cancel");
+    if (!cancelBtn) {
+      cancelBtn = document.createElement("button");
+      cancelBtn.id = "chat-send-cancel";
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost";
+      cancelBtn.textContent = "Stop send";
+      sendBtn.parentNode.insertBefore(
+        cancelBtn, sendBtn.nextSibling);
+    }
+    var cancelHandler = function () {
+      var plan = sendCancelPlan(
+        sendPhase, items.length > 0);
+      if (plan.action === "none") return;
+      if (!confirm(plan.confirm)) return;
+      sendCancelled = true;
+      cancelBtn.disabled = true;
+      if (plan.action === "notsent") {
+        stoppedBeforeSend(plan);
+      } else if (sendController) {
+        sendController.abort();
+      }
+    };
+    cancelBtn.onclick = cancelHandler;
+    cancelBtn.disabled = false;
+    cancelBtn.hidden = false;
+    function hideCancel() {
+      if (cancelBtn.onclick === cancelHandler) {
+        cancelBtn.hidden = true;
+        cancelBtn.onclick = null;
+      }
+    }
+    function stoppedBeforeSend(plan) {
+      sendPhase = "done";
+      hideCancel();
+      chatTranscript = chatTranscript.filter(
+        function (e) { return e !== mine; });
+      saveChatState();
+      renderChatAll();
+      input.value = pendingRestoreText(input.value, text);
+      saveDraft();
+      input.disabled = false;
+      sendBtn.disabled = false;
+      input.focus();
+      $("chat-meta").textContent = plan.note;
+    }
     var prepare = Promise.all(items.map(function (it) {
       return fileToB64(it.file).then(function (b64) {
         return { name: it.name || it.file.name,
@@ -18755,14 +18869,23 @@ function pickRemoveConfirmText(item) {
       }
     }
     return prepare.then(function (payload) {
+      if (sendCancelled) return null;
       if (outbox.length) {
         /* Order preserved: never leapfrog a queued send. */
+        sendPhase = "done";
+        hideCancel();
         tryQueue(payload, 0,
           new Error("earlier messages are still queued"));
         return null;
       }
+      sendPhase = "sending";
       return api("/console/message",
-        { method: "POST", body: payload }).then(function (resp) {
+        { method: "POST", body: payload,
+          signal: sendController
+            ? sendController.signal : undefined }
+      ).then(function (resp) {
+        sendPhase = "done";
+        hideCancel();
         var keptPlan = captured();
         applySendSuccess(mine, resp, text, replyTarget);
         chatWaitingSince = Date.now();
@@ -18771,15 +18894,32 @@ function pickRemoveConfirmText(item) {
         scheduleConsolePoll();
         return pollConsole();
       }).catch(function (err) {
-        if (isRetryableSendError(err)) {
+        sendPhase = "done";
+        hideCancel();
+        if (sendCancelIsAbort(
+            err && err.name, sendCancelled)) {
+          captured();
+          undelivered(err, sendCancelPlan(
+            "sending", items.length > 0).note);
+        } else if (isRetryableSendError(err)) {
           tryQueue(payload, 1, err);
         } else {
           undelivered(err);
         }
       });
     }).catch(function (err) {
+      if (sendCancelled) return;
+      sendPhase = "done";
+      hideCancel();
       undelivered(err);
     }).finally(function () {
+      /* A send stopped before dispatch frees the
+       * composer at once; if a newer send is already
+       * in flight, this stale settle must not
+       * re-enable the composer under it. */
+      if (cancelBtn.onclick &&
+          cancelBtn.onclick !== cancelHandler) return;
+      hideCancel();
       input.disabled = false;
       sendBtn.disabled = false;
       input.focus();

@@ -9391,6 +9391,62 @@ function isLegacyImportable(entry) {
     !entry.client_id);
 }
 /* sending-recovery:end */
+/* sendcancel:start — pure in-flight send cancel
+ * logic, identical in both UIs, node-tested by
+ * extraction. A send in flight had no cancel door
+ * and the fetch no timeout, so a hung connection
+ * locked the composer until reload (and boot
+ * recovery then re-queued words the user may have
+ * wanted to stop). Stopping while still preparing
+ * is a true not-sent: nothing was dispatched, the
+ * entry goes and words/attachments stay in the
+ * composer. Stopping after dispatch aborts the
+ * fetch, but abort is not unsend -- Devon may
+ * already have it -- so the entry stays
+ * undelivered/unconfirmed under its original
+ * client_id and a resend dedupes server-side;
+ * attachment sends name that files must be
+ * attached again. A settled send offers no door. */
+function sendCancelPlan(phase, hasAttachments) {
+  if (phase === "preparing") {
+    return { action: "notsent",
+      confirm: "Stop this send before it leaves " +
+        "this browser? Nothing has been sent yet; " +
+        "your words" +
+        (hasAttachments ? " and attachments" : "") +
+        " stay in the message box, unsent.",
+      note: "Send stopped before it left this " +
+        "browser — nothing was sent; your words " +
+        "are back in the message box, unsent." };
+  }
+  if (phase === "sending") {
+    return { action: "unconfirmed",
+      confirm: "Stop waiting for this send? It " +
+        "may already have reached Devon — stopping " +
+        "here does not unsend it. It will stay in " +
+        "the transcript as undelivered/unconfirmed; " +
+        "resending reuses the same identity, so " +
+        "Devon cannot get it twice" +
+        (hasAttachments
+          ? ", but its attachments must be " +
+            "attached again before resending"
+          : "") + ".",
+      note: "Stopped waiting — this may already " +
+        "have reached Devon, so it is kept as " +
+        "undelivered/unconfirmed, not as never " +
+        "sent. Resending reuses the same identity, " +
+        "so Devon cannot get it twice" +
+        (hasAttachments
+          ? "; its attachments must be attached " +
+            "again before resending"
+          : "") + "." };
+  }
+  return { action: "none", confirm: "", note: "" };
+}
+function sendCancelIsAbort(name, cancelled) {
+  return cancelled === true && name === "AbortError";
+}
+/* sendcancel:end */
 /* outbox-panel:start — pure outbox-panel logic, identical
  * in both UIs, node-tested by extraction with the outbox
  * block. The panel lists this browser's queued sends in
@@ -19577,6 +19633,32 @@ mime:it.file.type||"application/octet-stream",
 voice:!!it.voice};}),
 quote:replyTarget||undefined});box.value="";
 meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
+/* Stop send door: preparing is a true not-sent,
+ * dispatched abort is honest unconfirmed (pure
+ * sendcancel plan). One button per send, removed
+ * on settle, so concurrent sends keep own doors. */
+var sendPhase="preparing",sendCancelled=false;
+var sendController=typeof AbortController!=="undefined"
+?new AbortController():null;
+var cancelBtn=document.createElement("button");
+cancelBtn.type="button";cancelBtn.className="btn";
+cancelBtn.textContent="Stop send";
+document.getElementById("f").appendChild(cancelBtn);
+function hideCancel(){if(cancelBtn.parentNode)
+cancelBtn.parentNode.removeChild(cancelBtn);}
+function stoppedBeforeSend(plan){sendPhase="done";
+hideCancel();
+transcript=transcript.filter(function(e){return e!==mine;});
+saveTranscript();renderAll();
+box.value=pendingRestoreText(box.value,text);
+saveDraft();box.focus();meta.textContent=plan.note;}
+cancelBtn.onclick=function(){
+var plan=sendCancelPlan(sendPhase,items.length>0);
+if(plan.action==="none")return;
+if(!confirm(plan.confirm))return;
+sendCancelled=true;cancelBtn.disabled=true;
+if(plan.action==="notsent")stoppedBeforeSend(plan);
+else if(sendController)sendController.abort();};
 var prepare=Promise.all(items.map(function(it){
 return fileB64(it.file).then(function(b64){return{name:it.name||it.file.name,
 mime:it.file.type||"application/octet-stream",data_b64:b64,
@@ -19624,18 +19706,27 @@ outbox.length+" queued)."+sendCapturedKeptNote(keptPlan);}
 else undelivered(cause,"That did not reach Devon: "+
 cause.message+" — and "+plan.error+".");}
 prepare.then(function(payload){
-if(outbox.length){tryQueue(payload,0,
+if(sendCancelled)return null;
+if(outbox.length){sendPhase="done";hideCancel();
+tryQueue(payload,0,
 new Error("earlier messages are still queued"));return null;}
+sendPhase="sending";
 return call("/console/message",{method:"POST",
-body:JSON.stringify(payload)}).then(function(d){
+body:JSON.stringify(payload),
+signal:sendController?sendController.signal:undefined}
+).then(function(d){sendPhase="done";hideCancel();
 var keptPlan=captured();
 applySendSuccess(mine,d,text,replyTarget);
 meta.textContent="Devon is working…"+
 sendCapturedKeptNote(keptPlan);poll();
-}).catch(function(e){
-if(isRetryableSendError(e))tryQueue(payload,1,e);
+}).catch(function(e){sendPhase="done";hideCancel();
+if(sendCancelIsAbort(e&&e.name,sendCancelled)){
+captured();undelivered(e,sendCancelPlan(
+"sending",items.length>0).note);}
+else if(isRetryableSendError(e))tryQueue(payload,1,e);
 else undelivered(e);});})
-.catch(function(e){undelivered(e);});};
+.catch(function(e){if(sendCancelled)return;
+sendPhase="done";hideCancel();undelivered(e);});};
 var slashState={open:false,items:[],active:-1,info:null,seq:0,
 timer:0,dismissed:null};
 function slashHide(){slashState.open=false;slashState.items=[];
