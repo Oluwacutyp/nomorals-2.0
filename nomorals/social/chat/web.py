@@ -439,7 +439,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
-<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button><button id="voicetoggle" type="button" aria-expanded="false" aria-controls="voicebar">Voice</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
@@ -447,7 +447,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="voicebar" hidden aria-label="Voice panel"><div id="voicehead" role="status"></div><input id="voicesearch" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio"><label>Show <select id="voicefilter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="voicelist"></div><button id="voiceclose" type="button">Close voice</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -3536,6 +3536,131 @@ function quotedItemLabel(row) {
   return parts.join(" · ");
 }
 /* quoted-panel:end */
+/* voice-panel:start — pure voice/audio panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists retained-window voice notes and audio
+ * attachments in one place with in-panel playback; the
+ * gallery mixes every media kind and its audio rows only
+ * jump. Descriptors only (opaque id via exportAttachment):
+ * bytes are fetched with the owner header when Play is
+ * pressed, never from a credential in a URL, and media
+ * past its server TTL answers expired in words. Queued,
+ * undelivered, deleted and forged entries never list;
+ * words at/under the clear floor never list. */
+function voicePanelFilter(raw) {
+  return ["voice", "audio", "you", "devon"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function buildVoicePanel(rawEntries, floor, query, filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase();
+  var f = voicePanelFilter(filter);
+  var rows = [], total = 0, voice = 0, seen = {};
+  entries.forEach(function (entry, idx) {
+    if (!entry || typeof entry !== "object" ||
+        entry.undelivered === true ||
+        entry.queued === true ||
+        entry.deleted === true) return;
+    var role = entry.role === "user" ? "you" : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+      ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    var list = [];
+    (Array.isArray(entry.attachments)
+      ? entry.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(entry.media);
+      if (single) list = [single];
+    }
+    var preview = String(entry.text || "")
+      .replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    list.forEach(function (d) {
+      if (d.kind !== "audio" || seen[d.id]) return;
+      seen[d.id] = true;
+      total += 1;
+      var isVoice = d.voice === true;
+      if (isVoice) voice += 1;
+      if (f === "voice" && !isVoice) return;
+      if (f === "audio" && isVoice) return;
+      if ((f === "you" || f === "devon") && role !== f) {
+        return;
+      }
+      var row = { index: idx, mediaId: d.id,
+        voice: isVoice,
+        sender: role === "devon" ? "Devon" : "you",
+        role: role, name: d.name, caption: d.caption,
+        preview: preview,
+        ts: (typeof entry.ts === "number" &&
+          isFinite(entry.ts) && entry.ts > 0)
+          ? entry.ts : 0 };
+      var hay = (row.sender + " " +
+        (isVoice ? "voice" : "audio") + " " + row.name +
+        " " + row.caption + " " + row.preview)
+        .toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      rows.push(row);
+    });
+  });
+  return { total: total, voice: voice,
+    audio: total - voice, items: rows,
+    query: q, filter: f };
+}
+function voicePanelHeader(panel) {
+  var scope = "Only voice notes and audio in the " +
+    "retained window in this browser are listed. " +
+    "Play fetches the bytes with your owner header; " +
+    "audio past its server expiry answers expired " +
+    "in words instead of playing.";
+  if (!panel.total) {
+    return "Voice — none in this window. " + scope;
+  }
+  var head = "Voice — " + panel.total +
+    (panel.total === 1 ? " item" : " items") + ", " +
+    panel.voice + " voice, " + panel.audio +
+    " other audio. ";
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No voice or audio matches that search " +
+      "or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function voiceItemLabel(row) {
+  var parts = [(row.voice ? "voice" : "audio") +
+    " · from " + row.sender];
+  if (row.caption) parts.push(row.caption);
+  if (row.name) parts.push("[" + row.name + "]");
+  if (row.preview) parts.push(row.preview);
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+function voicePlayStateLabel(state) {
+  if (state === "loading") return "Loading audio…";
+  if (state === "playing") return "Playing";
+  if (state === "paused") return "Paused";
+  if (state === "ended") return "Finished — play again";
+  if (state === "unavailable") {
+    return "Audio unavailable";
+  }
+  return "Not played yet";
+}
+/* voice-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6256,7 +6381,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -7171,6 +7296,108 @@ renderQuotedPanel();};
 var quotedFilter=document.getElementById("quotedfilter");
 if(quotedFilter)quotedFilter.onchange=function(){
 renderQuotedPanel();};
+
+var voiceOpen=false;var voiceUrls={};var voiceSignature="";
+function jumpToVoiceRow(row){
+var entry=transcript[row.index];var ok=false;
+if(entry&&entry._node){
+var list=Array.isArray(entry.attachments)?entry.attachments:
+(entry.media?[entry.media]:[]);
+list.forEach(function(m){var d=exportAttachment(m);
+if(d&&d.id===row.mediaId&&d.kind==="audio")ok=true;});}
+if(!ok){meta.textContent="That voice note is no longer in "+
+"this browser's retained window.";return;}
+transcript.forEach(function(e){
+if(e._node)e._node.classList.remove("pincurrent");});
+entry._node.classList.add("pincurrent");
+if(entry._node.scrollIntoView)
+entry._node.scrollIntoView({block:"center",
+behavior:"smooth"});}
+function renderVoicePanel(){
+var total=buildVoicePanel(transcript,syncFloor,"","all").total;
+var toggle=document.getElementById("voicetoggle");
+if(toggle){toggle.textContent=total?
+"Voice ("+total+")":"Voice";
+toggle.setAttribute("aria-expanded",
+voiceOpen?"true":"false");}
+var bar=document.getElementById("voicebar");
+if(!bar)return;
+bar.hidden=!voiceOpen;
+if(!voiceOpen){voiceSignature="";return;}
+var search=document.getElementById("voicesearch");
+var filter=document.getElementById("voicefilter");
+var panel=buildVoicePanel(transcript,syncFloor,
+search?search.value:"",filter?filter.value:"all");
+var signature=panel.query+"|"+panel.filter+"|"+
+panel.items.map(function(r){return r.mediaId;}).join(",");
+if(signature===voiceSignature)return;
+voiceSignature=signature;
+document.getElementById("voicehead").textContent=
+voicePanelHeader(panel);
+var list=document.getElementById("voicelist");
+list.textContent="";
+panel.items.forEach(function(row){
+var div=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=voiceItemLabel(row);
+div.appendChild(label);
+var state=document.createElement("span");
+state.textContent=voicePlayStateLabel("idle");
+var player=document.createElement("audio");
+player.controls=true;player.preload="none";
+var play=document.createElement("button");
+play.type="button";play.textContent="Play";
+(function(r,p,st,btn){
+["play","pause","ended","error"].forEach(function(ev){
+p.addEventListener(ev,function(){
+st.textContent=voicePlayStateLabel(
+ev==="play"?"playing":ev==="pause"?
+(p.ended?"ended":"paused"):ev==="ended"?"ended":
+"unavailable");});});
+btn.onclick=function(){
+if(p.src){p.play();return;}
+st.textContent=voicePlayStateLabel("loading");
+if(voiceUrls[r.mediaId]){p.src=voiceUrls[r.mediaId];
+p.play();return;}
+var headers={};if(tok())headers["X-Console-Token"]=tok();
+fetch("/console/media?id="+encodeURIComponent(r.mediaId),
+{headers:headers}).then(function(resp){
+if(resp.status===403){
+document.getElementById("tokenbox").hidden=false;
+throw new Error("locked: enter the console token "+
+"and try again");}
+if(!resp.ok)throw new Error(resp.status===410?
+"this media expired or is no longer available":
+"console answered "+resp.status);return resp.blob();})
+.then(function(blob){
+var url=URL.createObjectURL(blob);
+voiceUrls[r.mediaId]=url;p.src=url;p.play();})
+.catch(function(err){
+st.textContent=voicePlayStateLabel("unavailable")+
+": "+err.message;});};
+})(row,player,state,play);
+div.appendChild(play);div.appendChild(player);
+var speedBtn=wireAudioPlayer(player);
+if(speedBtn)div.appendChild(speedBtn);
+div.appendChild(state);
+var jump=document.createElement("button");
+jump.type="button";jump.textContent="Jump to message";
+(function(r){jump.onclick=function(){
+jumpToVoiceRow(r);};})(row);
+div.appendChild(jump);
+list.appendChild(div);});}
+var voiceToggle=document.getElementById("voicetoggle");
+if(voiceToggle)voiceToggle.onclick=function(){
+voiceOpen=!voiceOpen;renderVoicePanel();};
+var voiceClose=document.getElementById("voiceclose");
+if(voiceClose)voiceClose.onclick=function(){
+voiceOpen=false;renderVoicePanel();};
+var voiceSearch=document.getElementById("voicesearch");
+if(voiceSearch)voiceSearch.oninput=function(){
+renderVoicePanel();};
+var voiceFilter=document.getElementById("voicefilter");
+if(voiceFilter)voiceFilter.onchange=function(){
+renderVoicePanel();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;

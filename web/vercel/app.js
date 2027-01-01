@@ -3472,6 +3472,131 @@ function quotedItemLabel(row) {
   return parts.join(" · ");
 }
 /* quoted-panel:end */
+/* voice-panel:start — pure voice/audio panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists retained-window voice notes and audio
+ * attachments in one place with in-panel playback; the
+ * gallery mixes every media kind and its audio rows only
+ * jump. Descriptors only (opaque id via exportAttachment):
+ * bytes are fetched with the owner header when Play is
+ * pressed, never from a credential in a URL, and media
+ * past its server TTL answers expired in words. Queued,
+ * undelivered, deleted and forged entries never list;
+ * words at/under the clear floor never list. */
+function voicePanelFilter(raw) {
+  return ["voice", "audio", "you", "devon"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function buildVoicePanel(rawEntries, floor, query, filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase();
+  var f = voicePanelFilter(filter);
+  var rows = [], total = 0, voice = 0, seen = {};
+  entries.forEach(function (entry, idx) {
+    if (!entry || typeof entry !== "object" ||
+        entry.undelivered === true ||
+        entry.queued === true ||
+        entry.deleted === true) return;
+    var role = entry.role === "user" ? "you" : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof entry.seq === "number" && entry.seq > 0)
+      ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    var list = [];
+    (Array.isArray(entry.attachments)
+      ? entry.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(entry.media);
+      if (single) list = [single];
+    }
+    var preview = String(entry.text || "")
+      .replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    list.forEach(function (d) {
+      if (d.kind !== "audio" || seen[d.id]) return;
+      seen[d.id] = true;
+      total += 1;
+      var isVoice = d.voice === true;
+      if (isVoice) voice += 1;
+      if (f === "voice" && !isVoice) return;
+      if (f === "audio" && isVoice) return;
+      if ((f === "you" || f === "devon") && role !== f) {
+        return;
+      }
+      var row = { index: idx, mediaId: d.id,
+        voice: isVoice,
+        sender: role === "devon" ? "Devon" : "you",
+        role: role, name: d.name, caption: d.caption,
+        preview: preview,
+        ts: (typeof entry.ts === "number" &&
+          isFinite(entry.ts) && entry.ts > 0)
+          ? entry.ts : 0 };
+      var hay = (row.sender + " " +
+        (isVoice ? "voice" : "audio") + " " + row.name +
+        " " + row.caption + " " + row.preview)
+        .toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      rows.push(row);
+    });
+  });
+  return { total: total, voice: voice,
+    audio: total - voice, items: rows,
+    query: q, filter: f };
+}
+function voicePanelHeader(panel) {
+  var scope = "Only voice notes and audio in the " +
+    "retained window in this browser are listed. " +
+    "Play fetches the bytes with your owner header; " +
+    "audio past its server expiry answers expired " +
+    "in words instead of playing.";
+  if (!panel.total) {
+    return "Voice — none in this window. " + scope;
+  }
+  var head = "Voice — " + panel.total +
+    (panel.total === 1 ? " item" : " items") + ", " +
+    panel.voice + " voice, " + panel.audio +
+    " other audio. ";
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No voice or audio matches that search " +
+      "or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function voiceItemLabel(row) {
+  var parts = [(row.voice ? "voice" : "audio") +
+    " · from " + row.sender];
+  if (row.caption) parts.push(row.caption);
+  if (row.name) parts.push("[" + row.name + "]");
+  if (row.preview) parts.push(row.preview);
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+function voicePlayStateLabel(state) {
+  if (state === "loading") return "Loading audio…";
+  if (state === "playing") return "Playing";
+  if (state === "paused") return "Paused";
+  if (state === "ended") return "Finished — play again";
+  if (state === "unavailable") {
+    return "Audio unavailable";
+  }
+  return "Not played yet";
+}
+/* voice-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6609,6 +6734,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderUndeliveredPanel();
     renderEditedPanel();
     renderQuotedPanel();
+    renderVoicePanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -9626,6 +9752,161 @@ function lightboxDownloadName(m){
   if (chatQuotedFilter) {
     chatQuotedFilter.addEventListener("change",
       renderQuotedPanel);
+  }
+
+  var chatVoiceOpen = false;
+  var chatVoiceUrls = {};
+  var chatVoiceSignature = "";
+  function jumpToVoiceRow(row) {
+    var entry = chatTranscript[row.index];
+    var ok = false;
+    if (entry && entry._node) {
+      var list = Array.isArray(entry.attachments)
+        ? entry.attachments
+        : (entry.media ? [entry.media] : []);
+      list.forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && d.id === row.mediaId &&
+            d.kind === "audio") ok = true;
+      });
+    }
+    if (!ok) {
+      toast("That voice note is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderVoicePanel() {
+    var total = buildVoicePanel(
+      chatTranscript, chatSyncFloor, "", "all").total;
+    var toggle = $("chat-voice-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Voice (" + total + ")" : "Voice";
+      toggle.setAttribute("aria-expanded",
+        chatVoiceOpen ? "true" : "false");
+    }
+    var bar = $("chat-voice-bar");
+    if (!bar) return;
+    bar.hidden = !chatVoiceOpen;
+    if (!chatVoiceOpen) { chatVoiceSignature = ""; return; }
+    var search = $("chat-voice-search");
+    var filter = $("chat-voice-filter");
+    var panel = buildVoicePanel(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      filter ? filter.value : "all");
+    /* Rebuilding the list would kill a playing player, so
+     * an unchanged panel (same rows, search and filter)
+     * is left exactly as it is. */
+    var signature = panel.query + "|" + panel.filter +
+      "|" + panel.items.map(function (r) {
+        return r.mediaId;
+      }).join(",");
+    if (signature === chatVoiceSignature) return;
+    chatVoiceSignature = signature;
+    $("chat-voice-head").textContent =
+      voicePanelHeader(panel);
+    var list = $("chat-voice-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = voiceItemLabel(row);
+      div.appendChild(label);
+      var state = document.createElement("span");
+      state.textContent = voicePlayStateLabel("idle");
+      var player = document.createElement("audio");
+      player.controls = true;
+      player.preload = "none";
+      var play = document.createElement("button");
+      play.type = "button";
+      play.textContent = "Play";
+      (function (r, p, st, btn) {
+        ["play", "pause", "ended", "error"]
+          .forEach(function (ev) {
+            p.addEventListener(ev, function () {
+              st.textContent = voicePlayStateLabel(
+                ev === "play" ? "playing"
+                : ev === "pause"
+                  ? (p.ended ? "ended" : "paused")
+                : ev === "ended" ? "ended"
+                : "unavailable");
+            });
+          });
+        btn.addEventListener("click", function () {
+          if (p.src) { p.play(); return; }
+          st.textContent = voicePlayStateLabel("loading");
+          if (chatVoiceUrls[r.mediaId]) {
+            p.src = chatVoiceUrls[r.mediaId];
+            p.play();
+            return;
+          }
+          apiBlob("/console/media?id=" +
+            encodeURIComponent(r.mediaId))
+            .then(function (blob) {
+              var url = URL.createObjectURL(blob);
+              chatVoiceUrls[r.mediaId] = url;
+              p.src = url;
+              p.play();
+            })
+            .catch(function (err) {
+              st.textContent =
+                voicePlayStateLabel("unavailable") +
+                ": " + err.message;
+            });
+        });
+      })(row, player, state, play);
+      div.appendChild(play);
+      div.appendChild(player);
+      var speedBtn = wireAudioPlayer(player);
+      if (speedBtn) div.appendChild(speedBtn);
+      div.appendChild(state);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (r) {
+        jump.addEventListener("click", function () {
+          jumpToVoiceRow(r);
+        });
+      })(row);
+      div.appendChild(jump);
+      list.appendChild(div);
+    });
+  }
+  var chatVoiceToggle = $("chat-voice-toggle");
+  if (chatVoiceToggle) {
+    chatVoiceToggle.addEventListener("click",
+      function () {
+        chatVoiceOpen = !chatVoiceOpen;
+        renderVoicePanel();
+      });
+  }
+  var chatVoiceClose = $("chat-voice-close");
+  if (chatVoiceClose) {
+    chatVoiceClose.addEventListener("click",
+      function () {
+        chatVoiceOpen = false;
+        renderVoicePanel();
+      });
+  }
+  var chatVoiceSearch = $("chat-voice-search");
+  if (chatVoiceSearch) {
+    chatVoiceSearch.addEventListener("input",
+      renderVoicePanel);
+  }
+  var chatVoiceFilter = $("chat-voice-filter");
+  if (chatVoiceFilter) {
+    chatVoiceFilter.addEventListener("change",
+      renderVoicePanel);
   }
 
   var chatStatsOpen = false;

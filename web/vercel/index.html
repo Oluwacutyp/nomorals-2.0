@@ -153,6 +153,7 @@
         <button id="chat-undelivered-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-undelivered-bar">Undelivered</button>
         <button id="chat-edited-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-edited-bar">Edited &amp; deleted</button>
         <button id="chat-quoted-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-quoted-bar">Quoted</button>
+        <button id="chat-voice-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-voice-bar">Voice</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -215,6 +216,13 @@
         <label>Show <select id="chat-quoted-filter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label>
         <div id="chat-quoted-list"></div>
         <button id="chat-quoted-close" class="btn btn-ghost" type="button">Close quoted</button>
+      </div>
+      <div id="chat-voice-bar" hidden aria-label="Voice panel">
+        <div id="chat-voice-head" role="status"></div>
+        <input id="chat-voice-search" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio">
+        <label>Show <select id="chat-voice-filter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+        <div id="chat-voice-list"></div>
+        <button id="chat-voice-close" class="btn btn-ghost" type="button">Close voice</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
