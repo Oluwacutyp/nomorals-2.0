@@ -654,6 +654,131 @@ function visibleReactions(reactions, floor) {
   });
 }
 /* reactions:end */
+/* outbox:start — pure offline-outbox logic, node-tested by
+ * extraction. A send that cannot reach Devon (network failure,
+ * 408/429, or a 5xx) queues in this browser instead of dying
+ * undelivered: visible queued state, order preserved (the head
+ * retries first, new sends never leapfrog), auto-retry with
+ * backoff on reconnect, cancellable, and delivered exactly
+ * once — every send carries a client_id the server dedupes,
+ * so a retry after a lost response cannot double-deliver.
+ * Bounds are honest: at most 20 queued messages and 4 MB of
+ * queued payload (attachments ride as base64 inside that);
+ * anything over refuses in words, never a silent drop. */
+var OUTBOX_MAX_ITEMS = 20;
+var OUTBOX_MAX_BYTES = 4000000;
+function outboxBackoffMs(attempts) {
+  var n = Math.max(0, Math.min(6, Math.floor(attempts) || 0));
+  return Math.min(60000, 1000 * Math.pow(2, n));
+}
+function isRetryableSendError(err) {
+  if (!err || typeof err.status !== "number" || !err.status) {
+    return true;
+  }
+  return err.status === 408 || err.status === 429 ||
+    err.status >= 500;
+}
+function cleanOutboxItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
+      !raw.payload || typeof raw.payload !== "object" ||
+      typeof raw.payload.text !== "string") return null;
+  var payload = { text: raw.payload.text.slice(0, 20000) };
+  if (raw.payload.reply_to !== undefined &&
+      raw.payload.reply_to !== "") {
+    if (typeof raw.payload.reply_to !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(raw.payload.reply_to)) {
+      return null;
+    }
+    payload.reply_to = raw.payload.reply_to;
+  }
+  if (raw.payload.attachments !== undefined) {
+    if (!Array.isArray(raw.payload.attachments) ||
+        raw.payload.attachments.length > 10) return null;
+    var atts = [];
+    for (var i = 0; i < raw.payload.attachments.length; i++) {
+      var a = raw.payload.attachments[i];
+      if (!a || typeof a !== "object" ||
+          typeof a.data_b64 !== "string" || !a.data_b64) {
+        return null;
+      }
+      atts.push({
+        name: String(a.name || "file").slice(0, 200),
+        mime: String(a.mime || "").slice(0, 100),
+        data_b64: a.data_b64,
+        voice: a.voice === true });
+    }
+    if (atts.length) payload.attachments = atts;
+  }
+  if (!payload.text.trim() &&
+      !payload.attachments) return null;
+  var item = {
+    client_id: raw.client_id,
+    label: String(raw.label || payload.text).slice(0, 20000),
+    attempts: Math.max(0, Math.floor(raw.attempts) || 0),
+    queued_ts: typeof raw.queued_ts === "number"
+      ? raw.queued_ts : 0,
+    payload: payload };
+  var q = cleanQuote(raw.quote);
+  if (q) item.quote = q;
+  return item;
+}
+function cleanOutbox(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (entry) {
+    var item = cleanOutboxItem(entry);
+    if (item && !seen[item.client_id] &&
+        out.length < OUTBOX_MAX_ITEMS) {
+      seen[item.client_id] = true;
+      out.push(item);
+    }
+  });
+  return out;
+}
+function outboxBytes(items) {
+  try { return JSON.stringify(items).length; }
+  catch (e) { return OUTBOX_MAX_BYTES + 1; }
+}
+function planOutboxAdd(items, rawItem) {
+  var queue = cleanOutbox(items);
+  var item = cleanOutboxItem(rawItem);
+  if (!item) {
+    return { ok: false, items: queue,
+      error: "that message cannot be queued offline — it " +
+        "stays undelivered here; reconnect and resend it" };
+  }
+  var existing = queue.filter(function (q) {
+    return q.client_id === item.client_id;
+  });
+  if (existing.length) return { ok: true, items: queue };
+  if (queue.length >= OUTBOX_MAX_ITEMS) {
+    return { ok: false, items: queue,
+      error: "the offline outbox already holds " +
+        OUTBOX_MAX_ITEMS + " queued messages — this one " +
+        "stays undelivered here; reconnect or cancel a " +
+        "queued message, then resend" };
+  }
+  if (outboxBytes([item]) > OUTBOX_MAX_BYTES) {
+    return { ok: false, items: queue,
+      error: "that message is too large to queue offline " +
+        "(over the 4 MB queued-payload limit, attachments " +
+        "included) — it stays undelivered here and your " +
+        "picks are kept; reconnect and resend" };
+  }
+  if (outboxBytes(queue.concat([item])) > OUTBOX_MAX_BYTES) {
+    return { ok: false, items: queue,
+      error: "the offline outbox is full (4 MB of queued " +
+        "payload) — this message stays undelivered here; " +
+        "reconnect or cancel a queued message, then resend" };
+  }
+  return { ok: true, items: queue.concat([item]) };
+}
+function queuedEntryText(label) {
+  return "Queued — will send when Devon is reachable: " + label;
+}
+/* outbox:end */
 
 
   /* transcript-search:start — pure search logic, node-tested by
@@ -1145,6 +1270,11 @@ function visibleReactions(reactions, floor) {
     }
     if (list.length) { e.media = list[0]; e.attachments = list; }
     if (r.undelivered === true) e.undelivered = true;
+    if (r.queued === true &&
+        typeof r.client_id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(r.client_id)) {
+      e.queued = true; e.client_id = r.client_id;
+    }
     if (typeof r.id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(r.id)) e.id = r.id;
     if (typeof r.seq === "number" && r.seq > 0) {
@@ -1188,7 +1318,9 @@ function visibleReactions(reactions, floor) {
       });
     } else {
       chatAdd(e.role,
-        (e.undelivered ? "Undelivered — " : "") + e.text, false,
+        e.queued ? queuedEntryText(e.text)
+          : (e.undelivered ? "Undelivered — " : "") + e.text,
+        false,
         { id: e.id, seq: e.seq, quote: e.quote,
           undelivered: e.undelivered, entry: e });
     }
@@ -1227,6 +1359,19 @@ function visibleReactions(reactions, floor) {
     if (opts && opts.deleted) row.classList.add("chat-deleted");
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
+    if (opts && opts.entry && opts.entry.queued &&
+        opts.entry.client_id) {
+      row.classList.add("chat-queued");
+      var cb = el("button", "chat-cancel-queued",
+        "Cancel queued");
+      cb.type = "button";
+      (function (cid) {
+        cb.addEventListener("click", function () {
+          cancelQueued(cid);
+        });
+      })(opts.entry.client_id);
+      bubble.appendChild(cb);
+    }
     if (opts && opts.entry) {
       editDeleteButtons(opts.entry, bubble);
       var pb = pinButton(opts.entry);
@@ -1443,7 +1588,7 @@ function visibleReactions(reactions, floor) {
   }
   function importLegacyTranscript() {
     var legacy = chatTranscript.filter(function (e) {
-      return !e.id && !e.undelivered;
+      return !e.id && !e.undelivered && !e.queued;
     });
     if (!legacy.length) return Promise.resolve();
     legacy.forEach(function (e) {
@@ -1711,6 +1856,197 @@ function visibleReactions(reactions, floor) {
     return out;
   }
 
+  /* Offline outbox DOM: queued sends persist in localStorage
+   * (payload included, bounds in the pure block), render as
+   * queued transcript entries with a Cancel button, and flush
+   * head-first with backoff on load / online / timer. The
+   * server dedupes client_id, so a retry after a lost
+   * response delivers exactly once. */
+  var CHAT_OUTBOX_KEY = "devon.web.outbox.v1";
+  var outbox = [], outboxTimer = null, outboxBusy = false;
+  function loadOutbox() {
+    try {
+      outbox = cleanOutbox(JSON.parse(
+        localStorage.getItem(CHAT_OUTBOX_KEY) || "[]"));
+    } catch (e) { outbox = []; }
+  }
+  function saveOutbox() {
+    try {
+      localStorage.setItem(CHAT_OUTBOX_KEY,
+        JSON.stringify(outbox));
+      return true;
+    } catch (e) { return false; }
+  }
+  function mintClientId() {
+    return "c-" + Math.random().toString(36).slice(2) +
+      Date.now().toString(36);
+  }
+  function queuedEntry(item) {
+    return chatTranscript.filter(function (e) {
+      return e.client_id === item.client_id;
+    })[0] || null;
+  }
+  function ensureQueuedEntries() {
+    var changed = false;
+    outbox.forEach(function (item) {
+      if (!queuedEntry(item)) {
+        var e = { role: "user", text: item.label,
+          queued: true, client_id: item.client_id };
+        if (item.quote) e.quote = item.quote;
+        chatTranscript.push(e);
+        changed = true;
+      }
+    });
+    if (changed) saveChatState();
+  }
+  function cancelQueued(clientId) {
+    outbox = outbox.filter(function (q) {
+      return q.client_id !== clientId;
+    });
+    saveOutbox();
+    chatTranscript = chatTranscript.filter(function (e) {
+      return e.client_id !== clientId;
+    });
+    saveChatState();
+    renderChatAll();
+    $("chat-meta").textContent =
+      "Queued message cancelled — it was not sent.";
+    scheduleOutbox(0);
+  }
+  function queueSend(item, mine) {
+    var plan = planOutboxAdd(outbox, item);
+    if (!plan.ok) return plan;
+    var before = outbox;
+    outbox = plan.items;
+    if (!saveOutbox()) {
+      outbox = before;
+      return { ok: false, error:
+        "this browser would not store the queued message " +
+        "(storage full or blocked) — it stays undelivered " +
+        "here; reconnect and resend" };
+    }
+    mine.queued = true;
+    mine.client_id = item.client_id;
+    delete mine.undelivered;
+    saveChatState();
+    renderChatAll();
+    scheduleOutbox(outboxBackoffMs(item.attempts));
+    return { ok: true };
+  }
+  function scheduleOutbox(ms) {
+    if (outboxTimer) clearTimeout(outboxTimer);
+    if (!outbox.length) return;
+    outboxTimer = setTimeout(flushOutbox,
+      Math.max(0, ms || 0));
+  }
+  function applySendSuccess(mine, resp, text, replyTarget) {
+    delete mine.queued;
+    delete mine.client_id;
+    if (resp && resp.entry_id && chatTranscript.some(
+        function (e) {
+          return e !== mine && e.id === resp.entry_id;
+        })) {
+      chatTranscript = chatTranscript.filter(function (e) {
+        return e !== mine;
+      });
+      saveChatState();
+      renderChatAll();
+      return;
+    }
+    var list = resp && resp.attachments &&
+        resp.attachments.length
+      ? resp.attachments
+      : (resp && resp.media ? [resp.media] : []);
+    if (list.length) {
+      var at = chatTranscript.indexOf(mine);
+      if (at >= 0) chatTranscript.splice(at, 1);
+      saveChatState();
+      list.forEach(function (media, i) {
+        chatAddMedia(media, i === 0,
+          { id: resp.entry_id, seq: resp.seq, role: "user",
+            text: text || undefined,
+            quote: i === 0
+              ? (resp.quote || replyTarget) : undefined,
+            attachments: i === 0 ? list : undefined,
+            entry: i === 0 ? { id: resp.entry_id,
+              seq: resp.seq, role: "user",
+              text: mine.text } : undefined });
+      });
+      renderChatAll();
+    } else {
+      if (resp && resp.entry_id) mine.id = resp.entry_id;
+      if (resp && resp.seq) mine.seq = resp.seq;
+      var sq = cleanQuote(resp && resp.quote);
+      if (sq) mine.quote = sq;
+      saveChatState();
+      renderChatAll();
+    }
+  }
+  function flushOutbox() {
+    if (outboxBusy || !outbox.length) return;
+    if (settings.mode === "direct" && !settings.apiBase) {
+      scheduleOutbox(60000);
+      return;
+    }
+    ensureQueuedEntries();
+    var item = outbox[0];
+    outboxBusy = true;
+    var payload = { text: item.payload.text,
+      session_id: chatSessionId, client_id: item.client_id };
+    if (item.payload.reply_to) {
+      payload.reply_to = item.payload.reply_to;
+    }
+    if (item.payload.attachments) {
+      payload.attachments = item.payload.attachments;
+    }
+    var proceed = false;
+    api("/console/message",
+      { method: "POST", body: payload }).then(function (resp) {
+      outbox = outbox.slice(1);
+      saveOutbox();
+      proceed = true;
+      var mine = queuedEntry(item);
+      if (mine) {
+        applySendSuccess(mine, resp, item.payload.text,
+          item.quote);
+      }
+      chatWaitingSince = Date.now();
+      $("chat-meta").textContent = "Devon is working…";
+      scheduleConsolePoll();
+      return pollConsole();
+    }).catch(function (err) {
+      if (isRetryableSendError(err)) {
+        item.attempts = (item.attempts || 0) + 1;
+        saveOutbox();
+        $("chat-meta").textContent =
+          "Queued — Devon unreachable, retrying " +
+          "automatically (" + outbox.length + " queued).";
+        scheduleOutbox(outboxBackoffMs(item.attempts));
+      } else {
+        outbox = outbox.slice(1);
+        saveOutbox();
+        proceed = true;
+        var mine = queuedEntry(item);
+        if (mine) {
+          delete mine.queued;
+          delete mine.client_id;
+          mine.undelivered = true;
+          saveChatState();
+          renderChatAll();
+        }
+        chatAdd("devon",
+          "That queued message did not reach Devon: " +
+          err.message, true, { undelivered: true });
+      }
+    }).then(function () {
+      outboxBusy = false;
+      if (proceed && outbox.length) flushOutbox();
+    });
+  }
+  window.addEventListener("online", function () {
+    scheduleOutbox(0);
+  });
+
   function sendChat(text, items) {
     var input = $("chat-input");
     var sendBtn = $("chat-send");
@@ -1726,6 +2062,7 @@ function visibleReactions(reactions, floor) {
     sendBtn.disabled = true;
     $("chat-meta").textContent =
       items.length ? "Uploading to Devon…" : "Sending to Devon…";
+    var clientId = mintClientId();
     var prepare = Promise.all(items.map(function (it) {
       return fileToB64(it.file).then(function (b64) {
         return { name: it.name || it.file.name,
@@ -1733,15 +2070,13 @@ function visibleReactions(reactions, floor) {
           data_b64: b64, voice: !!it.voice };
       });
     })).then(function (attachments) {
-      var payload = { text: text, session_id: chatSessionId };
+      var payload = { text: text, session_id: chatSessionId,
+        client_id: clientId };
       if (replyTarget) payload.reply_to = replyTarget.id;
       if (attachments.length) payload.attachments = attachments;
       return payload;
     });
-    return prepare.then(function (payload) {
-      return api("/console/message",
-        { method: "POST", body: payload });
-    }).then(function (resp) {
+    function captured() {
       clearReply();
       pickedFiles = [];
       renderPicked();
@@ -1752,67 +2087,64 @@ function visibleReactions(reactions, floor) {
       var voiceBox = $("chat-voice");
       if (voiceBox) voiceBox.checked = false;
       clearRecording();
-      var list = resp && resp.attachments && resp.attachments.length
-        ? resp.attachments
-        : (resp && resp.media ? [resp.media] : []);
-      if (list.length) {
-        /* Swap the optimistic text bubble for the real media
-         * entry (descriptors only) so this device and synced
-         * devices render the same attachments. */
-        var at = chatTranscript.indexOf(mine);
-        if (at >= 0) chatTranscript.splice(at, 1);
-        if (mine._bubble && mine._bubble.parentNode &&
-            mine._bubble.parentNode.parentNode) {
-          mine._bubble.parentNode.parentNode.removeChild(
-            mine._bubble.parentNode);
-        }
-        list.forEach(function (media, i) {
-          chatAddMedia(media, i === 0,
-            { id: resp.entry_id, seq: resp.seq, role: "user",
-              text: text || undefined,
-              quote: i === 0
-                ? (resp.quote || replyTarget) : undefined,
-              attachments: i === 0 ? list : undefined,
-              entry: i === 0 ? { id: resp.entry_id,
-                seq: resp.seq, role: "user",
-                text: label } : undefined });
-        });
-      } else {
-        if (resp && resp.entry_id) mine.id = resp.entry_id;
-        if (resp && resp.seq) mine.seq = resp.seq;
-        var sq = cleanQuote(resp && resp.quote);
-        if (sq) mine.quote = sq;
-        saveChatState();
-        if (mine._bubble && !mine._replyBtn) {
-          var rb2 = replyButton(mine);
-          if (rb2) mine._bubble.appendChild(rb2);
-          editDeleteButtons(mine, mine._bubble);
-          var pb2 = pinButton(mine);
-          if (pb2) mine._bubble.appendChild(pb2);
-          var xb2 = reactionBar(mine);
-          if (xb2) mine._bubble.appendChild(xb2);
-          refreshReactions();
-        }
-      }
-      chatWaitingSince = Date.now();
-      $("chat-meta").textContent = "Devon is working…";
-      scheduleConsolePoll();
-      return pollConsole();
-    }).catch(function (err) {
-      /* Honest failure: the turn stays visible, labelled undelivered,
-       * instead of silently diverging from Devon's context. It is
-       * local-only and never imports into the synced transcript.
-       * Picks stay so a refused file can be removed and resent. */
+    }
+    function undelivered(err, note) {
+      /* Honest final failure: visible, labelled undelivered,
+       * local-only, never imports. Picks stay for resend. */
       mine.undelivered = true;
       saveChatState();
-      if (mine._body) {
-        mine._body.textContent = "Undelivered — " + mine.text;
-      } else if (mine._bubble) {
-        mine._bubble.textContent = "Undelivered — " + mine.text;
-      }
-      chatAdd("devon", "That did not reach Devon: " + err.message,
+      renderChatAll();
+      chatAdd("devon", note ||
+        ("That did not reach Devon: " + err.message),
         true, { undelivered: true });
       $("chat-meta").textContent = "";
+    }
+    function tryQueue(payload, attempts, cause) {
+      var stored = { text: payload.text };
+      if (payload.reply_to) stored.reply_to = payload.reply_to;
+      if (payload.attachments) {
+        stored.attachments = payload.attachments;
+      }
+      var item = { client_id: clientId, label: label,
+        attempts: attempts, queued_ts: Date.now(),
+        payload: stored };
+      if (replyTarget) item.quote = replyTarget;
+      var plan = queueSend(item, mine);
+      if (plan.ok) {
+        captured();
+        $("chat-meta").textContent =
+          "Queued — Devon unreachable; this will send " +
+          "automatically when the connection returns (" +
+          outbox.length + " queued).";
+      } else {
+        undelivered(cause, "That did not reach Devon: " +
+          cause.message + " — and " + plan.error + ".");
+      }
+    }
+    return prepare.then(function (payload) {
+      if (outbox.length) {
+        /* Order preserved: never leapfrog a queued send. */
+        tryQueue(payload, 0,
+          new Error("earlier messages are still queued"));
+        return null;
+      }
+      return api("/console/message",
+        { method: "POST", body: payload }).then(function (resp) {
+        captured();
+        applySendSuccess(mine, resp, text, replyTarget);
+        chatWaitingSince = Date.now();
+        $("chat-meta").textContent = "Devon is working…";
+        scheduleConsolePoll();
+        return pollConsole();
+      }).catch(function (err) {
+        if (isRetryableSendError(err)) {
+          tryQueue(payload, 1, err);
+        } else {
+          undelivered(err);
+        }
+      });
+    }).catch(function (err) {
+      undelivered(err);
     }).finally(function () {
       input.disabled = false;
       sendBtn.disabled = false;
@@ -2591,14 +2923,16 @@ function visibleReactions(reactions, floor) {
       localStorage.setItem(CHAT_CURSOR_KEY,
         String(chatSyncCursor));
     } catch (e) { /* ignore */ }
-    chatTranscript = [];
+    chatTranscript = chatTranscript.filter(function (e) {
+      return e.queued;
+    });
     clearReply();
     clearTranscriptSearch();
     renderPins();
     refreshReactions();
     newChatSession();
     saveChatState();
-    $("chat-log").innerHTML = "";
+    renderChatAll();
     $("chat-meta").textContent = "";
     chatAdd("devon", "Cleared in this browser only — the synced " +
       "transcript still exists on Devon and other devices, and new " +
@@ -2655,7 +2989,7 @@ function visibleReactions(reactions, floor) {
             String(chatSyncCursor));
         } catch (e) { /* ignore */ }
         chatTranscript = chatTranscript.filter(function (e) {
-          return e.undelivered;
+          return e.undelivered || e.queued;
         });
         chatPins = [];
         chatReactions = [];
@@ -2774,6 +3108,10 @@ function visibleReactions(reactions, floor) {
       "and commands as chat. Open Settings, enter my API address and " +
       "owner token, then say something — or try /menu.", false);
   }
+  loadOutbox();
+  ensureQueuedEntries();
+  if (outbox.length) renderChatAll();
+  scheduleOutbox(0);
   scheduleConsolePoll(); /* drain replies + sync other devices */
   syncTranscript();
   route();

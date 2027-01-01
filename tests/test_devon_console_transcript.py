@@ -76,6 +76,9 @@ global.document = {
 };
 global.window = { scrollTo() {}, addEventListener() {} };
 global.setInterval = () => 0;
+const realSetTimeout = setTimeout;
+global.setTimeout = (fn, ms, ...a) =>
+  (ms > 100 ? 0 : realSetTimeout(fn, ms, ...a));
 global.URL.createObjectURL = () => "blob:fake";
 
 const calls = [];
@@ -149,6 +152,7 @@ const tick = () => new Promise((r) => setTimeout(r, 30));
     await tick(); await tick();
     out.afterSendLog = ids.log.textContent;
     out.saved = global.localStorage.getItem("devon.console.transcript.v1");
+    out.outbox = global.localStorage.getItem("devon.console.outbox.v1");
     ids.clear.onclick();
     out.afterClearSaved =
       global.localStorage.getItem("devon.console.transcript.v1");
@@ -208,16 +212,27 @@ class ConsoleTranscriptPageTests(unittest.TestCase):
             self.assertNotIn("token=", call["url"])
 
     def test_undelivered_send_persists_labelled_without_leaks(self):
+        # A 500 is retryable: the send queues in the offline
+        # outbox (visible, persisted) instead of dying
+        # undelivered; final refusals still land undelivered.
         out = _run_page("restore")
-        self.assertIn("Undelivered — That did not reach Devon: boom",
-                      out["afterSendLog"])
+        self.assertIn(
+            "Queued — will send when Devon is reachable: "
+            "are you there", out["afterSendLog"])
+        self.assertIn("Cancel queued", out["afterSendLog"])
+        outbox = json.loads(out["outbox"])
+        self.assertEqual(len(outbox), 1)
+        self.assertEqual(
+            outbox[0]["payload"]["text"], "are you there")
+        self.assertTrue(outbox[0]["client_id"])
+        self.assertNotIn("tok123", out["outbox"])
         saved = out["saved"]
         self.assertIsNotNone(saved)
         self.assertNotIn("/secret/server/path.png", saved)
         self.assertNotIn("leak-me", saved)
         self.assertNotIn("tok123", saved)
         entries = json.loads(saved)
-        self.assertTrue(any(e.get("undelivered") for e in entries))
+        self.assertTrue(any(e.get("queued") for e in entries))
         media = [e["media"] for e in entries if e.get("media")]
         self.assertEqual({m["id"] for m in media}, {"good1", "old1"})
         for descriptor in media:
@@ -229,8 +244,14 @@ class ConsoleTranscriptPageTests(unittest.TestCase):
 
     def test_clear_is_local_only(self):
         out = _run_page("restore")
-        self.assertIsNone(out["afterClearSaved"])
-        self.assertEqual(out["afterClearLog"], "")
+        # Synced history clears; a queued send is never
+        # silently dropped by a clear — it stays queued.
+        kept = json.loads(out["afterClearSaved"])
+        self.assertEqual(
+            [e["text"] for e in kept], ["are you there"])
+        self.assertTrue(kept[0].get("queued"))
+        self.assertIn("Queued —", out["afterClearLog"])
+        self.assertNotIn("hi devon", out["afterClearLog"])
         self.assertIn("Cleared in this browser only", out["meta"])
         self.assertIn("memory and session are untouched", out["meta"])
 

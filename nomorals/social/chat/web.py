@@ -61,6 +61,12 @@ its own HTTP in-process). Endpoints, all JSON:
   disk) so a bot restart inside the TTL does not kill transcript
   media; expired or vanished media answers an honest 410, never a
   silent blank.
+  A send may carry ``client_id`` (the offline outbox's
+  exactly-once key): the first delivery records it, and a retry
+  with the same id answers the original entry (``duplicate:
+  true``) without recording or delivering again — so a browser
+  that queued offline, or lost the response, can retry safely.
+  Dedupe records are bounded and persist with the transcript.
 * ``GET /console/transcript?after=<seq>&limit=<n>`` — the synced
   owner-seat transcript: every owner message and reply part this
   adapter records, bounded and (when a transcript directory is
@@ -194,6 +200,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row img,.row video{max-width:100%;border-radius:10px;display:block}
 .row audio{width:100%}.row a{color:#9fc3ff}
 .row.undelivered{outline:1px dashed #e0a458}
+.row.queued{outline:1px dashed #7aa7e0}
 .quote{border-left:3px solid #6ea8fe;padding:2px 8px;margin-bottom:6px;
 color:#c7d5e4;background:rgba(110,168,254,.12);border-radius:6px;font-size:.92em}
 button.reply,button.editbtn,button.deletebtn,button.pinbtn,button.reactbtn{background:none;
@@ -496,6 +503,131 @@ function visibleReactions(reactions, floor) {
   });
 }
 /* reactions:end */
+/* outbox:start — pure offline-outbox logic, node-tested by
+ * extraction. A send that cannot reach Devon (network failure,
+ * 408/429, or a 5xx) queues in this browser instead of dying
+ * undelivered: visible queued state, order preserved (the head
+ * retries first, new sends never leapfrog), auto-retry with
+ * backoff on reconnect, cancellable, and delivered exactly
+ * once — every send carries a client_id the server dedupes,
+ * so a retry after a lost response cannot double-deliver.
+ * Bounds are honest: at most 20 queued messages and 4 MB of
+ * queued payload (attachments ride as base64 inside that);
+ * anything over refuses in words, never a silent drop. */
+var OUTBOX_MAX_ITEMS = 20;
+var OUTBOX_MAX_BYTES = 4000000;
+function outboxBackoffMs(attempts) {
+  var n = Math.max(0, Math.min(6, Math.floor(attempts) || 0));
+  return Math.min(60000, 1000 * Math.pow(2, n));
+}
+function isRetryableSendError(err) {
+  if (!err || typeof err.status !== "number" || !err.status) {
+    return true;
+  }
+  return err.status === 408 || err.status === 429 ||
+    err.status >= 500;
+}
+function cleanOutboxItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
+      !raw.payload || typeof raw.payload !== "object" ||
+      typeof raw.payload.text !== "string") return null;
+  var payload = { text: raw.payload.text.slice(0, 20000) };
+  if (raw.payload.reply_to !== undefined &&
+      raw.payload.reply_to !== "") {
+    if (typeof raw.payload.reply_to !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(raw.payload.reply_to)) {
+      return null;
+    }
+    payload.reply_to = raw.payload.reply_to;
+  }
+  if (raw.payload.attachments !== undefined) {
+    if (!Array.isArray(raw.payload.attachments) ||
+        raw.payload.attachments.length > 10) return null;
+    var atts = [];
+    for (var i = 0; i < raw.payload.attachments.length; i++) {
+      var a = raw.payload.attachments[i];
+      if (!a || typeof a !== "object" ||
+          typeof a.data_b64 !== "string" || !a.data_b64) {
+        return null;
+      }
+      atts.push({
+        name: String(a.name || "file").slice(0, 200),
+        mime: String(a.mime || "").slice(0, 100),
+        data_b64: a.data_b64,
+        voice: a.voice === true });
+    }
+    if (atts.length) payload.attachments = atts;
+  }
+  if (!payload.text.trim() &&
+      !payload.attachments) return null;
+  var item = {
+    client_id: raw.client_id,
+    label: String(raw.label || payload.text).slice(0, 20000),
+    attempts: Math.max(0, Math.floor(raw.attempts) || 0),
+    queued_ts: typeof raw.queued_ts === "number"
+      ? raw.queued_ts : 0,
+    payload: payload };
+  var q = cleanQuote(raw.quote);
+  if (q) item.quote = q;
+  return item;
+}
+function cleanOutbox(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (entry) {
+    var item = cleanOutboxItem(entry);
+    if (item && !seen[item.client_id] &&
+        out.length < OUTBOX_MAX_ITEMS) {
+      seen[item.client_id] = true;
+      out.push(item);
+    }
+  });
+  return out;
+}
+function outboxBytes(items) {
+  try { return JSON.stringify(items).length; }
+  catch (e) { return OUTBOX_MAX_BYTES + 1; }
+}
+function planOutboxAdd(items, rawItem) {
+  var queue = cleanOutbox(items);
+  var item = cleanOutboxItem(rawItem);
+  if (!item) {
+    return { ok: false, items: queue,
+      error: "that message cannot be queued offline — it " +
+        "stays undelivered here; reconnect and resend it" };
+  }
+  var existing = queue.filter(function (q) {
+    return q.client_id === item.client_id;
+  });
+  if (existing.length) return { ok: true, items: queue };
+  if (queue.length >= OUTBOX_MAX_ITEMS) {
+    return { ok: false, items: queue,
+      error: "the offline outbox already holds " +
+        OUTBOX_MAX_ITEMS + " queued messages — this one " +
+        "stays undelivered here; reconnect or cancel a " +
+        "queued message, then resend" };
+  }
+  if (outboxBytes([item]) > OUTBOX_MAX_BYTES) {
+    return { ok: false, items: queue,
+      error: "that message is too large to queue offline " +
+        "(over the 4 MB queued-payload limit, attachments " +
+        "included) — it stays undelivered here and your " +
+        "picks are kept; reconnect and resend" };
+  }
+  if (outboxBytes(queue.concat([item])) > OUTBOX_MAX_BYTES) {
+    return { ok: false, items: queue,
+      error: "the offline outbox is full (4 MB of queued " +
+        "payload) — this message stays undelivered here; " +
+        "reconnect or cancel a queued message, then resend" };
+  }
+  return { ok: true, items: queue.concat([item]) };
+}
+function queuedEntryText(label) {
+  return "Queued — will send when Devon is reachable: " + label;
+}
+/* outbox:end */
 
 /* transcript-search:start — pure search logic, node-tested by
  * extraction. Search covers only the retained transcript window
@@ -588,6 +720,9 @@ if(r.edited===true)e.edited=true;
 if(!list.length){var m=cleanMedia(r.media);if(m)list=[m];}
 if(list.length){e.media=list[0];e.attachments=list;}
 if(r.undelivered===true)e.undelivered=true;
+if(r.queued===true&&typeof r.client_id==="string"&&
+/^[A-Za-z0-9_-]{1,128}$/.test(r.client_id)){
+e.queued=true;e.client_id=r.client_id;}
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);
 var q=cleanQuote(r.quote);if(q&&q.id!==e.id)e.quote=q;return e;}
@@ -618,7 +753,7 @@ searchPainted=[];
 transcript.forEach(function(e){
 if(e._body&&typeof e._displayText==="string")
 e._body.textContent=e._displayText;
-if(e._node)e._node.classList.remove("searchcurrent");});}
+if(e._node&&e._node.classList)e._node.classList.remove("searchcurrent");});}
 function searchStatusLine(q){
 var status=document.getElementById("searchstatus");if(!status)return;
 var prefix=searchMatches.length&&searchPos>=0?
@@ -627,10 +762,10 @@ status.textContent=prefix+
 searchStatusText(q,searchMatches.length,transcript.length);}
 function markSearchCurrent(scroll){
 transcript.forEach(function(e){
-if(e._node)e._node.classList.remove("searchcurrent");});
+if(e._node&&e._node.classList)e._node.classList.remove("searchcurrent");});
 var m=searchMatches[searchPos];
 var e=m&&transcript[m.index];
-if(e&&e._node){e._node.classList.add("searchcurrent");
+if(e&&e._node){if(e._node.classList)e._node.classList.add("searchcurrent");
 if(scroll&&e._node.scrollIntoView)
 e._node.scrollIntoView({block:"center",behavior:"smooth"});}}
 function applyTranscriptSearch(jumpFirst){
@@ -775,7 +910,7 @@ un.onclick=function(){setPin(pin.id,false);};
 item.appendChild(un);bar.appendChild(item);});}
 function pinButton(e){if(!canPinEntry(e))return null;
 var b=document.createElement("button");b.type="button";
-b.className="pinbtn";b.setAttribute("data-pin-id",e.id);
+b.className="pinbtn";if(b.setAttribute)b.setAttribute("data-pin-id",e.id);
 b.textContent=isPinned(pins,e.id)?"Unpin":"Pin";
 b.onclick=function(){setPin(e.id,!isPinned(pins,e.id));};
 return b;}
@@ -799,30 +934,36 @@ meta.textContent=d.emoji?
 "Could not react: "+err.message;});}
 function reactionBar(e){if(!canReactEntry(e))return null;
 var bar=document.createElement("div");bar.className="reactbar";
-bar.setAttribute("data-react-id",e.id);
-bar.setAttribute("aria-label","React to this message");
+if(bar.setAttribute){bar.setAttribute("data-react-id",e.id);
+bar.setAttribute("aria-label","React to this message");}
 REACTION_EMOJIS.forEach(function(emoji){
 var b=document.createElement("button");b.type="button";
 b.className="reactbtn";b.textContent=emoji;
-b.setAttribute("data-emoji",emoji);
+if(b.setAttribute){b.setAttribute("data-emoji",emoji);
 b.setAttribute("aria-pressed","false");
-b.setAttribute("aria-label","React "+emoji);
+b.setAttribute("aria-label","React "+emoji);}
 b.onclick=function(){setReaction(e.id,
 nextReaction(reactionFor(visibleReactions(reactions,syncFloor),e.id),emoji));};
 bar.appendChild(b);});
 return bar;}
 function renderText(e){var d=document.createElement("div");
 d.className="row "+e.role+(e.undelivered?" undelivered":"")+
-(e.deleted?" deleted":"");
+(e.queued?" queued":"")+(e.deleted?" deleted":"");
 var q=quoteBlock(e);if(q)d.appendChild(q);
 var body=document.createElement("div");
 body.textContent=e.deleted?deletedEntryText():
+e.queued?queuedEntryText(e.text):
 (e.undelivered?"Undelivered — ":"")+e.text;
 d.appendChild(body);
 if(e.edited&&!e.deleted){var em=document.createElement("div");
 em.className="editedmark";em.textContent="(edited)";
 d.appendChild(em);}
 var rb=replyButton(e);if(rb)d.appendChild(rb);
+if(e.queued&&e.client_id){var cb=document.createElement(
+"button");cb.type="button";cb.className="cancelqueued";
+cb.textContent="Cancel queued";
+cb.onclick=function(){cancelQueued(e.client_id);};
+d.appendChild(cb);}
 editDeleteButtons(e,d);
 var pb=pinButton(e);if(pb)d.appendChild(pb);
 var xb=reactionBar(e);if(xb)d.appendChild(xb);
@@ -849,6 +990,110 @@ function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);
 renderPins();refreshReactions();
 var si=document.getElementById("search");
 if(si&&searchQuery(si.value))applyTranscriptSearch(false);}
+/* Offline outbox DOM: queued sends persist in localStorage
+ * (payload included, bounds in the pure block above), render
+ * as queued transcript entries with a Cancel button, and
+ * flush head-first with backoff on load / online / timer.
+ * The server dedupes client_id, so a retry after a lost
+ * response delivers exactly once. */
+var OKEY="devon.console.outbox.v1",outbox=[],outboxTimer=null,
+outboxBusy=false;
+function loadOutbox(){try{outbox=cleanOutbox(
+JSON.parse(localStorage.getItem(OKEY)||"[]"));}
+catch(e){outbox=[];}}
+function saveOutbox(){try{localStorage.setItem(OKEY,
+JSON.stringify(outbox));return true;}catch(e){return false;}}
+function mintClientId(){return "c-"+
+Math.random().toString(36).slice(2)+Date.now().toString(36);}
+function queuedEntry(item){return transcript.filter(
+function(e){return e.client_id===item.client_id;})[0]||null;}
+function ensureQueuedEntries(){var changed=false;
+outbox.forEach(function(item){if(!queuedEntry(item)){
+var e={role:"you",text:item.label,queued:true,
+client_id:item.client_id};
+if(item.quote)e.quote=item.quote;
+transcript.push(e);changed=true;}});
+if(changed)saveTranscript();}
+function cancelQueued(clientId){
+outbox=outbox.filter(function(q){
+return q.client_id!==clientId;});
+saveOutbox();
+transcript=transcript.filter(function(e){
+return e.client_id!==clientId;});
+saveTranscript();renderAll();
+meta.textContent="Queued message cancelled — it was not sent.";
+scheduleOutbox(0);}
+function queueSend(item,mine){
+var plan=planOutboxAdd(outbox,item);
+if(!plan.ok)return plan;
+var before=outbox;outbox=plan.items;
+if(!saveOutbox()){outbox=before;return {ok:false,error:
+"this browser would not store the queued message "+
+"(storage full or blocked) — it stays undelivered here; "+
+"reconnect and resend"};}
+mine.queued=true;mine.client_id=item.client_id;
+delete mine.undelivered;
+saveTranscript();renderAll();
+scheduleOutbox(outboxBackoffMs(item.attempts));
+return {ok:true};}
+function scheduleOutbox(ms){
+if(outboxTimer)clearTimeout(outboxTimer);
+if(!outbox.length)return;
+outboxTimer=setTimeout(flushOutbox,Math.max(0,ms||0));}
+function applySendSuccess(mine,d,text,replyTarget){
+delete mine.queued;delete mine.client_id;
+if(d.entry_id&&transcript.some(function(e){
+return e!==mine&&e.id===d.entry_id;})){
+transcript=transcript.filter(function(e){return e!==mine;});
+saveTranscript();renderAll();return;}
+var list=d.attachments&&d.attachments.length?d.attachments:
+(d.media?[d.media]:[]);
+if(list.length){var at=transcript.indexOf(mine);
+if(at>=0)transcript.splice(at,1);
+saveTranscript();
+addAttachments(list,d.entry_id,d.seq,"you",text||undefined,
+d.quote||replyTarget);renderAll();}
+else{if(d.entry_id)mine.id=d.entry_id;
+if(d.seq)mine.seq=d.seq;
+var sq=cleanQuote(d.quote);if(sq)mine.quote=sq;
+saveTranscript();renderAll();}}
+function flushOutbox(){
+if(outboxBusy||!outbox.length)return;
+ensureQueuedEntries();
+var item=outbox[0];outboxBusy=true;
+var payload={text:item.payload.text,session_id:sid,
+client_id:item.client_id};
+if(item.payload.reply_to)
+payload.reply_to=item.payload.reply_to;
+if(item.payload.attachments)
+payload.attachments=item.payload.attachments;
+var proceed=false;
+call("/console/message",{method:"POST",
+body:JSON.stringify(payload)}).then(function(d){
+outbox=outbox.slice(1);saveOutbox();proceed=true;
+var mine=queuedEntry(item);
+if(mine)applySendSuccess(mine,d,item.payload.text,
+item.quote);
+meta.textContent="Devon is working…";poll();
+}).catch(function(e){
+if(isRetryableSendError(e)){
+item.attempts=(item.attempts||0)+1;saveOutbox();
+if(e.status===403)
+document.getElementById("tokenbox").hidden=false;
+meta.textContent="Queued — Devon unreachable, retrying "+
+"automatically ("+outbox.length+" queued).";
+scheduleOutbox(outboxBackoffMs(item.attempts));
+}else{
+outbox=outbox.slice(1);saveOutbox();proceed=true;
+var mine=queuedEntry(item);
+if(mine){delete mine.queued;delete mine.client_id;
+mine.undelivered=true;saveTranscript();renderAll();}
+add("devon","That queued message did not reach Devon: "+
+e.message,{undelivered:true});}
+}).then(function(){outboxBusy=false;
+if(proceed&&outbox.length)flushOutbox();});}
+window.addEventListener("online",function(){
+scheduleOutbox(0);});
 function maxSeq(){var m=Math.max(syncFloor,syncCursor);
 transcript.forEach(function(e){
 if(e.seq&&e.seq>m)m=e.seq;});return m;}
@@ -888,7 +1133,14 @@ else{node=document.createElement("a");
 node.textContent="Download "+(m.name||"file");
 node.download=m.name||"download";}
 node.src=url;if(node.tagName==="A")node.href=url;return node;}
-function fetchMedia(d,label,m){label.textContent=(m.caption?m.caption+"\\n":"")+
+var mediaCache={};
+function fetchMedia(d,label,m){
+var cached=mediaCache[m.id];
+if(cached){if(cached.url){label.textContent=m.caption||"";
+d.appendChild(mediaNode(m,cached.url));}else{
+label.textContent=(m.caption?m.caption+"\\n":"")+
+"Media unavailable: "+cached.error;}return;}
+label.textContent=(m.caption?m.caption+"\\n":"")+
 "Loading "+(m.name||"media")+"…";
 var headers={};if(tok())headers["X-Console-Token"]=tok();
 var streamable=(m.kind==="image"||m.kind==="audio"||m.kind==="video");
@@ -911,11 +1163,14 @@ postMediaToken();
 return {streamUrl:"/console/media?id="+encodeURIComponent(m.id)};}
 return r.blob();});}).then(function(b){
 var url=(b&&b.streamUrl)?b.streamUrl:URL.createObjectURL(b);
+mediaCache[m.id]={url:url};
 var node=mediaNode(m,url);
 label.textContent=m.caption||"";d.appendChild(node);
 window.scrollTo(0,document.body.scrollHeight);})
-.catch(function(e){if(e.message!=="locked")label.textContent=
-(m.caption?m.caption+"\\n":"")+"Media unavailable: "+e.message;});}
+.catch(function(e){if(e.message!=="locked"){
+mediaCache[m.id]={error:e.message};
+label.textContent=(m.caption?m.caption+"\\n":"")+
+"Media unavailable: "+e.message;}});}
 function renderMedia(m,role,undelivered,entry){var d=document.createElement("div");
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 if(entry){var q=quoteBlock(entry);if(q)d.appendChild(q);}
@@ -964,7 +1219,8 @@ syncFloor=maxSeq();syncCursor=syncFloor;
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
-transcript=[];log.innerHTML="";clearReply();
+transcript=transcript.filter(function(e){return e.queued;});
+saveTranscript();renderAll();clearReply();
 clearTranscriptSearch();renderPins();refreshReactions();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
@@ -975,7 +1231,8 @@ call("/console/transcript/clear",{method:"POST",body:"{}"}).then(function(d){
 syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
 syncCursor=syncFloor;
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
-transcript=transcript.filter(function(e){return e.undelivered;});
+transcript=transcript.filter(function(e){
+return e.undelivered||e.queued;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
 pins=[];reactions=[];saveTranscript();renderAll();clearReply();
@@ -1024,7 +1281,7 @@ return (a.seq||1e15)-(b.seq||1e15);});
 transcript=transcript.slice(-100);saveTranscript();renderAll();}
 return changed;}
 function importLegacy(){var legacy=transcript.filter(function(e){
-return !e.id&&!e.undelivered;});
+return !e.id&&!e.undelivered&&!e.queued;});
 if(!legacy.length)return Promise.resolve();
 legacy.forEach(function(e){e.id="c-"+Math.random().toString(36).slice(2)+
 Date.now().toString(36);});saveTranscript();
@@ -1071,7 +1328,7 @@ sessionStorage.setItem("devon.console.token",document.getElementById("token").va
 postMediaToken();
 document.getElementById("token").value="";document.getElementById("tokenbox").hidden=true;
 var retry=lockedMedia;lockedMedia=[];retry.forEach(function(f){f();});
-syncTranscript();poll();};
+syncTranscript();poll();scheduleOutbox(0);};
 var attachInput=document.getElementById("attach"),
 attachName=document.getElementById("attachname"),
 voiceLabel=document.getElementById("voicelabel"),
@@ -1342,43 +1599,54 @@ var label=text||items.map(function(it){return "["+
 var replyTarget=pendingReply;
 var mine=add("you",label,replyTarget?{quote:replyTarget}:null);box.value="";
 meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
+var clientId=mintClientId();
 var prepare=Promise.all(items.map(function(it){
 return fileB64(it.file).then(function(b64){return{name:it.name||it.file.name,
 mime:it.file.type||"application/octet-stream",data_b64:b64,
 voice:!!it.voice};});})).then(function(attachments){
-var payload={text:text,session_id:sid};
+var payload={text:text,session_id:sid,client_id:clientId};
 if(replyTarget)payload.reply_to=replyTarget.id;
 if(attachments.length)payload.attachments=attachments;return payload;});
-prepare.then(function(payload){
-return call("/console/message",{method:"POST",body:JSON.stringify(payload)});})
-.then(function(d){
-clearReply();
+function captured(){clearReply();
 pickedFiles=[];renderPicked();
 if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
-clearRecording();
-var list=d.attachments&&d.attachments.length?d.attachments:(d.media?[d.media]:[]);
-if(list.length){var at=transcript.indexOf(mine);
-if(at>=0)transcript.splice(at,1);
-if(mine._node)mine._node.remove();
-addAttachments(list,d.entry_id,d.seq,"you",text||undefined,
-d.quote||replyTarget);}
-else{if(d.entry_id)mine.id=d.entry_id;
-if(d.seq)mine.seq=d.seq;
-var sq=cleanQuote(d.quote);if(sq)mine.quote=sq;
-saveTranscript();
-if(mine._node&&!mine._replyBtn){var rb2=replyButton(mine);
-if(rb2)mine._node.appendChild(rb2);
-editDeleteButtons(mine,mine._node);var pb3=pinButton(mine);if(pb3)mine._node.appendChild(pb3);var xb3=reactionBar(mine);if(xb3)mine._node.appendChild(xb3);}}
-meta.textContent="Devon is working…";poll();})
-.catch(function(e){fail(e);mine.undelivered=true;saveTranscript();
-if(mine._node){mine._node.className+=" undelivered";
-if(mine._body)mine._body.textContent="Undelivered — "+mine.text;
-if(mine._replyBtn&&mine._replyBtn.remove)mine._replyBtn.remove();var pb4=mine._node.querySelector?mine._node.querySelector(".pinbtn"):null;if(pb4)pb4.remove();var xb4=mine._node.querySelector?mine._node.querySelector(".reactbar"):null;if(xb4)xb4.remove();}
-add("devon","That did not reach Devon: "+e.message,{undelivered:true});});};
+clearRecording();}
+function undelivered(e,note){fail(e);mine.undelivered=true;
+saveTranscript();renderAll();
+add("devon",note||("That did not reach Devon: "+e.message),
+{undelivered:true});}
+function tryQueue(payload,attempts,cause){
+var stored={text:payload.text};
+if(payload.reply_to)stored.reply_to=payload.reply_to;
+if(payload.attachments)stored.attachments=payload.attachments;
+var item={client_id:clientId,label:label,attempts:attempts,
+queued_ts:Date.now(),payload:stored};
+if(replyTarget)item.quote=replyTarget;
+var plan=queueSend(item,mine);
+if(plan.ok){captured();
+meta.textContent="Queued — Devon unreachable; this will "+
+"send automatically when the connection returns ("+
+outbox.length+" queued).";}
+else undelivered(cause,"That did not reach Devon: "+
+cause.message+" — and "+plan.error+".");}
+prepare.then(function(payload){
+if(outbox.length){tryQueue(payload,0,
+new Error("earlier messages are still queued"));return null;}
+return call("/console/message",{method:"POST",
+body:JSON.stringify(payload)}).then(function(d){
+captured();applySendSuccess(mine,d,text,replyTarget);
+meta.textContent="Devon is working…";poll();
+}).catch(function(e){
+if(isRetryableSendError(e))tryQueue(payload,1,e);
+else undelivered(e);});})
+.catch(function(e){undelivered(e);});};
 document.getElementById("text").addEventListener("keydown",function(ev){
 if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
 document.getElementById("f").requestSubmit();}});
+loadOutbox();ensureQueuedEntries();
+if(outbox.length)renderAll();
+scheduleOutbox(0);
 poll();setInterval(poll,1500);
 </script></body></html>
 """
@@ -1579,6 +1847,21 @@ _MAX_UPLOAD_TOTAL_BYTES = register_cap(
     area="social",
     what="total decoded bytes of attachments on one web-console "
          "message",
+    protective=True,
+)
+
+#: Exactly-once dedupe bound: client_ids of delivered sends
+#: retained (persisted with the transcript) so an offline-outbox
+#: retry after a lost response answers the original entry
+#: instead of delivering twice. Oldest records trim first; a
+#: retry older than the retained window is a new send, which
+#: the bounded outbox (20 items) cannot outlive in practice.
+_MAX_DEDUPE_IDS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_DEDUPE_IDS",
+    500,
+    area="social",
+    what="delivered web-console client_ids retained for "
+         "exactly-once outbox retries",
     protective=True,
 )
 
@@ -2176,6 +2459,33 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                   **adapter.import_transcript(entries)})
             return
         text = str(payload.get("text", "") or "")
+        # Offline-outbox exactly-once: the client mints a
+        # client_id per send and retries with the same id when
+        # the response is lost. A known id answers the original
+        # entry without recording/delivering/storing again —
+        # checked before quote resolution and attachment
+        # decoding, so a retry is cheap and cannot half-send.
+        client_id = payload.get("client_id")
+        if client_id is not None and client_id != "":
+            if not isinstance(client_id, str) or \
+                    not _ENTRY_ID_RE.match(client_id):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_client_id",
+                    "error": "client_id must be a send id; "
+                             "nothing was sent"})
+                return
+            duplicate = adapter.delivered_reply(client_id)
+            if duplicate is not None:
+                session_id = str(
+                    payload.get("session_id", "") or "")
+                if session_id and \
+                        _SESSION_ID_RE.match(session_id):
+                    adapter.note_session(
+                        adapter.chat.key, session_id)
+                self._send_json(200, duplicate)
+                return
+        else:
+            client_id = ""
         session_id = str(payload.get("session_id", "") or "")
         if session_id and not _SESSION_ID_RE.match(session_id):
             self._send_json(400, {"ok": False,
@@ -2230,6 +2540,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         # runtime recomputes identity from the operator seat
         # (web:console) and applies that person's settings.
         meta: dict[str, Any] = {"surface": "web-console"}
+        if client_id:
+            meta["web_client_id"] = client_id
         if session_id:
             meta["web_session_id"] = session_id
         if quote is not None:
@@ -2308,6 +2620,11 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         entry = adapter.record_transcript(
             "you", entry_text, media=descriptors or None,
             quote=quote)
+        # Remember before delivery: the recorded entry is the
+        # delivery claim a retry dedupes against, and _deliver
+        # isolates handler errors rather than raising here.
+        adapter.remember_delivered(
+            client_id, entry, descriptors, quote)
         adapter._deliver(adapter._handler, message)
         reply: dict[str, Any] = {"ok": True,
                                  "chat": message.chat.key,
@@ -2552,6 +2869,11 @@ class WebAdapter(ChatAdapter):
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
         self._reactions: list[dict[str, Any]] = []
+        #: Delivered-send dedupe records [{client_id, entry_id,
+        #: seq, ts, attachments?, quote?}] for exactly-once
+        #: offline-outbox retries; bounded, persisted with the
+        #: transcript, descriptors only (never bytes/paths).
+        self._delivered: list[dict[str, Any]] = []
         self._transcript_seq = 0
         self._transcript_epoch = 0
         self._media_store_error = ""
@@ -2869,6 +3191,7 @@ class WebAdapter(ChatAdapter):
             "updates": self._transcript_updates,
             "pins": self._pins,
             "reactions": self._reactions,
+            "delivered": self._delivered,
         }, sort_keys=True).encode()
         try:
             os.makedirs(self.transcript_dir, mode=0o700, exist_ok=True)
@@ -3012,11 +3335,97 @@ class WebAdapter(ChatAdapter):
                     "id": react_id, "seq": max(0, react_seq),
                     "emoji": emoji, "reacted_ts": reacted_ts})
         self._reactions = reactions[:_MAX_REACTIONS or 500]
+        delivered: list[dict[str, Any]] = []
+        raw_delivered = parsed.get("delivered")
+        if isinstance(raw_delivered, list):
+            seen_delivered: set[str] = set()
+            for raw_rec in raw_delivered:
+                if not isinstance(raw_rec, dict):
+                    continue
+                cid = str(raw_rec.get("client_id") or "")
+                entry_id = str(raw_rec.get("entry_id") or "")
+                if not _ENTRY_ID_RE.match(cid) or \
+                        cid in seen_delivered or \
+                        not _ENTRY_ID_RE.match(entry_id):
+                    continue
+                try:
+                    rec_seq = int(raw_rec.get("seq") or 0)
+                    rec_ts = float(raw_rec.get("ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+                seen_delivered.add(cid)
+                rec: dict[str, Any] = {
+                    "client_id": cid, "entry_id": entry_id,
+                    "seq": max(0, rec_seq), "ts": rec_ts}
+                atts = _clean_media_list(
+                    raw_rec.get("attachments"))
+                if atts:
+                    rec["attachments"] = atts
+                quote = _clean_quote(raw_rec.get("quote"))
+                if quote is not None:
+                    rec["quote"] = quote
+                delivered.append(rec)
+        self._delivered = delivered[-(_MAX_DEDUPE_IDS or 500):]
         self._transcript_seq = max(
             seq, entries[-1]["seq"] if entries else 0,
             updates[-1]["seq"] if updates else 0)
         self._transcript_epoch = max(0, epoch)
         self._trim_transcript_locked()
+
+    def delivered_reply(
+            self, client_id: str) -> dict[str, Any] | None:
+        """Original reply for an already-delivered client_id.
+
+        The offline outbox retries with the same client_id
+        after a lost response; answering the original entry
+        (duplicate: true) instead of delivering again is what
+        makes the retry exactly-once. None when this id was
+        never delivered (or aged out of the bounded window).
+        """
+        with self._lock:
+            for rec in self._delivered:
+                if rec["client_id"] == client_id:
+                    reply: dict[str, Any] = {
+                        "ok": True, "duplicate": True,
+                        "chat": self.chat.key,
+                        "entry_id": rec["entry_id"],
+                        "seq": rec["seq"]}
+                    atts = rec.get("attachments") or []
+                    if atts:
+                        reply["media"] = atts[0]
+                        reply["attachments"] = atts
+                    if rec.get("quote") is not None:
+                        reply["reply_to"] = rec["quote"]["id"]
+                        reply["quote"] = rec["quote"]
+                    return reply
+        return None
+
+    def remember_delivered(
+            self, client_id: str, entry: dict[str, Any],
+            descriptors: list[dict[str, Any]],
+            quote: dict[str, Any] | None) -> None:
+        """Record a delivered client_id for dedupe. Bounded."""
+        if not client_id:
+            return
+        with self._lock:
+            self._delivered = [
+                r for r in self._delivered
+                if r["client_id"] != client_id]
+            rec: dict[str, Any] = {
+                "client_id": client_id,
+                "entry_id": entry["id"],
+                "seq": int(entry["seq"]), "ts": time.time()}
+            if descriptors:
+                rec["attachments"] = [
+                    dict(d) for d in descriptors]
+            clean_quote = _clean_quote(quote)
+            if clean_quote is not None:
+                rec["quote"] = clean_quote
+            self._delivered.append(rec)
+            cap = _MAX_DEDUPE_IDS or 500
+            if len(self._delivered) > cap:
+                del self._delivered[:len(self._delivered) - cap]
+            self._persist_transcript_locked()
 
     def resolve_quote(
             self, entry_id: str) -> dict[str, Any] | None:

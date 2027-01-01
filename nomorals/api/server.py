@@ -1874,6 +1874,18 @@ class APIServer:
                                  "entry id; nothing was sent"}
             else:
                 reply_to = ""
+            # Offline-outbox exactly-once key: only the id shape
+            # crosses the bridge; the adapter dedupes retries.
+            client_id = body.get("client_id")
+            if client_id is not None and client_id != "":
+                if not isinstance(client_id, str) or \
+                        not _CONSOLE_ENTRY_RE.match(client_id):
+                    return 400, {
+                        "ok": False, "code": "invalid_client_id",
+                        "error": "client_id must be a send id; "
+                                 "nothing was sent"}
+            else:
+                client_id = ""
             raw_attachments = body.get("attachments")
             legacy = body.get("attachment")
             if raw_attachments is not None and legacy is not None:
@@ -1957,6 +1969,8 @@ class APIServer:
                 forwarded["session_id"] = session_id
             if reply_to:
                 forwarded["reply_to"] = reply_to
+            if client_id:
+                forwarded["client_id"] = client_id
             if forwarded_attachments:
                 forwarded["attachments"] = forwarded_attachments
             return server._console_call(
