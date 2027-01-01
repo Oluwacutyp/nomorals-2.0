@@ -11431,7 +11431,7 @@ function importPreviewLabel(entry) {
  * which; entries with no recorded time are named, never
  * assigned a day. */
 function buildTranscriptStats(entries, pins, reactions, floor,
-    tz, saved, reminders) {
+    tz, saved, reminders, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var stats = { total: 0, you: 0, devon: 0, deleted: 0,
@@ -11441,6 +11441,7 @@ function buildTranscriptStats(entries, pins, reactions, floor,
     saved: 0, savedOutside: 0, pinned: 0, pinnedOutside: 0,
     reminders: 0, remindersOutside: 0, reactions: 0,
     reactionsOutside: 0, reactionKinds: {},
+    sentDevices: [],
     daysActive: 0, firstDay: "", lastDay: "",
     busiestDay: "", busiestCount: 0, noTime: 0,
     zone: stampZone(tz), serverZone: !!cleanTimezone(tz) };
@@ -11470,6 +11471,23 @@ function buildTranscriptStats(entries, pins, reactions, floor,
     if (e.edited === true) stats.edited += 1;
     if (e.queued === true) stats.queued += 1;
     if (e.undelivered === true) stats.undelivered += 1;
+    if (role === "you" && e.queued !== true &&
+        e.undelivered !== true &&
+        typeof deviceLabelFor === "function") {
+      var sentName = deviceLabelFor(e.sent_device,
+        presenceRaw);
+      if (sentName) {
+        var known = null;
+        stats.sentDevices.forEach(function (d) {
+          if (d.name === sentName) known = d;
+        });
+        if (known) known.count += 1;
+        else if (stats.sentDevices.length < 12) {
+          stats.sentDevices.push(
+            { name: sentName, count: 1 });
+        }
+      }
+    }
     var quote = cleanQuote(e.quote);
     if (quote && quote.id !== e.id) stats.replies += 1;
     if (typeof e.text === "string") {
@@ -11538,6 +11556,22 @@ function transcriptStatsLines(stats) {
   }
   lines.push("You: " + s.you + " · Devon: " + s.devon +
     " · " + s.characters + " character(s) of text");
+  var devices = (Array.isArray(s.sentDevices)
+    ? s.sentDevices : []).filter(function (d) {
+      return d && typeof d.name === "string" &&
+        d.name && d.name.length <= 24 &&
+        typeof d.count === "number" && d.count > 0;
+    }).slice(0, 12).sort(function (a, b) {
+      return b.count - a.count ||
+        (a.name < b.name ? -1 : 1);
+    });
+  if (devices.length) {
+    lines.push("Your delivered messages sent on " +
+      devices.map(function (d) {
+        return d.name + " ×" +
+          Math.floor(d.count);
+      }).join(", ") + ".");
+  }
   lines.push("Attachments: " + s.attachments + " (images " +
     s.media.image + ", audio " + s.media.audio + " incl. " +
     s.voice + " voice, video " + s.media.video +
@@ -12763,7 +12797,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     return String(raw === undefined || raw === null ? "" : raw)
       .trim().slice(0, 200);
   }
-  function entrySearchFields(entry) {
+  function entrySearchFields(entry, presenceRaw) {
     var fields = [];
     if (!entry) return fields;
     if (typeof entry.text === "string" && entry.text) {
@@ -12781,14 +12815,29 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         fields.push({ field: "attachment", text: String(m.name) });
       }
     });
+    if ((entry.role === "you" ||
+          entry.role === "user") &&
+        entry.deleted !== true &&
+        entry.queued !== true &&
+        entry.undelivered !== true &&
+        typeof deviceLabelFor === "function") {
+      var sentName = deviceLabelFor(entry.sent_device,
+        presenceRaw);
+      if (sentName) {
+        fields.push({ field: "device",
+          text: "sent on " + sentName });
+      }
+    }
     return fields;
   }
-  function findTranscriptMatches(entries, rawQuery) {
+  function findTranscriptMatches(entries, rawQuery,
+    presenceRaw) {
     var q = searchQuery(rawQuery);
     if (!q || !Array.isArray(entries)) return [];
     var needle = q.toLowerCase(), out = [];
     entries.forEach(function (entry, index) {
-      var fields = entrySearchFields(entry), hit = null;
+      var fields = entrySearchFields(entry, presenceRaw),
+      hit = null;
       for (var i = 0; i < fields.length; i++) {
         if (fields[i].text.toLowerCase().indexOf(needle) >= 0) {
           hit = fields[i].field;
@@ -13020,7 +13069,7 @@ function entryMatchesSearchFilters(entry, raw, savedIds,
   return true;
 }
 function findFilteredMatches(entries, rawQuery, rawFilters,
-    savedIds, pinnedIds, nowTs, tz) {
+    savedIds, pinnedIds, nowTs, tz, presenceRaw) {
   var q = searchQuery(rawQuery);
   var f = cleanSearchFilters(rawFilters);
   if (!Array.isArray(entries) ||
@@ -13035,7 +13084,8 @@ function findFilteredMatches(entries, rawQuery, rawFilters,
         field: "filter" });
       return;
     }
-    var fields = entrySearchFields(entry), hit = null;
+    var fields = entrySearchFields(entry, presenceRaw),
+      hit = null;
     for (var i = 0; i < fields.length; i++) {
       if (fields[i].text.toLowerCase()
           .indexOf(needle) >= 0) {
@@ -13156,7 +13206,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     searchMatches = findFilteredMatches(chatTranscript, q,
       filters, visibleSaved(chatSaved, chatSyncFloor),
       visiblePins(chatPins, chatSyncFloor),
-      Date.now() / 1000, chatTimezone);
+      Date.now() / 1000, chatTimezone, presenceSynced);
     if (typeof searchDeepLinkMirror === "function") {
       searchDeepLinkMirror();
     }
@@ -13177,7 +13227,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
       }
       if (!q) return;
       var needle = q.toLowerCase();
-      var fields = entrySearchFields(e).filter(function (f) {
+      var fields = entrySearchFields(e, presenceSynced)
+        .filter(function (f) {
         return f.field !== "text" &&
           f.text.toLowerCase().indexOf(needle) >= 0;
       });
@@ -19535,7 +19586,8 @@ function lightboxDownloadName(m){
     list.textContent = "";
     transcriptStatsLines(buildTranscriptStats(chatTranscript,
       chatPins, chatReactions, chatSyncFloor, chatTimezone,
-      chatSaved, chatReminders)).forEach(function (line) {
+      chatSaved, chatReminders, presenceSynced))
+      .forEach(function (line) {
       var row = document.createElement("div");
       row.textContent = line;
       list.appendChild(row);
