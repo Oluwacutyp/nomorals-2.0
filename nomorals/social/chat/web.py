@@ -867,7 +867,8 @@ function cleanDraft(raw) {
   var out = { text: text, attach: attach };
   if (quote) out.quote = quote;
   if (typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0) out.ts = Math.floor(raw.ts);
+      raw.ts > 0 && raw.ts < 4102444800)
+    out.ts = Math.floor(raw.ts);
   if (raw.truncated === true ||
       (typeof raw.text === "string" &&
        raw.text.length > 20000)) out.truncated = true;
@@ -2015,7 +2016,8 @@ function scheduledCleanList(raw) {
     if (typeof item.text !== "string" || !item.text.trim())
       continue;
     if (typeof item.send_at !== "number" ||
-        !isFinite(item.send_at)) continue;
+        !isFinite(item.send_at) || item.send_at <= 0 ||
+        item.send_at >= 4102444800) continue;
     seen[item.id] = true;
     var clean = { id: item.id,
       text: item.text.slice(0, 20000).replace(/[\\uD800-\\uDBFF]$/, ""),
@@ -4002,7 +4004,7 @@ function cleanCurrentPlace(raw) {
   if (entry.hash !== raw.hash) return null;
   var ts = typeof raw.ts === "number" &&
     isFinite(raw.ts) ? raw.ts : 0;
-  if (ts <= 0) return null;
+  if (ts <= 0 || ts >= 4102444800) return null;
   return {hash: entry.hash, label: entry.label,
     device: device, ts: ts};
 }
@@ -7006,7 +7008,8 @@ function cleanSavedItem(raw) {
   var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
   var savedTs = (typeof raw.saved_ts === "number" &&
-    isFinite(raw.saved_ts) && raw.saved_ts > 0)
+    isFinite(raw.saved_ts) && raw.saved_ts > 0 &&
+    raw.saved_ts < 4102444800)
     ? raw.saved_ts : 0;
   var device = (typeof raw.device === "string" &&
     /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
@@ -7249,7 +7252,8 @@ function cleanReminderItem(raw) {
       typeof raw.id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
       typeof raw.remind_at !== "number" ||
-      !isFinite(raw.remind_at) || raw.remind_at <= 0)
+      !isFinite(raw.remind_at) || raw.remind_at <= 0 ||
+      raw.remind_at >= 4102444800)
     return null;
   var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
@@ -8158,8 +8162,12 @@ function cleanOutboxItem(raw) {
   var item = {
     client_id: raw.client_id,
     label: String(raw.label || payload.text).slice(0, 20000),
-    attempts: Math.max(0, Math.floor(raw.attempts) || 0),
-    queued_ts: typeof raw.queued_ts === "number"
+    attempts: isFinite(raw.attempts)
+      ? Math.max(0, Math.min(9007199254740991,
+          Math.floor(raw.attempts) || 0)) : 0,
+    queued_ts: typeof raw.queued_ts === "number" &&
+      isFinite(raw.queued_ts) && raw.queued_ts > 0 &&
+      raw.queued_ts < 4102444800000
       ? raw.queued_ts : 0,
     payload: payload };
   var q = cleanQuote(raw.quote);
@@ -8410,10 +8418,12 @@ function cleanSyncedOutboxItem(raw) {
     return null;
   var item = { client_id: raw.client_id,
     preview: raw.preview,
-    attempts: Math.max(0,
-      Math.floor(raw.attempts) || 0),
+    attempts: isFinite(raw.attempts)
+      ? Math.max(0, Math.min(9007199254740991,
+          Math.floor(raw.attempts) || 0)) : 0,
     queued_ts: typeof raw.queued_ts === "number" &&
-      isFinite(raw.queued_ts) && raw.queued_ts > 0
+      isFinite(raw.queued_ts) && raw.queued_ts > 0 &&
+      raw.queued_ts < 4102444800000
       ? raw.queued_ts : 0,
     reply: raw.reply === true };
   /* Only the random per-browser tag rides, so
@@ -8736,7 +8746,7 @@ function cleanSyncedUndeliveredItem(raw) {
   var item = { client_id: raw.client_id, text: raw.text,
     truncated: raw.truncated === true,
     ts: typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0 ? raw.ts : 0,
+      raw.ts > 0 && raw.ts < 4102444800 ? raw.ts : 0,
     reply: raw.reply === true };
   if (typeof raw.quote_id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(raw.quote_id))
@@ -18296,7 +18306,8 @@ def _clean_read_seq(raw: Any) -> int | None:
     number only — never a bool, a numeric
     string or a fraction."""
     if isinstance(raw, bool) or \
-            not isinstance(raw, int) or raw < 0:
+            not isinstance(raw, int) or raw < 0 or \
+            raw > 9007199254740991:
         return None
     return raw
 
@@ -18367,7 +18378,8 @@ def _clean_synced_draft(
         out["quote"] = quote
     ts = raw.get("ts")
     if isinstance(ts, (int, float)) and \
-            not isinstance(ts, bool) and ts > 0:
+            not isinstance(ts, bool) and \
+            0 < ts < 4102444800:
         out["ts"] = int(ts)
     if raw.get("truncated") is True:
         out["truncated"] = True
@@ -18469,10 +18481,12 @@ def _clean_synced_outbox_item(
         "preview": preview,
         "attempts": attempts if isinstance(
             attempts, int) and not isinstance(
-            attempts, bool) and attempts >= 0 else 0,
+            attempts, bool) and
+            0 <= attempts <= 9007199254740991 else 0,
         "queued_ts": float(queued_ts) if isinstance(
             queued_ts, (int, float)) and not isinstance(
-            queued_ts, bool) and queued_ts > 0 else 0,
+            queued_ts, bool) and
+            0 < queued_ts < 4102444800000 else 0,
         "reply": raw.get("reply") is True}
     device = raw.get("device")
     if isinstance(device, str) and \
@@ -18563,7 +18577,7 @@ def _clean_synced_undelivered_item(
         "truncated": raw.get("truncated") is True,
         "ts": float(ts) if isinstance(
             ts, (int, float)) and not isinstance(
-            ts, bool) and ts > 0 else 0,
+            ts, bool) and 0 < ts < 4102444800 else 0,
         "reply": raw.get("reply") is True}
     quote_id = raw.get("quote_id")
     if isinstance(quote_id, str) and \
@@ -18759,7 +18773,7 @@ def _clean_current_place(
             not _PLACE_DEVICE_RE.match(device) or \
             not isinstance(ts, (int, float)) or \
             isinstance(ts, bool) or \
-            not (0 < float(ts) < 4102444800):
+            not (0 < ts < 4102444800):
         return None
     return {"hash": clean_hash,
             "device": device, "ts": float(ts)}
@@ -18818,7 +18832,7 @@ def _clean_presence(
                 ui not in ("web", "console") or \
                 not isinstance(ts, (int, float)) or \
                 isinstance(ts, bool) or \
-                not (0 < float(ts) < 4102444800):
+                not (0 < ts < 4102444800):
             continue
         if now is not None and (
                 float(ts) - now > 300 or
@@ -18872,7 +18886,7 @@ def _clean_owner_typing(
                 ui not in ("web", "console") or \
                 not isinstance(until, (int, float)) or \
                 isinstance(until, bool) or \
-                not (0 < float(until) < 4102444800):
+                not (0 < until < 4102444800):
             continue
         if now is not None and (
                 float(until) <= now or
@@ -18916,7 +18930,7 @@ def _clean_owner_recording(
                 ui not in ("web", "console") or \
                 not isinstance(until, (int, float)) or \
                 isinstance(until, bool) or \
-                not (0 < float(until) < 4102444800):
+                not (0 < until < 4102444800):
             continue
         if now is not None and (
                 float(until) <= now or
@@ -18960,7 +18974,7 @@ def _clean_owner_dictating(
                 ui not in ("web", "console") or \
                 not isinstance(until, (int, float)) or \
                 isinstance(until, bool) or \
-                not (0 < float(until) < 4102444800):
+                not (0 < until < 4102444800):
             continue
         if now is not None and (
                 float(until) <= now or
@@ -19291,9 +19305,9 @@ def _saved_snapshot(
     out = _pin_snapshot(entry, record)
     try:
         saved_ts = float(record.get("saved_ts") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         saved_ts = 0.0
-    if saved_ts > 0:
+    if 0 < saved_ts < 4102444800:
         out["saved_ts"] = saved_ts
     return out
 
@@ -19316,14 +19330,16 @@ def _reminder_snapshot(
             _PLACE_DEVICE_RE.match(device):
         out["device"] = device
     try:
-        out["remind_at"] = float(record.get("remind_at") or 0)
-    except (TypeError, ValueError):
-        out["remind_at"] = 0.0
+        remind_at = float(record.get("remind_at") or 0)
+    except (TypeError, ValueError, OverflowError):
+        remind_at = 0.0
+    out["remind_at"] = (
+        remind_at if 0 < remind_at < 4102444800 else 0.0)
     try:
         created = float(record.get("created_ts") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         created = 0.0
-    if created > 0:
+    if 0 < created < 4102444800:
         out["created_ts"] = created
     return out
 
@@ -21311,12 +21327,15 @@ class WebAdapter(ChatAdapter):
             try:
                 entry_seq = int(raw_entry.get("seq"))
                 ts = float(raw_entry.get("ts") or 0)
-            except (TypeError, ValueError, AttributeError):
+            except (TypeError, ValueError, AttributeError,
+                        OverflowError):
                 continue
-            if entry_seq <= 0:
+            if entry_seq <= 0 or \
+                    entry_seq > 9007199254740991:
                 continue
             entry["seq"] = entry_seq
-            entry["ts"] = ts
+            entry["ts"] = (
+                ts if 0 <= ts < 4102444800 else 0.0)
             seen_ids.add(entry["id"])
             entries.append(entry)
         entries.sort(key=lambda e: int(e["seq"]))
@@ -21340,12 +21359,16 @@ class WebAdapter(ChatAdapter):
                         raw_update["entry"].get("seq"))
                     ts = float(
                         raw_update["entry"].get("ts") or 0)
-                except (TypeError, ValueError, AttributeError):
+                except (TypeError, ValueError, AttributeError,
+                        OverflowError):
                     continue
-                if useq <= 0 or entry_seq <= 0:
+                if useq <= 0 or entry_seq <= 0 or \
+                        useq > 9007199254740991 or \
+                        entry_seq > 9007199254740991:
                     continue
                 cleaned["seq"] = entry_seq
-                cleaned["ts"] = ts
+                cleaned["ts"] = (
+                    ts if 0 <= ts < 4102444800 else 0.0)
                 updates.append({"seq": useq, "kind": kind,
                                 "entry": cleaned})
         updates.sort(key=lambda u: int(u["seq"]))
@@ -21365,7 +21388,7 @@ class WebAdapter(ChatAdapter):
                     pin_seq = int(raw_pin.get("seq") or 0)
                     pinned_ts = float(
                         raw_pin.get("pinned_ts") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 seen_pins.add(pin_id)
                 pin_record: dict[str, Any] = {
@@ -21393,7 +21416,7 @@ class WebAdapter(ChatAdapter):
                     saved_seq = int(raw_item.get("seq") or 0)
                     saved_ts = float(
                         raw_item.get("saved_ts") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 seen_saved.add(saved_id)
                 saved_record: dict[str, Any] = {
@@ -21421,7 +21444,7 @@ class WebAdapter(ChatAdapter):
                 try:
                     pinned_ts = float(
                         raw_item.get("pinned_ts") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 seen_favourites.add(fav_hash)
                 favourites.append({
@@ -21444,7 +21467,7 @@ class WebAdapter(ChatAdapter):
                 try:
                     visited_ts = float(
                         raw_item.get("visited_ts") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 seen_recents.add(recent_hash)
                 recents.append({
@@ -21471,7 +21494,7 @@ class WebAdapter(ChatAdapter):
                 try:
                     picked_ts = float(
                         raw_item.get("picked_ts") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 seen_emoji.add(emoji)
                 emoji_recents.append({
@@ -21518,7 +21541,7 @@ class WebAdapter(ChatAdapter):
                     react_seq = int(raw_reaction.get("seq") or 0)
                     reacted_ts = float(
                         raw_reaction.get("reacted_ts") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 seen_reactions.add(react_id)
                 reaction_record: dict[str, Any] = {
@@ -21546,7 +21569,7 @@ class WebAdapter(ChatAdapter):
                 try:
                     rec_seq = int(raw_rec.get("seq") or 0)
                     rec_ts = float(raw_rec.get("ts") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 seen_delivered.add(cid)
                 rec: dict[str, Any] = {
@@ -21775,11 +21798,12 @@ class WebAdapter(ChatAdapter):
                 send_at = float(raw_item.get("send_at"))
                 created = float(
                     raw_item.get("created_ts") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-            if send_at != send_at or \
-                    send_at in (float("inf"), float("-inf")):
+            if not 0 < send_at < 4102444800:
                 continue
+            if not 0 <= created < 4102444800:
+                created = 0.0
             seen.add(sched_id)
             item: dict[str, Any] = {
                 "id": sched_id,
@@ -22167,12 +22191,12 @@ class WebAdapter(ChatAdapter):
                 seq = int(raw_item.get("seq") or 0)
                 created = float(
                     raw_item.get("created_ts") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-            if remind_at != remind_at or \
-                    remind_at in (float("inf"),
-                                  float("-inf")):
+            if not 0 < remind_at < 4102444800:
                 continue
+            if not 0 <= created < 4102444800:
+                created = 0.0
             seen.add(reminder_id)
             record: dict[str, Any] = {
                 "reminder_id": reminder_id, "id": entry_id,
@@ -24651,7 +24675,7 @@ class WebAdapter(ChatAdapter):
                 size = int(entry.get("size"))
                 expires = float(entry.get("expires"))
                 seen = float(entry.get("seen"))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 changed = True
                 continue
             _index, bin_path = self._media_store_paths(media_id)

@@ -638,7 +638,8 @@ function cleanDraft(raw) {
   var out = { text: text, attach: attach };
   if (quote) out.quote = quote;
   if (typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0) out.ts = Math.floor(raw.ts);
+      raw.ts > 0 && raw.ts < 4102444800)
+    out.ts = Math.floor(raw.ts);
   if (raw.truncated === true ||
       (typeof raw.text === "string" &&
        raw.text.length > 20000)) out.truncated = true;
@@ -1787,7 +1788,8 @@ function scheduledCleanList(raw) {
     if (typeof item.text !== "string" || !item.text.trim())
       continue;
     if (typeof item.send_at !== "number" ||
-        !isFinite(item.send_at)) continue;
+        !isFinite(item.send_at) || item.send_at <= 0 ||
+        item.send_at >= 4102444800) continue;
     seen[item.id] = true;
     var clean = { id: item.id,
       text: item.text.slice(0, 20000).replace(/[\uD800-\uDBFF]$/, ""),
@@ -3774,7 +3776,7 @@ function cleanCurrentPlace(raw) {
   if (entry.hash !== raw.hash) return null;
   var ts = typeof raw.ts === "number" &&
     isFinite(raw.ts) ? raw.ts : 0;
-  if (ts <= 0) return null;
+  if (ts <= 0 || ts >= 4102444800) return null;
   return {hash: entry.hash, label: entry.label,
     device: device, ts: ts};
 }
@@ -6778,7 +6780,8 @@ function cleanSavedItem(raw) {
   var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
   var savedTs = (typeof raw.saved_ts === "number" &&
-    isFinite(raw.saved_ts) && raw.saved_ts > 0)
+    isFinite(raw.saved_ts) && raw.saved_ts > 0 &&
+    raw.saved_ts < 4102444800)
     ? raw.saved_ts : 0;
   var device = (typeof raw.device === "string" &&
     /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
@@ -7021,7 +7024,8 @@ function cleanReminderItem(raw) {
       typeof raw.id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
       typeof raw.remind_at !== "number" ||
-      !isFinite(raw.remind_at) || raw.remind_at <= 0)
+      !isFinite(raw.remind_at) || raw.remind_at <= 0 ||
+      raw.remind_at >= 4102444800)
     return null;
   var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
@@ -7930,8 +7934,12 @@ function cleanOutboxItem(raw) {
   var item = {
     client_id: raw.client_id,
     label: String(raw.label || payload.text).slice(0, 20000),
-    attempts: Math.max(0, Math.floor(raw.attempts) || 0),
-    queued_ts: typeof raw.queued_ts === "number"
+    attempts: isFinite(raw.attempts)
+      ? Math.max(0, Math.min(9007199254740991,
+          Math.floor(raw.attempts) || 0)) : 0,
+    queued_ts: typeof raw.queued_ts === "number" &&
+      isFinite(raw.queued_ts) && raw.queued_ts > 0 &&
+      raw.queued_ts < 4102444800000
       ? raw.queued_ts : 0,
     payload: payload };
   var q = cleanQuote(raw.quote);
@@ -8182,10 +8190,12 @@ function cleanSyncedOutboxItem(raw) {
     return null;
   var item = { client_id: raw.client_id,
     preview: raw.preview,
-    attempts: Math.max(0,
-      Math.floor(raw.attempts) || 0),
+    attempts: isFinite(raw.attempts)
+      ? Math.max(0, Math.min(9007199254740991,
+          Math.floor(raw.attempts) || 0)) : 0,
     queued_ts: typeof raw.queued_ts === "number" &&
-      isFinite(raw.queued_ts) && raw.queued_ts > 0
+      isFinite(raw.queued_ts) && raw.queued_ts > 0 &&
+      raw.queued_ts < 4102444800000
       ? raw.queued_ts : 0,
     reply: raw.reply === true };
   /* Only the random per-browser tag rides, so
@@ -8508,7 +8518,7 @@ function cleanSyncedUndeliveredItem(raw) {
   var item = { client_id: raw.client_id, text: raw.text,
     truncated: raw.truncated === true,
     ts: typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0 ? raw.ts : 0,
+      raw.ts > 0 && raw.ts < 4102444800 ? raw.ts : 0,
     reply: raw.reply === true };
   if (typeof raw.quote_id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(raw.quote_id))
