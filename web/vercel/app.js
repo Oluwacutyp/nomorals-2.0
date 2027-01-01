@@ -2305,14 +2305,54 @@ function recordDiscardConfirmText(action, ms, bytes) {
  * and will still send. Clearing this browser asks
  * too: the persisted local floor hides the history
  * here with no undo, even though the synced copy
- * stays on Devon and other devices. */
+ * stays on Devon and other devices. An open unsaved
+ * edit on a cleared message closes with it and its
+ * words go back in the message box unsent -- that
+ * fate is named in the confirmation first, like
+ * deleting one message names it, not only by the
+ * drop toast after confirming. A box on a queued or
+ * still-sending entry survives with its entry, and
+ * an untyped box restores nothing, so neither is
+ * counted. */
 function clearConfirmCount(n) {
   if (typeof n !== "number" || !isFinite(n) || n <= 0)
     return 0;
   return Math.floor(n);
 }
+function clearUnsavedEditCount(boxes, entries) {
+  var byId = {};
+  (Array.isArray(entries) ? entries : [])
+    .forEach(function (e) {
+      if (e && typeof e.id === "string" && !byId[e.id])
+        byId[e.id] = e;
+    });
+  var n = 0, seen = {};
+  (Array.isArray(boxes) ? boxes : [])
+    .forEach(function (b) {
+      if (!b || typeof b.id !== "string" ||
+          seen[b.id]) return;
+      seen[b.id] = true;
+      if (typeof b.text !== "string" ||
+          typeof b.base !== "string" ||
+          b.text === b.base || !b.text.trim()) return;
+      var e = byId[b.id];
+      var survives = !!e && e.deleted !== true &&
+        e.undelivered !== true &&
+        (e.queued === true || e.sending === true);
+      if (!survives) n += 1;
+    });
+  return n;
+}
+function clearEditRestoreLine(editCount) {
+  var n = clearConfirmCount(editCount);
+  if (!n) return "";
+  return n + " open unsaved edit(s) cannot be " +
+    "saved as an edit once this clears — the " +
+    "words will be put back in the message box, " +
+    "unsent, after anything already written there.";
+}
 function clearEverywhereConfirmText(scheduledCount,
-    reminderCount) {
+    reminderCount, editCount) {
   var s = clearConfirmCount(scheduledCount);
   var r = clearConfirmCount(reminderCount);
   var lines = [
@@ -2333,9 +2373,12 @@ function clearEverywhereConfirmText(scheduledCount,
       "it lands or fails in view. Devon's memory and " +
       "session are untouched."
   ];
+  var editLine = clearEditRestoreLine(editCount);
+  if (editLine) lines.splice(3, 0, editLine);
   return lines.join("\n\n");
 }
-function clearLocalConfirmText(messageCount) {
+function clearLocalConfirmText(messageCount,
+    editCount) {
   var m = clearConfirmCount(messageCount);
   var lines = [
     "Clear " + (m ? m + " message(s) " : "the history ") +
@@ -2351,6 +2394,8 @@ function clearLocalConfirmText(messageCount) {
       "cancelled — they will still send at their time.",
     "Devon's memory is untouched."
   ];
+  var editLine = clearEditRestoreLine(editCount);
+  if (editLine) lines.splice(3, 0, editLine);
   return lines.join("\n\n");
 }
 function clearEverywhereDoneText(scheduledCount) {
@@ -23132,11 +23177,26 @@ function pickRemoveConfirmText(item) {
         "changed.");
     });
   }
+  function clearUnsavedEditBoxes() {
+    var boxes = [];
+    var log = $("chat-log");
+    if (log && log.querySelectorAll)
+      Array.prototype.forEach.call(
+        log.querySelectorAll(
+          ".chat-edit-box[data-edit-id]"),
+        function (box) {
+          var id = box.getAttribute("data-edit-id");
+          var state = openEditBoxes[id] || {};
+          boxes.push({ id: id, text: box.value,
+            base: state.base });
+        });
+    return clearUnsavedEditCount(boxes, chatTranscript);
+  }
   $("chat-clear").addEventListener("click", function () {
     if (!confirm(clearLocalConfirmText(
         chatTranscript.filter(function (e) {
           return !clearLocalKeep(e);
-        }).length))) return;
+        }).length, clearUnsavedEditBoxes()))) return;
     chatSyncFloor = chatMaxSeq();
     unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
     saveUnreadRead();
@@ -23234,7 +23294,8 @@ function pickRemoveConfirmText(item) {
     var begin = clearFlightBeginPlan(clearFlightInFlight);
     if (!begin.send) { toast(begin.note, "err"); return; }
     if (!confirm(clearEverywhereConfirmText(
-        schedItems.length, chatReminders.length))) return;
+        schedItems.length, chatReminders.length,
+        clearUnsavedEditBoxes()))) return;
     var capturedReplyId = pendingReply ? pendingReply.id : null;
     var capturedSearch = clearFlightSearchSnapshot();
     clearFlightInFlight = true;
