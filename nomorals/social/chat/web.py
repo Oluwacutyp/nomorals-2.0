@@ -303,7 +303,8 @@ aria-label="Search transcript" autocomplete="off">
 <span id="recpreview" hidden><audio id="recaudio" controls preload="metadata"></audio>
 <button id="recdiscard" type="button">Discard</button>
 <button id="recagain" type="button">Re-record</button></span>
-<button id="send" type="submit">Send</button></form>
+<button id="send" type="submit">Send</button>
+<span id="draftstatus" role="status"></span></form>
 </main><script>
 "use strict";
 var log=document.getElementById("log"),meta=document.getElementById("meta");
@@ -320,6 +321,7 @@ function tok(){return sessionStorage.getItem("devon.console.token")||"";}
 var TKEY="devon.console.transcript.v1",transcript=[],lockedMedia=[];
 var EKEY="devon.console.transcript.epoch",FKEY="devon.console.transcript.floor";
 var CKEY="devon.console.transcript.cursor";
+var DKEY="devon.console.draft.v1";
 var syncEpoch=0,syncFloor=0,syncCursor=0,syncBusy=false,pollCount=0;
 try{syncEpoch=parseInt(localStorage.getItem(EKEY)||"0",10)||0;
 syncFloor=parseInt(localStorage.getItem(FKEY)||"0",10)||0;
@@ -376,6 +378,63 @@ function canReply(entry) {
     entry.undelivered !== true && entry.deleted !== true);
 }
 /* reply-quote:end */
+/* draft:start — pure draft logic, node-tested by extraction.
+ * A draft is composer text plus the pending reply quote and a
+ * count of attachments that were picked (count only -- files
+ * and recordings are never stored, so a restored draft says
+ * they must be attached again). Anything else smuggled into
+ * storage is dropped. A draft never sends itself. */
+function cleanDraft(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var text = typeof raw.text === "string"
+    ? raw.text.slice(0, 20000) : "";
+  var quote = cleanQuote(raw.quote);
+  var attach = typeof raw.attach === "number" &&
+    isFinite(raw.attach)
+    ? Math.max(0, Math.min(10, Math.floor(raw.attach))) : 0;
+  if (!text && !quote && !attach) return null;
+  var out = { text: text, attach: attach };
+  if (quote) out.quote = quote;
+  if (typeof raw.ts === "number" && isFinite(raw.ts) &&
+      raw.ts > 0) out.ts = Math.floor(raw.ts);
+  if (raw.truncated === true ||
+      (typeof raw.text === "string" &&
+       raw.text.length > 20000)) out.truncated = true;
+  return out;
+}
+function buildDraft(text, quote, attach, ts) {
+  return cleanDraft({ text: text, quote: quote,
+    attach: attach, ts: ts });
+}
+function parseDraft(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  try { return cleanDraft(JSON.parse(raw)); }
+  catch (e) { return null; }
+}
+function draftNotice(draft) {
+  var d = cleanDraft(draft);
+  if (!d) return "";
+  var parts = ["Draft restored from this browser - it has " +
+    "not been sent."];
+  if (d.quote) parts.push("Its reply quote came back too.");
+  if (d.attach) parts.push(d.attach + " attachment(s) were " +
+    "picked with it but files are not saved in drafts - " +
+    "attach them again before sending.");
+  if (d.truncated) parts.push("Only the first 20000 " +
+    "characters were kept.");
+  return parts.join(" ");
+}
+function draftSavedNote(draft) {
+  var d = cleanDraft(draft);
+  if (!d) return "";
+  var note = "Draft saved in this browser.";
+  if (d.attach) note += " Attachments are not saved - " +
+    "re-attach after a reload.";
+  if (d.truncated) note += " Only the first 20000 " +
+    "characters are kept.";
+  return note;
+}
+/* draft:end */
 /* edit-delete:start — pure edit/delete logic, node-tested by
  * extraction. Only your own synced entries can be edited or
  * deleted; Devon's entries, undelivered local notes and
@@ -1597,9 +1656,52 @@ pendingReply={id:entry.id,role:entry.role,text:entry.text};
 var bar=document.getElementById("replybar"),
 label=document.getElementById("replytext");
 if(bar&&label){label.textContent=quoteLabel(pendingReply);bar.hidden=false;}
+saveDraft();
 var box=document.getElementById("text");if(box)box.focus();}
 function clearReply(){pendingReply=null;
-var bar=document.getElementById("replybar");if(bar)bar.hidden=true;}
+var bar=document.getElementById("replybar");if(bar)bar.hidden=true;
+saveDraft();}
+/* Draft autosave DOM: composer text + pending quote persist
+   per browser and restore on reload; attachments are counted
+   only, never stored, and the status line says so. The draft
+   clears when a send is captured (delivered or queued) and
+   never sends itself. Storage refusal is said in words. */
+function draftAttachCount(){
+return (typeof pickedFiles!=="undefined"&&pickedFiles?
+pickedFiles.length:0)+
+(typeof recordedFile!=="undefined"&&recordedFile?1:0);}
+function saveDraft(){
+var box=document.getElementById("text");
+var draft=buildDraft(box?box.value:"",pendingReply,
+draftAttachCount(),Date.now());
+var status=document.getElementById("draftstatus");
+try{
+if(draft){localStorage.setItem(DKEY,JSON.stringify(draft));
+if(status)status.textContent=draftSavedNote(draft);}
+else{localStorage.removeItem(DKEY);
+if(status)status.textContent="";}
+}catch(e){
+if(status)status.textContent=draft?
+"Draft could not be saved in this browser "+
+"(storage refused) - it will not survive a reload.":"";}}
+function clearDraft(){
+try{localStorage.removeItem(DKEY);}catch(e){}
+var status=document.getElementById("draftstatus");
+if(status)status.textContent="";}
+function restoreDraft(){
+var draft=null;
+try{draft=parseDraft(localStorage.getItem(DKEY));}
+catch(e){draft=null;}
+if(!draft)return;
+var box=document.getElementById("text");
+if(box&&draft.text)box.value=draft.text;
+if(draft.quote){pendingReply=draft.quote;
+var bar=document.getElementById("replybar"),
+label=document.getElementById("replytext");
+if(bar&&label){label.textContent=quoteLabel(pendingReply);
+bar.hidden=false;}}
+var status=document.getElementById("draftstatus");
+if(status)status.textContent=draftNotice(draft);}
 function quoteBlock(e){var q=cleanQuote(e&&e.quote);if(!q)return null;
 var d=document.createElement("div");d.className="quote";
 d.textContent=quoteLabel(q);return d;}
@@ -2286,7 +2388,8 @@ row.appendChild(lab);}
 var rm=document.createElement("button");rm.type="button";rm.textContent="Remove";
 rm.onclick=function(){pickedFiles.splice(i,1);renderPicked();};
 row.appendChild(rm);box.appendChild(row);});
-attachName.textContent=pickedFiles.length?pickedFiles.length+" file(s) attached":"";}
+attachName.textContent=pickedFiles.length?pickedFiles.length+" file(s) attached":"";
+saveDraft();}
 /* paste-drop:start — pure planning, node-tested by extraction.
  * Paste/drop/pick all feed the same picks; every file is either
  * accepted or refused in words naming it — never silently
@@ -2426,7 +2529,8 @@ function clearRecording(){recordedFile=null;
 if(recordedUrl)URL.revokeObjectURL(recordedUrl);recordedUrl="";
 var pv=document.getElementById("recpreview");if(pv)pv.hidden=true;
 var au=document.getElementById("recaudio");
-if(au)au.removeAttribute("src");setRecordState("");}
+if(au)au.removeAttribute("src");setRecordState("");
+saveDraft();}
 function stopRecordTracks(){if(recordStream){
 recordStream.getTracks().forEach(function(t){t.stop();});
 recordStream=null;}
@@ -2455,6 +2559,7 @@ if(recordedUrl)URL.revokeObjectURL(recordedUrl);
 recordedUrl=URL.createObjectURL(blob);
 var au=document.getElementById("recaudio");if(au)au.src=recordedUrl;
 var pv=document.getElementById("recpreview");if(pv)pv.hidden=false;
+saveDraft();
 setRecordState("Voice note ready ("+
 fmtRecordTime(Date.now()-recordStarted)+", "+
 Math.max(1,Math.round(blob.size/1024))+
@@ -2546,7 +2651,7 @@ function captured(){clearReply();
 pickedFiles=[];renderPicked();
 if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
-clearRecording();}
+clearRecording();clearDraft();}
 function undelivered(e,note){fail(e);mine.undelivered=true;
 saveTranscript();renderAll();
 add("devon",note||("That did not reach Devon: "+e.message),
@@ -2576,9 +2681,11 @@ meta.textContent="Devon is working…";poll();
 if(isRetryableSendError(e))tryQueue(payload,1,e);
 else undelivered(e);});})
 .catch(function(e){undelivered(e);});};
+document.getElementById("text").addEventListener("input",saveDraft);
 document.getElementById("text").addEventListener("keydown",function(ev){
 if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
 document.getElementById("f").requestSubmit();}});
+restoreDraft();
 loadOutbox();ensureQueuedEntries();
 if(outbox.length)renderAll();
 scheduleOutbox(0);

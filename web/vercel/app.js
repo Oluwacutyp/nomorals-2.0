@@ -372,6 +372,7 @@
   var CHAT_EPOCH_KEY = "devon.web.chat.epoch";
   var CHAT_FLOOR_KEY = "devon.web.chat.floor";
   var CHAT_CURSOR_KEY = "devon.web.chat.cursor";
+  var CHAT_DRAFT_KEY = "devon.web.draft.v1";
   var chatTranscript = []; /* [{role, text, media?, id?, seq?,
                                undelivered?}] synced + local-only */
   var chatSyncEpoch = 0;
@@ -482,6 +483,63 @@
       entry.undelivered !== true && entry.deleted !== true);
   }
   /* reply-quote:end */
+/* draft:start — pure draft logic, node-tested by extraction.
+ * A draft is composer text plus the pending reply quote and a
+ * count of attachments that were picked (count only -- files
+ * and recordings are never stored, so a restored draft says
+ * they must be attached again). Anything else smuggled into
+ * storage is dropped. A draft never sends itself. */
+function cleanDraft(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  var text = typeof raw.text === "string"
+    ? raw.text.slice(0, 20000) : "";
+  var quote = cleanQuote(raw.quote);
+  var attach = typeof raw.attach === "number" &&
+    isFinite(raw.attach)
+    ? Math.max(0, Math.min(10, Math.floor(raw.attach))) : 0;
+  if (!text && !quote && !attach) return null;
+  var out = { text: text, attach: attach };
+  if (quote) out.quote = quote;
+  if (typeof raw.ts === "number" && isFinite(raw.ts) &&
+      raw.ts > 0) out.ts = Math.floor(raw.ts);
+  if (raw.truncated === true ||
+      (typeof raw.text === "string" &&
+       raw.text.length > 20000)) out.truncated = true;
+  return out;
+}
+function buildDraft(text, quote, attach, ts) {
+  return cleanDraft({ text: text, quote: quote,
+    attach: attach, ts: ts });
+}
+function parseDraft(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  try { return cleanDraft(JSON.parse(raw)); }
+  catch (e) { return null; }
+}
+function draftNotice(draft) {
+  var d = cleanDraft(draft);
+  if (!d) return "";
+  var parts = ["Draft restored from this browser - it has " +
+    "not been sent."];
+  if (d.quote) parts.push("Its reply quote came back too.");
+  if (d.attach) parts.push(d.attach + " attachment(s) were " +
+    "picked with it but files are not saved in drafts - " +
+    "attach them again before sending.");
+  if (d.truncated) parts.push("Only the first 20000 " +
+    "characters were kept.");
+  return parts.join(" ");
+}
+function draftSavedNote(draft) {
+  var d = cleanDraft(draft);
+  if (!d) return "";
+  var note = "Draft saved in this browser.";
+  if (d.attach) note += " Attachments are not saved - " +
+    "re-attach after a reload.";
+  if (d.truncated) note += " Only the first 20000 " +
+    "characters are kept.";
+  return note;
+}
+/* draft:end */
 /* edit-delete:start — pure edit/delete logic, node-tested by
  * extraction. Only your own synced entries can be edited or
  * deleted; Devon's entries, undelivered local notes and
@@ -1817,6 +1875,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       label.textContent = quoteLabel(pendingReply);
       bar.hidden = false;
     }
+    saveDraft();
     var input = $("chat-input");
     if (input) input.focus();
   }
@@ -1824,6 +1883,66 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     pendingReply = null;
     var bar = $("chat-reply-bar");
     if (bar) bar.hidden = true;
+    saveDraft();
+  }
+  /* Draft autosave DOM: composer text + pending quote persist
+   * per browser and restore on reload; attachments are counted
+   * only, never stored, and the status line says so. The draft
+   * clears when a send is captured (delivered or queued) and
+   * never sends itself. Storage refusal is said in words. */
+  function draftAttachCount() {
+    return (typeof pickedFiles !== "undefined" && pickedFiles
+      ? pickedFiles.length : 0) +
+      (typeof recordedFile !== "undefined" && recordedFile
+        ? 1 : 0);
+  }
+  function saveDraft() {
+    var input = $("chat-input");
+    var draft = buildDraft(input ? input.value : "",
+      pendingReply, draftAttachCount(), Date.now());
+    var status = $("chat-draft-status");
+    try {
+      if (draft) {
+        localStorage.setItem(CHAT_DRAFT_KEY,
+          JSON.stringify(draft));
+        if (status) status.textContent = draftSavedNote(draft);
+      } else {
+        localStorage.removeItem(CHAT_DRAFT_KEY);
+        if (status) status.textContent = "";
+      }
+    } catch (e) {
+      if (status) status.textContent = draft
+        ? "Draft could not be saved in this browser " +
+          "(storage refused) - it will not survive a reload."
+        : "";
+    }
+  }
+  function clearDraft() {
+    try { localStorage.removeItem(CHAT_DRAFT_KEY); }
+    catch (e) { /* nothing stored to clear */ }
+    var status = $("chat-draft-status");
+    if (status) status.textContent = "";
+  }
+  function restoreDraft() {
+    var draft = null;
+    try {
+      draft = parseDraft(
+        localStorage.getItem(CHAT_DRAFT_KEY));
+    } catch (e) { draft = null; }
+    if (!draft) return;
+    var input = $("chat-input");
+    if (input && draft.text) input.value = draft.text;
+    if (draft.quote) {
+      pendingReply = draft.quote;
+      var bar = $("chat-reply-bar"),
+        label = $("chat-reply-text");
+      if (bar && label) {
+        label.textContent = quoteLabel(pendingReply);
+        bar.hidden = false;
+      }
+    }
+    var status = $("chat-draft-status");
+    if (status) status.textContent = draftNotice(draft);
   }
   function quoteBlock(quote) {
     var q = cleanQuote(quote);
@@ -2774,6 +2893,7 @@ function lightboxDownloadName(m){
       name.textContent = pickedFiles.length
         ? pickedFiles.length + " file(s) attached" : "";
     }
+    saveDraft();
   }
 
 
@@ -3097,6 +3217,7 @@ function lightboxDownloadName(m){
       var voiceBox = $("chat-voice");
       if (voiceBox) voiceBox.checked = false;
       clearRecording();
+      clearDraft();
     }
     function undelivered(err, note) {
       /* Honest final failure: visible, labelled undelivered,
@@ -3224,6 +3345,7 @@ function lightboxDownloadName(m){
     var audio = $("chat-record-audio");
     if (audio) { audio.removeAttribute("src"); }
     setRecordState("");
+    saveDraft();
   }
   function stopRecordTracks() {
     if (recordStream) {
@@ -3281,6 +3403,7 @@ function lightboxDownloadName(m){
     if (audio) audio.src = recordedUrl;
     var preview = $("chat-record-preview");
     if (preview) preview.hidden = false;
+    saveDraft();
     setRecordState("Voice note ready (" +
       fmtRecordTime(Date.now() - recordStarted) + ", " +
       Math.max(1, Math.round(blob.size / 1024)) +
@@ -4059,6 +4182,7 @@ function lightboxDownloadName(m){
         toast("Could not clear everywhere: " + err.message, "err");
       });
   });
+  $("chat-input").addEventListener("input", saveDraft);
   $("chat-input").addEventListener("keydown", function (ev) {
     if (ev.key === "Enter" && !ev.shiftKey) {
       ev.preventDefault();
@@ -4153,6 +4277,7 @@ function lightboxDownloadName(m){
   /* ── boot ─────────────────────────────────────────────────── */
 
   loadChatState();
+  restoreDraft();
   wireUnread();
   if (chatTranscript.length) {
     renderChatAll();
