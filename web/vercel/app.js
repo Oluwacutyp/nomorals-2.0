@@ -2029,6 +2029,19 @@ function partFloorShow(seq, floor) {
     seq > f;
 }
 /* partfloor:end */
+/* clearlocalkeep:start — pure clear-local keep
+ * logic, node-tested by extraction; identical in
+ * both UIs. The confirmation promises queued and
+ * undelivered messages stay: neither is a synced
+ * entry, and an undelivered note's bytes never
+ * sync, so this browser holds its only resendable
+ * copy. Everything else is cleared history. */
+function clearLocalKeep(entry) {
+  return !!entry && typeof entry === "object" &&
+    (entry.queued === true ||
+     entry.undelivered === true);
+}
+/* clearlocalkeep:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -21410,7 +21423,7 @@ function panelCacheLive(id,entries,floor){
   $("chat-clear").addEventListener("click", function () {
     if (!confirm(clearLocalConfirmText(
         chatTranscript.filter(function (e) {
-          return !e.queued;
+          return !clearLocalKeep(e);
         }).length))) return;
     chatSyncFloor = chatMaxSeq();
     unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
@@ -21422,7 +21435,7 @@ function panelCacheLive(id,entries,floor){
         String(chatSyncCursor));
     } catch (e) { /* ignore */ }
     chatTranscript = chatTranscript.filter(function (e) {
-      return e.queued;
+      return clearLocalKeep(e);
     });
     clearReply();
     clearTranscriptSearch();

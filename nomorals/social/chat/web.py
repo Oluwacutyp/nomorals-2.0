@@ -2248,6 +2248,19 @@ function partFloorShow(seq, floor) {
     seq > f;
 }
 /* partfloor:end */
+/* clearlocalkeep:start — pure clear-local keep
+ * logic, node-tested by extraction; identical in
+ * both UIs. The confirmation promises queued and
+ * undelivered messages stay: neither is a synced
+ * entry, and an undelivered note's bytes never
+ * sync, so this browser holds its only resendable
+ * copy. Everything else is cleared history. */
+function clearLocalKeep(entry) {
+  return !!entry && typeof entry === "object" &&
+    (entry.queued === true ||
+     entry.undelivered === true);
+}
+/* clearlocalkeep:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -17605,13 +17618,13 @@ meta.textContent="Import preview closed — this chat was "+
 "never changed.";};
 document.getElementById("clear").onclick=function(){
 if(!confirm(clearLocalConfirmText(
-transcript.filter(function(e){return !e.queued;}).length)))return;
+transcript.filter(function(e){return !clearLocalKeep(e);}).length)))return;
 syncFloor=maxSeq();syncCursor=syncFloor;
 unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
-transcript=transcript.filter(function(e){return e.queued;});
+transcript=transcript.filter(function(e){return clearLocalKeep(e);});
 saveTranscript();renderAll();clearReply();
 clearTranscriptSearch();renderPins();renderSaved();renderReminders();refreshReactions();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
