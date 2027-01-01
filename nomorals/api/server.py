@@ -259,6 +259,12 @@ _CONSOLE_MEDIA_MAX_BYTES = 25_000_000
 #: NM_SOCIAL_CHAT_WEB_MAX_UPLOAD_BYTES default). The base64 form
 #: is bounded before anything crosses to the bot process.
 _CONSOLE_UPLOAD_MAX_BYTES = 20_000_000
+#: Multi-attachment batch bounds matching the adapter defaults:
+#: at most this many files per message, decoded bytes together
+#: under the total cap. Atomic — one bad file refuses the whole
+#: message naming it, nothing silently dropped.
+_CONSOLE_MAX_ATTACHMENTS = 10
+_CONSOLE_UPLOAD_TOTAL_MAX_BYTES = 50_000_000
 
 #: Content types relayed under their own name; anything else from
 #: upstream is downgraded to an opaque download.
@@ -1850,46 +1856,89 @@ class APIServer:
             if session_id and not _CONSOLE_SESSION_RE.match(session_id):
                 return 400, {"ok": False, "code": "invalid_session_id",
                              "error": "invalid session_id"}
-            attachment = body.get("attachment")
-            forwarded_attachment: dict[str, Any] | None = None
-            if attachment is not None:
+            raw_attachments = body.get("attachments")
+            legacy = body.get("attachment")
+            if raw_attachments is not None and legacy is not None:
+                return 400, {
+                    "ok": False, "code": "invalid_attachment",
+                    "error": "send attachments or attachment, not "
+                             "both; nothing was sent"}
+            if raw_attachments is None:
+                raw_attachments = ([legacy]
+                                   if legacy is not None else [])
+            if not isinstance(raw_attachments, list):
+                return 400, {
+                    "ok": False, "code": "invalid_attachment",
+                    "error": "attachments must be a list of "
+                             "attachment objects; nothing was sent"}
+            if len(raw_attachments) > _CONSOLE_MAX_ATTACHMENTS:
+                return 400, {
+                    "ok": False, "code": "too_many_attachments",
+                    "error": f"at most {_CONSOLE_MAX_ATTACHMENTS} "
+                             "attachments per message; "
+                             "nothing was sent"}
+            forwarded_attachments: list[dict[str, Any]] = []
+            total_b64 = 0
+            for index, attachment in enumerate(raw_attachments):
+                label = f"attachment {index + 1}"
+                if isinstance(attachment, dict) and \
+                        attachment.get("name"):
+                    label += f" ({str(attachment['name'])[:80]})"
                 if not isinstance(attachment, dict):
-                    return 400, {"ok": False,
+                    return 400, {
                                  "code": "invalid_attachment",
-                                 "error": "attachment must be an "
-                                          "object with name, mime "
-                                          "and data_b64"}
+                                 "error": f"{label}: attachment "
+                                          "must be an object with "
+                                          "name, mime and data_b64 "
+                                          "— nothing was sent",
+                                 "attachment_index": index}
                 data_b64 = attachment.get("data_b64")
                 if not isinstance(data_b64, str) or not data_b64:
-                    return 400, {"ok": False,
+                    return 400, {
                                  "code": "invalid_attachment",
-                                 "error": "attachment.data_b64 "
-                                          "is required"}
+                                 "error": f"{label}: "
+                                          "attachment.data_b64 "
+                                          "is required — nothing "
+                                          "was sent",
+                                 "attachment_index": index}
                 if len(data_b64) > 4 * (
                         (_CONSOLE_UPLOAD_MAX_BYTES + 2) // 3) + 4:
                     return 413, {
                         "ok": False, "code": "attachment_too_large",
-                        "error": "attachment exceeds the "
+                        "error": f"{label}: attachment exceeds "
+                                 "the "
                                  f"{_CONSOLE_UPLOAD_MAX_BYTES} byte "
-                                 "upload limit"}
+                                 "upload limit — nothing was sent",
+                        "attachment_index": index}
+                total_b64 += len(data_b64)
+                if total_b64 > 4 * (
+                        (_CONSOLE_UPLOAD_TOTAL_MAX_BYTES + 2)
+                        // 3) + 4 * len(raw_attachments):
+                    return 413, {
+                        "ok": False,
+                        "code": "attachments_too_large",
+                        "error": "attachments together exceed the "
+                                 f"{_CONSOLE_UPLOAD_TOTAL_MAX_BYTES} "
+                                 "byte total limit — nothing was "
+                                 "sent; remove a file and resend"}
                 # Only known fields cross the bridge; the adapter
                 # re-validates type/size and rebuilds the stored
                 # descriptor, so smuggled path/identity fields
                 # cannot ride along.
-                forwarded_attachment = {
+                forwarded_attachments.append({
                     "name": str(attachment.get("name") or "file"),
                     "mime": str(attachment.get("mime") or ""),
                     "data_b64": data_b64,
                     "voice": attachment.get("voice") is True,
-                }
-            if not text.strip() and forwarded_attachment is None:
+                })
+            if not text.strip() and not forwarded_attachments:
                 return 400, {"ok": False, "code": "text_required",
                              "error": "text is required"}
             forwarded: dict[str, Any] = {"text": text}
             if session_id:
                 forwarded["session_id"] = session_id
-            if forwarded_attachment is not None:
-                forwarded["attachment"] = forwarded_attachment
+            if forwarded_attachments:
+                forwarded["attachments"] = forwarded_attachments
             return server._console_call(
                 "POST", "/console/message", forwarded)
 

@@ -338,7 +338,7 @@ class UploadUiWiringTests(unittest.TestCase):
         self.assertIn('id="voice"', _CONSOLE_PAGE)
         self.assertIn("data_b64:b64", _CONSOLE_PAGE)
         self.assertIn("20 MB upload limit", _CONSOLE_PAGE)
-        self.assertIn('addMedia(d.media,d.entry_id,d.seq,"you")',
+        self.assertIn('addAttachments(list,d.entry_id,d.seq',
                       _CONSOLE_PAGE)
         self.assertNotIn(CONSOLE_SECRET, _CONSOLE_PAGE)
         self.assertNotIn("?token=", _CONSOLE_PAGE)

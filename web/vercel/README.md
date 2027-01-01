@@ -191,20 +191,24 @@ Pairing actions (`nomorals/social/pairing_web.py:238`): `pair_whatsapp`
 `tgpass` `{id, password}`, `start` / `stop` / `restart` / `remove` / `use`
 `{id}`, `toggle` `{id, name, on}`. Every action returns the fresh state.
 
-Chat flow: `POST /console/message {text, session_id, attachment?}`
-returns `{ok, chat: "web:console", entry_id, seq, media?}` once the
-runtime has the turn. The composer attaches one photo/file/voice
-note (Attach button; audio can be flagged as a voice note; or
-Record voice to capture one in-browser with MediaRecorder --
-preview/cancel/re-record before send, 5:00 and the 20 MB cap
-enforced while recording, unsupported browser / denied microphone
-said in words) as
-`attachment: {name, mime, data_b64, voice?}` with `text` as its
-caption — text may be empty. Uploads are capped at 20 MB decoded,
+Chat flow: `POST /console/message {text, session_id, attachments?}`
+returns `{ok, chat: "web:console", entry_id, seq, media?,
+attachments?}` once the runtime has the turn. The composer attaches
+up to ten photos/files/voice notes per message (Attach button,
+multi-pick with per-file remove; audio can be flagged as a voice
+note per file; Record voice captures one in-browser with
+MediaRecorder -- preview/cancel/re-record before send, 5:00 and the
+20 MB cap enforced while recording, unsupported browser / denied
+microphone said in words -- and rides alongside picks) as
+`attachments: [{name, mime, data_b64, voice?}]` with `text` as the
+caption — text may be empty. Uploads are capped at 20 MB decoded
+each / 50 MB total and the batch is atomic: one bad file refuses
+the whole message naming it, picks stay for removal, nothing is
+silently dropped.
 type-validated server-side (HTML/SVG downgrade to opaque
 documents), stored under an opaque id in the same media registry
 as media replies, and recorded in the synced transcript so other
-devices render the same attachment; a refused upload stays
+devices render the same attachments; a refused upload stays
 labelled undelivered here and records nothing server-side; replies are
 captured parts drained by polling
 `GET /console/parts?session_id=...` — capture is a bounded log and each

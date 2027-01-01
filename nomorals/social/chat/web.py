@@ -12,19 +12,24 @@ The console server runs in the bot process, inside :meth:`WebAdapter.run`
 cannot host the console — the same reason the webhook adapter serves
 its own HTTP in-process). Endpoints, all JSON:
 
-* ``POST /console/message {"text": ..., "attachment": {...}}`` — one
-  owner message into the runtime, optionally carrying one attachment
-  (photo/file/voice note: ``{name, mime, data_b64, voice?}``, bounded
-  and type-validated, stored under an opaque id in the media registry
-  so the synced transcript re-fetches it on other devices, delivered
-  as the same ``ChatMessage`` + ``MediaRef`` shape Telegram/WhatsApp
-  inbound media takes); replies are captured, not returned inline
-  (the browser poll loop drains them — see
-  :meth:`WebAdapter.take_parts`). Text may be empty when an
-  attachment rides (it is the caption). Voice notes can also be
-  recorded in-browser (MediaRecorder in both UIs, preview before
-  send, 5:00 / upload-cap bounds) and ride the same path flagged
-  voice.
+* ``POST /console/message {"text": ..., "attachments": [{...}]}`` — one
+  owner message into the runtime, optionally carrying up to ten
+  attachments (photo/file/voice note each:
+  ``{name, mime, data_b64, voice?}``, per-file and total bounds,
+  type-validated, stored under opaque ids in the media registry so
+  the synced transcript re-fetches them on other devices, delivered
+  as one ``ChatMessage`` with multiple ``MediaRef`` entries — the
+  shape Telegram/WhatsApp inbound media takes; the legacy singular
+  ``attachment`` field still works). The batch is atomic: every
+  attachment is validated before anything is stored, recorded or
+  delivered, and one bad file refuses the whole message naming that
+  file — never a silent drop. Replies are captured, not returned
+  inline (the browser poll loop drains them — see
+  :meth:`WebAdapter.take_parts`). Text may be empty when attachments
+  ride (it is the caption). Voice notes can also be recorded
+  in-browser (MediaRecorder in both UIs, preview before send,
+  5:00 / upload-cap bounds) and ride the same path flagged voice,
+  alongside picked files.
 * ``GET /console/parts?session_id=...`` — reply parts for that browser
   session (oldest first). Capture is a bounded per-chat log and every
   session drains from its own cursor, so two tabs polling at once each
@@ -149,9 +154,9 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
-<form id="f"><textarea id="text" placeholder="Say something to Devon… (attach a photo, file or voice note too)" aria-label="Message to Devon"></textarea>
-<label id="attachlabel">Attach<input id="attach" type="file" hidden></label>
-<span id="attachname"></span>
+<form id="f"><textarea id="text" placeholder="Say something to Devon… (attach photos, files or voice notes too)" aria-label="Message to Devon"></textarea>
+<label id="attachlabel">Attach<input id="attach" type="file" multiple hidden></label>
+<span id="attachname"></span><span id="attachlist"></span>
 <label class="voice" id="voicelabel" hidden><input id="voice" type="checkbox"> voice note</label>
 <button id="record" type="button" aria-pressed="false">Record voice</button>
 <span id="recstate" role="status"></span>
@@ -179,13 +184,18 @@ try{syncEpoch=parseInt(localStorage.getItem(EKEY)||"0",10)||0;
 syncFloor=parseInt(localStorage.getItem(FKEY)||"0",10)||0;}catch(e){}
 function cleanMedia(m){if(!m||typeof m!=="object"||typeof m.id!=="string"||
 !/^[A-Za-z0-9_-]{1,128}$/.test(m.id))return null;
-return{id:m.id,kind:["image","audio","video","document"].indexOf(m.kind)>=0?m.kind:"document",
+var d={id:m.id,kind:["image","audio","video","document"].indexOf(m.kind)>=0?m.kind:"document",
 name:String(m.name||"file").slice(0,200),caption:String(m.caption||"").slice(0,2000),
-mime:String(m.mime||"").slice(0,100)};}
+mime:String(m.mime||"").slice(0,100)};if(m.voice===true&&d.kind==="audio")d.voice=true;return d;}
+function cleanMediaList(raw){if(!Array.isArray(raw))return[];var out=[],seen={};
+raw.slice(0,10).forEach(function(m){var d=cleanMedia(m);
+if(d&&!seen[d.id]){seen[d.id]=true;out.push(d);}});return out;}
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
-var e={role:r.role,text:r.text.slice(0,20000)},m=cleanMedia(r.media);
-if(m)e.media=m;if(r.undelivered===true)e.undelivered=true;
+var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
+if(!list.length){var m=cleanMedia(r.media);if(m)list=[m];}
+if(list.length){e.media=list[0];e.attachments=list;}
+if(r.undelivered===true)e.undelivered=true;
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);return e;}
 function saveTranscript(){try{localStorage.setItem(TKEY,
@@ -207,7 +217,8 @@ if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
 Object.defineProperty(e,"_node",{value:renderText(e)});
 if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}
 return e;}
-function renderEntry(e){if(e.media)renderMedia(e.media,e.role,e.undelivered);else renderText(e);}
+function renderEntry(e){var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]);
+if(list.length)list.forEach(function(m){renderMedia(m,e.role,e.undelivered);});else renderText(e);}
 function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);}
 function maxSeq(){var m=syncFloor;transcript.forEach(function(e){
 if(e.seq&&e.seq>m)m=e.seq;});return m;}
@@ -276,13 +287,15 @@ function renderMedia(m,role,undelivered){var d=document.createElement("div");
 d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 var label=document.createElement("div");d.appendChild(label);log.appendChild(d);
 fetchMedia(d,label,m);return d;}
-function addMedia(raw,entryId,seq,role){var m=cleanMedia(raw);
+function addMedia(raw,entryId,seq,role){addAttachments([raw],entryId,seq,role);}
+function addAttachments(rawList,entryId,seq,role,text){var list=cleanMediaList(rawList);
 role=role==="you"?"you":"devon";
-if(!m){add(role,"Media unavailable: no valid media id was supplied.",
+if(!list.length){add(role,"Media unavailable: no valid media id was supplied.",
 {id:entryId,seq:seq});return;}
-renderMedia(m,role);
-var e={role:role,text:(m.caption?m.caption+" ":"")+
-"["+m.kind+": "+m.name+"]",media:m};
+list.forEach(function(m){renderMedia(m,role);});
+var e={role:role,text:text||list.map(function(m){
+return (m.caption?m.caption+" ":"")+"["+m.kind+": "+m.name+"]";}).join(" "),
+media:list[0],attachments:list};
 if(entryId)e.id=entryId;if(seq)e.seq=seq;
 transcript.push(e);saveTranscript();}
 loadTranscript();
@@ -382,11 +395,29 @@ var attachInput=document.getElementById("attach"),
 attachName=document.getElementById("attachname"),
 voiceLabel=document.getElementById("voicelabel"),
 voiceBox=document.getElementById("voice");
-if(attachInput)attachInput.onchange=function(){var f=attachInput.files[0];
-attachName.textContent=f?f.name+" ("+Math.max(1,Math.round(f.size/1024))+" KB)":"";
-voiceLabel.hidden=!(f&&f.type.indexOf("audio/")===0);
-if(f&&voiceLabel.hidden)voiceBox.checked=false;
-if(f)clearRecording();};
+/* Multi-attachment picks: up to 10 files, 20 MB each, 50 MB
+   total, each removable, audio flaggable voice per file. A
+   recording rides alongside picks instead of replacing them.
+   The server batch is atomic: one bad file refuses the whole
+   message naming it, and picks stay here so it can be removed. */
+var pickedFiles=[],MAX_ATTACHMENTS=10,MAX_TOTAL_BYTES=50000000;
+function renderPicked(){var box=document.getElementById("attachlist");
+if(!box)return;box.innerHTML="";
+pickedFiles.forEach(function(item,i){var row=document.createElement("span");
+row.textContent=item.file.name+" ("+Math.max(1,Math.round(item.file.size/1024))+" KB) ";
+if(item.file.type.indexOf("audio/")===0){var lab=document.createElement("label");
+var cb=document.createElement("input");cb.type="checkbox";cb.checked=!!item.voice;
+cb.onchange=function(){item.voice=cb.checked;};
+lab.appendChild(cb);lab.appendChild(document.createTextNode(" voice note "));
+row.appendChild(lab);}
+var rm=document.createElement("button");rm.type="button";rm.textContent="Remove";
+rm.onclick=function(){pickedFiles.splice(i,1);renderPicked();};
+row.appendChild(rm);box.appendChild(row);});
+attachName.textContent=pickedFiles.length?pickedFiles.length+" file(s) attached":"";}
+if(attachInput)attachInput.onchange=function(){
+Array.prototype.forEach.call(attachInput.files||[],function(f){
+pickedFiles.push({file:f,voice:false});});
+attachInput.value="";renderPicked();};
 function fileB64(file){return file.arrayBuffer().then(function(buf){
 var bytes=new Uint8Array(buf),out="",CH=32768;
 for(var i=0;i<bytes.length;i+=CH)
@@ -446,8 +477,6 @@ var name="voice-note."+extForRecordMime(cleanMime);
 recordedFile=(typeof File!=="undefined")?
 new File([blob],name,{type:cleanMime}):blob;
 if(!recordedFile.name)recordedFile.name=name;
-if(attachInput)attachInput.value="";
-if(attachName)attachName.textContent="";
 if(voiceLabel)voiceLabel.hidden=true;
 if(recordedUrl)URL.revokeObjectURL(recordedUrl);
 recordedUrl=URL.createObjectURL(blob);
@@ -513,30 +542,42 @@ document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
 var box=document.getElementById("text"),text=box.value.trim();
 if(recorder&&recorder.state==="recording"){meta.textContent=
 "Stop the recording first — preview it, then Send.";return;}
-var file=recordedFile||
-(attachInput&&attachInput.files&&attachInput.files[0])||null;
-if(!text&&!file)return;
-if(file&&file.size>20000000){meta.textContent=
-"That file is over the 20 MB upload limit — nothing was sent.";return;}
-var label=text||("["+(file.type.split("/")[0]||"file")+": "+file.name+"]");
+var items=pickedFiles.slice();
+if(recordedFile)items.push({file:recordedFile,voice:true});
+if(!text&&!items.length)return;
+if(items.length>MAX_ATTACHMENTS){meta.textContent=
+"At most "+MAX_ATTACHMENTS+" attachments per message — remove "+
+(items.length-MAX_ATTACHMENTS)+" file(s); nothing was sent.";return;}
+var total=0,bad=null;
+items.forEach(function(it){total+=it.file.size;
+if(it.file.size>MAX_UPLOAD_BYTES&&!bad)bad=it.file.name;});
+if(bad){meta.textContent=bad+" is over the 20 MB upload limit — "+
+"remove it; nothing was sent.";return;}
+if(total>MAX_TOTAL_BYTES){meta.textContent=
+"Attachments together are over the 50 MB total limit — remove a "+
+"file; nothing was sent.";return;}
+var label=text||items.map(function(it){return "["+
+(it.file.type.split("/")[0]||"file")+": "+it.file.name+"]";}).join(" ");
 var mine=add("you",label);box.value="";
-meta.textContent=file?"Uploading to Devon…":"Sending to Devon…";
-var prepare=file?fileB64(file).then(function(b64){return{text:text,
-session_id:sid,attachment:{name:file.name,
-mime:file.type||"application/octet-stream",data_b64:b64,
-voice:!!recordedFile||!!(voiceBox&&voiceBox.checked)}};}):Promise.resolve({text:text,session_id:sid});
+meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
+var prepare=Promise.all(items.map(function(it){
+return fileB64(it.file).then(function(b64){return{name:it.file.name,
+mime:it.file.type||"application/octet-stream",data_b64:b64,
+voice:!!it.voice};});})).then(function(attachments){
+var payload={text:text,session_id:sid};
+if(attachments.length)payload.attachments=attachments;return payload;});
 prepare.then(function(payload){
 return call("/console/message",{method:"POST",body:JSON.stringify(payload)});})
 .then(function(d){
-if(attachInput)attachInput.value="";
-if(attachName)attachName.textContent="";
+pickedFiles=[];renderPicked();
 if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
 clearRecording();
-if(d.media){var at=transcript.indexOf(mine);
+var list=d.attachments&&d.attachments.length?d.attachments:(d.media?[d.media]:[]);
+if(list.length){var at=transcript.indexOf(mine);
 if(at>=0)transcript.splice(at,1);
 if(mine._node)mine._node.remove();
-addMedia(d.media,d.entry_id,d.seq,"you");}
+addAttachments(list,d.entry_id,d.seq,"you",text||undefined);}
 else{if(d.entry_id)mine.id=d.entry_id;
 if(d.seq)mine.seq=d.seq;saveTranscript();}
 meta.textContent="Devon is working…";poll();})
@@ -698,6 +739,26 @@ _MAX_UPLOAD_BYTES = register_cap(
     protective=True,
 )
 
+#: Multi-attachment batch bounds: at most this many files ride one
+#: message, and their decoded bytes together stay under the total
+#: cap (each file still under _MAX_UPLOAD_BYTES). The batch is
+#: atomic — one invalid file refuses the whole message naming it.
+_MAX_ATTACHMENTS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_ATTACHMENTS_PER_MESSAGE",
+    10,
+    area="social",
+    what="attachments accepted on one web-console message",
+    protective=True,
+)
+_MAX_UPLOAD_TOTAL_BYTES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_UPLOAD_TOTAL_BYTES",
+    50_000_000,
+    area="social",
+    what="total decoded bytes of attachments on one web-console "
+         "message",
+    protective=True,
+)
+
 _TRANSCRIPT_MAX_TEXT = 20_000
 _TRANSCRIPT_IMPORT_MAX = 100
 _ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -781,11 +842,35 @@ def _clean_media_descriptor(raw: Any) -> dict[str, Any] | None:
     name = "".join(
         c for c in os.path.basename(str(raw.get("name") or "file"))
         if c.isprintable() and c not in '"\\/').strip(" .")[:120]
-    return {
+    descriptor = {
         "id": media_id, "kind": kind, "name": name or "file",
         "caption": str(raw.get("caption") or "")[:2000],
         "mime": str(raw.get("mime") or "")[:100],
     }
+    if raw.get("voice") is True and kind == "audio":
+        descriptor["voice"] = True
+    return descriptor
+
+
+def _clean_media_list(raw: Any) -> list[dict[str, Any]]:
+    """A bounded list of transcript media descriptors.
+
+    Accepts the multi-attachment ``attachments`` list; invalid
+    entries are dropped by the same rebuild as a single descriptor
+    and duplicates by id collapse, so a smuggled path/token or a
+    repeated descriptor never survives into synced history.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw[:_MAX_ATTACHMENTS or 10]:
+        descriptor = _clean_media_descriptor(item)
+        if descriptor is None or descriptor["id"] in seen:
+            continue
+        seen.add(descriptor["id"])
+        out.append(descriptor)
+    return out
 
 
 def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
@@ -808,9 +893,16 @@ def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
         return None
     entry: dict[str, Any] = {
         "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
-    media = _clean_media_descriptor(raw.get("media"))
-    if media is not None:
-        entry["media"] = media
+    attachments = _clean_media_list(raw.get("attachments"))
+    if not attachments:
+        media = _clean_media_descriptor(raw.get("media"))
+        if media is not None:
+            attachments = [media]
+    if attachments:
+        # ``media`` stays the first descriptor for older clients;
+        # ``attachments`` carries the whole batch for current ones.
+        entry["media"] = attachments[0]
+        entry["attachments"] = attachments
     entry_id = str(raw.get("id") or "")
     if entry_id:
         if not _ENTRY_ID_RE.match(entry_id):
@@ -820,11 +912,14 @@ def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
 
 
 def _upload_body_bound() -> int:
-    """Largest ``POST /console/message`` body: base64 of the upload
-    cap plus JSON overhead (caption, name, session id)."""
-    if not _MAX_UPLOAD_BYTES:
+    """Largest ``POST /console/message`` body: base64 of the total
+    attachment cap plus per-file JSON overhead (caption, names,
+    session id)."""
+    total = _MAX_UPLOAD_TOTAL_BYTES or _MAX_UPLOAD_BYTES
+    if not total:
         return _MAX_BODY_BYTES
-    return 4 * ((_MAX_UPLOAD_BYTES + 2) // 3) + 131_072
+    return 4 * ((total + 2) // 3) + 131_072 * (
+        (_MAX_ATTACHMENTS or 1) + 1)
 
 
 def _decode_attachment(raw: Any) -> tuple[Any, ...]:
@@ -886,6 +981,68 @@ def _decode_attachment(raw: Any) -> tuple[Any, ...]:
                      "error": "a voice note must be audio"}
     name = _media_name(MediaRef(path="", name=raw_name), mime)
     return body, name, mime, kind, voice
+
+
+def _decode_attachments(
+        payload: dict[str, Any]) -> tuple[Any, ...]:
+    """Validate the attachment batch on one message, atomically.
+
+    Accepts ``attachments: [...]`` (current clients) or the legacy
+    singular ``attachment: {...}``. Returns ``(decoded_list,)`` —
+    possibly empty — or ``(status, error_payload)``. Every file is
+    validated before the caller stores, records or delivers
+    anything, so one bad file refuses the whole message naming
+    that file (index + name + reason) and nothing is silently
+    dropped or half-sent; the client keeps its picks so the owner
+    can remove the bad one and resend.
+    """
+    raw_list = payload.get("attachments")
+    legacy = payload.get("attachment")
+    if raw_list is not None and legacy is not None:
+        return 400, {"ok": False, "code": "invalid_attachment",
+                     "error": "send attachments or attachment, "
+                              "not both; nothing was sent"}
+    if raw_list is None:
+        raw_list = [legacy] if legacy is not None else []
+    if not isinstance(raw_list, list):
+        return 400, {"ok": False, "code": "invalid_attachment",
+                     "error": "attachments must be a list of "
+                              "attachment objects; nothing was sent"}
+    if _MAX_ATTACHMENTS and len(raw_list) > _MAX_ATTACHMENTS:
+        return 400, {"ok": False, "code": "too_many_attachments",
+                     "error": f"at most {_MAX_ATTACHMENTS} "
+                              "attachments per message; "
+                              "nothing was sent"}
+    decoded_list = []
+    total = 0
+    for index, raw in enumerate(raw_list):
+        decoded = _decode_attachment(raw)
+        if len(decoded) == 2:
+            status, refusal = decoded
+            name = ""
+            if isinstance(raw, dict):
+                name = str(raw.get("name") or "")[:80]
+            label = f"attachment {index + 1}" + (
+                f" ({name})" if name else "")
+            return status, {
+                "ok": False, "code": refusal.get("code",
+                                                "invalid_attachment"),
+                "error": f"{label}: {refusal.get('error', '')} "
+                         "— nothing was sent; remove that file "
+                         "and resend",
+                "attachment_index": index,
+            }
+        total += len(decoded[0])
+        if _MAX_UPLOAD_TOTAL_BYTES and \
+                total > _MAX_UPLOAD_TOTAL_BYTES:
+            return 413, {
+                "ok": False, "code": "attachments_too_large",
+                "error": "attachments together exceed the "
+                         f"{_MAX_UPLOAD_TOTAL_BYTES} byte total "
+                         "limit — nothing was sent; remove a file "
+                         "and resend"}
+        decoded_list.append(decoded)
+    return (decoded_list,)
 
 
 class _ConsoleHandler(BaseHTTPRequestHandler):
@@ -985,7 +1142,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 "ok": False, "code": "body_too_large",
                 "error": "request body exceeds the console limit "
                          f"({bound} bytes); attachments are capped "
-                         f"at {_MAX_UPLOAD_BYTES} decoded bytes"})
+                         f"at {_MAX_UPLOAD_BYTES} decoded bytes "
+                         f"each, {_MAX_UPLOAD_TOTAL_BYTES} total"})
             return
         try:
             payload = json.loads(self.rfile.read(length))
@@ -1020,14 +1178,12 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False,
                                   "error": "invalid session_id"})
             return
-        attachment = payload.get("attachment")
-        decoded = None
-        if attachment is not None:
-            decoded = _decode_attachment(attachment)
-            if len(decoded) == 2:
-                self._send_json(decoded[0], decoded[1])
-                return
-        if not text.strip() and decoded is None:
+        batch = _decode_attachments(payload)
+        if len(batch) == 2:
+            self._send_json(batch[0], batch[1])
+            return
+        decoded_list = batch[0]
+        if not text.strip() and not decoded_list:
             self._send_json(400, {"ok": False,
                                   "code": "text_required",
                                   "error": "text is required"})
@@ -1040,29 +1196,39 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         if session_id:
             meta["web_session_id"] = session_id
         media_refs: list[MediaRef] = []
-        descriptor: dict[str, Any] | None = None
-        if decoded is not None:
-            body, name, mime, kind, voice = decoded
+        descriptors: list[dict[str, Any]] = []
+        for position, (body, name, mime, kind, voice) in \
+                enumerate(decoded_list):
             try:
                 descriptor, stored_path = adapter.register_upload(
                     body, name=name, mime=mime, kind=kind,
-                    caption=text)
+                    caption=text if position == 0 else "")
             except OSError:
+                # Atomic batch: files already stored for this
+                # message are dropped again — nothing half-sent.
+                for stored in descriptors:
+                    adapter._drop_media_entry(stored["id"])
                 self._send_json(503, {
                     "ok": False, "code": "upload_store_unavailable",
-                    "error": "Devon could not store that "
-                             "attachment; nothing was sent"})
+                    "error": "Devon could not store those "
+                             "attachments; nothing was sent"})
                 return
+            if voice:
+                descriptor["voice"] = True
+            descriptors.append(descriptor)
             # Same inbound shape Telegram/WhatsApp media takes:
             # caption in text, bytes on local disk behind a
             # MediaRef, voice notes flagged for STT. The stored
             # path stays server-side; the browser only ever sees
             # the opaque descriptor id.
-            media_refs = [MediaRef(
+            media_refs.append(MediaRef(
                 path=stored_path, mime=mime,
                 kind="voice" if voice else kind, name=name,
-                is_voice=voice, voice_note=voice)]
-            meta["web_attachment_id"] = descriptor["id"]
+                is_voice=voice, voice_note=voice))
+        if descriptors:
+            meta["web_attachment_id"] = descriptors[0]["id"]
+            meta["web_attachment_ids"] = [
+                d["id"] for d in descriptors]
         message = ChatMessage(
             chat=adapter.chat,
             incoming=True,
@@ -1081,18 +1247,19 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         # every reply part it earns; the id/seq let the sending
         # browser tag its local copy for sync dedupe.
         entry_text = text
-        if descriptor is not None and not entry_text.strip():
-            entry_text = (f"[{descriptor['kind']}: "
-                          f"{descriptor['name']}]")
+        if descriptors and not entry_text.strip():
+            entry_text = " ".join(
+                f"[{d['kind']}: {d['name']}]" for d in descriptors)
         entry = adapter.record_transcript(
-            "you", entry_text, media=descriptor)
+            "you", entry_text, media=descriptors or None)
         adapter._deliver(adapter._handler, message)
         reply: dict[str, Any] = {"ok": True,
                                  "chat": message.chat.key,
                                  "entry_id": entry["id"],
                                  "seq": entry["seq"]}
-        if descriptor is not None:
-            reply["media"] = descriptor
+        if descriptors:
+            reply["media"] = descriptors[0]
+            reply["attachments"] = descriptors
         self._send_json(200, reply)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
@@ -1690,7 +1857,7 @@ class WebAdapter(ChatAdapter):
 
     def record_transcript(
             self, role: str, text: str, *,
-            media: dict[str, Any] | None = None,
+            media: dict[str, Any] | list[dict[str, Any]] | None = None,
             entry_id: str = "") -> dict[str, Any]:
         """Append one entry with the next seq; returns a copy."""
         with self._lock:
@@ -1702,9 +1869,12 @@ class WebAdapter(ChatAdapter):
                 "text": str(text)[:_TRANSCRIPT_MAX_TEXT],
                 "ts": time.time(),
             }
-            descriptor = _clean_media_descriptor(media)
-            if descriptor is not None:
-                entry["media"] = descriptor
+            attachments = _clean_media_list(
+                media if isinstance(media, list)
+                else [media] if media is not None else [])
+            if attachments:
+                entry["media"] = attachments[0]
+                entry["attachments"] = attachments
             self._transcript.append(entry)
             self._trim_transcript_locked()
             self._persist_transcript_locked()

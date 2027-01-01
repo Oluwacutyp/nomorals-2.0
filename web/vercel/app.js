@@ -6,12 +6,15 @@
  *   GET  /live         tokenless liveness probe -> {"ok": true}
  *   GET  /health       version, schema, uptime, providers, runtime beacon
  *   GET  /ready        {"ok": true} when the database answers, else 503
- *   POST /console/message {text, session_id, attachment?} -> {ok, chat,
- *        entry_id, seq, media?} (owner only; attachment is one
- *        photo/file/voice note as {name, mime, data_b64, voice?},
- *        text is its caption and may be empty; voice notes can be
- *        recorded in-browser (MediaRecorder, preview before send)
- *        and ride the same attachment path flagged voice)
+ *   POST /console/message {text, session_id, attachments?} -> {ok,
+ *        chat, entry_id, seq, media?, attachments?} (owner only;
+ *        attachments is up to ten photos/files/voice notes, each
+ *        {name, mime, data_b64, voice?}, 20 MB each / 50 MB total,
+ *        text is the caption and may be empty; the batch is atomic
+ *        — one bad file refuses the whole message naming it, picks
+ *        stay for removal; voice notes can be recorded in-browser
+ *        (MediaRecorder, preview before send) and ride alongside
+ *        picked files flagged voice)
  *   GET  /console/parts?session_id=... -> {ok, parts:[...], dropped}
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
@@ -426,16 +429,30 @@
     var role = r.role === "you" ? "user" : r.role;
     if (role !== "user" && role !== "devon") return null;
     var e = { role: role, text: r.text.slice(0, 20000) };
-    if (r.media && typeof r.media === "object" &&
-        typeof r.media.id === "string" &&
-        /^[A-Za-z0-9_-]{1,128}$/.test(r.media.id)) {
+    var cleanMedia = function (m) {
+      if (!m || typeof m !== "object" ||
+          typeof m.id !== "string" ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(m.id)) return null;
       var kind = ["image", "audio", "video", "document"]
-        .indexOf(r.media.kind) >= 0 ? r.media.kind : "document";
-      e.media = { id: r.media.id, kind: kind,
-        name: String(r.media.name || "file").slice(0, 200),
-        caption: String(r.media.caption || "").slice(0, 2000),
-        mime: String(r.media.mime || "").slice(0, 100) };
+        .indexOf(m.kind) >= 0 ? m.kind : "document";
+      var d = { id: m.id, kind: kind,
+        name: String(m.name || "file").slice(0, 200),
+        caption: String(m.caption || "").slice(0, 2000),
+        mime: String(m.mime || "").slice(0, 100) };
+      if (m.voice === true && kind === "audio") d.voice = true;
+      return d;
+    };
+    var list = [], seen = {};
+    (Array.isArray(r.attachments) ? r.attachments.slice(0, 10)
+      : []).forEach(function (m) {
+        var d = cleanMedia(m);
+        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
+      });
+    if (!list.length) {
+      var single = cleanMedia(r.media);
+      if (single) list = [single];
     }
+    if (list.length) { e.media = list[0]; e.attachments = list; }
     if (r.undelivered === true) e.undelivered = true;
     if (typeof r.id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(r.id)) e.id = r.id;
@@ -452,9 +469,16 @@
     return m;
   }
   function renderChatEntry(e) {
-    if (e.media) chatAddMedia(e.media, false, { role: e.role });
-    else chatAdd(e.role,
-      (e.undelivered ? "Undelivered — " : "") + e.text, false);
+    var list = e.attachments && e.attachments.length
+      ? e.attachments : (e.media ? [e.media] : []);
+    if (list.length) {
+      list.forEach(function (m) {
+        chatAddMedia(m, false, { role: e.role });
+      });
+    } else {
+      chatAdd(e.role,
+        (e.undelivered ? "Undelivered — " : "") + e.text, false);
+    }
   }
   function renderChatAll() {
     $("chat-log").innerHTML = "";
@@ -513,13 +537,21 @@
     log.appendChild(row);
     log.scrollTop = log.scrollHeight;
     if (persist !== false) {
+      var descriptor = { id: String(media.id || ""), kind: kind,
+        name: name, caption: caption,
+        mime: String(media.mime || "") };
+      if (media.voice === true && kind === "audio") {
+        descriptor.voice = true;
+      }
       var mediaEntry = {
         role: role,
-        text: (caption ? caption + " " : "") +
-          "[" + kind + ": " + name + "]",
-        media: { id: String(media.id || ""), kind: kind, name: name,
-                 caption: caption, mime: String(media.mime || "") },
+        text: (opts && opts.text) || ((caption ? caption + " " : "") +
+          "[" + kind + ": " + name + "]"),
+        media: descriptor,
       };
+      if (opts && opts.attachments) {
+        mediaEntry.attachments = opts.attachments;
+      }
       if (opts && opts.id) mediaEntry.id = opts.id;
       if (opts && opts.seq) mediaEntry.seq = opts.seq;
       chatTranscript.push(mediaEntry);
@@ -627,7 +659,8 @@
             method: "POST",
             body: { entries: batch.map(function (e) {
               return { id: e.id, role: e.role, text: e.text,
-                       media: e.media };
+                       media: e.media,
+                       attachments: e.attachments };
             }) },
           });
         });
@@ -737,42 +770,94 @@
     });
   }
 
-  function sendChat(text, file, voice) {
+  /* Multi-attachment picks: up to 10 files, 20 MB each, 50 MB
+   * total, each removable, audio flaggable voice per file. A
+   * recording rides alongside picks. The server batch is atomic:
+   * one bad file refuses the whole message naming it and picks
+   * stay here so it can be removed and resent. */
+  var pickedFiles = [];
+  var MAX_ATTACHMENTS = 10;
+  var MAX_TOTAL_BYTES = 50000000;
+  function renderPicked() {
+    var box = $("chat-attach-list");
+    if (!box) return;
+    box.innerHTML = "";
+    pickedFiles.forEach(function (item, i) {
+      var row = el("span", "field-hint",
+        item.file.name + " (" +
+        Math.max(1, Math.round(item.file.size / 1024)) + " KB) ");
+      if (item.file.type.indexOf("audio/") === 0) {
+        var lab = el("label", "field-hint");
+        var cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !!item.voice;
+        cb.addEventListener("change", function () {
+          item.voice = cb.checked;
+        });
+        lab.appendChild(cb);
+        lab.appendChild(document.createTextNode(" voice note "));
+        row.appendChild(lab);
+      }
+      var rm = el("button", "btn btn-ghost", "Remove");
+      rm.type = "button";
+      rm.addEventListener("click", function () {
+        pickedFiles.splice(i, 1);
+        renderPicked();
+      });
+      row.appendChild(rm);
+      box.appendChild(row);
+    });
+    var name = $("chat-attach-name");
+    if (name) {
+      name.textContent = pickedFiles.length
+        ? pickedFiles.length + " file(s) attached" : "";
+    }
+  }
+
+  function sendChat(text, items) {
     var input = $("chat-input");
     var sendBtn = $("chat-send");
-    var label = text || ("[" +
-      ((file && file.type.split("/")[0]) || "file") + ": " +
-      (file ? file.name : "") + "]");
+    var label = text || items.map(function (it) {
+      return "[" + ((it.file.type.split("/")[0]) || "file") +
+        ": " + it.file.name + "]";
+    }).join(" ");
     var mine = chatAdd("user", label);
     input.value = "";
     input.disabled = true;
     sendBtn.disabled = true;
     $("chat-meta").textContent =
-      file ? "Uploading to Devon…" : "Sending to Devon…";
-    var prepare = file ? fileToB64(file).then(function (b64) {
-      return { text: text, session_id: chatSessionId,
-        attachment: { name: file.name,
-          mime: file.type || "application/octet-stream",
-          data_b64: b64, voice: !!voice } };
-    }) : Promise.resolve(
-      { text: text, session_id: chatSessionId });
+      items.length ? "Uploading to Devon…" : "Sending to Devon…";
+    var prepare = Promise.all(items.map(function (it) {
+      return fileToB64(it.file).then(function (b64) {
+        return { name: it.file.name,
+          mime: it.file.type || "application/octet-stream",
+          data_b64: b64, voice: !!it.voice };
+      });
+    })).then(function (attachments) {
+      var payload = { text: text, session_id: chatSessionId };
+      if (attachments.length) payload.attachments = attachments;
+      return payload;
+    });
     return prepare.then(function (payload) {
       return api("/console/message",
         { method: "POST", body: payload });
     }).then(function (resp) {
+      pickedFiles = [];
+      renderPicked();
       var attach = $("chat-attach");
       if (attach) attach.value = "";
-      var attachName = $("chat-attach-name");
-      if (attachName) attachName.textContent = "";
       var voiceLabel = $("chat-voice-label");
       if (voiceLabel) voiceLabel.hidden = true;
       var voiceBox = $("chat-voice");
       if (voiceBox) voiceBox.checked = false;
       clearRecording();
-      if (resp && resp.media) {
+      var list = resp && resp.attachments && resp.attachments.length
+        ? resp.attachments
+        : (resp && resp.media ? [resp.media] : []);
+      if (list.length) {
         /* Swap the optimistic text bubble for the real media
-         * entry (descriptor only) so this device and synced
-         * devices render the same attachment. */
+         * entry (descriptors only) so this device and synced
+         * devices render the same attachments. */
         var at = chatTranscript.indexOf(mine);
         if (at >= 0) chatTranscript.splice(at, 1);
         if (mine._bubble && mine._bubble.parentNode &&
@@ -780,8 +865,12 @@
           mine._bubble.parentNode.parentNode.removeChild(
             mine._bubble.parentNode);
         }
-        chatAddMedia(resp.media, true,
-          { id: resp.entry_id, seq: resp.seq, role: "user" });
+        list.forEach(function (media, i) {
+          chatAddMedia(media, i === 0,
+            { id: resp.entry_id, seq: resp.seq, role: "user",
+              text: text || undefined,
+              attachments: i === 0 ? list : undefined });
+        });
       } else {
         if (resp && resp.entry_id) mine.id = resp.entry_id;
         if (resp && resp.seq) mine.seq = resp.seq;
@@ -794,7 +883,8 @@
     }).catch(function (err) {
       /* Honest failure: the turn stays visible, labelled undelivered,
        * instead of silently diverging from Devon's context. It is
-       * local-only and never imports into the synced transcript. */
+       * local-only and never imports into the synced transcript.
+       * Picks stay so a refused file can be removed and resent. */
       mine.undelivered = true;
       saveChatState();
       if (mine._bubble) {
@@ -919,12 +1009,8 @@
       ? new File([blob], name, { type: cleanMime })
       : blob;
     if (!recordedFile.name) recordedFile.name = name;
-    /* One attachment per message: a recording replaces any
-     * picked file, and picking a file clears the recording. */
-    var attach = $("chat-attach");
-    if (attach) attach.value = "";
-    var attachName = $("chat-attach-name");
-    if (attachName) attachName.textContent = "";
+    /* A recording rides alongside picked files as one more
+     * attachment flagged voice. */
     var voiceLabel = $("chat-voice-label");
     if (voiceLabel) voiceLabel.hidden = true;
     if (recordedUrl) URL.revokeObjectURL(recordedUrl);
@@ -1465,13 +1551,28 @@
         "err");
       return;
     }
-    var attach = $("chat-attach");
-    var file = recordedFile ||
-      (attach && attach.files[0] ? attach.files[0] : null);
-    if (!text && !file) return;
-    if (file && file.size > 20000000) {
-      toast("That file is over the 20 MB upload limit — " +
+    var items = pickedFiles.slice();
+    if (recordedFile) items.push({ file: recordedFile, voice: true });
+    if (!text && !items.length) return;
+    if (items.length > MAX_ATTACHMENTS) {
+      toast("At most " + MAX_ATTACHMENTS + " attachments per " +
+        "message — remove " + (items.length - MAX_ATTACHMENTS) +
+        " file(s); nothing was sent.", "err");
+      return;
+    }
+    var total = 0, bad = null;
+    items.forEach(function (it) {
+      total += it.file.size;
+      if (it.file.size > MAX_UPLOAD_BYTES && !bad) bad = it.file.name;
+    });
+    if (bad) {
+      toast(bad + " is over the 20 MB upload limit — remove it; " +
         "nothing was sent.", "err");
+      return;
+    }
+    if (total > MAX_TOTAL_BYTES) {
+      toast("Attachments together are over the 50 MB total limit " +
+        "— remove a file; nothing was sent.", "err");
       return;
     }
     if (settings.mode === "direct" && !settings.apiBase) {
@@ -1479,20 +1580,16 @@
       openSettings();
       return;
     }
-    var voiceBox = $("chat-voice");
-    sendChat(text, file,
-      !!recordedFile || !!(voiceBox && voiceBox.checked));
+    sendChat(text, items);
   });
   var chatAttach = $("chat-attach");
   if (chatAttach) chatAttach.addEventListener("change", function () {
-    var f = chatAttach.files[0];
-    $("chat-attach-name").textContent = f
-      ? f.name + " (" + Math.max(1, Math.round(f.size / 1024)) +
-        " KB)" : "";
-    var isAudio = !!(f && f.type.indexOf("audio/") === 0);
-    $("chat-voice-label").hidden = !isAudio;
-    if (!isAudio) $("chat-voice").checked = false;
-    if (f) clearRecording();
+    Array.prototype.forEach.call(chatAttach.files || [],
+      function (f) {
+        pickedFiles.push({ file: f, voice: false });
+      });
+    chatAttach.value = "";
+    renderPicked();
   });
   var chatRecord = $("chat-record");
   if (chatRecord) chatRecord.addEventListener("click",

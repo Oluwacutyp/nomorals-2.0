@@ -42,10 +42,11 @@
       <div id="chat-meta" class="chat-meta"></div>
       <form id="chat-form" class="chat-form" autocomplete="off">
         <label class="visually-hidden" for="chat-input">Message to Devon</label>
-        <textarea id="chat-input" rows="2" placeholder="Say something to Devon… attach a photo, file or voice note too (Enter sends, Shift+Enter for a new line)" autocomplete="off"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Say something to Devon… attach photos, files or voice notes too (Enter sends, Shift+Enter for a new line)" autocomplete="off"></textarea>
         <label class="btn btn-ghost" for="chat-attach">Attach</label>
-        <input id="chat-attach" type="file" hidden>
+        <input id="chat-attach" type="file" multiple hidden>
         <span id="chat-attach-name" class="field-hint"></span>
+        <span id="chat-attach-list"></span>
         <label id="chat-voice-label" class="field-hint" hidden><input id="chat-voice" type="checkbox"> voice note</label>
         <button id="chat-record" class="btn btn-ghost" type="button" aria-pressed="false">Record voice</button>
         <span id="chat-record-state" class="field-hint" role="status"></span>
