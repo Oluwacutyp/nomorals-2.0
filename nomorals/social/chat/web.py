@@ -16729,11 +16729,27 @@ chain=chain.then(function(){return call("/console/transcript/import",
 {method:"POST",body:JSON.stringify({entries:batch,epoch:syncEpoch})});});
 })(legacy.slice(i,i+10));}
 return chain;}
+/* One sync page holds 200; the retained window holds more.
+ * Follow has_more/next_after until whole — noting latest_seq
+ * after a cut page would skip the rest forever. */
+function fetchTranscriptPages(after){var pages=[];
+function step(cursor,left){
+return call("/console/transcript?after="+cursor+"&limit=200")
+.then(function(d){pages.push(d);
+if(d&&d.has_more===true&&typeof d.next_after==="number"&&
+d.next_after>cursor&&left>1)return step(d.next_after,left-1);
+return pages;});}
+return step(after,50);}
+function mergeTranscriptPages(pages){pages.forEach(function(d){
+noteTimezone(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined,d?d.owner_dictating:undefined);});
+var last=pages[pages.length-1];
+if(last&&last.has_more!==true)noteCursor(last);}
 function syncTranscript(){if(syncBusy)return Promise.resolve();
 syncBusy=true;
 return importLegacy().then(function(){
-return call("/console/transcript?after="+maxSeq()+"&limit=200");
-}).then(function(d){
+return fetchTranscriptPages(maxSeq());
+}).then(function(pages){var d=pages[0];
 if(typeof d.epoch==="number"&&d.epoch!==syncEpoch){
 var firstSync=!syncEpoch&&!syncFloor;
 syncEpoch=d.epoch;
@@ -16744,12 +16760,9 @@ unreadReadSeq=0;saveUnreadRead();
 try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
 syncCursor=0;
-return call("/console/transcript?after=0&limit=200")
-.then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined,d2?d2.presence:undefined,d2?d2.owner_typing:undefined,d2?d2.owner_recording:undefined,d2?d2.owner_dictating:undefined);
-noteCursor(d2);});}
-noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined,d?d.owner_dictating:undefined);noteCursor(d);
+return fetchTranscriptPages(0)
+.then(function(pages2){mergeTranscriptPages(pages2);});}
+mergeTranscriptPages(pages);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -22648,6 +22661,13 @@ class WebAdapter(ChatAdapter):
         ``truncated`` says entries between the cursor and the
         retained window were trimmed — the client shows the window
         it got, never a silent gap presented as whole history.
+        A page cut by ``limit`` carries ``has_more`` and
+        ``next_after``: the furthest cursor that cannot skip
+        an unreturned entry or update (the retained window
+        outgrows one page, so noting ``latest_seq`` after a
+        cut page would skip the rest forever). Clients keep
+        fetching from ``next_after`` until ``has_more`` is
+        false; re-returned items merge by id.
         """
         with self._lock:
             fresh = [dict(e) for e in self._transcript
@@ -22660,9 +22680,19 @@ class WebAdapter(ChatAdapter):
             oldest = (int(self._transcript[0]["seq"])
                       if self._transcript else
                       self._transcript_seq + 1)
+            page = max(1, limit)
+            bounds = []
+            if len(fresh) > page:
+                bounds.append(int(fresh[page - 1]["seq"]))
+            if len(updates) > page:
+                bounds.append(int(updates[page - 1]["seq"]))
+            next_after = (min(bounds) if bounds
+                          else self._transcript_seq)
             return {
-                "entries": fresh[:max(1, limit)],
-                "updates": updates[:max(1, limit)],
+                "entries": fresh[:page],
+                "updates": updates[:page],
+                "has_more": bool(bounds),
+                "next_after": next_after,
                 "pins": self._pin_snapshots_locked(),
                 "saved": self._saved_snapshots_locked(),
                 "favourites":

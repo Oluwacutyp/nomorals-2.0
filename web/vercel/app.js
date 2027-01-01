@@ -15589,6 +15589,50 @@ function lightboxDownloadName(m){
     }
     return chain;
   }
+  /* One sync page holds 200; the retained window holds
+   * more. Follow has_more/next_after until whole — noting
+   * latest_seq after a cut page would skip the rest
+   * forever. */
+  function fetchTranscriptPages(after) {
+    var pages = [];
+    function step(cursor, left) {
+      return api("/console/transcript?after=" + cursor +
+        "&limit=200").then(function (d) {
+        pages.push(d);
+        if (d && d.has_more === true &&
+            typeof d.next_after === "number" &&
+            d.next_after > cursor && left > 1) {
+          return step(d.next_after, left - 1);
+        }
+        return pages;
+      });
+    }
+    return step(after, 50);
+  }
+  function mergeTranscriptPages(pages) {
+    pages.forEach(function (d) {
+      noteChatTimezone(d);
+      mergeServerTranscript(d && d.entries, d && d.updates,
+        d && d.pins, d && d.reactions, d && d.saved,
+        d && d.reminders, d && d.favourites,
+        d && d.recents, d && d.emoji_recents,
+        d ? d.preferences : undefined,
+          d ? d.notify_want : undefined,
+          d ? d.read_seq : undefined,
+          d ? d.composer_draft : undefined,
+          d ? d.outbox_items : undefined,
+          d ? d.outbox_cancelled : undefined,
+          d ? d.undelivered_items : undefined,
+          d ? d.undelivered_resolved : undefined,
+          d ? d.current_place : undefined,
+          d ? d.presence : undefined,
+          d ? d.owner_typing : undefined,
+          d ? d.owner_recording : undefined,
+          d ? d.owner_dictating : undefined);
+    });
+    var last = pages[pages.length - 1];
+    if (last && last.has_more !== true) noteChatCursor(last);
+  }
   function syncTranscript() {
     if (chatSyncBusy) return Promise.resolve();
     if (settings.mode === "direct" && !settings.apiBase) {
@@ -15596,9 +15640,9 @@ function lightboxDownloadName(m){
     }
     chatSyncBusy = true;
     return importLegacyTranscript().then(function () {
-      return api("/console/transcript?after=" + chatMaxSeq() +
-        "&limit=200");
-    }).then(function (d) {
+      return fetchTranscriptPages(chatMaxSeq());
+    }).then(function (pages) {
+      var d = pages[0];
       if (d && typeof d.epoch === "number" &&
           d.epoch !== chatSyncEpoch) {
         var firstSync = !chatSyncEpoch && !chatSyncFloor;
@@ -15619,51 +15663,12 @@ function lightboxDownloadName(m){
           renderChatAll();
         }
         chatSyncCursor = 0;
-        return api("/console/transcript?after=0&limit=200")
-          .then(function (d2) {
-            noteChatTimezone(d2);
-          mergeServerTranscript(d2 && d2.entries,
-              d2 && d2.updates, d2 && d2.pins,
-              d2 && d2.reactions, d2 && d2.saved,
-              d2 && d2.reminders,
-              d2 && d2.favourites,
-              d2 && d2.recents,
-              d2 && d2.emoji_recents,
-              d2 ? d2.preferences : undefined,
-            d2 ? d2.notify_want : undefined,
-            d2 ? d2.read_seq : undefined,
-            d2 ? d2.composer_draft : undefined,
-            d2 ? d2.outbox_items : undefined,
-            d2 ? d2.outbox_cancelled : undefined,
-            d2 ? d2.undelivered_items : undefined,
-            d2 ? d2.undelivered_resolved : undefined,
-            d2 ? d2.current_place : undefined,
-            d2 ? d2.presence : undefined,
-            d2 ? d2.owner_typing : undefined,
-            d2 ? d2.owner_recording : undefined,
-            d2 ? d2.owner_dictating : undefined);
-            noteChatCursor(d2);
+        return fetchTranscriptPages(0)
+          .then(function (pages2) {
+            mergeTranscriptPages(pages2);
           });
       }
-      noteChatTimezone(d);
-      mergeServerTranscript(d && d.entries, d && d.updates,
-        d && d.pins, d && d.reactions, d && d.saved,
-        d && d.reminders, d && d.favourites,
-        d && d.recents, d && d.emoji_recents,
-        d ? d.preferences : undefined,
-          d ? d.notify_want : undefined,
-          d ? d.read_seq : undefined,
-          d ? d.composer_draft : undefined,
-          d ? d.outbox_items : undefined,
-          d ? d.outbox_cancelled : undefined,
-          d ? d.undelivered_items : undefined,
-          d ? d.undelivered_resolved : undefined,
-          d ? d.current_place : undefined,
-          d ? d.presence : undefined,
-          d ? d.owner_typing : undefined,
-          d ? d.owner_recording : undefined,
-          d ? d.owner_dictating : undefined);
-      noteChatCursor(d);
+      mergeTranscriptPages(pages);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
        * real connection error where the user is looking. */

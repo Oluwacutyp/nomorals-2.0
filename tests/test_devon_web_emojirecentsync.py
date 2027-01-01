@@ -315,9 +315,9 @@ process.stdout.write(JSON.stringify(out));
                 'setItem("devon.console.emoji.recent.v1"',
                 source)
         self.assertIn("d.emoji_recents", JS)
-        self.assertIn("d2.emoji_recents", JS)
+        self.assertIn("fetchTranscriptPages(0)", JS)
         self.assertIn("d.emoji_recents", CONSOLE)
-        self.assertIn("d2.emoji_recents", CONSOLE)
+        self.assertIn("fetchTranscriptPages(0)", CONSOLE)
 
 
 if __name__ == "__main__":

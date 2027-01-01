@@ -371,9 +371,9 @@ process.stdout.write(JSON.stringify(out));
                 "readSeqBase === undefined",
                 source)
         self.assertIn("d.read_seq", JS)
-        self.assertIn("d2.read_seq", JS)
+        self.assertIn("fetchTranscriptPages(0)", JS)
         self.assertIn("d.read_seq", CONSOLE)
-        self.assertIn("d2.read_seq", CONSOLE)
+        self.assertIn("fetchTranscriptPages(0)", CONSOLE)
 
 
 if __name__ == "__main__":

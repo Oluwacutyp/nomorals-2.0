@@ -369,9 +369,9 @@ process.stdout.write(JSON.stringify(out));
                     "Notification.requestPermission"),
                 2)
         self.assertIn("d.notify_want", JS)
-        self.assertIn("d2.notify_want", JS)
+        self.assertIn("fetchTranscriptPages(0)", JS)
         self.assertIn("d.notify_want", CONSOLE)
-        self.assertIn("d2.notify_want", CONSOLE)
+        self.assertIn("fetchTranscriptPages(0)", CONSOLE)
         self.assertIn('id="chat-notify-allow"', HTML)
         self.assertIn('id="notifyallow"', CONSOLE)
         self.assertIn("Allow in this browser", HTML)

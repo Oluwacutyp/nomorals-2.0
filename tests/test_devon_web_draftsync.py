@@ -497,9 +497,9 @@ process.stdout.write(JSON.stringify(out));
                              body)
             self.assertNotIn("requestSubmit", body)
         self.assertIn("d.composer_draft", JS)
-        self.assertIn("d2.composer_draft", JS)
+        self.assertIn("fetchTranscriptPages(0)", JS)
         self.assertIn("d.composer_draft", CONSOLE)
-        self.assertIn("d2.composer_draft", CONSOLE)
+        self.assertIn("fetchTranscriptPages(0)", CONSOLE)
 
 
 if __name__ == "__main__":

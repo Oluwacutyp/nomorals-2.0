@@ -403,9 +403,9 @@ process.stdout.write(JSON.stringify(out));
                 "preferencesBase === undefined",
                 source)
         self.assertIn("d.preferences", JS)
-        self.assertIn("d2.preferences", JS)
+        self.assertIn("fetchTranscriptPages(0)", JS)
         self.assertIn("d.preferences", CONSOLE)
-        self.assertIn("d2.preferences", CONSOLE)
+        self.assertIn("fetchTranscriptPages(0)", CONSOLE)
 
 
 if __name__ == "__main__":

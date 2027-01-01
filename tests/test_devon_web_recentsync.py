@@ -387,9 +387,9 @@ process.stdout.write(JSON.stringify(out));
             self.assertIn(
                 "Not synced yet", source)
         self.assertIn("d.recents", JS)
-        self.assertIn("d2.recents", JS)
+        self.assertIn("fetchTranscriptPages(0)", JS)
         self.assertIn("d.recents", CONSOLE)
-        self.assertIn("d2.recents", CONSOLE)
+        self.assertIn("fetchTranscriptPages(0)", CONSOLE)
 
 
 if __name__ == "__main__":
