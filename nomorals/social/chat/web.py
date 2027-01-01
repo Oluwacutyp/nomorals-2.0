@@ -8141,6 +8141,76 @@ function schedListMutationSettlePlan(currentMutation,
   return { apply: current > 0 && captured === current };
 }
 /* schedlist:end */
+/* marklist:start — pure mark-list race logic,
+ * identical in both UIs. Pins, reactions, saved and
+ * reminders arrived in the transcript-sync snapshot and
+ * were applied unconditionally, and each mark mutation
+ * settle applied its returned list unconditionally, so
+ * a slow sync begun before a reminder cancel could
+ * settle after it and resurrect the cancelled reminder
+ * (inviting a second cancel), a sync begun before a
+ * pin/save/react/reminder-set could settle after it and
+ * drop the new mark, and reordered mutation responses
+ * could apply an older list over a newer one. Every
+ * mark mutation bumps its kind's counter; sync captures
+ * the counters when it begins and applies a kind's list
+ * only if no mutation of that kind began since; a
+ * mutation settle applies its list only if no newer
+ * mutation of that kind began -- otherwise it refreshes
+ * fresh instead of applying a stale snapshot. Clear
+ * everywhere bumps every kind. Junk kinds/generations
+ * never apply and never wedge the next sync/mutation. */
+function markListCleanGen(gen) {
+  return (typeof gen === "number" &&
+    isFinite(gen) && Math.floor(gen) === gen && gen > 0)
+    ? gen : 0;
+}
+function markListKinds() {
+  return ["pin", "react", "saved", "remind"];
+}
+function markListSnapshotPlan(mutations) {
+  var out = { pin: 0, react: 0, saved: 0, remind: 0 };
+  if (!mutations || typeof mutations !== "object")
+    return out;
+  markListKinds().forEach(function (kind) {
+    out[kind] = markListCleanGen(mutations[kind]);
+  });
+  return out;
+}
+function markListBumpPlan(mutations, kind) {
+  var out = markListSnapshotPlan(mutations);
+  if (markListKinds().indexOf(kind) >= 0)
+    out[kind] = out[kind] + 1;
+  return out;
+}
+function markListBumpAllPlan(mutations) {
+  var out = markListSnapshotPlan(mutations);
+  markListKinds().forEach(function (kind) {
+    out[kind] = out[kind] + 1;
+  });
+  return out;
+}
+function markListSyncApplyPlan(mutations, snapshot,
+    kind) {
+  if (markListKinds().indexOf(kind) < 0 ||
+      !snapshot || typeof snapshot !== "object")
+    return { apply: false };
+  var current = markListSnapshotPlan(mutations)[kind];
+  var captured = snapshot[kind];
+  return { apply: typeof captured === "number" &&
+    markListCleanGen(captured) === captured &&
+    captured === current };
+}
+function markListMutationSettlePlan(mutations, kind,
+    captured) {
+  if (markListKinds().indexOf(kind) < 0)
+    return { apply: false };
+  var current = markListSnapshotPlan(mutations)[kind];
+  return { apply: current > 0 &&
+    markListCleanGen(captured) === captured &&
+    captured === current };
+}
+/* marklist:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -15060,16 +15130,21 @@ e._node.classList.add("pincurrent");
 if(e._node.scrollIntoView)
 e._node.scrollIntoView({block:"center",behavior:"smooth"});}
 var markToggleInFlight=[];
+var markListMutations={pin:0,react:0,saved:0,remind:0};
 function setPin(id,want){
 var begin=markToggleBeginPlan(markToggleInFlight,"pin",id);
 if(!begin.send){meta.textContent=begin.note;return;}
 markToggleInFlight=begin.inFlight;
+markListMutations=markListBumpPlan(markListMutations,"pin");
+var mutation=markListMutations.pin;
 return call("/console/transcript/pin",{method:"POST",
 body:JSON.stringify({id:id,pinned:want,
 device:placeDevice()})}).then(function(d){
 markToggleInFlight=markToggleSettlePlan(
 markToggleInFlight,"pin",id);
+if(markListMutationSettlePlan(markListMutations,"pin",mutation).apply){
 pins=cleanPins(d.pins);renderPins();refreshPinButtons();
+}else syncTranscript();
 meta.textContent=want?
 "Pinned — it now shows on every synced device.":
 "Unpinned everywhere the synced transcript shows.";
@@ -15159,12 +15234,16 @@ function setSaved(id,want){
 var begin=markToggleBeginPlan(markToggleInFlight,"saved",id);
 if(!begin.send){meta.textContent=begin.note;return;}
 markToggleInFlight=begin.inFlight;
+markListMutations=markListBumpPlan(markListMutations,"saved");
+var mutation=markListMutations.saved;
 return call("/console/transcript/save",{method:"POST",
 body:JSON.stringify({id:id,saved:want,
 device:placeDevice()})}).then(function(d){
 markToggleInFlight=markToggleSettlePlan(
 markToggleInFlight,"saved",id);
+if(markListMutationSettlePlan(markListMutations,"saved",mutation).apply){
 savedList=cleanSaved(d.saved_list);renderSaved();refreshSaveButtons();
+}else syncTranscript();
 meta.textContent=want?
 "Saved — find it under Saved on every synced device.":
 "Unsaved everywhere the synced transcript shows.";
@@ -15316,12 +15395,16 @@ var begin=remindRowBeginPlan(remindRowInFlight,
 item&&item.reminder_id);
 if(!begin.send){meta.textContent=begin.note;return;}
 remindRowInFlight=begin.inFlight;
+markListMutations=markListBumpPlan(markListMutations,"remind");
+var mutation=markListMutations.remind;
 call("/console/reminders/snooze",{method:"POST",
 body:JSON.stringify({id:item.reminder_id,
 remind_at:atMs/1000})}).then(function(d){
 remindRowInFlight=remindRowSettlePlan(
 remindRowInFlight,item&&item.reminder_id);
+if(markListMutationSettlePlan(markListMutations,"remind",mutation).apply){
 reminderList=cleanReminders(d.reminders);renderReminders();
+}else syncTranscript();
 meta.textContent="Reminder snoozed — Devon will surface "+
 "that message "+reminderWhenText(atMs,Date.now())+
 ", on every synced device.";}).catch(function(err){
@@ -15369,10 +15452,14 @@ var check=remindValidate(atMs,Date.now());
 if(!check.ok){meta.textContent=check.error;return;}
 var id=remindTarget.id;
 remindSetInFlight=true;setRemindChooserBusy(true);
+markListMutations=markListBumpPlan(markListMutations,"remind");
+var mutation=markListMutations.remind;
 call("/console/reminders",{method:"POST",
 body:JSON.stringify({id:id,remind_at:atMs/1000,device:placeDevice()})}).then(function(d){
 remindSetInFlight=false;setRemindChooserBusy(false);
+if(markListMutationSettlePlan(markListMutations,"remind",mutation).apply){
 reminderList=cleanReminders(d.reminders);renderReminders();
+}else syncTranscript();
 if(remindSetDonePlan(id,
 remindTarget&&remindTarget.id).closeChooser)
 closeRemindChooser();
@@ -15392,11 +15479,15 @@ function cancelReminder(reminderId){
 var begin=remindRowBeginPlan(remindRowInFlight,reminderId);
 if(!begin.send){meta.textContent=begin.note;return;}
 remindRowInFlight=begin.inFlight;
+markListMutations=markListBumpPlan(markListMutations,"remind");
+var mutation=markListMutations.remind;
 call("/console/reminders/cancel",{method:"POST",
 body:JSON.stringify({id:reminderId})}).then(function(d){
 remindRowInFlight=remindRowSettlePlan(
 remindRowInFlight,reminderId);
+if(markListMutationSettlePlan(markListMutations,"remind",mutation).apply){
 reminderList=cleanReminders(d.reminders);renderReminders();
+}else syncTranscript();
 meta.textContent="Reminder cancelled everywhere the "+
 "synced transcript shows.";
 }).catch(function(err){
@@ -15540,11 +15631,15 @@ function setReaction(id,emoji){
 var begin=markToggleBeginPlan(markToggleInFlight,"react",id);
 if(!begin.send){meta.textContent=begin.note;return;}
 markToggleInFlight=begin.inFlight;
+markListMutations=markListBumpPlan(markListMutations,"react");
+var mutation=markListMutations.react;
 return call("/console/transcript/react",{method:"POST",
 body:JSON.stringify({id:id,emoji:emoji,device:placeDevice()})}).then(function(d){
 markToggleInFlight=markToggleSettlePlan(
 markToggleInFlight,"react",id);
+if(markListMutationSettlePlan(markListMutations,"react",mutation).apply){
 reactions=cleanReactions(d.reactions);refreshReactions();
+}else syncTranscript();
 meta.textContent=d.emoji?
 "Reacted "+d.emoji+" — it now shows on every synced device.":
 "Reaction removed everywhere the synced transcript shows.";
@@ -18224,6 +18319,7 @@ if(!confirm(clearEverywhereConfirmText(schedItems.length,reminderList.length)))r
 var capturedReplyId=pendingReply?pendingReply.id:null;
 var capturedSearch=clearFlightSearchSnapshot();
 clearFlightInFlight=true;clearAllBtn.disabled=true;
+markListMutations=markListBumpAllPlan(markListMutations);
 call("/console/transcript/clear",{method:"POST",body:"{}"}).then(function(d){
 clearFlightInFlight=false;clearAllBtn.disabled=false;
 syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
@@ -18303,18 +18399,18 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
-if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
+if(Array.isArray(pinList)&&markListSyncApplyPlan(markListMutations,markSnap,"pin").apply){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
-if(Array.isArray(reactionList)){
+if(Array.isArray(reactionList)&&markListSyncApplyPlan(markListMutations,markSnap,"react").apply){
 var cleanedReactions=cleanReactions(reactionList);
 if(JSON.stringify(cleanedReactions)!==JSON.stringify(reactions)){
 reactions=cleanedReactions;refreshReactions();}}
-if(Array.isArray(savedRaw)){var cleanedSaved=cleanSaved(savedRaw);
+if(Array.isArray(savedRaw)&&markListSyncApplyPlan(markListMutations,markSnap,"saved").apply){var cleanedSaved=cleanSaved(savedRaw);
 if(JSON.stringify(cleanedSaved)!==JSON.stringify(savedList)){
 savedList=cleanedSaved;renderSaved();refreshSaveButtons();}}
-if(Array.isArray(remindersRaw)){var cleanedReminders=cleanReminders(remindersRaw);
+if(Array.isArray(remindersRaw)&&markListSyncApplyPlan(markListMutations,markSnap,"remind").apply){var cleanedReminders=cleanReminders(remindersRaw);
 if(JSON.stringify(cleanedReminders)!==JSON.stringify(reminderList)){
 reminderList=cleanedReminders;renderReminders();}}
 transcript.forEach(function(e){if(e.id)known[e.id]=true;});
@@ -18365,13 +18461,14 @@ if(d&&d.has_more===true&&typeof d.next_after==="number"&&
 d.next_after>cursor&&left>1)return step(d.next_after,left-1);
 return pages;});}
 return step(after,50);}
-function mergeTranscriptPages(pages){pages.forEach(function(d){
+function mergeTranscriptPages(pages,markSnap){pages.forEach(function(d){
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined,d?d.owner_dictating:undefined);});
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined,d?d.owner_recording:undefined,d?d.owner_dictating:undefined,markSnap);});
 var last=pages[pages.length-1];
 if(last&&last.has_more!==true)noteCursor(last);}
 function syncTranscript(){if(syncBusy)return Promise.resolve();
 syncBusy=true;
+var markSnap=markListSnapshotPlan(markListMutations);
 return importLegacy().then(function(){
 return fetchTranscriptPages(maxSeq());
 }).then(function(pages){var d=pages[0];
@@ -18388,9 +18485,10 @@ unreadReadSeq=0;saveUnreadRead();
 try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
 syncCursor=0;
+var markSnap2=markListSnapshotPlan(markListMutations);
 return fetchTranscriptPages(0)
-.then(function(pages2){mergeTranscriptPages(pages2);});}
-mergeTranscriptPages(pages);
+.then(function(pages2){mergeTranscriptPages(pages2,markSnap2);});}
+mergeTranscriptPages(pages,markSnap);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}

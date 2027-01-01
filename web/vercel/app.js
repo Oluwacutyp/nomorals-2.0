@@ -7922,6 +7922,76 @@ function schedListMutationSettlePlan(currentMutation,
   return { apply: current > 0 && captured === current };
 }
 /* schedlist:end */
+/* marklist:start — pure mark-list race logic,
+ * identical in both UIs. Pins, reactions, saved and
+ * reminders arrived in the transcript-sync snapshot and
+ * were applied unconditionally, and each mark mutation
+ * settle applied its returned list unconditionally, so
+ * a slow sync begun before a reminder cancel could
+ * settle after it and resurrect the cancelled reminder
+ * (inviting a second cancel), a sync begun before a
+ * pin/save/react/reminder-set could settle after it and
+ * drop the new mark, and reordered mutation responses
+ * could apply an older list over a newer one. Every
+ * mark mutation bumps its kind's counter; sync captures
+ * the counters when it begins and applies a kind's list
+ * only if no mutation of that kind began since; a
+ * mutation settle applies its list only if no newer
+ * mutation of that kind began -- otherwise it refreshes
+ * fresh instead of applying a stale snapshot. Clear
+ * everywhere bumps every kind. Junk kinds/generations
+ * never apply and never wedge the next sync/mutation. */
+function markListCleanGen(gen) {
+  return (typeof gen === "number" &&
+    isFinite(gen) && Math.floor(gen) === gen && gen > 0)
+    ? gen : 0;
+}
+function markListKinds() {
+  return ["pin", "react", "saved", "remind"];
+}
+function markListSnapshotPlan(mutations) {
+  var out = { pin: 0, react: 0, saved: 0, remind: 0 };
+  if (!mutations || typeof mutations !== "object")
+    return out;
+  markListKinds().forEach(function (kind) {
+    out[kind] = markListCleanGen(mutations[kind]);
+  });
+  return out;
+}
+function markListBumpPlan(mutations, kind) {
+  var out = markListSnapshotPlan(mutations);
+  if (markListKinds().indexOf(kind) >= 0)
+    out[kind] = out[kind] + 1;
+  return out;
+}
+function markListBumpAllPlan(mutations) {
+  var out = markListSnapshotPlan(mutations);
+  markListKinds().forEach(function (kind) {
+    out[kind] = out[kind] + 1;
+  });
+  return out;
+}
+function markListSyncApplyPlan(mutations, snapshot,
+    kind) {
+  if (markListKinds().indexOf(kind) < 0 ||
+      !snapshot || typeof snapshot !== "object")
+    return { apply: false };
+  var current = markListSnapshotPlan(mutations)[kind];
+  var captured = snapshot[kind];
+  return { apply: typeof captured === "number" &&
+    markListCleanGen(captured) === captured &&
+    captured === current };
+}
+function markListMutationSettlePlan(mutations, kind,
+    captured) {
+  if (markListKinds().indexOf(kind) < 0)
+    return { apply: false };
+  var current = markListSnapshotPlan(mutations)[kind];
+  return { apply: current > 0 &&
+    markListCleanGen(captured) === captured &&
+    captured === current };
+}
+/* marklist:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -15073,20 +15143,28 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }
   }
   var markToggleInFlight = [];
+  var markListMutations = { pin: 0, react: 0,
+    saved: 0, remind: 0 };
   function setPin(id, want) {
     var begin = markToggleBeginPlan(markToggleInFlight,
       "pin", id);
     if (!begin.send) { toast(begin.note, "err"); return; }
     markToggleInFlight = begin.inFlight;
+    markListMutations =
+      markListBumpPlan(markListMutations, "pin");
+    var mutation = markListMutations.pin;
     return api("/console/transcript/pin", {
       method: "POST", body: { id: id, pinned: want,
         device: placeDevice() },
     }).then(function (d) {
       markToggleInFlight = markToggleSettlePlan(
         markToggleInFlight, "pin", id);
-      chatPins = cleanPins(d && d.pins);
-      renderPins();
-      refreshPinButtons();
+      if (markListMutationSettlePlan(
+          markListMutations, "pin", mutation).apply) {
+        chatPins = cleanPins(d && d.pins);
+        renderPins();
+        refreshPinButtons();
+      } else syncTranscript();
       toast(want
         ? "Pinned — it now shows on every synced device."
         : "Unpinned everywhere the synced transcript shows.");
@@ -15393,15 +15471,21 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       "saved", id);
     if (!begin.send) { toast(begin.note, "err"); return; }
     markToggleInFlight = begin.inFlight;
+    markListMutations =
+      markListBumpPlan(markListMutations, "saved");
+    var mutation = markListMutations.saved;
     return api("/console/transcript/save", {
       method: "POST", body: { id: id, saved: want,
         device: placeDevice() },
     }).then(function (d) {
       markToggleInFlight = markToggleSettlePlan(
         markToggleInFlight, "saved", id);
-      chatSaved = cleanSaved(d && d.saved_list);
-      renderSaved();
-      refreshSaveButtons();
+      if (markListMutationSettlePlan(
+          markListMutations, "saved", mutation).apply) {
+        chatSaved = cleanSaved(d && d.saved_list);
+        renderSaved();
+        refreshSaveButtons();
+      } else syncTranscript();
       toast(want
         ? "Saved — find it under Saved on every synced device."
         : "Unsaved everywhere the synced transcript shows.");
@@ -15651,6 +15735,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       item && item.reminder_id);
     if (!begin.send) { toast(begin.note, "err"); return; }
     remindRowInFlight = begin.inFlight;
+    markListMutations =
+      markListBumpPlan(markListMutations, "remind");
+    var mutation = markListMutations.remind;
     api("/console/reminders/snooze", {
       method: "POST",
       body: { id: item.reminder_id,
@@ -15658,8 +15745,12 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }).then(function (d) {
       remindRowInFlight = remindRowSettlePlan(
         remindRowInFlight, item && item.reminder_id);
-      chatReminders = cleanReminders(d && d.reminders);
-      renderReminders();
+      if (markListMutationSettlePlan(
+          markListMutations, "remind", mutation).apply) {
+        chatReminders =
+          cleanReminders(d && d.reminders);
+        renderReminders();
+      } else syncTranscript();
       toast("Reminder snoozed — Devon will surface " +
         "that message " +
         reminderWhenText(atMs, Date.now()) +
@@ -15737,6 +15828,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     var id = remindTarget.id;
     remindSetInFlight = true;
     setRemindChooserBusy(true);
+    markListMutations =
+      markListBumpPlan(markListMutations, "remind");
+    var mutation = markListMutations.remind;
     api("/console/reminders", {
       method: "POST",
       body: { id: id, remind_at: atMs / 1000,
@@ -15744,8 +15838,12 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }).then(function (d) {
       remindSetInFlight = false;
       setRemindChooserBusy(false);
-      chatReminders = cleanReminders(d && d.reminders);
-      renderReminders();
+      if (markListMutationSettlePlan(
+          markListMutations, "remind", mutation).apply) {
+        chatReminders =
+          cleanReminders(d && d.reminders);
+        renderReminders();
+      } else syncTranscript();
       if (remindSetDonePlan(id,
           remindTarget && remindTarget.id).closeChooser)
         closeRemindChooser();
@@ -15770,13 +15868,20 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       reminderId);
     if (!begin.send) { toast(begin.note, "err"); return; }
     remindRowInFlight = begin.inFlight;
+    markListMutations =
+      markListBumpPlan(markListMutations, "remind");
+    var mutation = markListMutations.remind;
     api("/console/reminders/cancel", {
       method: "POST", body: { id: reminderId },
     }).then(function (d) {
       remindRowInFlight = remindRowSettlePlan(
         remindRowInFlight, reminderId);
-      chatReminders = cleanReminders(d && d.reminders);
-      renderReminders();
+      if (markListMutationSettlePlan(
+          markListMutations, "remind", mutation).apply) {
+        chatReminders =
+          cleanReminders(d && d.reminders);
+        renderReminders();
+      } else syncTranscript();
       toast("Reminder cancelled everywhere the synced " +
         "transcript shows.");
     }).catch(function (err) {
@@ -15992,14 +16097,21 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       "react", id);
     if (!begin.send) { toast(begin.note, "err"); return; }
     markToggleInFlight = begin.inFlight;
+    markListMutations =
+      markListBumpPlan(markListMutations, "react");
+    var mutation = markListMutations.react;
     return api("/console/transcript/react", {
       method: "POST", body: { id: id, emoji: emoji,
         device: placeDevice() },
     }).then(function (d) {
       markToggleInFlight = markToggleSettlePlan(
         markToggleInFlight, "react", id);
-      chatReactions = cleanReactions(d && d.reactions);
-      refreshReactions();
+      if (markListMutationSettlePlan(
+          markListMutations, "react", mutation).apply) {
+        chatReactions =
+          cleanReactions(d && d.reactions);
+        refreshReactions();
+      } else syncTranscript();
       toast(d && d.emoji
         ? "Reacted " + d.emoji +
           " — it now shows on every synced device."
@@ -17208,7 +17320,8 @@ function panelCacheLive(id,entries,floor){
                                  presenceRaw,
                                  ownerTypingRaw,
                                  ownerRecordingRaw,
-                                 ownerDictatingRaw) {
+                                 ownerDictatingRaw,
+                                 markSnap) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -17225,7 +17338,9 @@ function panelCacheLive(id,entries,floor){
     ownerTypingNoteSync(ownerTypingRaw);
     ownerRecordingNoteSync(ownerRecordingRaw);
     ownerDictatingNoteSync(ownerDictatingRaw);
-    if (Array.isArray(pinList)) {
+    if (Array.isArray(pinList) &&
+        markListSyncApplyPlan(markListMutations,
+          markSnap, "pin").apply) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
           JSON.stringify(chatPins)) {
@@ -17234,7 +17349,9 @@ function panelCacheLive(id,entries,floor){
         refreshPinButtons();
       }
     }
-    if (Array.isArray(reactionList)) {
+    if (Array.isArray(reactionList) &&
+        markListSyncApplyPlan(markListMutations,
+          markSnap, "react").apply) {
       var cleanedReactions = cleanReactions(reactionList);
       if (JSON.stringify(cleanedReactions) !==
           JSON.stringify(chatReactions)) {
@@ -17242,7 +17359,9 @@ function panelCacheLive(id,entries,floor){
         refreshReactions();
       }
     }
-    if (Array.isArray(savedRaw)) {
+    if (Array.isArray(savedRaw) &&
+        markListSyncApplyPlan(markListMutations,
+          markSnap, "saved").apply) {
       var cleanedSaved = cleanSaved(savedRaw);
       if (JSON.stringify(cleanedSaved) !==
           JSON.stringify(chatSaved)) {
@@ -17251,7 +17370,9 @@ function panelCacheLive(id,entries,floor){
         refreshSaveButtons();
       }
     }
-    if (Array.isArray(remindersRaw)) {
+    if (Array.isArray(remindersRaw) &&
+        markListSyncApplyPlan(markListMutations,
+          markSnap, "remind").apply) {
       var cleanedReminders = cleanReminders(remindersRaw);
       if (JSON.stringify(cleanedReminders) !==
           JSON.stringify(chatReminders)) {
@@ -17363,7 +17484,7 @@ function panelCacheLive(id,entries,floor){
     }
     return step(after, 50);
   }
-  function mergeTranscriptPages(pages) {
+  function mergeTranscriptPages(pages, markSnap) {
     pages.forEach(function (d) {
       noteChatTimezone(d);
       mergeServerTranscript(d && d.entries, d && d.updates,
@@ -17382,7 +17503,7 @@ function panelCacheLive(id,entries,floor){
           d ? d.presence : undefined,
           d ? d.owner_typing : undefined,
           d ? d.owner_recording : undefined,
-          d ? d.owner_dictating : undefined);
+          d ? d.owner_dictating : undefined, markSnap);
     });
     var last = pages[pages.length - 1];
     if (last && last.has_more !== true) noteChatCursor(last);
@@ -17393,6 +17514,8 @@ function panelCacheLive(id,entries,floor){
       return Promise.resolve();
     }
     chatSyncBusy = true;
+    var markSnap =
+      markListSnapshotPlan(markListMutations);
     return importLegacyTranscript().then(function () {
       return fetchTranscriptPages(chatMaxSeq());
     }).then(function (pages) {
@@ -17422,12 +17545,14 @@ function panelCacheLive(id,entries,floor){
           renderChatAll();
         }
         chatSyncCursor = 0;
+        var markSnap2 =
+          markListSnapshotPlan(markListMutations);
         return fetchTranscriptPages(0)
           .then(function (pages2) {
-            mergeTranscriptPages(pages2);
+            mergeTranscriptPages(pages2, markSnap2);
           });
       }
-      mergeTranscriptPages(pages);
+      mergeTranscriptPages(pages, markSnap);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
        * real connection error where the user is looking. */
@@ -22268,6 +22393,8 @@ function pickRemoveConfirmText(item) {
     var capturedSearch = clearFlightSearchSnapshot();
     clearFlightInFlight = true;
     chatClearAll.disabled = true;
+    markListMutations =
+      markListBumpAllPlan(markListMutations);
     api("/console/transcript/clear", { method: "POST", body: {} })
       .then(function (d) {
         clearFlightInFlight = false;
