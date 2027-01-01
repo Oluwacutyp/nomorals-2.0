@@ -7478,7 +7478,8 @@ function threadParent(entry) {
   if (!q || q.id === id) return null;
   return q;
 }
-function threadSnapshot(entry, relation, depth) {
+function threadSnapshot(entry, relation, depth,
+    presenceRaw) {
   var role = entry.role === "user" ? "you" : entry.role;
   var item = { id: entry.id, relation: relation,
     depth: depth };
@@ -7490,6 +7491,12 @@ function threadSnapshot(entry, relation, depth) {
   item.text = (typeof entry.text === "string")
     ? entry.text.slice(0, 1000) : "";
   if (entry.edited === true) item.edited = true;
+  if (item.role === "you" &&
+      typeof deviceLabelFor === "function") {
+    var deviceName = deviceLabelFor(
+      entry.sent_device, presenceRaw);
+    if (deviceName) item.deviceName = deviceName;
+  }
   var atts = Array.isArray(entry.attachments)
     ? entry.attachments : [];
   if (atts.length && atts[0] &&
@@ -7498,7 +7505,7 @@ function threadSnapshot(entry, relation, depth) {
   }
   return item;
 }
-function buildThread(entries, focusId) {
+function buildThread(entries, focusId, presenceRaw) {
   if (!Array.isArray(entries) ||
       typeof focusId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(focusId)) return null;
@@ -7548,11 +7555,11 @@ function buildThread(entries, focusId) {
   }
   ancestors.forEach(function (entry, i) {
     items.push(threadSnapshot(entry, "ancestor",
-      rootDepth + i));
+      rootDepth + i, presenceRaw));
   });
   var focusDepth = rootDepth + ancestors.length;
   items.push(threadSnapshot(byId[focusId], "focus",
-    focusDepth));
+    focusDepth, presenceRaw));
   var queue = [{ id: focusId, depth: focusDepth }];
   var visited = {};
   visited[focusId] = true;
@@ -7563,7 +7570,7 @@ function buildThread(entries, focusId) {
       if (visited[cid]) return;
       visited[cid] = true;
       items.push(threadSnapshot(byId[cid], "descendant",
-        node.depth + 1));
+        node.depth + 1, presenceRaw));
       queue.push({ id: cid, depth: node.depth + 1 });
     });
   }
@@ -7611,8 +7618,13 @@ function threadLabel(item) {
     text = "[" + item.attachment_name + "]";
   }
   if (!text) text = "(no text)";
+  var sentName = (item.role === "you" &&
+      typeof item.deviceName === "string" &&
+      item.deviceName.length <= 24)
+    ? item.deviceName : "";
   return indent + (item.relation === "focus" ? "● " : "") +
-    who + ": " + text + (item.edited ? " (edited)" : "");
+    who + (sentName ? " (sent on " + sentName + ")" : "") +
+    ": " + text + (item.edited ? " (edited)" : "");
 }
 function threadTitle(thread) {
   if (!thread || !Array.isArray(thread.items)) return "";
@@ -7661,7 +7673,14 @@ function threadWhen(entry, tz) {
   return p ? p.day + " " + p.time + " (" + p.zone + ")"
     : "Time not recorded";
 }
-function buildThreadsPanel(entries, floor, query, tz) {
+function threadDeviceName(entry, role, presenceRaw) {
+  if (!entry || role !== "you" ||
+      entry.deleted === true ||
+      typeof deviceLabelFor !== "function") return "";
+  return deviceLabelFor(entry.sent_device, presenceRaw);
+}
+function buildThreadsPanel(entries, floor, query, tz,
+    presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
@@ -7734,9 +7753,13 @@ function buildThreadsPanel(entries, floor, query, tz) {
       rootPreview: threadPreview(root.entry),
       rootWhen: threadWhen(root.entry, tz),
       rootDeleted: root.entry.deleted === true,
+      rootDeviceName: threadDeviceName(
+        root.entry, root.role, presenceRaw),
       missing: missing[rootId] || "",
       cycle: cycle, count: members.length,
       latestId: latestId, latestRole: latest.role,
+      latestDeviceName: threadDeviceName(
+        latest.entry, latest.role, presenceRaw),
       latestPreview: threadPreview(latest.entry),
       latestWhen: threadWhen(latest.entry, tz),
       latestSeq: latest.seq, latestIdx: latest.idx };
@@ -7744,7 +7767,9 @@ function buildThreadsPanel(entries, floor, query, tz) {
       var hit = byId[m];
       return (hit.role === "you" ? "you" : "devon") + " " +
         (hit.entry.deleted === true ? ""
-          : threadPreview(hit.entry));
+          : threadPreview(hit.entry) + " " +
+            threadDeviceName(
+              hit.entry, hit.role, presenceRaw));
     }).join(" ").toLowerCase();
     item._hay = hay;
     threads.push(item);
@@ -7787,7 +7812,17 @@ function threadItemLabel(item) {
   var t = item || {};
   var who = t.rootRole === "you" ? "You" : "Devon";
   var latestWho = t.latestRole === "you" ? "You" : "Devon";
-  var label = who + " · " + (t.rootWhen ||
+  var rootName = (t.rootRole === "you" &&
+      typeof t.rootDeviceName === "string" &&
+      t.rootDeviceName.length <= 24)
+    ? t.rootDeviceName : "";
+  var latestName = (t.latestRole === "you" &&
+      typeof t.latestDeviceName === "string" &&
+      t.latestDeviceName.length <= 24)
+    ? t.latestDeviceName : "";
+  var label = who +
+    (rootName ? " (sent on " + rootName + ")" : "") +
+    " · " + (t.rootWhen ||
     "Time not recorded") + " · " + (t.count || 0) +
     ((t.count === 1) ? " message" : " messages") +
     (t.rootPreview ? " · " + t.rootPreview : "");
@@ -7799,7 +7834,9 @@ function threadItemLabel(item) {
   }
   if (t.cycle) label += " · Reply chain loops back.";
   if (t.latestId && t.latestId !== t.rootId) {
-    label += " · Latest: " + latestWho + " · " +
+    label += " · Latest: " + latestWho +
+      (latestName ? " (sent on " + latestName + ")" : "") +
+      " · " +
       (t.latestWhen || "Time not recorded") +
       (t.latestPreview ? " · " + t.latestPreview : "");
   }
@@ -10544,7 +10581,8 @@ function buildConversationOverview(entries, floor,
   var list = Array.isArray(entries) ? entries : [];
   var rows = [];
   var threadMessages = 0, partialThreads = 0;
-  buildThreadsPanel(list, fl, "", tz).threads
+  buildThreadsPanel(list, fl, "", tz, presenceRaw)
+    .threads
     .forEach(function (item) {
       threadMessages += item.count || 0;
       var partial = !!(item.missing || item.cycle);
@@ -13771,14 +13809,14 @@ if(bar){bar.innerHTML="";bar.hidden=true;}
 if(typeof threadDeepLinkId==="string"&&threadDeepLinkId){
 threadDeepLinkId="";threadDeepLinkPending="";
 panelDeepLinkSync();}}
-function openThread(entry){
+function openThread(entry,keepScroll){
 var bar=document.getElementById("threadbar");
 if(!bar||!entry)return;
 threadDeepLinkId=threadDeepLinkEntryId(entry)||
 threadDeepLinkCleanId(entry.id);
 if(threadDeepLinkPending!==threadDeepLinkId)
 threadDeepLinkPending="";
-var thread=buildThread(transcript,entry.id);
+var thread=buildThread(transcript,entry.id,presenceSynced);
 bar.innerHTML="";
 if(!thread){bar.hidden=false;
 var empty=document.createElement("div");
@@ -13826,7 +13864,7 @@ jump.onclick=function(){jumpToThreadItem(item);};
 row.appendChild(jump);}
 bar.appendChild(row);});
 bar.hidden=false;
-if(bar.scrollIntoView)bar.scrollIntoView({block:"center"});
+if(bar.scrollIntoView&&!keepScroll)bar.scrollIntoView({block:"center"});
 panelDeepLinkSync();}
 function threadButton(e){
 if(!hasThread(transcript,e))return null;
@@ -13891,7 +13929,12 @@ e.quote.device:"";return (e.sent_device||q)?
 deviceLabelFor(e.sent_device||q,presenceSynced)+"/"+
 deviceLabelFor(q,presenceSynced):""):"";}).join("|");
 if(sig===sentNameSig)return;sentNameSig=sig;
-if(transcript.length)renderAll();}
+if(transcript.length)renderAll();
+var tb=document.getElementById("threadbar");
+if(tb&&!tb.hidden&&typeof threadDeepLinkId==="string"&&threadDeepLinkId){
+var te=null;transcript.forEach(function(e){
+if(e.id===threadDeepLinkId)te=e;});
+openThread(te||{id:threadDeepLinkId},true);}}
 function stampNode(like){
 var stamp=entryStamp(like,tzName,
 like&&like.sent_device&&typeof deviceLabelFor==="function"?
@@ -14607,7 +14650,7 @@ threadsOpen?"true":"false");
 if(!threadsOpen)return;
 var search=document.getElementById("threadssearch");
 var panel=buildThreadsPanel(transcript,syncFloor,
-search?search.value:"",tzName);
+search?search.value:"",tzName,presenceSynced);
 document.getElementById("threadshead").textContent=
 threadsHeader(panel);
 var list=document.getElementById("threadslist");
