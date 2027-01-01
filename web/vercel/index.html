@@ -58,6 +58,9 @@
       <div id="chat-pin-bar" class="chat-pin-bar" hidden aria-label="Pinned messages"></div>
       <button id="chat-saved-toggle" class="btn btn-ghost chat-saved-toggle" type="button" aria-expanded="false" aria-controls="chat-saved-bar">Saved (0) — show</button>
       <div id="chat-saved-bar" class="chat-saved-bar" hidden aria-label="Saved messages"></div>
+      <button id="chat-remind-toggle" class="btn btn-ghost chat-remind-toggle" type="button" aria-expanded="false" aria-controls="chat-remind-bar">Reminders (0) — show</button>
+      <div id="chat-remind-bar" class="chat-remind-bar" hidden aria-label="Pending reminders"></div>
+      <div id="chat-remind-chooser" class="chat-remind-chooser" hidden role="group" aria-label="Remind me about this message"><span id="chat-remind-chooser-label"></span><button id="chat-remind-1h" class="btn btn-ghost" type="button">In 1 hour</button><button id="chat-remind-tomorrow" class="btn btn-ghost" type="button">Tomorrow 9am</button><label>Custom <input id="chat-remind-custom" type="datetime-local" aria-label="Custom reminder time"></label><button id="chat-remind-custom-set" class="btn btn-ghost" type="button">Set reminder</button><button id="chat-remind-chooser-cancel" class="btn btn-ghost" type="button">Cancel</button></div>
       <div id="chat-log" class="chat-log" aria-live="polite"></div>
       <button id="chat-jump-new" class="btn btn-primary chat-jump-new" type="button" hidden>New messages</button>
       <div id="chat-meta" class="chat-meta"></div>

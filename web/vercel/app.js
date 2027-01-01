@@ -1755,6 +1755,147 @@ function savedToggleLabel(count, open) {
     (open ? " — hide" : " — show");
 }
 /* saved:end */
+/* remind:start — pure remind-me logic, node-tested by
+ * extraction; identical in both UIs. A reminder is a
+ * server-held entry id + due time (bounded, soonest
+ * first); the snapshot shown is rebuilt server-side from
+ * the current entry on every sync, so an edited target
+ * shows current words marked edited and a deleted or
+ * aged-out one shows no words at all — never stale. When
+ * due, Devon surfaces a transcript entry quoting the
+ * original honestly. The client only ever sends the
+ * entry id + chosen time. */
+function cleanReminderItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.reminder_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.reminder_id) ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
+      typeof raw.remind_at !== "number" ||
+      !isFinite(raw.remind_at) || raw.remind_at <= 0)
+    return null;
+  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+    ? Math.floor(raw.seq) : 0;
+  var base = { reminder_id: raw.reminder_id, id: raw.id,
+    remind_at: raw.remind_at };
+  if (seq) base.seq = seq;
+  if (raw.deleted === true) {
+    base.deleted = true;
+    return base;
+  }
+  if (raw.unavailable === true) {
+    base.unavailable = true;
+    return base;
+  }
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  if (typeof raw.text !== "string") return null;
+  base.role = role;
+  base.text = raw.text.slice(0, 1000);
+  if (raw.edited === true) base.edited = true;
+  if (typeof raw.attachment_name === "string" &&
+      raw.attachment_name) {
+    base.attachment_name = raw.attachment_name.slice(0, 200);
+  }
+  return base;
+}
+function cleanReminders(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 50).forEach(function (item) {
+    var reminder = cleanReminderItem(item);
+    if (reminder && !seen[reminder.reminder_id]) {
+      seen[reminder.reminder_id] = true;
+      out.push(reminder);
+    }
+  });
+  out.sort(function (a, b) {
+    return a.remind_at - b.remind_at;
+  });
+  return out;
+}
+function reminderWhenText(remindAtMs, nowMs) {
+  var diff = remindAtMs - nowMs;
+  if (diff <= 0) return "due — Devon surfaces it as " +
+    "soon as it is running";
+  if (diff < 60000) return "in under a minute";
+  var mins = Math.round(diff / 60000);
+  if (mins < 60) return "in " + mins + (mins === 1 ?
+    " minute" : " minutes");
+  var hours = Math.round(diff / 3600000);
+  if (hours < 24) return "in " + hours + (hours === 1 ?
+    " hour" : " hours");
+  var days = Math.round(diff / 86400000);
+  return "in " + days + (days === 1 ? " day" : " days");
+}
+function reminderLabel(item, nowMs) {
+  var p = cleanReminderItem(item);
+  if (!p) return "";
+  var when = reminderWhenText(p.remind_at * 1000, nowMs);
+  if (p.deleted) {
+    return "⏰ " + when + " · message was deleted";
+  }
+  if (p.unavailable) {
+    return "⏰ " + when + " · message is no longer in " +
+      "the synced transcript";
+  }
+  var who = p.role === "devon" ? "Devon" : "you";
+  var text = p.text.split(String.fromCharCode(10))
+    .join(" ");
+  if (text.length > 120) text = text.slice(0, 120) + "…";
+  if (!text && p.attachment_name) {
+    text = "[" + p.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return "⏰ " + when + " · " + who + ": " + text +
+    (p.edited ? " (edited)" : "");
+}
+function remindValidate(remindAtMs, nowMs) {
+  if (typeof remindAtMs !== "number" ||
+      !isFinite(remindAtMs))
+    return { ok: false, error:
+      "Pick a date and time for the reminder. " +
+      "Nothing was set." };
+  if (remindAtMs <= nowMs + 4000) return { ok: false,
+    error: "That time is in the past (or too close " +
+      "to now) - pick a future time. Nothing was set." };
+  if (remindAtMs > nowMs + 366 * 24 * 3600 * 1000)
+    return { ok: false, error:
+      "That is more than a year ahead - pick a time " +
+      "within the next year. Nothing was set." };
+  return { ok: true, error: "" };
+}
+function remindPresetAt(kind, nowMs) {
+  if (kind === "1h") return nowMs + 3600000;
+  if (kind === "tomorrow") {
+    var d = new Date(nowMs);
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+  return NaN;
+}
+function canRemindEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true &&
+    entry.queued !== true);
+}
+function visibleReminders(reminders, floor) {
+  /* A this-browser clear sets a floor: reminders about
+   * entries at or under it stay hidden here (their words
+   * were cleared from this browser) even though the
+   * server still holds them for other devices. */
+  return cleanReminders(reminders).filter(function (p) {
+    return !(typeof p.seq === "number" && floor > 0 &&
+      p.seq <= floor);
+  });
+}
+function reminderToggleLabel(count, open) {
+  return "Reminders (" + count + ")" +
+    (open ? " — hide" : " — show");
+}
+/* remind:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -3102,6 +3243,9 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
   var chatPins = [];
   var chatSaved = [];
   var chatSavedOpen = false;
+  var chatReminders = [];
+  var chatRemindersOpen = false;
+  var remindTarget = null;
   var chatReactions = [];
   function setReply(entry) {
     if (!canReply(entry)) return;
@@ -3452,6 +3596,171 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     });
   }
 
+  function jumpToReminder(item) {
+    var entry = null;
+    chatTranscript.forEach(function (e) {
+      if (e.id === item.id) entry = e;
+    });
+    if (!entry || !entry._node) {
+      toast("That message is not in this browser's " +
+        "retained window — the reminder is still set on " +
+        "Devon and shows on devices that kept it.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove("chat-saved-current");
+    });
+    entry._node.classList.add("chat-saved-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderReminders() {
+    var bar = $("chat-remind-bar");
+    var toggle = $("chat-remind-toggle");
+    var shown = visibleReminders(chatReminders, chatSyncFloor);
+    if (toggle) {
+      toggle.textContent = reminderToggleLabel(
+        shown.length, chatRemindersOpen);
+      toggle.setAttribute("aria-expanded",
+        chatRemindersOpen ? "true" : "false");
+    }
+    if (!bar) return;
+    bar.innerHTML = "";
+    bar.hidden = !chatRemindersOpen;
+    if (!chatRemindersOpen) return;
+    if (!shown.length) {
+      var empty = el("div", "chat-remind-empty",
+        "No reminders pending — Remind on any message and " +
+        "Devon will surface it again at the time you pick, " +
+        "on every synced device.");
+      bar.appendChild(empty);
+      return;
+    }
+    shown.forEach(function (item) {
+      var row = el("div", "chat-remind-item");
+      var jump = el("button", "chat-remind-jump",
+        reminderLabel(item, Date.now()));
+      jump.type = "button";
+      jump.addEventListener("click", function () {
+        jumpToReminder(item);
+      });
+      row.appendChild(jump);
+      var un = el("button",
+        "btn btn-ghost chat-remind-cancel",
+        "Cancel reminder");
+      un.type = "button";
+      un.addEventListener("click", function () {
+        cancelReminder(item.reminder_id);
+      });
+      row.appendChild(un);
+      bar.appendChild(row);
+    });
+  }
+  function closeRemindChooser() {
+    remindTarget = null;
+    var box = $("chat-remind-chooser");
+    if (box) box.hidden = true;
+  }
+  function openRemindChooser(entry) {
+    if (!canRemindEntry(entry)) return;
+    remindTarget = { id: entry.id, role: entry.role,
+      text: entry.text };
+    var box = $("chat-remind-chooser");
+    var label = $("chat-remind-chooser-label");
+    if (label) {
+      label.textContent = "Remind me about this message:";
+    }
+    if (box) {
+      box.hidden = false;
+      if (box.scrollIntoView) {
+        box.scrollIntoView({ block: "center" });
+      }
+    }
+  }
+  function setReminder(atMs) {
+    if (!remindTarget) return;
+    var check = remindValidate(atMs, Date.now());
+    if (!check.ok) {
+      toast(check.error, "err");
+      return;
+    }
+    var id = remindTarget.id;
+    api("/console/reminders", {
+      method: "POST",
+      body: { id: id, remind_at: atMs / 1000 },
+    }).then(function (d) {
+      chatReminders = cleanReminders(d && d.reminders);
+      renderReminders();
+      closeRemindChooser();
+      toast("Reminder set — Devon will surface that " +
+        "message " + reminderWhenText(atMs, Date.now()) +
+        ", on every synced device.");
+    }).catch(function (err) {
+      toast("Could not set the reminder: " + err.message,
+        "err");
+    });
+  }
+  function cancelReminder(reminderId) {
+    api("/console/reminders/cancel", {
+      method: "POST", body: { id: reminderId },
+    }).then(function (d) {
+      chatReminders = cleanReminders(d && d.reminders);
+      renderReminders();
+      toast("Reminder cancelled everywhere the synced " +
+        "transcript shows.");
+    }).catch(function (err) {
+      toast("Could not cancel the reminder: " +
+        err.message, "err");
+    });
+  }
+  function remindButton(entry) {
+    if (!canRemindEntry(entry)) return null;
+    var btn = el("button", "btn btn-ghost chat-remind-btn",
+      "Remind");
+    btn.type = "button";
+    btn.setAttribute("data-remind-id", entry.id);
+    btn.addEventListener("click", function () {
+      openRemindChooser(entry);
+    });
+    return btn;
+  }
+  var chatRemindToggle = $("chat-remind-toggle");
+  if (chatRemindToggle) {
+    chatRemindToggle.addEventListener("click", function () {
+      chatRemindersOpen = !chatRemindersOpen;
+      renderReminders();
+    });
+  }
+  var chatRemind1h = $("chat-remind-1h");
+  if (chatRemind1h) {
+    chatRemind1h.addEventListener("click", function () {
+      setReminder(remindPresetAt("1h", Date.now()));
+    });
+  }
+  var chatRemindTomorrow = $("chat-remind-tomorrow");
+  if (chatRemindTomorrow) {
+    chatRemindTomorrow.addEventListener("click", function () {
+      setReminder(remindPresetAt("tomorrow", Date.now()));
+    });
+  }
+  var chatRemindCustomSet = $("chat-remind-custom-set");
+  if (chatRemindCustomSet) {
+    chatRemindCustomSet.addEventListener("click", function () {
+      var input = $("chat-remind-custom");
+      setReminder(input
+        ? new Date(input.value).getTime() : NaN);
+    });
+  }
+  var chatRemindChooserCancel = $("chat-remind-chooser-cancel");
+  if (chatRemindChooserCancel) {
+    chatRemindChooserCancel.addEventListener("click",
+      function () {
+        closeRemindChooser();
+      });
+  }
+
   function refreshReactions() {
     if (!document.querySelectorAll) return;
     var shown = visibleReactions(chatReactions, chatSyncFloor);
@@ -3658,6 +3967,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     }
     renderPins();
     renderSaved();
+    renderReminders();
     refreshReactions();
     var input = $("chat-search");
     if (input && searchQuery(input.value)) {
@@ -3719,6 +4029,8 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       if (pb) bubble.appendChild(pb);
       var svb = saveButton(opts.entry);
       if (svb) bubble.appendChild(svb);
+      var rmb = remindButton(opts.entry);
+      if (rmb) bubble.appendChild(rmb);
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
     }
@@ -3966,6 +4278,8 @@ function lightboxDownloadName(m){
       if (pb) bubble.appendChild(pb);
       var svb = saveButton(opts.entry);
       if (svb) bubble.appendChild(svb);
+      var rmb = remindButton(opts.entry);
+      if (rmb) bubble.appendChild(rmb);
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
     }
@@ -4082,7 +4396,8 @@ function lightboxDownloadName(m){
    * an epoch bump (clear everywhere) drops this browser's synced
    * copy; the local floor keeps a this-browser clear cleared. */
   function mergeServerTranscript(entries, updates, pinList,
-                                 reactionList, savedRaw) {
+                                 reactionList, savedRaw,
+                                 remindersRaw) {
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -4107,6 +4422,14 @@ function lightboxDownloadName(m){
         chatSaved = cleanedSaved;
         renderSaved();
         refreshSaveButtons();
+      }
+    }
+    if (Array.isArray(remindersRaw)) {
+      var cleanedReminders = cleanReminders(remindersRaw);
+      if (JSON.stringify(cleanedReminders) !==
+          JSON.stringify(chatReminders)) {
+        chatReminders = cleanedReminders;
+        renderReminders();
       }
     }
     var known = {}, changed = false;
@@ -4205,13 +4528,15 @@ function lightboxDownloadName(m){
             noteChatTimezone(d2);
           mergeServerTranscript(d2 && d2.entries,
               d2 && d2.updates, d2 && d2.pins,
-              d2 && d2.reactions, d2 && d2.saved);
+              d2 && d2.reactions, d2 && d2.saved,
+              d2 && d2.reminders);
             noteChatCursor(d2);
           });
       }
       noteChatTimezone(d);
       mergeServerTranscript(d && d.entries, d && d.updates,
-        d && d.pins, d && d.reactions, d && d.saved);
+        d && d.pins, d && d.reactions, d && d.saved,
+        d && d.reminders);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -5787,6 +6112,7 @@ function lightboxDownloadName(m){
     clearTranscriptSearch();
     renderPins();
     renderSaved();
+    renderReminders();
     refreshReactions();
     newChatSession();
     saveChatState();
@@ -5855,12 +6181,15 @@ function lightboxDownloadName(m){
         chatPins = [];
         chatSaved = [];
         chatReactions = [];
+        chatReminders = [];
+        closeRemindChooser();
         saveChatState();
         renderChatAll();
         clearReply();
         clearTranscriptSearch();
         renderPins();
         renderSaved();
+        renderReminders();
         chatAdd("devon", "Synced transcript cleared everywhere — " +
           "other devices drop their synced copy on next sync. " +
           "Undelivered notes stay on the device that wrote them. " +

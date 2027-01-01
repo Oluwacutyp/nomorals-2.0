@@ -143,6 +143,23 @@ its own HTTP in-process). Endpoints, all JSON:
   always-shown highlights). Clear-everywhere wipes saved
   with the entries; a this-browser clear hides saved
   at/under its local floor in that browser only.
+* ``POST /console/reminders {"id", "remind_at"}`` sets a
+  remind-me on any synced entry (either role; bounded count
+  with an honest cap refusal, forged ids refuse, a deleted
+  entry cannot be newly reminded about, past/too-far times
+  refuse in words), ``POST /console/reminders/cancel {"id"}``
+  cancels one by reminder id, and ``GET /console/reminders``
+  lists pending ones. Reminders are held server-side as
+  entry ids + due times only (persisted beside the
+  transcript) and ride every ``GET /console/transcript`` as
+  ``reminders`` snapshots rebuilt from the current entry,
+  soonest first, so they sync across devices and never
+  carry stale words. When due, Devon surfaces a Devon-side
+  transcript entry quoting the original honestly (edited
+  marked, deleted/aged-out wordless, late labelled) exactly
+  once across restart. Clear-everywhere wipes pending
+  reminders with the entries; a this-browser clear hides
+  reminders at/under its local floor in that browser only.
 * ``POST /console/transcript/react {"id", "emoji"}`` places the
   owner seat's one reaction on any synced entry from a bounded
   emoji set (empty emoji, or the same emoji again, clears it;
@@ -300,6 +317,15 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .savedunsave{background:none;border:1px solid var(--line);color:var(--muted);padding:2px 10px;font-size:.85em}
 .savedempty{color:var(--muted);font-size:.9em;padding:4px 8px}
 .row.savedcurrent{outline:2px solid var(--accent);outline-offset:2px}
+#remindtoggle{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;margin:10px 0 0}
+#remindbar{display:flex;flex-direction:column;gap:6px;margin:10px 0;max-height:40vh;overflow-y:auto}
+#remindbar[hidden]{display:none}
+.reminditem{display:flex;gap:8px;align-items:center;border-left:3px solid var(--warn);padding:4px 8px;background:var(--warn-soft);border-radius:6px}
+.remindjump{background:none;border:none;color:var(--text);text-align:left;flex:1;padding:2px 4px}
+.remindcancel{background:none;border:1px solid var(--line);color:var(--muted);padding:2px 10px;font-size:.85em}
+.remindempty{color:var(--muted);font-size:.9em;padding:4px 8px}
+#remindchooser{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0;padding:8px;border:1px solid var(--line);border-radius:6px}
+#remindchooser[hidden]{display:none}
 .reactbar{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
 button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
 button.reactbtn.on{border-color:var(--warn);background:var(--warn-soft);color:var(--text)}
@@ -374,6 +400,9 @@ aria-label="Search transcript" autocomplete="off">
 <div id="pinbar" hidden aria-label="Pinned messages"></div>
 <button id="savedtoggle" type="button" aria-expanded="false" aria-controls="savedbar">Saved (0) — show</button>
 <div id="savedbar" hidden aria-label="Saved messages"></div>
+<button id="remindtoggle" type="button" aria-expanded="false" aria-controls="remindbar">Reminders (0) — show</button>
+<div id="remindbar" hidden aria-label="Pending reminders"></div>
+<div id="remindchooser" hidden role="group" aria-label="Remind me about this message"><span id="remindchooserlabel"></span><button id="remind1h" type="button">In 1 hour</button><button id="remindtomorrow" type="button">Tomorrow 9am</button><label>Custom <input id="remindcustom" type="datetime-local" aria-label="Custom reminder time"></label><button id="remindcustomset" type="button">Set reminder</button><button id="remindchoosercancel" type="button">Cancel</button></div>
 <div id="log" aria-live="polite"></div>
 <button id="jumpnew" type="button" hidden>New messages</button>
 <div id="meta" role="status"></div>
@@ -1751,6 +1780,147 @@ function savedToggleLabel(count, open) {
     (open ? " — hide" : " — show");
 }
 /* saved:end */
+/* remind:start — pure remind-me logic, node-tested by
+ * extraction; identical in both UIs. A reminder is a
+ * server-held entry id + due time (bounded, soonest
+ * first); the snapshot shown is rebuilt server-side from
+ * the current entry on every sync, so an edited target
+ * shows current words marked edited and a deleted or
+ * aged-out one shows no words at all — never stale. When
+ * due, Devon surfaces a transcript entry quoting the
+ * original honestly. The client only ever sends the
+ * entry id + chosen time. */
+function cleanReminderItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.reminder_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.reminder_id) ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
+      typeof raw.remind_at !== "number" ||
+      !isFinite(raw.remind_at) || raw.remind_at <= 0)
+    return null;
+  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+    ? Math.floor(raw.seq) : 0;
+  var base = { reminder_id: raw.reminder_id, id: raw.id,
+    remind_at: raw.remind_at };
+  if (seq) base.seq = seq;
+  if (raw.deleted === true) {
+    base.deleted = true;
+    return base;
+  }
+  if (raw.unavailable === true) {
+    base.unavailable = true;
+    return base;
+  }
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  if (typeof raw.text !== "string") return null;
+  base.role = role;
+  base.text = raw.text.slice(0, 1000);
+  if (raw.edited === true) base.edited = true;
+  if (typeof raw.attachment_name === "string" &&
+      raw.attachment_name) {
+    base.attachment_name = raw.attachment_name.slice(0, 200);
+  }
+  return base;
+}
+function cleanReminders(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 50).forEach(function (item) {
+    var reminder = cleanReminderItem(item);
+    if (reminder && !seen[reminder.reminder_id]) {
+      seen[reminder.reminder_id] = true;
+      out.push(reminder);
+    }
+  });
+  out.sort(function (a, b) {
+    return a.remind_at - b.remind_at;
+  });
+  return out;
+}
+function reminderWhenText(remindAtMs, nowMs) {
+  var diff = remindAtMs - nowMs;
+  if (diff <= 0) return "due — Devon surfaces it as " +
+    "soon as it is running";
+  if (diff < 60000) return "in under a minute";
+  var mins = Math.round(diff / 60000);
+  if (mins < 60) return "in " + mins + (mins === 1 ?
+    " minute" : " minutes");
+  var hours = Math.round(diff / 3600000);
+  if (hours < 24) return "in " + hours + (hours === 1 ?
+    " hour" : " hours");
+  var days = Math.round(diff / 86400000);
+  return "in " + days + (days === 1 ? " day" : " days");
+}
+function reminderLabel(item, nowMs) {
+  var p = cleanReminderItem(item);
+  if (!p) return "";
+  var when = reminderWhenText(p.remind_at * 1000, nowMs);
+  if (p.deleted) {
+    return "⏰ " + when + " · message was deleted";
+  }
+  if (p.unavailable) {
+    return "⏰ " + when + " · message is no longer in " +
+      "the synced transcript";
+  }
+  var who = p.role === "devon" ? "Devon" : "you";
+  var text = p.text.split(String.fromCharCode(10))
+    .join(" ");
+  if (text.length > 120) text = text.slice(0, 120) + "…";
+  if (!text && p.attachment_name) {
+    text = "[" + p.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return "⏰ " + when + " · " + who + ": " + text +
+    (p.edited ? " (edited)" : "");
+}
+function remindValidate(remindAtMs, nowMs) {
+  if (typeof remindAtMs !== "number" ||
+      !isFinite(remindAtMs))
+    return { ok: false, error:
+      "Pick a date and time for the reminder. " +
+      "Nothing was set." };
+  if (remindAtMs <= nowMs + 4000) return { ok: false,
+    error: "That time is in the past (or too close " +
+      "to now) - pick a future time. Nothing was set." };
+  if (remindAtMs > nowMs + 366 * 24 * 3600 * 1000)
+    return { ok: false, error:
+      "That is more than a year ahead - pick a time " +
+      "within the next year. Nothing was set." };
+  return { ok: true, error: "" };
+}
+function remindPresetAt(kind, nowMs) {
+  if (kind === "1h") return nowMs + 3600000;
+  if (kind === "tomorrow") {
+    var d = new Date(nowMs);
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+  return NaN;
+}
+function canRemindEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true &&
+    entry.queued !== true);
+}
+function visibleReminders(reminders, floor) {
+  /* A this-browser clear sets a floor: reminders about
+   * entries at or under it stay hidden here (their words
+   * were cleared from this browser) even though the
+   * server still holds them for other devices. */
+  return cleanReminders(reminders).filter(function (p) {
+    return !(typeof p.seq === "number" && floor > 0 &&
+      p.seq <= floor);
+  });
+}
+function reminderToggleLabel(count, open) {
+  return "Reminders (" + count + ")" +
+    (open ? " — hide" : " — show");
+}
+/* remind:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -3077,6 +3247,7 @@ var input=document.getElementById("search");
 if(input)input.value="";
 searchPos=-1;applyTranscriptSearch(false);}
 var pendingReply=null,pins=[],reactions=[],savedList=[],savedOpen=false;
+var reminderList=[],remindersOpen=false,remindTarget=null;
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
 var bar=document.getElementById("replybar"),
@@ -3280,6 +3451,97 @@ return b;}
 var savedToggleBtn=document.getElementById("savedtoggle");
 if(savedToggleBtn)savedToggleBtn.onclick=function(){
 savedOpen=!savedOpen;renderSaved();};
+function jumpToReminder(item){
+var e=null;transcript.forEach(function(x){
+if(x.id===item.id)e=x;});
+if(!e||!e._node){meta.textContent=
+"That message is not in this browser's retained "+
+"window — the reminder is still set on Devon and shows "+
+"on devices that kept it.";return;}
+transcript.forEach(function(x){
+if(x._node)x._node.classList.remove("savedcurrent");});
+e._node.classList.add("savedcurrent");
+if(e._node.scrollIntoView)
+e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+function renderReminders(){var bar=document.getElementById("remindbar");
+var toggle=document.getElementById("remindtoggle");
+var shown=visibleReminders(reminderList,syncFloor);
+if(toggle){toggle.textContent=reminderToggleLabel(shown.length,remindersOpen);
+toggle.setAttribute("aria-expanded",remindersOpen?"true":"false");}
+if(!bar)return;bar.innerHTML="";bar.hidden=!remindersOpen;
+if(!remindersOpen)return;
+if(!shown.length){var empty=document.createElement("div");
+empty.className="remindempty";
+empty.textContent="No reminders pending — Remind on any "+
+"message and Devon will surface it again at the time "+
+"you pick, on every synced device.";
+bar.appendChild(empty);return;}
+shown.forEach(function(item){
+var row=document.createElement("div");row.className="reminditem";
+var jump=document.createElement("button");jump.type="button";
+jump.className="remindjump";
+jump.textContent=reminderLabel(item,Date.now());
+jump.onclick=function(){jumpToReminder(item);};
+row.appendChild(jump);
+var un=document.createElement("button");un.type="button";
+un.className="remindcancel";un.textContent="Cancel reminder";
+un.onclick=function(){cancelReminder(item.reminder_id);};
+row.appendChild(un);bar.appendChild(row);});}
+function closeRemindChooser(){remindTarget=null;
+var box=document.getElementById("remindchooser");
+if(box)box.hidden=true;}
+function openRemindChooser(entry){
+if(!canRemindEntry(entry))return;
+remindTarget={id:entry.id,role:entry.role,text:entry.text};
+var box=document.getElementById("remindchooser");
+var label=document.getElementById("remindchooserlabel");
+if(label)label.textContent="Remind me about this message:";
+if(box){box.hidden=false;
+if(box.scrollIntoView)box.scrollIntoView({block:"center"});}}
+function setReminder(atMs){
+if(!remindTarget)return;
+var check=remindValidate(atMs,Date.now());
+if(!check.ok){meta.textContent=check.error;return;}
+var id=remindTarget.id;
+call("/console/reminders",{method:"POST",
+body:JSON.stringify({id:id,remind_at:atMs/1000})}).then(function(d){
+reminderList=cleanReminders(d.reminders);renderReminders();
+closeRemindChooser();
+meta.textContent="Reminder set — Devon will surface that "+
+"message "+reminderWhenText(atMs,Date.now())+
+", on every synced device.";
+}).catch(function(err){meta.textContent=
+"Could not set the reminder: "+err.message;});}
+function cancelReminder(reminderId){
+call("/console/reminders/cancel",{method:"POST",
+body:JSON.stringify({id:reminderId})}).then(function(d){
+reminderList=cleanReminders(d.reminders);renderReminders();
+meta.textContent="Reminder cancelled everywhere the "+
+"synced transcript shows.";
+}).catch(function(err){meta.textContent=
+"Could not cancel the reminder: "+err.message;});}
+function remindButton(e){if(!canRemindEntry(e))return null;
+var b=document.createElement("button");b.type="button";
+b.className="remindbtn";if(b.setAttribute)b.setAttribute("data-remind-id",e.id);
+b.textContent="Remind";
+b.onclick=function(){openRemindChooser(e);};
+return b;}
+var remindToggleBtn=document.getElementById("remindtoggle");
+if(remindToggleBtn)remindToggleBtn.onclick=function(){
+remindersOpen=!remindersOpen;renderReminders();};
+var remind1hBtn=document.getElementById("remind1h");
+if(remind1hBtn)remind1hBtn.onclick=function(){
+setReminder(remindPresetAt("1h",Date.now()));};
+var remindTomorrowBtn=document.getElementById("remindtomorrow");
+if(remindTomorrowBtn)remindTomorrowBtn.onclick=function(){
+setReminder(remindPresetAt("tomorrow",Date.now()));};
+var remindCustomBtn=document.getElementById("remindcustomset");
+if(remindCustomBtn)remindCustomBtn.onclick=function(){
+var input=document.getElementById("remindcustom");
+setReminder(input?new Date(input.value).getTime():NaN);};
+var remindChooserCancel=document.getElementById("remindchoosercancel");
+if(remindChooserCancel)remindChooserCancel.onclick=function(){
+closeRemindChooser();};
 function refreshReactions(){
 if(!document.querySelectorAll)return;
 var shown=visibleReactions(reactions,syncFloor);
@@ -3359,6 +3621,7 @@ d.appendChild(cb);}
 editDeleteButtons(e,d);
 var pb=pinButton(e);if(pb)d.appendChild(pb);
 var svb=saveButton(e);if(svb)d.appendChild(svb);
+var rmb=remindButton(e);if(rmb)d.appendChild(rmb);
 var xb=reactionBar(e);if(xb)d.appendChild(xb);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
 Object.defineProperty(e,"_displayText",
@@ -3390,7 +3653,7 @@ readAloudState.adopted=false;
 transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
-renderPins();renderSaved();refreshReactions();
+renderPins();renderSaved();renderReminders();refreshReactions();
 var si=document.getElementById("search");
 if(si&&searchQuery(si.value))applyTranscriptSearch(false);
 if(!wasNearAll)window.scrollTo(0,prevY);
@@ -3718,6 +3981,7 @@ var lb2=listenButton(entry);if(lb2)d.appendChild(lb2);
 editDeleteButtons(entry,d);
 var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
 var svb2=saveButton(entry);if(svb2)d.appendChild(svb2);
+var rmb2=remindButton(entry);if(rmb2)d.appendChild(rmb2);
 var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 appendStampDivider(entry||{ts:ts});
@@ -3791,7 +4055,7 @@ try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
 transcript=transcript.filter(function(e){return e.queued;});
 saveTranscript();renderAll();clearReply();
-clearTranscriptSearch();renderPins();renderSaved();refreshReactions();meta.textContent=
+clearTranscriptSearch();renderPins();renderSaved();renderReminders();refreshReactions();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
 "Devon's memory and session are untouched.";};
@@ -3806,8 +4070,8 @@ transcript=transcript.filter(function(e){
 return e.undelivered||e.queued;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
-pins=[];reactions=[];savedList=[];saveTranscript();renderAll();clearReply();
-clearTranscriptSearch();renderPins();renderSaved();meta.textContent=
+pins=[];reactions=[];savedList=[];reminderList=[];closeRemindChooser();saveTranscript();renderAll();clearReply();
+clearTranscriptSearch();renderPins();renderSaved();renderReminders();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
 "that wrote them. Devon's memory and session are untouched.";
@@ -3826,7 +4090,7 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    never imports -- it never reached Devon); a server epoch bump
    (clear everywhere) drops this browser's synced copy; the local
    floor keeps a this-browser clear from being resurrected. */
-function mergeServer(entries,updates,pinList,reactionList,savedRaw){var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw){var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -3837,6 +4101,9 @@ reactions=cleanedReactions;refreshReactions();}}
 if(Array.isArray(savedRaw)){var cleanedSaved=cleanSaved(savedRaw);
 if(JSON.stringify(cleanedSaved)!==JSON.stringify(savedList)){
 savedList=cleanedSaved;renderSaved();refreshSaveButtons();}}
+if(Array.isArray(remindersRaw)){var cleanedReminders=cleanReminders(remindersRaw);
+if(JSON.stringify(cleanedReminders)!==JSON.stringify(reminderList)){
+reminderList=cleanedReminders;renderReminders();}}
 transcript.forEach(function(e){if(e.id)known[e.id]=true;});
 (entries||[]).forEach(function(raw){var e=cleanEntry(raw);
 if(!e||!e.id||known[e.id])return;
@@ -3882,10 +4149,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -4869,6 +5136,18 @@ _MAX_SCHEDULED = register_cap(
 _SCHEDULED_MAX_AHEAD_SECONDS = 366 * 24 * 3600
 _SCHEDULED_MIN_LEAD_SECONDS = 4
 
+#: Remind-me bound: pending reminders held server-side as
+#: entry ids + due times. Over the cap, setting a reminder
+#: refuses naming the bound - never a silent drop of an
+#: already-set reminder.
+_MAX_REMINDERS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_REMINDERS",
+    50,
+    area="social",
+    what="pending web-console message reminders retained",
+    protective=True,
+)
+
 _TRANSCRIPT_MAX_TEXT = 20_000
 _TRANSCRIPT_IMPORT_MAX = 100
 _ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -5168,6 +5447,32 @@ def _saved_snapshot(
     return out
 
 
+def _reminder_snapshot(
+        entry: dict[str, Any] | None,
+        record: dict[str, Any]) -> dict[str, Any]:
+    """The server-built snapshot for one pending reminder.
+
+    Same honesty as pins/saved (rebuilt current, edited
+    marked, deleted/aged-out wordless), plus the reminder
+    id and due time so the list can show soonest first and
+    cancel by reminder id. The record itself is ids + times
+    only — no words ever persist in the reminder store.
+    """
+    out = _pin_snapshot(entry, record)
+    out["reminder_id"] = str(record.get("reminder_id") or "")
+    try:
+        out["remind_at"] = float(record.get("remind_at") or 0)
+    except (TypeError, ValueError):
+        out["remind_at"] = 0.0
+    try:
+        created = float(record.get("created_ts") or 0)
+    except (TypeError, ValueError):
+        created = 0.0
+    if created > 0:
+        out["created_ts"] = created
+    return out
+
+
 def _clean_transcript_entry(
         raw: Any, *, allow_deleted: bool = False,
 ) -> dict[str, Any] | None:
@@ -5432,7 +5737,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/save",
                         "/console/transcript/react",
                         "/console/scheduled",
-                        "/console/scheduled/cancel"):
+                        "/console/scheduled/cancel",
+                        "/console/reminders",
+                        "/console/reminders/cancel"):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
@@ -5474,6 +5781,47 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
             return
         adapter = self.adapter
+        if path == "/console/reminders/cancel":
+            reminder_id = payload.get("id")
+            if not isinstance(reminder_id, str) or \
+                    not _ENTRY_ID_RE.match(reminder_id):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_reminder_id",
+                    "error": "id must be a reminder id; "
+                             "nothing was changed"})
+                return
+            status, result = adapter.cancel_reminder(
+                reminder_id)
+            self._send_json(status, result)
+            return
+        if path == "/console/reminders":
+            # Only id + remind_at cross into the adapter;
+            # claimed words/role are ignored - the snapshot
+            # and the due quote resolve server-side from the
+            # synced transcript entry.
+            entry_id = payload.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _ENTRY_ID_RE.match(entry_id):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_entry_id",
+                    "error": "id must be a transcript "
+                             "entry id; nothing was set"})
+                return
+            remind_at = payload.get("remind_at")
+            if isinstance(remind_at, bool) or \
+                    not isinstance(remind_at, (int, float)):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_remind_at",
+                    "error": "remind_at must be a unix "
+                             "timestamp; nothing was set"})
+                return
+            status, result = adapter.add_reminder(
+                entry_id, float(remind_at))
+            self._send_json(status, result)
+            return
         if path == "/console/scheduled/cancel":
             sched_id = payload.get("id")
             if not isinstance(sched_id, str) or \
@@ -5928,6 +6276,11 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                   "scheduled":
                                   adapter.list_scheduled()})
             return
+        if path == "/console/reminders":
+            self._send_json(200, {"ok": True,
+                                  "reminders":
+                                  adapter.list_reminders()})
+            return
         if path == "/console/transcript":
             query = urllib.parse.parse_qs(parsed.query)
             try:
@@ -6119,6 +6472,13 @@ class WebAdapter(ChatAdapter):
         self._scheduled_firing: set[str] = set()
         self._scheduled_stop = threading.Event()
         self._scheduled_error = ""
+        #: Pending reminders [{reminder_id, id, seq,
+        #: remind_at, created_ts}] held server-side as ids
+        #: + times only, persisted beside the transcript so
+        #: a restart neither loses nor duplicates them.
+        self._reminders: list[dict[str, Any]] = []
+        self._reminders_firing: set[str] = set()
+        self._reminders_error = ""
         self._transcript_seq = 0
         self._transcript_epoch = 0
         self._media_store_error = ""
@@ -6144,6 +6504,7 @@ class WebAdapter(ChatAdapter):
             with self._lock:
                 self._load_transcript_locked()
                 self._load_scheduled_locked()
+                self._load_reminders_locked()
         if self.media_dir:
             with self._lock:
                 self._load_media_store_locked(sweep_orphans=True)
@@ -6979,6 +7340,367 @@ class WebAdapter(ChatAdapter):
                 self.fire_due_scheduled()
             except Exception:  # noqa: BLE001 - keep ticking
                 _log.exception("scheduled send tick failed")
+            try:
+                self.fire_due_reminders()
+            except Exception:  # noqa: BLE001 - keep ticking
+                _log.exception("reminder tick failed")
+
+
+    # ── remind-me ───────────────────────────────────────────
+    # A reminder holds one synced entry id + due time
+    # server-side (ids + times only, no words persist in
+    # the store); snapshots rebuild from the current entry
+    # on every sync like pins/saved. When due, Devon
+    # surfaces a Devon-side transcript entry quoting the
+    # original honestly (edited marked, deleted/aged-out
+    # wordless, late labelled). Exactly-once across
+    # restart: the reminder id doubles as the delivered
+    # dedupe client_id and the surfaced entry id, so a
+    # crash after surfacing but before removal answers the
+    # dedupe record on the next tick instead of surfacing
+    # twice. Overdue reminders fire late, labelled - never
+    # silently dropped.
+
+    def _reminders_path(self) -> str:
+        return os.path.join(self.transcript_dir,
+                            "reminders.json")
+
+    def _persist_reminders_locked(self) -> None:
+        """Write pending reminders atomically. Lock held."""
+        if not self.transcript_dir:
+            return
+        payload = json.dumps({
+            "version": 1, "reminders": self._reminders,
+        }, sort_keys=True).encode()
+        try:
+            os.makedirs(self.transcript_dir, mode=0o700,
+                        exist_ok=True)
+            try:
+                os.chmod(self.transcript_dir, 0o700)
+            except OSError:
+                pass
+            self._atomic_write(self._reminders_path(), payload)
+            self._reminders_error = ""
+        except OSError as exc:
+            self._reminders_error = type(exc).__name__
+            _log.warning("web reminders write failed (%s); "
+                         "pending reminders stay in-process "
+                         "only", type(exc).__name__)
+
+    def _load_reminders_locked(self) -> None:
+        """Load + re-validate pending reminders. Lock held."""
+        if not self.transcript_dir:
+            return
+        try:
+            with open(self._reminders_path(), "rb") as handle:
+                raw = handle.read(2_000_001)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self._reminders_error = type(exc).__name__
+            _log.warning("web reminders unreadable (%s); "
+                         "starting empty", type(exc).__name__)
+            return
+        try:
+            parsed = json.loads(raw)
+            if (not isinstance(parsed, dict)
+                    or parsed.get("version") != 1
+                    or not isinstance(
+                        parsed.get("reminders"), list)):
+                raise ValueError("bad reminders shape")
+        except (ValueError, TypeError):
+            self._reminders_error = "corrupt_reminders"
+            _log.warning("web reminders corrupt; quarantining "
+                         "it and starting empty")
+            try:
+                os.replace(self._reminders_path(),
+                           f"{self._reminders_path()}.corrupt-"
+                           f"{int(time.time())}")
+            except OSError:
+                pass
+            return
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_item in parsed["reminders"]:
+            if not isinstance(raw_item, dict):
+                continue
+            reminder_id = str(
+                raw_item.get("reminder_id") or "")
+            entry_id = str(raw_item.get("id") or "")
+            if not _ENTRY_ID_RE.match(reminder_id) or \
+                    reminder_id in seen or \
+                    not _ENTRY_ID_RE.match(entry_id):
+                continue
+            try:
+                remind_at = float(raw_item.get("remind_at"))
+                seq = int(raw_item.get("seq") or 0)
+                created = float(
+                    raw_item.get("created_ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if remind_at != remind_at or \
+                    remind_at in (float("inf"),
+                                  float("-inf")):
+                continue
+            seen.add(reminder_id)
+            items.append({
+                "reminder_id": reminder_id, "id": entry_id,
+                "seq": max(0, seq), "remind_at": remind_at,
+                "created_ts": created})
+        items.sort(key=lambda i: i["remind_at"])
+        self._reminders = items[:_MAX_REMINDERS or 50]
+
+    def _reminder_snapshots_locked(
+            self) -> list[dict[str, Any]]:
+        """Current reminder snapshots, soonest first.
+
+        Lock held. Rebuilt from the current entry, so an
+        edited target shows current words marked edited and
+        a deleted/aged-out one shows no words at all.
+        """
+        by_id = {e["id"]: e for e in self._transcript}
+        records = sorted(
+            self._reminders,
+            key=lambda r: float(r.get("remind_at") or 0))
+        return [_reminder_snapshot(
+            by_id.get(str(r.get("id") or "")), r)
+            for r in records]
+
+    def list_reminders(self) -> list[dict[str, Any]]:
+        """Pending reminders, soonest first (snapshots)."""
+        with self._lock:
+            return self._reminder_snapshots_locked()
+
+    def add_reminder(
+            self, entry_id: str, remind_at: float, *,
+            now: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Remind about one synced entry at ``remind_at``.
+
+        Any role may be reminded about. The client sends
+        only the id + time: a forged id refuses as unknown,
+        a deleted entry cannot be newly reminded about,
+        past/too-far times refuse in words, and over the
+        bounded cap setting refuses naming the bound
+        (never a silent drop). The exact same entry + time
+        twice answers the existing reminder.
+        """
+        now = time.time() if now is None else now
+        if remind_at != remind_at or \
+                remind_at in (float("inf"), float("-inf")):
+            return 400, {"ok": False,
+                         "code": "invalid_remind_at",
+                         "error": "that is not a real time; "
+                                  "nothing was set"}
+        if remind_at <= now + _SCHEDULED_MIN_LEAD_SECONDS:
+            return 400, {"ok": False,
+                         "code": "remind_at_in_past",
+                         "error": "that time is in the past "
+                                  "(or too close to now) - "
+                                  "pick a future time; "
+                                  "nothing was set"}
+        if remind_at > now + _SCHEDULED_MAX_AHEAD_SECONDS:
+            return 400, {"ok": False,
+                         "code": "remind_at_too_far",
+                         "error": "that is more than a year "
+                                  "ahead - pick a time "
+                                  "within the next year; "
+                                  "nothing was set"}
+        with self._lock:
+            target = None
+            for entry in self._transcript:
+                if entry.get("id") == entry_id:
+                    target = entry
+                    break
+            if target is None:
+                return 404, {
+                    "ok": False, "code": "entry_unknown",
+                    "error": "that message is not in the "
+                             "synced transcript (it may "
+                             "have been cleared or aged "
+                             "out); nothing was set"}
+            if target.get("deleted") is True:
+                return 409, {
+                    "ok": False, "code": "entry_deleted",
+                    "error": "that message was deleted; "
+                             "a reminder cannot be set "
+                             "on it"}
+            for record in self._reminders:
+                if record.get("id") == entry_id and \
+                        float(record.get("remind_at")
+                              or 0) == float(remind_at):
+                    return 200, {
+                        "ok": True, "already_set": True,
+                        "reminder": _reminder_snapshot(
+                            target, record),
+                        "reminders":
+                            self._reminder_snapshots_locked()}
+            cap = _MAX_REMINDERS or 50
+            if len(self._reminders) >= cap:
+                return 409, {
+                    "ok": False,
+                    "code": "reminder_limit_reached",
+                    "error": f"at most {cap} reminders can "
+                             "be pending at once - cancel "
+                             "one first; nothing was set"}
+            record = {
+                "reminder_id": "remind-" + secrets.token_hex(8),
+                "id": entry_id,
+                "seq": int(target.get("seq") or 0),
+                "remind_at": float(remind_at),
+                "created_ts": now}
+            self._reminders.append(record)
+            self._reminders.sort(
+                key=lambda r: r["remind_at"])
+            self._persist_reminders_locked()
+            return 200, {
+                "ok": True,
+                "reminder": _reminder_snapshot(target, record),
+                "reminders":
+                    self._reminder_snapshots_locked()}
+
+    def cancel_reminder(
+            self, reminder_id: str,
+    ) -> tuple[int, dict[str, Any]]:
+        """Cancel one pending reminder by reminder id."""
+        with self._lock:
+            kept = [r for r in self._reminders
+                    if r["reminder_id"] != reminder_id]
+            if len(kept) == len(self._reminders):
+                return 404, {
+                    "ok": False,
+                    "code": "reminder_unknown",
+                    "error": "that reminder is not pending "
+                             "(it may already have fired "
+                             "or been cancelled); nothing "
+                             "was changed"}
+            self._reminders = kept
+            self._persist_reminders_locked()
+            return 200, {
+                "ok": True,
+                "reminders":
+                    self._reminder_snapshots_locked()}
+
+    def fire_due_reminders(
+            self, now: float | None = None) -> int:
+        """Surface every due reminder exactly once.
+
+        Returns how many fired. The surfaced entry is a
+        Devon-side transcript entry quoting the original
+        honestly; overdue reminders (bot was down) fire
+        late and say so, never silently dropped.
+        """
+        now = time.time() if now is None else now
+        with self._lock:
+            due = [dict(r) for r in self._reminders
+                   if r["remind_at"] <= now
+                   and r["reminder_id"]
+                   not in self._reminders_firing]
+            for record in due:
+                self._reminders_firing.add(
+                    record["reminder_id"])
+        fired = 0
+        for record in due:
+            try:
+                if self.delivered_reply(
+                        record["reminder_id"]) is not None:
+                    # Surfaced before a crash that lost the
+                    # removal: dedupe record is the proof,
+                    # never surface twice.
+                    with self._lock:
+                        self._reminders = [
+                            r for r in self._reminders
+                            if r["reminder_id"]
+                            != record["reminder_id"]]
+                        self._persist_reminders_locked()
+                    continue
+                with self._lock:
+                    target = None
+                    for entry in self._transcript:
+                        if entry.get("id") == record["id"]:
+                            target = dict(entry)
+                            break
+                late = now - record["remind_at"] > 120
+                late_note = (
+                    " (This reminder fired late — Devon "
+                    "was not running at the set time.)"
+                    if late else "")
+                if target is None:
+                    quote: dict[str, Any] = {
+                        "id": record["id"],
+                        "unresolved": True}
+                    text = (
+                        "⏰ Reminder: the message you "
+                        "asked about is no longer in the "
+                        "synced transcript, so there is "
+                        "nothing to show." + late_note)
+                elif target.get("deleted") is True:
+                    quote = {"id": record["id"],
+                             "deleted": True}
+                    text = (
+                        "⏰ Reminder: the message you "
+                        "asked about was deleted, so "
+                        "there is nothing to show."
+                        + late_note)
+                else:
+                    quote = _quote_snapshot(target)
+                    words = str(
+                        target.get("text") or "").strip()
+                    if not words:
+                        attachments = target.get(
+                            "attachments") or []
+                        name = ""
+                        if attachments and isinstance(
+                                attachments[0], dict):
+                            name = str(attachments[0].get(
+                                "name") or "")[:200]
+                        words = (f"[{name}]" if name
+                                 else "(no text)")
+                    if len(words) > 500:
+                        words = words[:500] + "…"
+                    who = ("Devon" if target.get("role")
+                           == "devon" else "you")
+                    edited_note = (
+                        " (edited since you set the "
+                        "reminder)"
+                        if target.get("edited") is True
+                        else "")
+                    text = (
+                        f"⏰ Reminder about this message "
+                        f"from {who}: “{words}”"
+                        + edited_note + late_note)
+                entry = self.record_transcript(
+                    "devon", text,
+                    entry_id=record["reminder_id"],
+                    quote=quote)
+                self.remember_delivered(
+                    record["reminder_id"], entry, [], quote)
+                with self._lock:
+                    seq = self._parts_seq.get(
+                        self.chat.key, 0) + 1
+                    self._parts_seq[self.chat.key] = seq
+                    log = self._parts_log.setdefault(
+                        self.chat.key, [])
+                    log.append((seq, text, entry["id"],
+                                int(entry["seq"]),
+                                float(entry["ts"])))
+                    if _MAX_PARTS_RETAINED and \
+                            len(log) > _MAX_PARTS_RETAINED:
+                        del log[:len(log)
+                                - _MAX_PARTS_RETAINED]
+                    self._last_send[self.chat.key] = \
+                        time.time()
+                    self._reminders = [
+                        r for r in self._reminders
+                        if r["reminder_id"]
+                        != record["reminder_id"]]
+                    self._persist_reminders_locked()
+                fired += 1
+            finally:
+                with self._lock:
+                    self._reminders_firing.discard(
+                        record["reminder_id"])
+        return fired
 
     def resolve_quote(
             self, entry_id: str) -> dict[str, Any] | None:
@@ -7049,6 +7771,8 @@ class WebAdapter(ChatAdapter):
                 "updates": updates[:max(1, limit)],
                 "pins": self._pin_snapshots_locked(),
                 "saved": self._saved_snapshots_locked(),
+                "reminders":
+                    self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
                 "latest_seq": self._transcript_seq,
                 "timezone": _console_timezone_name(),
@@ -7544,6 +8268,8 @@ class WebAdapter(ChatAdapter):
             self._pins = []
             self._saved = []
             self._reactions = []
+            self._reminders = []
+            self._persist_reminders_locked()
             self._transcript_epoch += 1
             self._persist_transcript_locked()
             return {"epoch": self._transcript_epoch,

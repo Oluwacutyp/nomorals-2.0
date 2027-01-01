@@ -2246,6 +2246,78 @@ class APIServer:
                 "POST", "/console/transcript/react",
                 {"id": entry_id, "emoji": emoji})
 
+        @self.route("GET", "/console/reminders",
+                    description="Pending remind-me reminders "
+                                "on synced Devon "
+                                "web-console entries "
+                                "(owner only)")
+        def console_reminders_list(body: dict[str, Any],
+                                   query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            return server._console_call(
+                "GET", "/console/reminders")
+
+        @self.route("POST", "/console/reminders",
+                    description="Set a remind-me reminder on "
+                                "one synced Devon "
+                                "web-console entry "
+                                "(owner only)")
+        def console_reminders_create(body: dict[str, Any],
+                                     query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            entry_id = body.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(entry_id):
+                return 400, {"ok": False,
+                             "code": "invalid_entry_id",
+                             "error": "id must be a "
+                                      "transcript entry id; "
+                                      "nothing was set"}
+            remind_at = body.get("remind_at")
+            if isinstance(remind_at, bool) or \
+                    not isinstance(remind_at, (int, float)):
+                return 400, {"ok": False,
+                             "code": "invalid_remind_at",
+                             "error": "remind_at must be a "
+                                      "unix timestamp; "
+                                      "nothing was set"}
+            # Only id + remind_at cross the bridge; the
+            # adapter re-validates the time and resolves
+            # the entry server-side, so claimed words or
+            # identity cannot ride along.
+            return server._console_call(
+                "POST", "/console/reminders",
+                {"id": entry_id,
+                 "remind_at": float(remind_at)})
+
+        @self.route("POST", "/console/reminders/cancel",
+                    description="Cancel one pending "
+                                "remind-me reminder "
+                                "(owner only)")
+        def console_reminders_cancel(body: dict[str, Any],
+                                     query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            reminder_id = body.get("id")
+            if not isinstance(reminder_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(reminder_id):
+                return 400, {"ok": False,
+                             "code": "invalid_reminder_id",
+                             "error": "id must be a "
+                                      "reminder id; nothing "
+                                      "was changed"}
+            return server._console_call(
+                "POST", "/console/reminders/cancel",
+                {"id": reminder_id})
+
         @self.route("GET", "/console/scheduled",
                     description="Pending scheduled Devon "
                                 "web-console messages "
