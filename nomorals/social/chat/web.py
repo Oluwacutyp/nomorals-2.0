@@ -415,6 +415,7 @@ aria-label="Search transcript" autocomplete="off">
 <span id="searchstatus" role="status"></span></div>
 <div id="pinbar" hidden aria-label="Pinned messages"></div>
 <button id="savedtoggle" type="button" aria-expanded="false" aria-controls="savedbar">Saved (0) — show</button>
+<div id="savedfilters" hidden><input id="savedsearch" type="search" placeholder="Search saved messages" aria-label="Search saved messages"><label>From <select id="savedrole" aria-label="Filter saved by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><label>Media <select id="savedmedia" aria-label="Filter saved by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label><span id="savedstatus" role="status"></span></div>
 <div id="savedbar" hidden aria-label="Saved messages"></div>
 <button id="remindtoggle" type="button" aria-expanded="false" aria-controls="remindbar">Reminders (0) — show</button>
 <div id="remindbar" hidden aria-label="Pending reminders"></div>
@@ -1752,6 +1753,16 @@ function cleanSavedItem(raw) {
       raw.attachment_name) {
     out.attachment_name = raw.attachment_name.slice(0, 200);
   }
+  if (["image", "audio", "video", "document", "voice",
+      "file"].indexOf(raw.attachment_kind) >= 0) {
+    out.attachment_kind = raw.attachment_kind;
+  }
+  if ((out.attachment_kind || out.attachment_name) &&
+      typeof raw.attachment_count === "number" &&
+      raw.attachment_count > 0) {
+    out.attachment_count = Math.min(10,
+      Math.floor(raw.attachment_count));
+  }
   return out;
 }
 function cleanSaved(raw) {
@@ -1778,9 +1789,15 @@ function savedLabel(item) {
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
   if (text.length > 140) text = text.slice(0, 140) + "…";
-  if (!text && p.attachment_name) {
-    text = "[" + p.attachment_name + "]";
+  var media = "";
+  if (p.attachment_kind || p.attachment_name) {
+    media = "[" + (p.attachment_kind
+      ? p.attachment_kind + (p.attachment_name
+          ? ": " + p.attachment_name : "")
+      : p.attachment_name) + "]";
   }
+  if (!text) text = media;
+  else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Saved · " + who + ": " + text +
     (p.edited ? " (edited)" : "");
@@ -1809,6 +1826,109 @@ function visibleSaved(saved, floor) {
 function savedToggleLabel(count, open) {
   return "Saved (" + count + ")" +
     (open ? " — hide" : " — show");
+}
+function savedHasMedia(item) {
+  var p = cleanSavedItem(item);
+  return !!(p && !p.deleted && !p.unavailable &&
+    (p.attachment_name || p.attachment_kind ||
+     p.attachment_count));
+}
+function filterSaved(saved, floor, query, role, media,
+    retainedIds) {
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var wantRole = role === "user" ? "you" : role;
+  if (wantRole !== "you" && wantRole !== "devon") {
+    wantRole = "all";
+  }
+  var wantMedia = media === true ? "with" : media;
+  if (wantMedia !== "with" && wantMedia !== "without") {
+    wantMedia = "all";
+  }
+  var retained = {};
+  (Array.isArray(retainedIds) ? retainedIds : [])
+    .slice(0, 500).forEach(function (id) {
+      if (typeof id === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        retained[id] = true;
+      }
+    });
+  var shown = visibleSaved(saved, floor);
+  var retainedTotal = 0, unknown = 0;
+  var items = [];
+  shown.forEach(function (item) {
+    var isRetained = !!retained[item.id];
+    if (isRetained) retainedTotal++;
+    var gone = item.deleted === true ||
+      item.unavailable === true;
+    if (gone) unknown++;
+    if (wantRole !== "all" &&
+        (gone || item.role !== wantRole)) return;
+    if (wantMedia !== "all") {
+      if (gone) return;
+      if (wantMedia === "with" &&
+          !savedHasMedia(item)) return;
+      if (wantMedia === "without" &&
+          savedHasMedia(item)) return;
+    }
+    if (q) {
+      var hay = [
+        gone ? savedLabel(item)
+          : (item.role === "devon" ? "devon" : "you"),
+        gone ? "" : item.text,
+        gone ? "" : (item.attachment_name || ""),
+        gone ? "" : (item.attachment_kind || ""),
+        item.edited === true ? "edited" : "",
+        isRetained ? "retained" : "outside retained",
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return;
+    }
+    var copy = {};
+    Object.keys(item).forEach(function (k) {
+      copy[k] = item[k];
+    });
+    copy.retained = isRetained;
+    items.push(copy);
+  });
+  return { items: items, total: shown.length,
+    matching: items.length, retained: retainedTotal,
+    outside: shown.length - retainedTotal,
+    unknown: unknown, query: q, role: wantRole,
+    media: wantMedia };
+}
+function savedSearchHeader(panel) {
+  var p = panel || {};
+  var head = "Saved messages synced from Devon: " +
+    (p.total || 0) + " saved here — " +
+    (p.retained || 0) + " in this browser's retained " +
+    "window, " + (p.outside || 0) + " outside it " +
+    "(still saved; jumping to one may need a device " +
+    "that kept it).";
+  if (!p.total) {
+    return head + " Nothing saved yet — Save on any " +
+      "message keeps it in this list on every synced " +
+      "device.";
+  }
+  var filters = [];
+  if (p.query) filters.push("matching \\"" + p.query + "\\"");
+  if (p.role === "you") filters.push("from you");
+  if (p.role === "devon") filters.push("from Devon");
+  if (p.media === "with") filters.push("with media");
+  if (p.media === "without") filters.push("without media");
+  if (filters.length) {
+    head += " Showing " + (p.matching || 0) + " " +
+      filters.join(", ") + ".";
+    if (!p.matching) {
+      head += " No saved message matches those filters.";
+    }
+  }
+  if (p.unknown && (p.role !== "all" ||
+      p.media !== "all")) {
+    head += " Deleted or aged-out saved messages have " +
+      "no sender or media details, so sender/media " +
+      "filters hide them.";
+  }
+  return head;
 }
 /* saved:end */
 /* remind:start — pure remind-me logic, node-tested by
@@ -4934,20 +5054,36 @@ meta.textContent=want?
 "Could not "+(want?"save":"unsave")+": "+err.message;});}
 function renderSaved(){var bar=document.getElementById("savedbar");
 var toggle=document.getElementById("savedtoggle");
+var filters=document.getElementById("savedfilters");
 var shown=visibleSaved(savedList,syncFloor);
 if(toggle){toggle.textContent=savedToggleLabel(shown.length,savedOpen);
 toggle.setAttribute("aria-expanded",savedOpen?"true":"false");}
+if(filters)filters.hidden=!savedOpen;
 if(!bar)return;bar.innerHTML="";bar.hidden=!savedOpen;
 if(!savedOpen)return;
-if(!shown.length){var empty=document.createElement("div");
+var search=document.getElementById("savedsearch");
+var role=document.getElementById("savedrole");
+var media=document.getElementById("savedmedia");
+var retainedIds=transcript.filter(function(e){
+return e&&e.id&&!(typeof e.seq==="number"&&syncFloor>0&&
+e.seq<=syncFloor);}).map(function(e){return e.id;});
+var panel=filterSaved(savedList,syncFloor,
+search?search.value:"",role?role.value:"all",
+media?media.value:"all",retainedIds);
+var status=document.getElementById("savedstatus");
+if(status)status.textContent=savedSearchHeader(panel);
+if(!panel.items.length){var empty=document.createElement("div");
 empty.className="savedempty";
-empty.textContent="No saved messages here yet — Save on any "+
+empty.textContent=panel.total?
+"No saved message matches those filters.":
+"No saved messages here yet — Save on any "+
 "message keeps it in this list on every synced device.";
 bar.appendChild(empty);return;}
-shown.forEach(function(item){
+panel.items.forEach(function(item){
 var row=document.createElement("div");row.className="saveditem";
 var jump=document.createElement("button");jump.type="button";
-jump.className="savedjump";jump.textContent=savedLabel(item);
+jump.className="savedjump";jump.textContent=savedLabel(item)+
+(item.retained?"":" · outside this browser's retained window");
 jump.onclick=function(){jumpToSaved(item);};
 row.appendChild(jump);
 var un=document.createElement("button");un.type="button";
@@ -4963,6 +5099,10 @@ return b;}
 var savedToggleBtn=document.getElementById("savedtoggle");
 if(savedToggleBtn)savedToggleBtn.onclick=function(){
 savedOpen=!savedOpen;renderSaved();};
+["savedsearch","savedrole","savedmedia"].forEach(function(id){
+var control=document.getElementById(id);
+if(control){control.oninput=function(){renderSaved();};
+control.onchange=function(){renderSaved();};}});
 function jumpToReminder(item){
 var e=null;transcript.forEach(function(x){
 if(x.id===item.id)e=x;});
@@ -7329,6 +7469,21 @@ def _saved_snapshot(
     the list can show newest saved first.
     """
     out = _pin_snapshot(entry, record)
+    if entry is not None and \
+            entry.get("deleted") is not True:
+        attachments = entry.get("attachments") or []
+        clean = [a for a in attachments
+                 if isinstance(a, dict)]
+        if clean:
+            kind = str(clean[0].get("kind") or "")
+            if clean[0].get("voice") is True and \
+                    kind == "audio":
+                kind = "voice"
+            if kind not in ("image", "audio", "video",
+                            "document", "voice", "file"):
+                kind = "file"
+            out["attachment_kind"] = kind
+            out["attachment_count"] = min(10, len(clean))
     try:
         saved_ts = float(record.get("saved_ts") or 0)
     except (TypeError, ValueError):

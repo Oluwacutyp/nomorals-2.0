@@ -64,6 +64,12 @@
       </div>
       <div id="chat-pin-bar" class="chat-pin-bar" hidden aria-label="Pinned messages"></div>
       <button id="chat-saved-toggle" class="btn btn-ghost chat-saved-toggle" type="button" aria-expanded="false" aria-controls="chat-saved-bar">Saved (0) — show</button>
+      <div id="chat-saved-filters" hidden>
+        <input id="chat-saved-search" type="search" placeholder="Search saved messages" aria-label="Search saved messages">
+        <label>From <select id="chat-saved-role" aria-label="Filter saved by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+        <label>Media <select id="chat-saved-media" aria-label="Filter saved by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label>
+        <span id="chat-saved-status" class="field-hint" role="status"></span>
+      </div>
       <div id="chat-saved-bar" class="chat-saved-bar" hidden aria-label="Saved messages"></div>
       <button id="chat-remind-toggle" class="btn btn-ghost chat-remind-toggle" type="button" aria-expanded="false" aria-controls="chat-remind-bar">Reminders (0) — show</button>
       <div id="chat-remind-bar" class="chat-remind-bar" hidden aria-label="Pending reminders"></div>

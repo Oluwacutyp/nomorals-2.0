@@ -1696,6 +1696,16 @@ function cleanSavedItem(raw) {
       raw.attachment_name) {
     out.attachment_name = raw.attachment_name.slice(0, 200);
   }
+  if (["image", "audio", "video", "document", "voice",
+      "file"].indexOf(raw.attachment_kind) >= 0) {
+    out.attachment_kind = raw.attachment_kind;
+  }
+  if ((out.attachment_kind || out.attachment_name) &&
+      typeof raw.attachment_count === "number" &&
+      raw.attachment_count > 0) {
+    out.attachment_count = Math.min(10,
+      Math.floor(raw.attachment_count));
+  }
   return out;
 }
 function cleanSaved(raw) {
@@ -1722,9 +1732,15 @@ function savedLabel(item) {
   var text = p.text.split(String.fromCharCode(10))
     .join(" ");
   if (text.length > 140) text = text.slice(0, 140) + "…";
-  if (!text && p.attachment_name) {
-    text = "[" + p.attachment_name + "]";
+  var media = "";
+  if (p.attachment_kind || p.attachment_name) {
+    media = "[" + (p.attachment_kind
+      ? p.attachment_kind + (p.attachment_name
+          ? ": " + p.attachment_name : "")
+      : p.attachment_name) + "]";
   }
+  if (!text) text = media;
+  else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Saved · " + who + ": " + text +
     (p.edited ? " (edited)" : "");
@@ -1753,6 +1769,109 @@ function visibleSaved(saved, floor) {
 function savedToggleLabel(count, open) {
   return "Saved (" + count + ")" +
     (open ? " — hide" : " — show");
+}
+function savedHasMedia(item) {
+  var p = cleanSavedItem(item);
+  return !!(p && !p.deleted && !p.unavailable &&
+    (p.attachment_name || p.attachment_kind ||
+     p.attachment_count));
+}
+function filterSaved(saved, floor, query, role, media,
+    retainedIds) {
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var wantRole = role === "user" ? "you" : role;
+  if (wantRole !== "you" && wantRole !== "devon") {
+    wantRole = "all";
+  }
+  var wantMedia = media === true ? "with" : media;
+  if (wantMedia !== "with" && wantMedia !== "without") {
+    wantMedia = "all";
+  }
+  var retained = {};
+  (Array.isArray(retainedIds) ? retainedIds : [])
+    .slice(0, 500).forEach(function (id) {
+      if (typeof id === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        retained[id] = true;
+      }
+    });
+  var shown = visibleSaved(saved, floor);
+  var retainedTotal = 0, unknown = 0;
+  var items = [];
+  shown.forEach(function (item) {
+    var isRetained = !!retained[item.id];
+    if (isRetained) retainedTotal++;
+    var gone = item.deleted === true ||
+      item.unavailable === true;
+    if (gone) unknown++;
+    if (wantRole !== "all" &&
+        (gone || item.role !== wantRole)) return;
+    if (wantMedia !== "all") {
+      if (gone) return;
+      if (wantMedia === "with" &&
+          !savedHasMedia(item)) return;
+      if (wantMedia === "without" &&
+          savedHasMedia(item)) return;
+    }
+    if (q) {
+      var hay = [
+        gone ? savedLabel(item)
+          : (item.role === "devon" ? "devon" : "you"),
+        gone ? "" : item.text,
+        gone ? "" : (item.attachment_name || ""),
+        gone ? "" : (item.attachment_kind || ""),
+        item.edited === true ? "edited" : "",
+        isRetained ? "retained" : "outside retained",
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return;
+    }
+    var copy = {};
+    Object.keys(item).forEach(function (k) {
+      copy[k] = item[k];
+    });
+    copy.retained = isRetained;
+    items.push(copy);
+  });
+  return { items: items, total: shown.length,
+    matching: items.length, retained: retainedTotal,
+    outside: shown.length - retainedTotal,
+    unknown: unknown, query: q, role: wantRole,
+    media: wantMedia };
+}
+function savedSearchHeader(panel) {
+  var p = panel || {};
+  var head = "Saved messages synced from Devon: " +
+    (p.total || 0) + " saved here — " +
+    (p.retained || 0) + " in this browser's retained " +
+    "window, " + (p.outside || 0) + " outside it " +
+    "(still saved; jumping to one may need a device " +
+    "that kept it).";
+  if (!p.total) {
+    return head + " Nothing saved yet — Save on any " +
+      "message keeps it in this list on every synced " +
+      "device.";
+  }
+  var filters = [];
+  if (p.query) filters.push("matching \"" + p.query + "\"");
+  if (p.role === "you") filters.push("from you");
+  if (p.role === "devon") filters.push("from Devon");
+  if (p.media === "with") filters.push("with media");
+  if (p.media === "without") filters.push("without media");
+  if (filters.length) {
+    head += " Showing " + (p.matching || 0) + " " +
+      filters.join(", ") + ".";
+    if (!p.matching) {
+      head += " No saved message matches those filters.";
+    }
+  }
+  if (p.unknown && (p.role !== "all" ||
+      p.media !== "all")) {
+    head += " Deleted or aged-out saved messages have " +
+      "no sender or media details, so sender/media " +
+      "filters hide them.";
+  }
+  return head;
 }
 /* saved:end */
 /* remind:start — pure remind-me logic, node-tested by
@@ -5027,6 +5146,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
   function renderSaved() {
     var bar = $("chat-saved-bar");
     var toggle = $("chat-saved-toggle");
+    var filters = $("chat-saved-filters");
     var shown = visibleSaved(chatSaved, chatSyncFloor);
     if (toggle) {
       toggle.textContent = savedToggleLabel(
@@ -5034,21 +5154,41 @@ function searchFilterStatusText(rawQuery, rawFilters,
       toggle.setAttribute("aria-expanded",
         chatSavedOpen ? "true" : "false");
     }
+    if (filters) filters.hidden = !chatSavedOpen;
     if (!bar) return;
     bar.innerHTML = "";
     bar.hidden = !chatSavedOpen;
     if (!chatSavedOpen) return;
-    if (!shown.length) {
+    var search = $("chat-saved-search");
+    var role = $("chat-saved-role");
+    var media = $("chat-saved-media");
+    var retainedIds = chatTranscript.filter(function (e) {
+      return e && e.id && !(typeof e.seq === "number" &&
+        chatSyncFloor > 0 && e.seq <= chatSyncFloor);
+    }).map(function (e) { return e.id; });
+    var panel = filterSaved(chatSaved, chatSyncFloor,
+      search ? search.value : "",
+      role ? role.value : "all",
+      media ? media.value : "all", retainedIds);
+    var status = $("chat-saved-status");
+    if (status) {
+      status.textContent = savedSearchHeader(panel);
+    }
+    if (!panel.items.length) {
       var empty = el("div", "chat-saved-empty",
-        "No saved messages here yet — Save on any message " +
-        "keeps it in this list on every synced device.");
+        panel.total
+          ? "No saved message matches those filters."
+          : "No saved messages here yet — Save on any " +
+            "message keeps it in this list on every " +
+            "synced device.");
       bar.appendChild(empty);
       return;
     }
-    shown.forEach(function (item) {
+    panel.items.forEach(function (item) {
       var row = el("div", "chat-saved-item");
       var jump = el("button", "chat-saved-jump",
-        savedLabel(item));
+        savedLabel(item) + (item.retained ? ""
+          : " · outside this browser's retained window"));
       jump.type = "button";
       jump.addEventListener("click", function () {
         jumpToSaved(item);
@@ -5082,6 +5222,14 @@ function searchFilterStatusText(rawQuery, rawFilters,
       renderSaved();
     });
   }
+  ["chat-saved-search", "chat-saved-role",
+   "chat-saved-media"].forEach(function (id) {
+    var control = $(id);
+    if (control) {
+      control.addEventListener("input", renderSaved);
+      control.addEventListener("change", renderSaved);
+    }
+  });
 
   function jumpToReminder(item) {
     var entry = null;
