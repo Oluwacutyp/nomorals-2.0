@@ -15466,7 +15466,7 @@ outboxTimer=setTimeout(flushOutbox,Math.max(0,ms||0));}
  * undelivered naming its lost files. Runs before the
  * outbox flush and transcript sync, so legacy import
  * never sees a sending entry as history. */
-function recoverSending(){var recovered=0;
+function recoverSending(){var recovered=0,keptNote="";
 transcript.slice().forEach(function(entry){
 var plan=sendingRecoveryPlan(entry);
 if(plan.action==="queue"){
@@ -15487,15 +15487,15 @@ delete entry.sending;entry.undelivered=true;
 entry.lost_files=plan.lost_files;saveTranscript();
 undeliveredSyncRecord("register",entry);
 recovered+=1;}
-if(plan.action!=="none"){
+if(plan.action!=="none"&&!keptNote){
 var box=document.getElementById("text");
-if(box&&box.value&&box.value===entry.text){
-box.value="";clearDraft();}}});
+keptNote=recoverDraftKeptNote(recoverDraftPlan(entry.text,
+box?box.value:"",!!pendingReply,draftAttachCount()));}});
 if(recovered){renderAll();
 meta.textContent="Recovered "+recovered+
 " interrupted send(s) from before the reload — plain "+
 "text is queued under its original id so Devon gets it "+
-"exactly once; attachment sends are undelivered below.";}
+"exactly once; attachment sends are undelivered below."+keptNote;}
 return recovered;}
 function applySendSuccess(mine,d,text,replyTarget){
 delete mine.queued;delete mine.sending;
@@ -15787,6 +15787,40 @@ function editSaveKeptNote(plan) {
     "to apply them.";
 }
 /* editsave:end */
+/* recoverdraft:start — pure boot-recovery draft logic,
+ * node-tested by extraction; identical in both UIs.
+ * Send capture already emptied the composer and cleared
+ * the draft, so a draft restored at boot is newer work
+ * typed after that send started. Equal text cannot prove
+ * it is the recovered message, so recovery never clears
+ * the composer or deletes the draft (quote and attachment
+ * count included); it only names the kept draft. */
+function recoverDraftPlan(entryText, composerText,
+                          hasQuote, attachCount) {
+  var same = typeof entryText === "string" &&
+    entryText !== "" &&
+    typeof composerText === "string" &&
+    composerText === entryText;
+  return { keepDraft: true, clearComposer: false,
+    sameText: same,
+    hasQuote: same && hasQuote === true,
+    attachCount: same &&
+      typeof attachCount === "number" &&
+      attachCount > 0 && isFinite(attachCount)
+      ? Math.floor(attachCount) : 0 };
+}
+function recoverDraftKeptNote(plan) {
+  if (!plan || plan.sameText !== true) return "";
+  var extra = plan.hasQuote === true
+    ? " with its reply quote" : "";
+  if (plan.attachCount > 0)
+    extra += (extra ? " and" : " with") + " its " +
+      plan.attachCount + " attachment note(s)";
+  return " Your newer draft with the same words" + extra +
+    " is kept in the composer, unsent.";
+}
+/* recoverdraft:end */
+
 /* panelcache:start — pure logic, identical in both UIs */
 function panelCacheLiveIds(entries,floor){
   var fl=(typeof floor==="number"&&floor>0&&isFinite(floor)&&
