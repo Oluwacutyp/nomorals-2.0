@@ -1183,12 +1183,15 @@ function entryStamp(entry, tz, deviceName) {
     deviceName.indexOf("@") < 0 &&
     deviceName.indexOf("<") < 0 &&
     deviceName.indexOf(">") < 0 &&
-    !e.queued && !e.undelivered && !e.deleted)
+    !e.queued && !e.undelivered && !e.sending &&
+    !e.deleted)
     ? deviceName : "";
   var state = e.queued ? "Queued"
-    : (e.undelivered ? "Undelivered" : "");
+    : (e.undelivered ? "Undelivered"
+      : (e.sending ? "Sending" : ""));
   var trunc = e.text_truncated === true &&
-    !e.queued && !e.undelivered && !e.deleted;
+    !e.queued && !e.undelivered && !e.sending &&
+    !e.deleted;
   var p = stampParts(e.ts, tz);
   if (!p) {
     return { text: (state ? state + " \\u00b7 " : "") +
@@ -1200,7 +1203,8 @@ function entryStamp(entry, tz, deviceName) {
           "kept in this transcript record." : "") };
   }
   var title = (state === "Queued" ? "Queued at "
-      : state === "Undelivered" ? "Last tried at " : "Sent ") +
+      : state === "Undelivered" ? "Last tried at "
+      : state === "Sending" ? "Sending since " : "Sent ") +
     p.day + " " + p.time + " (" + p.zone +
     (p.serverZone ? "" : " \\u2014 this browser's timezone") +
     ").";
@@ -8229,6 +8233,72 @@ function queuedEntryText(label) {
   return "Queued — will send when Devon is reachable: " + label;
 }
 /* outbox:end */
+/* sending-recovery:start — pure interrupted-send logic,
+ * identical in both UIs, node-tested by extraction. A send
+ * persists its local entry as sending with its client_id
+ * (and lost-file descriptors when attachments ride) before
+ * anything is prepared or posted, so closing or reloading
+ * the tab mid-send never leaves an entry that looks like
+ * pre-sync legacy history. Legacy import never touches a
+ * sending/client_id entry: importing it would present a
+ * maybe-undelivered message as delivered on every device,
+ * or duplicate one Devon already received. On boot an
+ * interrupted plain-text send re-queues under the same
+ * client_id (the server dedupes it, so Devon gets the
+ * message exactly once whether or not the first attempt
+ * landed); an interrupted attachment send lands
+ * undelivered naming its lost files, because the bytes
+ * were never kept and its label must never resend as
+ * words. Descriptors only — payload bytes never ride. */
+function cleanSendingFiles(raw) {
+  var out = [];
+  (Array.isArray(raw) ? raw.slice(0, 10) : [])
+    .forEach(function (m) {
+      if (!m || typeof m !== "object") return;
+      out.push({
+        name: String(m.name || "file").slice(0, 200),
+        mime: String(m.mime || "").slice(0, 100),
+        voice: m.voice === true });
+    });
+  return out;
+}
+function isSendingOwn(entry) {
+  return !!(entry && (entry.role === "user" ||
+      entry.role === "you") &&
+    entry.sending === true &&
+    entry.queued !== true &&
+    entry.undelivered !== true &&
+    entry.deleted !== true &&
+    !entry.id && !entry.seq &&
+    typeof entry.text === "string" &&
+    typeof entry.client_id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id));
+}
+function sendingRecoveryPlan(entry) {
+  if (!isSendingOwn(entry)) return { action: "none" };
+  var lost = cleanSendingFiles(entry.lost_files);
+  if (lost.length) {
+    return { action: "undelivered",
+      client_id: entry.client_id, lost_files: lost };
+  }
+  if (!entry.text.trim()) return { action: "none" };
+  var plan = { action: "queue",
+    client_id: entry.client_id, text: entry.text };
+  if (entry.quote &&
+      typeof entry.quote.id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(entry.quote.id)) {
+    plan.reply_to = entry.quote.id;
+  }
+  return plan;
+}
+function isLegacyImportable(entry) {
+  return !!(entry && !entry.id &&
+    entry.undelivered !== true &&
+    entry.queued !== true &&
+    entry.sending !== true &&
+    !entry.client_id);
+}
+/* sending-recovery:end */
 /* outbox-panel:start — pure outbox-panel logic, identical
  * in both UIs, node-tested by extraction with the outbox
  * block. The panel lists this browser's queued sends in
@@ -8611,9 +8681,14 @@ function buildUndeliveredPanel(rawEntries, query,
         entry.attachments.length)
       ? entry.attachments
       : (entry.media ? [entry.media] : []);
+    var lostFiles = (typeof cleanSendingFiles ===
+        "function")
+      ? cleanSendingFiles(entry.lost_files) : [];
     var names = atts.map(function (m) {
       return String((m && m.name) || "file").slice(0, 200);
-    });
+    }).concat(lostFiles.map(function (m) {
+      return m.name;
+    }));
     var hay = (entry.text + " " + names.join(" "))
       .toLowerCase();
     if (q && hay.indexOf(q) < 0) return;
@@ -8622,7 +8697,7 @@ function buildUndeliveredPanel(rawEntries, query,
       preview = preview.slice(0, 139) + "…";
     }
     var resendable = !!entry.text.trim() &&
-      !atts.length &&
+      !atts.length && !lostFiles.length &&
       !undeliveredAttachmentOnly(entry.text);
     var cid = (typeof entry.client_id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))
@@ -8808,6 +8883,10 @@ function undeliveredMetadata(entry, device) {
       mime: String((m && m.mime) || "").slice(0, 100),
       voice: !!(m && m.voice === true) };
   });
+  if (!desc.length &&
+      typeof cleanSendingFiles === "function") {
+    desc = cleanSendingFiles(entry.lost_files);
+  }
   if (desc.length) meta.attachments = desc;
   if (typeof device === "string" &&
       /^[A-Za-z0-9_-]{8,64}$/.test(device))
@@ -11497,13 +11576,16 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     if (e.edited === true) item.edited = true;
     if (e.text_truncated === true &&
         e.queued !== true &&
-        e.undelivered !== true) {
+        e.undelivered !== true &&
+        e.sending !== true) {
       item.text_truncated = true;
     }
     if (e.undelivered === true) item.undelivered = true;
     if (e.queued === true) item.queued = true;
+    if (e.sending === true && e.queued !== true &&
+        e.undelivered !== true) item.sending = true;
     if (role === "you" && e.queued !== true &&
-        e.undelivered !== true) {
+        e.undelivered !== true && e.sending !== true) {
       var sentOn = exportDeviceName(e.sent_device,
         presenceRaw);
       if (sentOn) item.sent_on = sentOn;
@@ -11604,8 +11686,11 @@ function transcriptExportMarkdown(exp) {
     }
     if (e.undelivered) marks.push("undelivered");
     if (e.queued) marks.push("queued");
+    if (e.sending && !e.queued && !e.undelivered) {
+      marks.push("sending — not yet confirmed");
+    }
     var sentOn = (e.role !== "devon" && !e.deleted &&
-        !e.queued && !e.undelivered)
+        !e.queued && !e.undelivered && !e.sending)
       ? cleanExportDeviceName(e.sent_on) : "";
     if (sentOn) marks.push("sent on " + sentOn);
     if (marks.length) head += " (" + marks.join(", ") + ")";
@@ -11748,13 +11833,17 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
         (typeof raw.text === "string" &&
          raw.text.length > 20000)) &&
         raw.queued !== true &&
-        raw.undelivered !== true) {
+        raw.undelivered !== true &&
+        raw.sending !== true) {
       item.text_truncated = true;
     }
     if (raw.undelivered === true) item.undelivered = true;
     if (raw.queued === true) item.queued = true;
+    if (raw.sending === true && raw.queued !== true &&
+        raw.undelivered !== true) item.sending = true;
     if (role === "you" && raw.queued !== true &&
-        raw.undelivered !== true) {
+        raw.undelivered !== true &&
+        raw.sending !== true) {
       var sentOn = cleanExportDeviceName(raw.sent_on);
       if (sentOn) item.sent_on = sentOn;
     }
@@ -13675,12 +13764,20 @@ if(typeof r.edited_device==="string"&&
 e.edited_device=r.edited_device;}
 if(list.length){e.media=list[0];e.attachments=list;}
 if(r.undelivered===true)e.undelivered=true;
-if((r.queued===true||r.undelivered===true)&&
+if((r.queued===true||r.undelivered===true||
+r.sending===true)&&
 typeof r.client_id==="string"&&
 /^[A-Za-z0-9_-]{1,128}$/.test(r.client_id)){
 if(r.queued===true)e.queued=true;
+else if(r.sending===true&&r.undelivered!==true&&
+!r.id&&!r.seq&&r.role==="you")e.sending=true;
 e.client_id=r.client_id;}
-if(!e.queued&&!e.undelivered&&(r.text_truncated===true||
+if((e.sending||e.undelivered)&&
+typeof cleanSendingFiles==="function"){
+var lostFiles=cleanSendingFiles(r.lost_files);
+if(lostFiles.length)e.lost_files=lostFiles;}
+if(!e.queued&&!e.undelivered&&!e.sending&&
+(r.text_truncated===true||
 r.text.length>20000))e.text_truncated=true;
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0 && isFinite(r.seq) && r.seq <= 9007199254740991)e.seq=Math.floor(r.seq);
@@ -14413,7 +14510,8 @@ var q=quoteBlock(e);if(q)d.appendChild(q);
 var body=document.createElement("div");
 var displayText=e.deleted?deletedEntryText():
 e.queued?queuedEntryText(e.text):
-(e.undelivered?"Undelivered — ":"")+e.text;
+(e.undelivered?"Undelivered — ":
+e.sending?"Sending — ":"")+e.text;
 renderRichText(body,displayText);
 d.appendChild(body);
 if(e.edited&&!e.deleted){var em=document.createElement("div");
@@ -14445,6 +14543,14 @@ log.appendChild(d);
 if(wasNearText||e.role==="you")window.scrollTo(0,document.body.scrollHeight);return d;}
 function add(who,text,opts){var e={role:who,text:String(text)};
 if(opts&&opts.undelivered)e.undelivered=true;
+if(opts&&opts.sending)e.sending=true;
+if(opts&&typeof opts.client_id==="string"&&
+/^[A-Za-z0-9_-]{1,128}$/.test(opts.client_id))
+e.client_id=opts.client_id;
+if(opts&&opts.lost_files&&
+typeof cleanSendingFiles==="function"){
+var lost=cleanSendingFiles(opts.lost_files);
+if(lost.length)e.lost_files=lost;}
 if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
 if(opts&&stampTs(opts.ts))e.ts=opts.ts;
 else if(opts&&opts.persist===false)e.ts=Date.now()/1000;
@@ -14523,7 +14629,8 @@ if(!saveOutbox()){outbox=before;return {ok:false,error:
 "reconnect and resend"};}
 mine.queued=true;mine.client_id=item.client_id;
 if(item.queued_ts)mine.ts=item.queued_ts/1000;
-delete mine.undelivered;
+delete mine.undelivered;delete mine.sending;
+delete mine.lost_files;
 saveTranscript();renderAll();
 outboxSyncRecord("register",item);
 scheduleOutbox(outboxBackoffMs(item.attempts));
@@ -14532,8 +14639,47 @@ function scheduleOutbox(ms){
 if(outboxTimer)clearTimeout(outboxTimer);
 if(!outbox.length)return;
 outboxTimer=setTimeout(flushOutbox,Math.max(0,ms||0));}
+/* Boot recovery for a send interrupted by reload/close:
+ * the entry persisted as sending with its client_id, so
+ * plain text re-queues under that same id (server dedupe
+ * makes it exactly once) and an attachment send lands
+ * undelivered naming its lost files. Runs before the
+ * outbox flush and transcript sync, so legacy import
+ * never sees a sending entry as history. */
+function recoverSending(){var recovered=0;
+transcript.slice().forEach(function(entry){
+var plan=sendingRecoveryPlan(entry);
+if(plan.action==="queue"){
+var stored={text:plan.text};
+stored.device=placeDevice();
+if(plan.reply_to)stored.reply_to=plan.reply_to;
+var item={client_id:plan.client_id,label:entry.text,
+attempts:0,queued_ts:entry.ts?entry.ts*1000:Date.now(),
+payload:stored};
+if(entry.quote)item.quote=entry.quote;
+var queued=queueSend(item,entry);
+if(!queued.ok){delete entry.sending;
+entry.undelivered=true;saveTranscript();
+undeliveredSyncRecord("register",entry);}
+recovered+=1;}
+else if(plan.action==="undelivered"){
+delete entry.sending;entry.undelivered=true;
+entry.lost_files=plan.lost_files;saveTranscript();
+undeliveredSyncRecord("register",entry);
+recovered+=1;}
+if(plan.action!=="none"){
+var box=document.getElementById("text");
+if(box&&box.value&&box.value===entry.text){
+box.value="";clearDraft();}}});
+if(recovered){renderAll();
+meta.textContent="Recovered "+recovered+
+" interrupted send(s) from before the reload — plain "+
+"text is queued under its original id so Devon gets it "+
+"exactly once; attachment sends are undelivered below.";}
+return recovered;}
 function applySendSuccess(mine,d,text,replyTarget){
-delete mine.queued;delete mine.client_id;
+delete mine.queued;delete mine.sending;
+delete mine.lost_files;delete mine.client_id;
 if(d.entry_id&&transcript.some(function(e){
 return e!==mine&&e.id===d.entry_id;})){
 transcript=transcript.filter(function(e){return e!==mine;});
@@ -14590,7 +14736,7 @@ scheduleOutbox(outboxBackoffMs(item.attempts));
 outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
 outboxSyncRecord("remove",item.client_id);proceed=true;
 var mine=queuedEntry(item);
-if(mine){delete mine.queued;
+if(mine){delete mine.queued;delete mine.sending;
 mine.undelivered=true;
 if(!mine.ts)mine.ts=Date.now()/1000;
 saveTranscript();renderAll();
@@ -15305,7 +15451,12 @@ var row=buildUndeliveredPanel(transcript,"").items.filter(
 function(r){return r.index===index;})[0];
 if(!entry||!row||!row.resendable||entry._resending)return;
 entry._resending=true;renderUndeliveredPanel();
-var clientId=mintClientId();
+/* Reuse the original client_id: if the first attempt
+ * actually landed (interrupted send), the server
+ * dedupes this resend instead of delivering twice. */
+var clientId=(typeof entry.client_id==="string"&&
+/^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))?
+entry.client_id:mintClientId();
 var replyTarget=entry.quote||null;
 function queueIt(attempts,cause){
 var oldId=entry.client_id;
@@ -16729,7 +16880,7 @@ return (a.seq||1e15)-(b.seq||1e15);});
 transcript=transcript.slice(-100);saveTranscript();renderAll();}
 return changed;}
 function importLegacy(){var legacy=transcript.filter(function(e){
-return !e.id&&!e.undelivered&&!e.queued;});
+return isLegacyImportable(e);});
 if(!legacy.length)return Promise.resolve();
 legacy.forEach(function(e){e.id="c-"+Math.random().toString(36).slice(2)+
 Date.now().toString(36);});saveTranscript();
@@ -17279,10 +17430,15 @@ if(total>MAX_TOTAL_BYTES){meta.textContent=
 var label=text||items.map(function(it){return "["+
 (it.file.type.split("/")[0]||"file")+": "+(it.name||it.file.name)+"]";}).join(" ");
 var replyTarget=pendingReply;
-var mine=add("you",label,{ts:Date.now()/1000,
+var clientId=mintClientId();
+var mine=add("you",label,{ts:Date.now()/1000,sending:true,
+client_id:clientId,
+lost_files:items.map(function(it){
+return{name:it.name||it.file.name,
+mime:it.file.type||"application/octet-stream",
+voice:!!it.voice};}),
 quote:replyTarget||undefined});box.value="";
 meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
-var clientId=mintClientId();
 var prepare=Promise.all(items.map(function(it){
 return fileB64(it.file).then(function(b64){return{name:it.name||it.file.name,
 mime:it.file.type||"application/octet-stream",data_b64:b64,
@@ -17296,7 +17452,8 @@ pickedFiles=[];renderPicked();
 if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
 clearRecording();clearDraft();}
-function undelivered(e,note){fail(e);mine.undelivered=true;
+function undelivered(e,note){fail(e);
+delete mine.sending;mine.undelivered=true;
 mine.client_id=clientId;
 if(!mine.ts)mine.ts=Date.now()/1000;
 saveTranscript();renderAll();
@@ -17890,7 +18047,7 @@ document.getElementById("search").value){
 ev.preventDefault();clearTranscriptSearch();}
 });})();
 restoreDraft();
-loadOutbox();ensureQueuedEntries();
+loadOutbox();ensureQueuedEntries();recoverSending();
 if(outbox.length)renderAll();
 scheduleOutbox(0);
 poll();setInterval(poll,1500);
