@@ -1978,17 +1978,20 @@ function scheduledFocusPlan(savedKey, items) {
   return null;
 }
 /* schedfocus:end */
-/* markfocus:start — pure pin/saved/reminder row
- * focus logic, node-tested by extraction; identical
- * in both UIs. The panels rebuild on every sync; a
- * focused row button keeps its identity by panel +
- * row id + action, never by its words, and a gone
- * row invents no focus on another message. */
+/* markfocus:start — pure pin/saved/reminder/
+ * outbox/undelivered row focus logic, node-tested
+ * by extraction; identical in both UIs. The panels
+ * rebuild on every sync; a focused row button keeps
+ * its identity by panel + row id + action, never by
+ * its words, and a gone row invents no focus on
+ * another message. */
 function markFocusKey(panel, id, action) {
   var actions = {
     pin: ["jump", "unpin"],
     saved: ["jump", "unsave"],
-    remind: ["jump", "1h", "tomorrow", "cancel"]
+    remind: ["jump", "1h", "tomorrow", "cancel"],
+    outbox: ["retry", "cancel"],
+    undelivered: ["resend", "dismiss"]
   };
   if (!actions[panel]) return "";
   if (typeof id !== "string" ||
@@ -19227,6 +19230,7 @@ function panelCacheLive(id,entries,floor){
         ? "Sending…" : "Retry now";
     }
     var list = $("chat-outbox-list");
+    stashMarkFocus("outbox", bar);
     list.textContent = "";
     panel.items.forEach(function (row) {
       var div = document.createElement("div");
@@ -19237,6 +19241,9 @@ function panelCacheLive(id,entries,floor){
         var rb = document.createElement("button");
         rb.type = "button";
         rb.textContent = "Retry now";
+        rb.setAttribute("data-mark-focus",
+          markFocusKey("outbox", row.client_id,
+            "retry"));
         rb.addEventListener("click", function () {
           scheduleOutbox(0);
         });
@@ -19245,6 +19252,9 @@ function panelCacheLive(id,entries,floor){
       var cb = document.createElement("button");
       cb.type = "button";
       cb.textContent = "Cancel queued";
+      cb.setAttribute("data-mark-focus",
+        markFocusKey("outbox", row.client_id,
+          "cancel"));
       cb.disabled = row.sending;
       if (row.sending) {
         cb.title = "This message is sending now and " +
@@ -19258,6 +19268,10 @@ function panelCacheLive(id,entries,floor){
       div.appendChild(cb);
       list.appendChild(div);
     });
+    restoreMarkFocus("outbox", bar,
+      panel.items.map(function (row) {
+        return row.client_id;
+      }));
   }
   var chatOutboxToggle = $("chat-outbox-toggle");
   if (chatOutboxToggle) {
@@ -19406,6 +19420,7 @@ function panelCacheLive(id,entries,floor){
       (undeliveredSyncError
         ? " " + undeliveredSyncError : "");
     var list = $("chat-undelivered-list");
+    stashMarkFocus("undelivered", bar);
     list.textContent = "";
     panel.items.forEach(function (row) {
       var div = document.createElement("div");
@@ -19417,6 +19432,9 @@ function panelCacheLive(id,entries,floor){
       rb.type = "button";
       rb.textContent = entry && entry._resending
         ? "Resending…" : "Resend";
+      rb.setAttribute("data-mark-focus",
+        markFocusKey("undelivered", row.client_id,
+          "resend"));
       rb.disabled = !row.resendable ||
         !!(entry && entry._resending);
       if (!row.resendable) rb.title = row.reason;
@@ -19444,6 +19462,9 @@ function panelCacheLive(id,entries,floor){
       var db = document.createElement("button");
       db.type = "button";
       db.textContent = "Dismiss";
+      db.setAttribute("data-mark-focus",
+        markFocusKey("undelivered", row.client_id,
+          "dismiss"));
       db.disabled = !!(entry && entry._resending);
       (function (idx, r) {
         db.addEventListener("click", function () {
@@ -19459,6 +19480,10 @@ function panelCacheLive(id,entries,floor){
       div.appendChild(db);
       list.appendChild(div);
     });
+    restoreMarkFocus("undelivered", bar,
+      panel.items.map(function (row) {
+        return row.client_id;
+      }));
   }
   var chatUndeliveredToggle =
     $("chat-undelivered-toggle");

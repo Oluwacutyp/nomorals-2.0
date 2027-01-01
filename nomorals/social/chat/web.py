@@ -2196,17 +2196,20 @@ function scheduledFocusPlan(savedKey, items) {
   return null;
 }
 /* schedfocus:end */
-/* markfocus:start — pure pin/saved/reminder row
- * focus logic, node-tested by extraction; identical
- * in both UIs. The panels rebuild on every sync; a
- * focused row button keeps its identity by panel +
- * row id + action, never by its words, and a gone
- * row invents no focus on another message. */
+/* markfocus:start — pure pin/saved/reminder/
+ * outbox/undelivered row focus logic, node-tested
+ * by extraction; identical in both UIs. The panels
+ * rebuild on every sync; a focused row button keeps
+ * its identity by panel + row id + action, never by
+ * its words, and a gone row invents no focus on
+ * another message. */
 function markFocusKey(panel, id, action) {
   var actions = {
     pin: ["jump", "unpin"],
     saved: ["jump", "unsave"],
-    remind: ["jump", "1h", "tomorrow", "cancel"]
+    remind: ["jump", "1h", "tomorrow", "cancel"],
+    outbox: ["retry", "cancel"],
+    undelivered: ["resend", "dismiss"]
   };
   if (!actions[panel]) return "";
   if (typeof id !== "string" ||
@@ -16187,6 +16190,7 @@ var retry=document.getElementById("outboxretry");
 if(retry){retry.disabled=!panel.mine||panel.busy;
 retry.textContent=panel.busy?"Sending…":"Retry now";}
 var list=document.getElementById("outboxlist");
+stashMarkFocus("outbox",bar);
 list.textContent="";
 panel.items.forEach(function(row){
 var div=document.createElement("div");
@@ -16196,16 +16200,22 @@ div.appendChild(label);
 if(row.head&&!row.sending){
 var rb=document.createElement("button");
 rb.type="button";rb.textContent="Retry now";
+rb.setAttribute("data-mark-focus",
+markFocusKey("outbox",row.client_id,"retry"));
 rb.onclick=function(){scheduleOutbox(0);};
 div.appendChild(rb);}
 var cb=document.createElement("button");
 cb.type="button";cb.textContent="Cancel queued";
+cb.setAttribute("data-mark-focus",
+markFocusKey("outbox",row.client_id,"cancel"));
 cb.disabled=row.sending;
 if(row.sending)cb.title="This message is sending now "+
 "and cannot be cancelled";
 (function(cid){cb.onclick=function(){
 cancelQueued(cid);};})(row.client_id);
-div.appendChild(cb);list.appendChild(div);});}
+div.appendChild(cb);list.appendChild(div);});
+restoreMarkFocus("outbox",bar,
+panel.items.map(function(row){return row.client_id;}));}
 var outboxToggle=document.getElementById("outboxtoggle");
 if(outboxToggle)outboxToggle.onclick=function(){
 outboxOpen=!outboxOpen;renderOutboxPanel();};
@@ -16298,6 +16308,7 @@ document.getElementById("undeliveredhead").textContent=
 undeliveredPanelHeader(panel)+
 (undeliveredSyncError?" "+undeliveredSyncError:"");
 var list=document.getElementById("undeliveredlist");
+stashMarkFocus("undelivered",bar);
 list.textContent="";
 panel.items.forEach(function(row){
 var div=document.createElement("div");
@@ -16309,6 +16320,8 @@ var rb=document.createElement("button");
 rb.type="button";
 rb.textContent=entry&&entry._resending?
 "Resending…":"Resend";
+rb.setAttribute("data-mark-focus",
+markFocusKey("undelivered",row.client_id,"resend"));
 rb.disabled=!row.resendable||!!(entry&&entry._resending);
 if(!row.resendable)rb.title=row.reason;
 (function(idx,r){rb.onclick=function(){
@@ -16324,13 +16337,17 @@ resendUndelivered(transcript.indexOf(e2));
 div.appendChild(rb);
 var db=document.createElement("button");
 db.type="button";db.textContent="Dismiss";
+db.setAttribute("data-mark-focus",
+markFocusKey("undelivered",row.client_id,"dismiss"));
 db.disabled=!!(entry&&entry._resending);
 (function(idx,r){db.onclick=function(){
 if(r.mine===false){
 undeliveredSyncRecord("resolve",r.client_id);
 renderUndeliveredPanel();
 }else dismissUndelivered(idx);};})(row.index,row);
-div.appendChild(db);list.appendChild(div);});}
+div.appendChild(db);list.appendChild(div);});
+restoreMarkFocus("undelivered",bar,
+panel.items.map(function(row){return row.client_id;}));}
 var undeliveredToggle=
 document.getElementById("undeliveredtoggle");
 if(undeliveredToggle)undeliveredToggle.onclick=function(){
