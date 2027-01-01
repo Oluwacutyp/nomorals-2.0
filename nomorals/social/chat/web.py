@@ -8104,6 +8104,43 @@ function schedRowSettlePlan(inFlight, id) {
     function (x) { return x !== id; });
 }
 /* schedrow:end */
+/* schedlist:start — pure scheduled-list race logic,
+ * identical in both UIs. The scheduled list refreshed
+ * every 30s with no generation guard, and schedule /
+ * reschedule settles applied their returned list
+ * unconditionally, so a slow refresh begun before a
+ * cancel could settle after it and resurrect the
+ * cancelled row (inviting a second cancel), and a
+ * refresh begun before a schedule could settle after
+ * it and drop the new row (inviting a duplicate
+ * schedule that sends twice). Every refresh bumps
+ * the list generation and only the latest may apply;
+ * every schedule/reschedule/cancel mutation bumps a
+ * mutation counter, and its settle applies its list
+ * only if no newer mutation began -- otherwise it
+ * refreshes fresh instead of applying a stale
+ * snapshot. Junk generations never apply and never
+ * wedge the next refresh or mutation. */
+function schedListCleanGen(gen) {
+  return (typeof gen === "number" &&
+    isFinite(gen) && Math.floor(gen) === gen && gen > 0)
+    ? gen : 0;
+}
+function schedListNextGen(currentGen) {
+  return schedListCleanGen(currentGen) + 1;
+}
+function schedListApplyPlan(currentGen, refreshGen) {
+  var current = schedListCleanGen(currentGen);
+  var refresh = schedListCleanGen(refreshGen);
+  return { apply: current > 0 && refresh === current };
+}
+function schedListMutationSettlePlan(currentMutation,
+    capturedMutation) {
+  var current = schedListCleanGen(currentMutation);
+  var captured = schedListCleanGen(capturedMutation);
+  return { apply: current > 0 && captured === current };
+}
+/* schedlist:end */
 /* clearflight:start — pure clear-everywhere in-flight
  * race logic, identical in both UIs. The button stayed
  * live while a clear was in flight, so a second confirmed
@@ -18774,6 +18811,8 @@ var e=document.getElementById("schedstate");
 if(e)e.textContent=note||"";}
 var schedItems=[];
 var schedRowInFlight=[];
+var schedListGen=0;
+var schedListMutation=0;
 var schedFocusStash=null;
 function stashSchedFocus(box){
 schedFocusStash=null;
@@ -18830,6 +18869,7 @@ var begin=schedRowBeginPlan(schedRowInFlight,item.id);
 if(!begin.send){setSchedState(begin.note);return;}
 if(!confirm(pendingCancelConfirmText("scheduled",true)))return;
 schedRowInFlight=begin.inFlight;
+schedListMutation=schedListNextGen(schedListMutation);
 call("/console/scheduled/cancel",{method:"POST",
 body:JSON.stringify({id:item.id})}).then(function(){
 schedRowInFlight=schedRowSettlePlan(schedRowInFlight,item.id);
@@ -18852,11 +18892,15 @@ if(!check.ok){setSchedState(check.error);return;}
 var begin=schedRowBeginPlan(schedRowInFlight,item.id);
 if(!begin.send){setSchedState(begin.note);return;}
 schedRowInFlight=begin.inFlight;
+schedListMutation=schedListNextGen(schedListMutation);
+var mutation=schedListMutation;
 call("/console/scheduled/reschedule",{method:"POST",
 body:JSON.stringify({id:item.id,send_at:atMs/1000})})
 .then(function(d){
 schedRowInFlight=schedRowSettlePlan(schedRowInFlight,item.id);
-renderScheduled(d.scheduled||[]);
+if(schedListMutationSettlePlan(schedListMutation,mutation).apply){
+schedListGen=schedListNextGen(schedListGen);
+renderScheduled(d.scheduled||[]);}else refreshScheduled();
 setSchedState("Rescheduled - Devon will get it "+
 scheduledWhenText(atMs,Date.now())+
 ". Cancel it below any time before then.");
@@ -18869,8 +18913,12 @@ var control=document.getElementById(id);
 if(control){control.oninput=function(){renderScheduled();};
 control.onchange=function(){renderScheduled();};}});
 function refreshScheduled(){
+schedListGen=schedListNextGen(schedListGen);
+var gen=schedListGen;
 return call("/console/scheduled",{method:"GET"})
-.then(function(d){renderScheduled(d.scheduled||[]);})
+.then(function(d){
+if(schedListApplyPlan(schedListGen,gen).apply)
+renderScheduled(d.scheduled||[]);})
 .catch(function(){});}
 var schedBtn=document.getElementById("schedbtn");
 if(schedBtn)schedBtn.onclick=function(){
@@ -18890,6 +18938,8 @@ var scheduledReplyId=(pendingReply&&pendingReply.id)?
 pendingReply.id:"";
 if(scheduledReplyId)payload.reply_to=scheduledReplyId;
 schedBtn.disabled=true;
+schedListMutation=schedListNextGen(schedListMutation);
+var mutation=schedListMutation;
 call("/console/scheduled",{method:"POST",
 body:JSON.stringify(payload)}).then(function(d){
 schedBtn.disabled=false;
@@ -18905,7 +18955,9 @@ scheduledWhenText(sendAtMs,Date.now())+
 (plan.clearText?"":" Anything you changed in the box "+
 "while it was scheduling is still there, saved as "+
 "your draft."));
-renderScheduled(d.scheduled||[]);
+if(schedListMutationSettlePlan(schedListMutation,mutation).apply){
+schedListGen=schedListNextGen(schedListGen);
+renderScheduled(d.scheduled||[]);}else refreshScheduled();
 }).catch(function(e){schedBtn.disabled=false;
 setSchedState("Not scheduled: "+e.message+
 " Your words are still in the box.");});};
