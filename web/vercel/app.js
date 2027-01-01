@@ -5207,6 +5207,252 @@ function contentRowLabel(row) {
     row.preview;
 }
 /* content-overview:end */
+/* home-overview:start — pure home overview
+ * logic, identical in both UIs, node-tested by
+ * extraction. One home panel tying the existing
+ * overviews together: pending, marks, activity,
+ * attachments, conversation and content. Before
+ * this, each overview had its own button and
+ * count, so nothing answered "what needs
+ * attention, what is marked, what happened today
+ * and what is in this conversation" in one place.
+ * Cards are built only from the existing overview
+ * builders' counts — no message words, previews,
+ * descriptors or credentials are copied here, and
+ * the next pending item is named by kind and time
+ * only. Panel counts overlap (one message can be
+ * marked, carry an attachment and hold a link),
+ * so they are never added into a grand total.
+ * Scopes differ per card and are stated on each:
+ * pending mixes Devon-held synced items with
+ * this-browser-only sends, marks are synced, and
+ * activity/attachments/conversation/content cover
+ * only this browser's retained window. Opening a
+ * card jumps to that overview; every action stays
+ * in its own panel. No server change. */
+function homeScopeFilter(raw) {
+  return ["attention", "synced", "retained",
+    "browser"].indexOf(raw) >= 0 ? raw : "all";
+}
+function homeCount(raw) {
+  var n = (typeof raw === "number" &&
+    isFinite(raw) && raw > 0) ? Math.floor(raw) : 0;
+  return Math.min(n, 1000000);
+}
+function buildHomeOverview(parts, query, scope) {
+  var p = (parts && typeof parts === "object")
+    ? parts : {};
+  var q = String(query || "").trim().toLowerCase()
+    .slice(0, 200);
+  var sf = homeScopeFilter(scope);
+  var pending = p.pending || {};
+  var pc = pending.counts || {};
+  var pScheduled = homeCount(pc.scheduled);
+  var pReminder = homeCount(pc.reminder);
+  var pQueued = homeCount(pc.queued);
+  var pUndelivered = homeCount(pc.undelivered);
+  var pTotal = pScheduled + pReminder + pQueued +
+    pUndelivered;
+  var pOverdue = Math.min(homeCount(pending.overdue),
+    pScheduled + pReminder);
+  var nextKind = pending.next &&
+    ["scheduled", "reminder"].indexOf(
+      pending.next.kind) >= 0 ? pending.next.kind : "";
+  var nextWhen = nextKind
+    ? String(pending.next.when || "").slice(0, 80)
+      .split("").filter(function (ch) {
+        var code = ch.charCodeAt(0);
+        return code >= 32 && code !== 127;
+      }).join("").trim()
+    : "";
+  var marks = p.marks || {};
+  var mc = marks.counts || {};
+  var mSaved = homeCount(mc.saved);
+  var mPinned = homeCount(mc.pinned);
+  var mReaction = homeCount(mc.reaction);
+  var mTotal = mSaved + mPinned + mReaction;
+  var activity = p.activity || {};
+  var buckets = activity.buckets || {};
+  function bucket(name) {
+    var b = buckets[name] || {};
+    return { total: homeCount(b.total),
+      you: homeCount(b.you),
+      devon: homeCount(b.devon) };
+  }
+  var today = bucket("today");
+  var yesterday = bucket("yesterday");
+  var aTotal = today.total + yesterday.total +
+    bucket("earlier").total + bucket("future").total +
+    bucket("notime").total;
+  var attach = p.attachments || {};
+  var ac = attach.counts || {};
+  var aImage = homeCount(ac.image);
+  var aAudio = homeCount(ac.audio);
+  var aVideo = homeCount(ac.video);
+  var aDocument = homeCount(ac.document);
+  var attTotal = aImage + aAudio + aVideo + aDocument;
+  var attVoice = Math.min(homeCount(attach.voice),
+    aAudio);
+  var conv = p.conversation || {};
+  var cc = conv.counts || {};
+  var cThread = homeCount(cc.thread);
+  var cQuoted = homeCount(cc.quoted);
+  var cEdited = homeCount(cc.edited);
+  var cDeleted = homeCount(cc.deleted);
+  var convTotal = cThread + cQuoted + cEdited +
+    cDeleted;
+  var content = p.content || {};
+  var xc = content.counts || {};
+  var xLink = homeCount(xc.link);
+  var xCode = homeCount(xc.code);
+  var xMedia = homeCount(xc.media);
+  var contentTotal = xLink + xCode + xMedia;
+  var attention = pOverdue + pQueued + pUndelivered;
+  var cards = [
+    { key: "pending", title: "Pending",
+      count: pTotal, scopes: ["synced", "browser"],
+      scope: "Scheduled messages and reminders are " +
+        "held by Devon and synced; queued and " +
+        "undelivered sends live in this browser only.",
+      detail: pScheduled + " scheduled · " +
+        pReminder + " reminder(s) · " + pQueued +
+        " queued · " + pUndelivered +
+        " undelivered" +
+        (pOverdue ? " · " + pOverdue +
+          " due or overdue" : "") +
+        (nextKind ? " · next " +
+          (nextKind === "scheduled"
+            ? "scheduled message" : "reminder") +
+          (nextWhen ? " " + nextWhen : "") : ""),
+      attention: attention > 0 },
+    { key: "marks", title: "Marks", count: mTotal,
+      scopes: ["synced"],
+      scope: "Saved, pinned and reacted marks are " +
+        "held by Devon and synced to every device.",
+      detail: mSaved + " saved · " + mPinned +
+        " pinned · " + mReaction +
+        " reaction(s) across " +
+        Math.min(homeCount(marks.distinct), mTotal) +
+        " distinct message(s) · " +
+        Math.min(homeCount(marks.retained), mTotal) +
+        " in this window, " +
+        Math.min(homeCount(marks.outside), mTotal) +
+        " outside it",
+      attention: false },
+    { key: "activity", title: "Activity",
+      count: today.total, scopes: ["retained"],
+      scope: "Only this browser's retained window " +
+        "is counted; older, cleared or aged-out " +
+        "messages are not.",
+      detail: today.total + " today (" + today.you +
+        " yours, " + today.devon + " Devon's) · " +
+        yesterday.total + " yesterday · " + aTotal +
+        " retained in all" +
+        ((homeCount(activity.queued) ||
+          homeCount(activity.undelivered))
+          ? " · " + homeCount(activity.queued) +
+            " queued and " +
+            homeCount(activity.undelivered) +
+            " undelivered counted separately"
+          : ""),
+      attention: false },
+    { key: "attachments", title: "Attachments",
+      count: attTotal, scopes: ["retained"],
+      scope: "Delivered attachments in this " +
+        "browser's retained window only; bytes past " +
+        "their server expiry answer expired in " +
+        "words in the kind panels.",
+      detail: aImage + " image(s) · " + aAudio +
+        " audio including " + attVoice + " voice · " +
+        aVideo + " video(s) · " + aDocument +
+        " document(s) across " +
+        Math.min(homeCount(attach.messages),
+          attTotal) + " message(s)" +
+        ((homeCount(attach.queued) ||
+          homeCount(attach.undelivered))
+          ? " · " + homeCount(attach.queued) +
+            " queued and " +
+            homeCount(attach.undelivered) +
+            " undelivered not in the delivered total"
+          : ""),
+      attention: false },
+    { key: "conversation", title: "Conversation",
+      count: convTotal, scopes: ["retained"],
+      scope: "Threads, quoted replies and " +
+        "edited/deleted messages in this browser's " +
+        "retained window only.",
+      detail: cThread + " thread(s) covering " +
+        homeCount(conv.threadMessages) +
+        " message(s) · " + cQuoted +
+        " quoted repl" + (cQuoted === 1 ? "y" : "ies") +
+        " · " + cEdited + " edited · " + cDeleted +
+        " deleted" +
+        (homeCount(conv.partialThreads)
+          ? " · " + homeCount(conv.partialThreads) +
+            " partial thread(s)" : ""),
+      attention: false },
+    { key: "content", title: "Content",
+      count: contentTotal, scopes: ["retained"],
+      scope: "Links, code snippets and media in " +
+        "this browser's retained window only; " +
+        "queued and undelivered sends live in " +
+        "Pending.",
+      detail: xLink + " link(s) (" +
+        Math.min(homeCount(content.distinctLinks),
+          xLink) + " distinct) · " + xCode +
+        " code snippet(s) (" +
+        homeCount(content.codeLines) +
+        " line(s)) · " + xMedia +
+        " media item(s) across " +
+        Math.min(homeCount(content.distinctMessages),
+          contentTotal) + " message(s)",
+      attention: false }
+  ];
+  var items = cards.filter(function (card) {
+    if (sf === "attention" && !card.attention) {
+      return false;
+    }
+    if (sf !== "all" && sf !== "attention" &&
+        card.scopes.indexOf(sf) < 0) return false;
+    if (!q) return true;
+    var hay = (card.title + " " + card.detail + " " +
+      card.scope).toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  return { attention: attention, cards: cards,
+    items: items, query: q, scope: sf };
+}
+function homeOverviewLines(ov) {
+  var o = ov || {};
+  var scope = "Each card opens its own overview, " +
+    "where every action stays. Counts overlap — " +
+    "one message can be marked, carry an " +
+    "attachment and hold a link — so they are " +
+    "never added into a grand total. Scopes " +
+    "differ per card and are stated on each.";
+  var lines = [];
+  if (o.attention) {
+    lines.push("Home — " + o.attention +
+      " item(s) need attention: due or overdue " +
+      "timed items, queued sends and undelivered " +
+      "sends. " + scope);
+  } else {
+    lines.push("Home — nothing needs attention " +
+      "right now. " + scope);
+  }
+  if ((o.query || o.scope !== "all")) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " card(s)."
+      : "No home card matches that search " +
+        "or filter.");
+  }
+  return lines;
+}
+function homeCardLabel(card) {
+  return card.title + " (" + card.count + ") · " +
+    card.detail + " — " + card.scope;
+}
+/* home-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -8357,6 +8603,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderMarksOverview();
     renderConversationOverview();
     renderContentOverview();
+    renderHomeOverview();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -12387,6 +12634,7 @@ function lightboxDownloadName(m){
     return "Open scheduled list";
   }
   function renderPendingOverview() {
+    renderHomeOverview();
     var ov0 = buildPendingOverview(schedItems,
       chatReminders, chatSyncFloor, outbox,
       chatTranscript, Date.now(), "", "all",
@@ -12508,6 +12756,7 @@ function lightboxDownloadName(m){
     return "Open reactions";
   }
   function renderMarksOverview() {
+    renderHomeOverview();
     var ov0 = buildMarksOverview(chatTranscript,
       chatSaved, chatPins, chatReactions,
       chatSyncFloor, "", "all", chatTimezone);
@@ -12753,6 +13002,139 @@ function lightboxDownloadName(m){
   if (chatContentKind) {
     chatContentKind.addEventListener("change",
       renderContentOverview);
+  }
+
+  var chatHomeOpen = false;
+  function homeParts() {
+    return {
+      pending: buildPendingOverview(schedItems,
+        chatReminders, chatSyncFloor, outbox,
+        chatTranscript, Date.now(), "", "all",
+        outboxBusy),
+      marks: buildMarksOverview(chatTranscript,
+        chatSaved, chatPins, chatReactions,
+        chatSyncFloor, "", "all", chatTimezone),
+      activity: buildActivityOverview(chatTranscript,
+        chatSyncFloor, chatTimezone,
+        Date.now() / 1000, "", "all", "all"),
+      attachments: buildAttachmentsOverview(
+        chatTranscript, chatSyncFloor, "", "all",
+        "all"),
+      conversation: buildConversationOverview(
+        chatTranscript, chatSyncFloor, "", "all",
+        chatTimezone),
+      content: buildContentOverview(chatTranscript,
+        chatSyncFloor, "", "all", chatTimezone)
+    };
+  }
+  function homeCardAction(card) {
+    var openers = {
+      pending: [function () {
+        chatPendingOpen = true;
+        renderPendingOverview();
+      }, "chat-pending-bar"],
+      marks: [function () {
+        chatMarksOpen = true;
+        renderMarksOverview();
+      }, "chat-marks-bar"],
+      activity: [function () {
+        chatActivityOpen = true;
+        renderActivityOverview();
+      }, "chat-activity-bar"],
+      attachments: [function () {
+        chatAttachmentsOpen = true;
+        renderAttachmentsOverview();
+      }, "chat-attachments-bar"],
+      conversation: [function () {
+        chatConversationOpen = true;
+        renderConversationOverview();
+      }, "chat-conversation-bar"],
+      content: [function () {
+        chatContentOpen = true;
+        renderContentOverview();
+      }, "chat-content-bar"]
+    };
+    var pair = openers[card.key];
+    if (!pair) return;
+    pair[0]();
+    var bar = $(pair[1]);
+    if (bar && bar.scrollIntoView) {
+      bar.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderHomeOverview() {
+    var ov0 = buildHomeOverview(homeParts(), "",
+      "all");
+    var toggle = $("chat-home-toggle");
+    if (toggle) {
+      toggle.textContent = ov0.attention
+        ? "Home (" + ov0.attention + " attention)"
+        : "Home";
+      toggle.setAttribute("aria-expanded",
+        chatHomeOpen ? "true" : "false");
+    }
+    var bar = $("chat-home-bar");
+    if (!bar) return;
+    bar.hidden = !chatHomeOpen;
+    if (!chatHomeOpen) return;
+    var search = $("chat-home-search");
+    var scope = $("chat-home-scope");
+    var ov = buildHomeOverview(homeParts(),
+      search ? search.value : "",
+      scope ? scope.value : "all");
+    var head = $("chat-home-head");
+    head.textContent = "";
+    homeOverviewLines(ov).forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      head.appendChild(div);
+    });
+    var list = $("chat-home-list");
+    list.textContent = "";
+    ov.items.forEach(function (card) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = homeCardLabel(card);
+      div.appendChild(label);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Open " +
+        card.title.toLowerCase();
+      (function (c) {
+        btn.addEventListener("click", function () {
+          homeCardAction(c);
+        });
+      })(card);
+      div.appendChild(btn);
+      list.appendChild(div);
+    });
+  }
+  var chatHomeToggle = $("chat-home-toggle");
+  if (chatHomeToggle) {
+    chatHomeToggle.addEventListener("click",
+      function () {
+        chatHomeOpen = !chatHomeOpen;
+        renderHomeOverview();
+      });
+  }
+  var chatHomeClose = $("chat-home-close");
+  if (chatHomeClose) {
+    chatHomeClose.addEventListener("click",
+      function () {
+        chatHomeOpen = false;
+        renderHomeOverview();
+      });
+  }
+  var chatHomeSearch = $("chat-home-search");
+  if (chatHomeSearch) {
+    chatHomeSearch.addEventListener("input",
+      renderHomeOverview);
+  }
+  var chatHomeScope = $("chat-home-scope");
+  if (chatHomeScope) {
+    chatHomeScope.addEventListener("change",
+      renderHomeOverview);
   }
 
   var chatStatsOpen = false;

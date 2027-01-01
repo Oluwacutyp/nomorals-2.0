@@ -157,6 +157,7 @@
         <button id="chat-documents-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-documents-bar">Documents</button>
         <button id="chat-images-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-images-bar">Images</button>
         <button id="chat-video-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-video-bar">Video</button>
+        <button id="chat-home-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-home-bar">Home</button>
         <button id="chat-attachments-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-attachments-bar">Attachments</button>
         <button id="chat-activity-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-activity-bar">Activity</button>
         <button id="chat-pending-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-pending-bar">Pending</button>
@@ -299,6 +300,13 @@
         <label>Kind <select id="chat-content-kind" aria-label="Content kind filter"><option value="all">All content</option><option value="link">Links</option><option value="code">Code</option><option value="media">Media</option></select></label>
         <div id="chat-content-list"></div>
         <button id="chat-content-close" class="btn btn-ghost" type="button">Close content</button>
+      </div>
+      <div id="chat-home-bar" hidden aria-label="Home overview">
+        <div id="chat-home-head" role="status"></div>
+        <input id="chat-home-search" type="search" placeholder="Search home cards" aria-label="Search home">
+        <label>Scope <select id="chat-home-scope" aria-label="Home scope filter"><option value="all">All cards</option><option value="attention">Needs attention</option><option value="synced">Synced</option><option value="retained">Retained window</option><option value="browser">This browser</option></select></label>
+        <div id="chat-home-list"></div>
+        <button id="chat-home-close" class="btn btn-ghost" type="button">Close home</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
