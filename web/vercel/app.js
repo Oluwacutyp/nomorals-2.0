@@ -1978,6 +1978,38 @@ function scheduledFocusPlan(savedKey, items) {
   return null;
 }
 /* schedfocus:end */
+/* markfocus:start — pure pin/saved/reminder row
+ * focus logic, node-tested by extraction; identical
+ * in both UIs. The panels rebuild on every sync; a
+ * focused row button keeps its identity by panel +
+ * row id + action, never by its words, and a gone
+ * row invents no focus on another message. */
+function markFocusKey(panel, id, action) {
+  var actions = {
+    pin: ["jump", "unpin"],
+    saved: ["jump", "unsave"],
+    remind: ["jump", "1h", "tomorrow", "cancel"]
+  };
+  if (!actions[panel]) return "";
+  if (typeof id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return "";
+  if (actions[panel].indexOf(action) < 0) return "";
+  return panel + "|" + id + "|" + action;
+}
+function markFocusPlan(savedKey, panel, ids) {
+  if (typeof savedKey !== "string" ||
+      !Array.isArray(ids)) return null;
+  var parts = savedKey.split("|");
+  if (parts.length !== 3 || parts[0] !== panel)
+    return null;
+  if (markFocusKey(panel, parts[1], parts[2]) !==
+      savedKey) return null;
+  for (var i = 0; i < ids.length; i++) {
+    if (ids[i] === parts[1]) return savedKey;
+  }
+  return null;
+}
+/* markfocus:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -14525,6 +14557,30 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         ": " + err.message, "err");
     });
   }
+  var markFocusStash = {};
+  function stashMarkFocus(panel, bar) {
+    markFocusStash[panel] = null;
+    var a = document.activeElement;
+    if (!bar || !a || !bar.contains(a) ||
+        !a.getAttribute) return;
+    markFocusStash[panel] =
+      a.getAttribute("data-mark-focus");
+  }
+  function restoreMarkFocus(panel, bar, ids) {
+    var plan = markFocusPlan(
+      markFocusStash[panel], panel, ids);
+    markFocusStash[panel] = null;
+    if (!plan || !bar) return;
+    var buttons =
+      bar.querySelectorAll("[data-mark-focus]");
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i].getAttribute("data-mark-focus") ===
+          plan) {
+        buttons[i].focus();
+        return;
+      }
+    }
+  }
   function renderPins() {
     renderMarksOverview();
     var bar = $("chat-pin-bar");
@@ -14532,9 +14588,13 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     var shown = visiblePins(chatPins, chatSyncFloor);
     if (filters) filters.hidden = !shown.length;
     if (!bar) return;
+    stashMarkFocus("pin", bar);
     bar.innerHTML = "";
     bar.hidden = !shown.length;
-    if (!shown.length) return;
+    if (!shown.length) {
+      restoreMarkFocus("pin", bar, []);
+      return;
+    }
     var search = $("chat-pin-search");
     var role = $("chat-pin-role");
     var media = $("chat-pin-media");
@@ -14554,6 +14614,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     if (!panel.items.length) {
       bar.appendChild(el("div", "chat-pin-empty",
         "No pinned message matches those filters."));
+      restoreMarkFocus("pin", bar, []);
       return;
     }
     panel.items.forEach(function (pin) {
@@ -14563,6 +14624,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         (pin.retained ? ""
           : " · outside this browser's retained window"));
       jump.type = "button";
+      jump.setAttribute("data-mark-focus",
+        markFocusKey("pin", pin.id, "jump"));
       jump.addEventListener("click", function () {
         jumpToPin(pin);
       });
@@ -14570,12 +14633,16 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       var un = el("button",
         "btn btn-ghost chat-pin-unpin", "Unpin");
       un.type = "button";
+      un.setAttribute("data-mark-focus",
+        markFocusKey("pin", pin.id, "unpin"));
       un.addEventListener("click", function () {
         setPin(pin.id, false);
       });
       item.appendChild(un);
       bar.appendChild(item);
     });
+    restoreMarkFocus("pin", bar,
+      panel.items.map(function (pin) { return pin.id; }));
   }
   function pinButton(entry) {
     if (!canPinEntry(entry)) return null;
@@ -14811,9 +14878,13 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }
     if (filters) filters.hidden = !chatSavedOpen;
     if (!bar) return;
+    stashMarkFocus("saved", bar);
     bar.innerHTML = "";
     bar.hidden = !chatSavedOpen;
-    if (!chatSavedOpen) return;
+    if (!chatSavedOpen) {
+      restoreMarkFocus("saved", bar, []);
+      return;
+    }
     var search = $("chat-saved-search");
     var role = $("chat-saved-role");
     var media = $("chat-saved-media");
@@ -14838,6 +14909,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
             "message keeps it in this list on every " +
             "synced device.");
       bar.appendChild(empty);
+      restoreMarkFocus("saved", bar, []);
       return;
     }
     panel.items.forEach(function (item) {
@@ -14847,6 +14919,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         (item.retained ? ""
           : " · outside this browser's retained window"));
       jump.type = "button";
+      jump.setAttribute("data-mark-focus",
+        markFocusKey("saved", item.id, "jump"));
       jump.addEventListener("click", function () {
         jumpToSaved(item);
       });
@@ -14854,12 +14928,18 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       var un = el("button",
         "btn btn-ghost chat-saved-unsave", "Unsave");
       un.type = "button";
+      un.setAttribute("data-mark-focus",
+        markFocusKey("saved", item.id, "unsave"));
       un.addEventListener("click", function () {
         setSaved(item.id, false);
       });
       row.appendChild(un);
       bar.appendChild(row);
     });
+    restoreMarkFocus("saved", bar,
+      panel.items.map(function (item) {
+        return item.id;
+      }));
   }
   function saveButton(entry) {
     if (!canSaveEntry(entry)) return null;
@@ -14930,9 +15010,13 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }
     if (filters) filters.hidden = !chatRemindersOpen;
     if (!bar) return;
+    stashMarkFocus("remind", bar);
     bar.innerHTML = "";
     bar.hidden = !chatRemindersOpen;
-    if (!chatRemindersOpen) return;
+    if (!chatRemindersOpen) {
+      restoreMarkFocus("remind", bar, []);
+      return;
+    }
     var search = $("chat-remind-search");
     var role = $("chat-remind-role");
     var media = $("chat-remind-media");
@@ -14957,6 +15041,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
             "message and Devon will surface it again at " +
             "the time you pick, on every synced device.");
       bar.appendChild(empty);
+      restoreMarkFocus("remind", bar, []);
       return;
     }
     panel.items.forEach(function (item) {
@@ -14967,6 +15052,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         (item.retained ? ""
           : " · outside this browser's retained window"));
       jump.type = "button";
+      jump.setAttribute("data-mark-focus",
+        markFocusKey("remind", item.reminder_id,
+          "jump"));
       jump.addEventListener("click", function () {
         jumpToReminder(item);
       });
@@ -14977,6 +15065,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         var sn = el("button",
           "btn btn-ghost chat-remind-snooze", pair[1]);
         sn.type = "button";
+        sn.setAttribute("data-mark-focus",
+          markFocusKey("remind", item.reminder_id,
+            pair[0]));
         sn.addEventListener("click", function () {
           snoozeReminder(item, pair[0]);
         });
@@ -14986,12 +15077,19 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         "btn btn-ghost chat-remind-cancel",
         "Cancel reminder");
       un.type = "button";
+      un.setAttribute("data-mark-focus",
+        markFocusKey("remind", item.reminder_id,
+          "cancel"));
       un.addEventListener("click", function () {
         cancelReminder(item.reminder_id);
       });
       row.appendChild(un);
       bar.appendChild(row);
     });
+    restoreMarkFocus("remind", bar,
+      panel.items.map(function (item) {
+        return item.reminder_id;
+      }));
   }
   function snoozeReminder(item, kind) {
     var atMs = snoozeReminderAt(kind, item, Date.now());

@@ -2196,6 +2196,38 @@ function scheduledFocusPlan(savedKey, items) {
   return null;
 }
 /* schedfocus:end */
+/* markfocus:start — pure pin/saved/reminder row
+ * focus logic, node-tested by extraction; identical
+ * in both UIs. The panels rebuild on every sync; a
+ * focused row button keeps its identity by panel +
+ * row id + action, never by its words, and a gone
+ * row invents no focus on another message. */
+function markFocusKey(panel, id, action) {
+  var actions = {
+    pin: ["jump", "unpin"],
+    saved: ["jump", "unsave"],
+    remind: ["jump", "1h", "tomorrow", "cancel"]
+  };
+  if (!actions[panel]) return "";
+  if (typeof id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return "";
+  if (actions[panel].indexOf(action) < 0) return "";
+  return panel + "|" + id + "|" + action;
+}
+function markFocusPlan(savedKey, panel, ids) {
+  if (typeof savedKey !== "string" ||
+      !Array.isArray(ids)) return null;
+  var parts = savedKey.split("|");
+  if (parts.length !== 3 || parts[0] !== panel)
+    return null;
+  if (markFocusKey(panel, parts[1], parts[2]) !==
+      savedKey) return null;
+  for (var i = 0; i < ids.length; i++) {
+    if (ids[i] === parts[1]) return savedKey;
+  }
+  return null;
+}
+/* markfocus:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -14527,13 +14559,27 @@ meta.textContent=want?
 "Unpinned everywhere the synced transcript shows.";
 }).catch(function(err){meta.textContent=
 "Could not "+(want?"pin":"unpin")+": "+err.message;});}
+var markFocusStash={};
+function stashMarkFocus(panel,bar){
+markFocusStash[panel]=null;
+var a=document.activeElement;
+if(!bar||!a||!bar.contains(a)||!a.getAttribute)return;
+markFocusStash[panel]=a.getAttribute("data-mark-focus");}
+function restoreMarkFocus(panel,bar,ids){
+var plan=markFocusPlan(markFocusStash[panel],panel,ids);
+markFocusStash[panel]=null;
+if(!plan||!bar)return;
+var buttons=bar.querySelectorAll("[data-mark-focus]");
+for(var i=0;i<buttons.length;i++){
+if(buttons[i].getAttribute("data-mark-focus")===plan){
+buttons[i].focus();return;}}}
 function renderPins(){renderMarksOverview();var bar=document.getElementById("pinbar");
 var filters=document.getElementById("pinfilters");
 var shown=visiblePins(pins,syncFloor);
 if(filters)filters.hidden=!shown.length;
-if(!bar)return;bar.innerHTML="";
+if(!bar)return;stashMarkFocus("pin",bar);bar.innerHTML="";
 bar.hidden=!shown.length;
-if(!shown.length)return;
+if(!shown.length){restoreMarkFocus("pin",bar,[]);return;}
 var search=document.getElementById("pinsearch");
 var role=document.getElementById("pinrole");
 var media=document.getElementById("pinmedia");
@@ -14548,19 +14594,26 @@ if(status)status.textContent=pinnedSearchHeader(panel);
 if(!panel.items.length){var empty=document.createElement("div");
 empty.className="pinempty";
 empty.textContent="No pinned message matches those filters.";
-bar.appendChild(empty);return;}
+bar.appendChild(empty);restoreMarkFocus("pin",bar,[]);
+return;}
 panel.items.forEach(function(pin){
 var item=document.createElement("div");item.className="pinitem";
 var jump=document.createElement("button");jump.type="button";
 jump.className="pinjump";
 jump.textContent=pinLabel(pin,presenceSynced)+
 (pin.retained?"":" · outside this browser's retained window");
+jump.setAttribute("data-mark-focus",
+markFocusKey("pin",pin.id,"jump"));
 jump.onclick=function(){jumpToPin(pin);};
 item.appendChild(jump);
 var un=document.createElement("button");un.type="button";
 un.className="pinunpin";un.textContent="Unpin";
+un.setAttribute("data-mark-focus",
+markFocusKey("pin",pin.id,"unpin"));
 un.onclick=function(){setPin(pin.id,false);};
-item.appendChild(un);bar.appendChild(item);});}
+item.appendChild(un);bar.appendChild(item);});
+restoreMarkFocus("pin",bar,
+panel.items.map(function(pin){return pin.id;}));}
 function pinButton(e){if(!canPinEntry(e))return null;
 var b=document.createElement("button");b.type="button";
 b.className="pinbtn";if(b.setAttribute)b.setAttribute("data-pin-id",e.id);
@@ -14600,8 +14653,9 @@ var shown=visibleSaved(savedList,syncFloor);
 if(toggle){toggle.textContent=savedToggleLabel(shown.length,savedOpen);
 toggle.setAttribute("aria-expanded",savedOpen?"true":"false");}
 if(filters)filters.hidden=!savedOpen;
-if(!bar)return;bar.innerHTML="";bar.hidden=!savedOpen;
-if(!savedOpen)return;
+if(!bar)return;stashMarkFocus("saved",bar);
+bar.innerHTML="";bar.hidden=!savedOpen;
+if(!savedOpen){restoreMarkFocus("saved",bar,[]);return;}
 var search=document.getElementById("savedsearch");
 var role=document.getElementById("savedrole");
 var media=document.getElementById("savedmedia");
@@ -14619,19 +14673,26 @@ empty.textContent=panel.total?
 "No saved message matches those filters.":
 "No saved messages here yet — Save on any "+
 "message keeps it in this list on every synced device.";
-bar.appendChild(empty);return;}
+bar.appendChild(empty);restoreMarkFocus("saved",bar,[]);
+return;}
 panel.items.forEach(function(item){
 var row=document.createElement("div");row.className="saveditem";
 var jump=document.createElement("button");jump.type="button";
 jump.className="savedjump";
 jump.textContent=savedLabel(item,presenceSynced)+
 (item.retained?"":" · outside this browser's retained window");
+jump.setAttribute("data-mark-focus",
+markFocusKey("saved",item.id,"jump"));
 jump.onclick=function(){jumpToSaved(item);};
 row.appendChild(jump);
 var un=document.createElement("button");un.type="button";
 un.className="savedunsave";un.textContent="Unsave";
+un.setAttribute("data-mark-focus",
+markFocusKey("saved",item.id,"unsave"));
 un.onclick=function(){setSaved(item.id,false);};
-row.appendChild(un);bar.appendChild(row);});}
+row.appendChild(un);bar.appendChild(row);});
+restoreMarkFocus("saved",bar,
+panel.items.map(function(item){return item.id;}));}
 function saveButton(e){if(!canSaveEntry(e))return null;
 var b=document.createElement("button");b.type="button";
 b.className="savebtn";if(b.setAttribute)b.setAttribute("data-save-id",e.id);
@@ -14668,8 +14729,10 @@ var shown=visibleReminders(reminderList,syncFloor);
 if(toggle){toggle.textContent=reminderToggleLabel(shown.length,remindersOpen);
 toggle.setAttribute("aria-expanded",remindersOpen?"true":"false");}
 if(filters)filters.hidden=!remindersOpen;
-if(!bar)return;bar.innerHTML="";bar.hidden=!remindersOpen;
-if(!remindersOpen)return;
+if(!bar)return;stashMarkFocus("remind",bar);
+bar.innerHTML="";bar.hidden=!remindersOpen;
+if(!remindersOpen){restoreMarkFocus("remind",bar,[]);
+return;}
 var search=document.getElementById("remindsearch");
 var role=document.getElementById("remindrole");
 var media=document.getElementById("remindmedia");
@@ -14688,25 +14751,35 @@ empty.textContent=panel.total?
 "No reminders pending — Remind on any message and Devon "+
 "will surface it again at the time you pick, on every "+
 "synced device.";
-bar.appendChild(empty);return;}
+bar.appendChild(empty);restoreMarkFocus("remind",bar,[]);
+return;}
 panel.items.forEach(function(item){
 var row=document.createElement("div");row.className="reminditem";
 var jump=document.createElement("button");jump.type="button";
 jump.className="remindjump";
 jump.textContent=reminderLabel(item,Date.now(),presenceSynced)+(item.retained?
 "":" · outside this browser's retained window");
+jump.setAttribute("data-mark-focus",
+markFocusKey("remind",item.reminder_id,"jump"));
 jump.onclick=function(){jumpToReminder(item);};
 row.appendChild(jump);
 [["1h","Snooze +1h"],["tomorrow","Snooze tomorrow 9am"]]
 .forEach(function(pair){
 var sn=document.createElement("button");sn.type="button";
 sn.className="remindcancel";sn.textContent=pair[1];
+sn.setAttribute("data-mark-focus",
+markFocusKey("remind",item.reminder_id,pair[0]));
 sn.onclick=function(){snoozeReminder(item,pair[0]);};
 row.appendChild(sn);});
 var un=document.createElement("button");un.type="button";
 un.className="remindcancel";un.textContent="Cancel reminder";
+un.setAttribute("data-mark-focus",
+markFocusKey("remind",item.reminder_id,"cancel"));
 un.onclick=function(){cancelReminder(item.reminder_id);};
-row.appendChild(un);bar.appendChild(row);});}
+row.appendChild(un);bar.appendChild(row);});
+restoreMarkFocus("remind",bar,
+panel.items.map(function(item){
+return item.reminder_id;}));}
 function snoozeReminder(item,kind){
 var atMs=snoozeReminderAt(kind,item,Date.now());
 var check=remindValidate(atMs,Date.now());
