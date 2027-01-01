@@ -2358,12 +2358,29 @@ class APIServer:
                     "error": "ui must be web or "
                              "console; nothing "
                              "was changed"}
-            # Only device tag + UI kind cross the
-            # bridge; a claimed name, browser or
-            # location cannot ride along.
+            label = body.get("label")
+            if label is not None and (
+                    not isinstance(label, str) or
+                    len(label) > 64):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_presence",
+                    "error": "label must be a "
+                             "short chosen name; "
+                             "nothing was changed"}
+            # Only device tag + UI kind + the
+            # owner-chosen label cross the
+            # bridge; a claimed name under any
+            # other key, browser or location
+            # cannot ride along. The adapter
+            # re-validates the label grammar.
+            forwarded = {"device": device,
+                         "ui": ui}
+            if label is not None:
+                forwarded["label"] = label
             return server._console_call(
                 "POST", "/console/presence",
-                {"device": device, "ui": ui})
+                forwarded)
 
         @self.route("POST", "/console/owner-typing",
                     description="Record synced Devon "

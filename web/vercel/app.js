@@ -3698,15 +3698,32 @@ function searchVisibilityNoteText() {
  * one read as current. Presence is a random
  * per-browser tag (the current-place tag)
  * plus a whitelisted UI kind and the server
- * time of its last heartbeat — no device
- * name, browser, location, address or
- * claimed label ever rides. Online means a
+ * time of its last heartbeat. Every device
+ * read as just Web or Console, so two of
+ * the same kind were indistinguishable;
+ * now the owner may name a device and that
+ * short chosen label (bounded, never an
+ * address or number) rides its beat —
+ * browser, location and address never do.
+ * Online means a
  * heartbeat inside the window, last seen
  * is the honest age past it, and rows older
  * than the fresh window drop. */
 var PRESENCE_ONLINE_SECONDS = 90;
 var PRESENCE_FRESH_SECONDS = 30 * 24 * 3600;
 var PRESENCE_CAP = 12;
+var DEVICE_LABEL_MAX = 24;
+function cleanDeviceLabel(raw) {
+  if (typeof raw !== "string") return "";
+  var label = raw.replace(/\s+/g, " ").trim();
+  if (!label || label.length > DEVICE_LABEL_MAX)
+    return "";
+  if (/[<>&@\\]/.test(label) ||
+      label.indexOf("://") !== -1 ||
+      /\d{7,}/.test(label) ||
+      /^\S{20,}$/.test(label)) return "";
+  return label;
+}
 function cleanPresence(raw) {
   var out = [];
   if (!Array.isArray(raw)) return out;
@@ -3724,15 +3741,19 @@ function cleanPresence(raw) {
     out.forEach(function (row) {
       if (row.device === device) kept = row;
     });
+    var label = cleanDeviceLabel(entry.label);
     if (kept) {
       if (ts > kept.last_seen) {
         kept.last_seen = ts;
         kept.ui = entry.ui;
+        if (label) kept.label = label;
+      } else if (label && !kept.label) {
+        kept.label = label;
       }
       return;
     }
     out.push({device: device, ui: entry.ui,
-      last_seen: ts});
+      last_seen: ts, label: label});
   });
   out.sort(function (a, b) {
     return b.last_seen - a.last_seen;
@@ -3750,6 +3771,7 @@ function presenceRows(raw, ownDevice, now) {
       var online = now - row.last_seen <=
         PRESENCE_ONLINE_SECONDS;
       return {device: row.device, ui: row.ui,
+        label: row.label || "",
         own: !!own && row.device === own,
         online: online,
         age: placeAgeText(row.last_seen, now),
@@ -3761,8 +3783,14 @@ function presenceSummaryText(raw, ownDevice,
   var rows = presenceRows(raw, ownDevice, now);
   if (!rows.length) return "";
   var parts = rows.map(function (row) {
-    var name = row.own ? "This device"
-      : row.ui === "web" ? "Web" : "Console";
+    var kind = row.ui === "web" ? "Web"
+      : "Console";
+    var name = row.own
+      ? "This device" + (row.label
+          ? " (" + row.label + ")" : "")
+      : row.label
+        ? row.label + " (" + kind + ")"
+        : kind;
     return name + (row.online ? " online"
       : " last seen " + row.age);
   });
@@ -3776,8 +3804,9 @@ function presenceNoteText() {
   return "Devices shows a random tag per " +
     "browser, which Devon page it uses and " +
     "when it last checked in — online means " +
-    "a check-in in the last 90 seconds. No " +
-    "device name, browser, location or " +
+    "a check-in in the last 90 seconds. Only " +
+    "a short name you choose for a device is " +
+    "stored; no browser, location or " +
     "address is stored or shown.";
 }
 /* presence:end */
@@ -4580,6 +4609,24 @@ function placeDevice() {
   } catch (e) { /* tag lives for this tab */ }
   return placeDeviceId;
 }
+var DEVICE_LABEL_KEY =
+  "devon.web.device.label.v1";
+function deviceLabel() {
+  try {
+    return cleanDeviceLabel(localStorage.getItem(
+      DEVICE_LABEL_KEY) || "");
+  } catch (e) { return ""; }
+}
+function setDeviceLabel(label) {
+  try {
+    if (label) {
+      localStorage.setItem(DEVICE_LABEL_KEY,
+        label);
+    } else {
+      localStorage.removeItem(DEVICE_LABEL_KEY);
+    }
+  } catch (e) { /* label lives for this tab */ }
+}
 function placeFlush() {
   /* No flush before the first sync reporting
    * the current place: an older Devon keeps
@@ -4681,6 +4728,7 @@ var presenceSynced = undefined;
 var presenceLastBeat = 0;
 var presenceBeating = false;
 var presenceSyncError = "";
+var presenceNameError = "";
 function presenceRender() {
   if (typeof document === "undefined") return;
   var nav = document.getElementById("presence");
@@ -4688,8 +4736,14 @@ function presenceRender() {
   var text = presenceSynced === undefined ? ""
     : presenceSummaryText(presenceSynced,
         placeDevice(), Date.now() / 1000);
+  var prior = document.getElementById(
+    "devicename");
+  var typed = prior ? prior.value : null;
+  var focused = prior &&
+    document.activeElement === prior;
   nav.textContent = "";
-  if (!text && !presenceSyncError) {
+  if (presenceSynced === undefined &&
+      !presenceSyncError) {
     nav.hidden = true;
     return;
   }
@@ -4710,7 +4764,65 @@ function presenceRender() {
     err.textContent = presenceSyncError;
     nav.appendChild(err);
   }
+  var input = document.createElement("input");
+  input.id = "devicename";
+  input.type = "text";
+  input.maxLength = DEVICE_LABEL_MAX;
+  input.placeholder = "Name this device";
+  input.setAttribute("aria-label",
+    "Name this device");
+  input.value = typed !== null ? typed
+    : deviceLabel();
+  nav.appendChild(input);
+  var save = document.createElement("button");
+  save.type = "button";
+  save.className = "recent-clear";
+  save.textContent = "Save name";
+  save.addEventListener("click", function () {
+    var wanted = input.value.replace(
+      /\s+/g, " ").trim();
+    var clean = cleanDeviceLabel(wanted);
+    if (wanted && !clean) {
+      presenceNameError = "Use a short name " +
+        "(up to 24 characters, no address " +
+        "or long number) — nothing saved.";
+      presenceRender();
+      return;
+    }
+    presenceNameError = "";
+    setDeviceLabel(clean);
+    presenceLastBeat = 0;
+    presenceBeat();
+    presenceRender();
+  });
+  nav.appendChild(save);
+  if (deviceLabel()) {
+    var clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "recent-clear";
+    clear.textContent = "Clear name";
+    clear.addEventListener("click", function () {
+      presenceNameError = "";
+      setDeviceLabel("");
+      input.value = "";
+      presenceLastBeat = 0;
+      presenceBeat();
+      presenceRender();
+    });
+    nav.appendChild(clear);
+  }
+  if (presenceNameError) {
+    var nameErr = document.createElement("span");
+    nameErr.className = "recent-clear";
+    nameErr.textContent = presenceNameError;
+    nav.appendChild(nameErr);
+  }
   nav.hidden = false;
+  if (focused) {
+    input.focus();
+    input.setSelectionRange(input.value.length,
+      input.value.length);
+  }
 }
 function presenceBeat() {
   /* Heartbeat piggybacks transcript sync:
@@ -4726,7 +4838,8 @@ function presenceBeat() {
   if (now - presenceLastBeat < 30) return;
   presenceLastBeat = now;
   presenceBeating = true;
-  presencePost({device: placeDevice()})
+  presencePost({device: placeDevice(),
+      label: deviceLabel()})
     .then(function (d) {
       if (d && d.presence !== undefined) {
         presenceSynced = d.presence;
@@ -13007,7 +13120,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
   presencePost = function (op) {
     return api("/console/presence", {
       method: "POST",
-      body: { device: op.device, ui: "web" },
+      body: { device: op.device, ui: "web",
+        label: op.label || "" },
     });
   };
   ownerTypingPost = function (op) {

@@ -338,7 +338,7 @@ process.stdout.write(JSON.stringify(out));
         self.assertEqual(web["empty"], "")
         self.assertEqual(web["junk"], "")
         self.assertIn("90 seconds", web["note"])
-        self.assertIn("No device name", web["note"])
+        self.assertIn("name you choose", web["note"])
 
     def test_wiring_both_uis(self):
         for source, name in ((JS, "web"),
