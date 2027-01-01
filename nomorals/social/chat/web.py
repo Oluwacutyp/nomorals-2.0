@@ -24377,6 +24377,7 @@ class WebAdapter(ChatAdapter):
                     continue
                 self._scheduled_firing.add(sched_id)
                 item = dict(current)
+                fire_epoch = self._transcript_epoch
             try:
                 if self.delivered_reply(item["id"]) is not None:
                     # Delivered before a crash that lost the
@@ -24420,11 +24421,18 @@ class WebAdapter(ChatAdapter):
                     reply_to=quote["id"] if quote else "",
                     message_id=f"web-{int(now * 1000)}",
                     meta=meta)
-                fire_epoch = self.transcript_epoch()
                 entry = self.record_transcript(
                     "you", item["text"], quote=quote,
-                    device=item.get("device"))
-                assert entry is not None
+                    device=item.get("device"),
+                    expected_epoch=fire_epoch)
+                if entry is None:
+                    # Clear-everywhere landed mid-fire:
+                    # it wins this tick -- nothing
+                    # recorded or delivered with the
+                    # cleared quote. The item stays
+                    # pending and fires clean on the
+                    # next tick, quote unresolved.
+                    continue
                 self.remember_delivered(
                     item["id"], entry, [], quote)
                 self.deliver_in_epoch(
@@ -24832,6 +24840,7 @@ class WebAdapter(ChatAdapter):
                     continue
                 self._reminders_firing.add(reminder_id)
                 record = dict(current)
+                fire_epoch = self._transcript_epoch
             try:
                 if self.delivered_reply(
                         record["reminder_id"]) is not None:
@@ -24903,10 +24912,30 @@ class WebAdapter(ChatAdapter):
                 entry = self.record_transcript(
                     "devon", text,
                     entry_id=record["reminder_id"],
-                    quote=quote)
+                    quote=quote,
+                    expected_epoch=fire_epoch)
+                if entry is None:
+                    # Clear-everywhere landed mid-fire
+                    # and wiped this reminder with the
+                    # transcript: it never surfaces
+                    # with the cleared words.
+                    continue
                 self.remember_delivered(
                     record["reminder_id"], entry, [], quote)
                 with self._lock:
+                    if fire_epoch != \
+                            self._transcript_epoch:
+                        # Cleared between record and
+                        # the parts append: the entry
+                        # is already purged, and the
+                        # part must not resurrect it
+                        # for a lagging tab.
+                        self._reminders = [
+                            r for r in self._reminders
+                            if r["reminder_id"]
+                            != record["reminder_id"]]
+                        self._persist_reminders_locked()
+                        continue
                     seq = self._parts_seq.get(
                         self.chat.key, 0) + 1
                     self._parts_seq[self.chat.key] = seq
