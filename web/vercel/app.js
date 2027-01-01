@@ -1759,6 +1759,111 @@ function preferencesNoteText() {
     "browser and sync when it answers.";
 }
 /* prefsync:end */
+/* notifysync:start — pure notification-want
+ * sync logic, node-tested by extraction,
+ * identical in both UIs. The want (notify me)
+ * syncs through Devon; browser permission
+ * never does — it is per-browser and can only
+ * be granted here, from an explicit tap.
+ * Unset (null) is distinct from an explicit
+ * off, so a browser that never chose cannot
+ * turn another device off. */
+function cleanNotifyWant(raw) {
+  return raw === true || raw === false
+    ? raw : null;
+}
+function cleanNotifyOps(raw) {
+  /* Pending changes queued while Devon is
+   * unreachable, merged last-wins into at
+   * most one update; junk never queues. */
+  var merged = null;
+  if (!Array.isArray(raw)) return [];
+  raw.forEach(function (op) {
+    if (op && typeof op === "object" &&
+        (op.notify === true ||
+         op.notify === false))
+      merged = {notify: op.notify};
+  });
+  return merged ? [merged] : [];
+}
+function applyNotifyOps(base, ops) {
+  var clean = cleanNotifyOps(ops);
+  return clean.length ? clean[0].notify
+    : cleanNotifyWant(base);
+}
+function notifyOpsAfterFlush(ops, sent) {
+  /* Drop only what the flush carried; a newer
+   * change made in flight stays queued. */
+  var current = cleanNotifyOps(ops);
+  if (!current.length || !sent ||
+      current[0].notify === sent.notify)
+    return [];
+  return current;
+}
+function notifySeedPlan(synced, legacyOn) {
+  /* First sync: seed an unset synced want
+   * only from a browser that had it on (off
+   * or absent proves no choice — a denied
+   * prompt also wrote off). A synced want is
+   * adopted as-is. */
+  if (cleanNotifyWant(synced) !== null)
+    return [];
+  return legacyOn ? [{notify: true}] : [];
+}
+function notifySyncStatus(want, supported,
+                          permission) {
+  if (!supported) {
+    return want
+      ? "Wanted on your devices, but " +
+        "browser notifications are not " +
+        "supported in this browser — the " +
+        "unread count and tab title still " +
+        "work here. Untick to turn off " +
+        "everywhere."
+      : "Browser notifications are not " +
+        "supported in this browser — " +
+        "ticking still syncs the choice " +
+        "to your other devices. The " +
+        "unread count and tab title " +
+        "still work.";
+  }
+  if (permission === "denied") {
+    return want
+      ? "Wanted on your devices, but " +
+        "notifications are blocked for " +
+        "this site in this browser — " +
+        "allow them in site settings to " +
+        "use this here. Untick to turn " +
+        "off everywhere."
+      : "Notifications are blocked for " +
+        "this site in this browser — " +
+        "ticking still syncs the choice " +
+        "to your other devices; allow " +
+        "them in site settings to use " +
+        "this here.";
+  }
+  if (want && permission === "granted") {
+    return "On — Devon notifies only " +
+      "while this tab is hidden. The " +
+      "choice is synced to your other " +
+      "devices; each browser still " +
+      "needs its own permission.";
+  }
+  if (want) {
+    return "Wanted on your devices — " +
+      "this browser has not allowed " +
+      "notifications yet. Allow in " +
+      "this browser to be notified " +
+      "here; untick to turn off " +
+      "everywhere.";
+  }
+  return "Off everywhere — turn on to " +
+    "be notified while this tab is " +
+    "hidden. The choice syncs to your " +
+    "other devices; each browser " +
+    "still needs its own permission.";
+}
+/* notifysync:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -4116,6 +4221,150 @@ function preferencesNoteSync(raw) {
     preferencesWriteLocal(preferencesCurrent());
   preferencesApplyAll();
   preferencesFlush();
+}
+var NOTIFY_WANT_KEY =
+  "devon.web.notify.want.v1";
+var NOTIFY_WANT_OPS_KEY =
+  "devon.web.notify.want.ops.v1";
+var NOTIFY_WANT_MERGED_KEY =
+  "devon.web.notify.want.merged.v1";
+var notifyWantBase = (function () {
+  var cached = favouritesRead(
+    NOTIFY_WANT_KEY, undefined);
+  return cached === undefined ? undefined
+    : cleanNotifyWant(cached);
+})();
+var notifyWantPost = null;
+var notifyWantFlushing = false;
+var notifyWantSyncError = "";
+var notifyWantAppliers = [];
+function notifyWantLegacyOn() {
+  /* Pre-sync the want lived under a per-UI
+   * key; either may hold this browser's. */
+  try {
+    return localStorage.getItem(
+      "devon.web.chat.notify") === "1" ||
+      localStorage.getItem(
+        "devon.console.chat.notify") === "1";
+  } catch (e) { return false; }
+}
+function notifyWantOps() {
+  return cleanNotifyOps(favouritesRead(
+    NOTIFY_WANT_OPS_KEY, []));
+}
+function notifyWantCurrent() {
+  var ops = notifyWantOps();
+  if (ops.length) return ops[0].notify;
+  if (notifyWantBase === true ||
+      notifyWantBase === false)
+    return notifyWantBase;
+  if (notifyWantBase === undefined &&
+      notifyWantLegacyOn()) return true;
+  return null;
+}
+function notifyWantApply() {
+  var want = notifyWantCurrent();
+  if (want === true || want === false) {
+    /* Keep both legacy keys in step so a
+     * reload (either UI) starts from the
+     * synced want, never a stale one. */
+    try {
+      localStorage.setItem(
+        "devon.web.chat.notify",
+        want ? "1" : "0");
+      localStorage.setItem(
+        "devon.console.chat.notify",
+        want ? "1" : "0");
+    } catch (e) { /* applies this tab */ }
+  }
+  notifyWantAppliers.forEach(function (fn) {
+    fn(want === true);
+  });
+  return want;
+}
+function notifyWantQueue(want) {
+  favouritesWrite(NOTIFY_WANT_OPS_KEY,
+    cleanNotifyOps([{notify: want}]));
+}
+function notifyWantRecord(want) {
+  if (want !== true && want !== false)
+    return;
+  notifyWantQueue(want);
+  notifyWantSyncError = "";
+  notifyWantApply();
+  notifyWantFlush();
+}
+function notifyWantFlush() {
+  /* Never flush before the first sync that
+   * reports the want: a stale browser must
+   * adopt a synced want, not overwrite it
+   * with a queued change from before. */
+  if (notifyWantFlushing || !notifyWantPost ||
+      notifyWantBase === undefined) return;
+  var ops = notifyWantOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  notifyWantFlushing = true;
+  var ok = false;
+  notifyWantPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(NOTIFY_WANT_OPS_KEY,
+      notifyOpsAfterFlush(
+        notifyWantOps(), op));
+    if (d && "notify_want" in d) {
+      notifyWantBase =
+        cleanNotifyWant(d.notify_want);
+      favouritesWrite(NOTIFY_WANT_KEY,
+        notifyWantBase);
+    }
+    notifyWantSyncError = "";
+  }).catch(function () {
+    notifyWantSyncError = "Not synced yet " +
+      "— kept in this browser until Devon " +
+      "is reachable.";
+  }).then(function () {
+    notifyWantFlushing = false;
+    notifyWantApply();
+    if (ok) notifyWantFlush();
+  });
+}
+function notifyWantNoteSync(raw) {
+  /* Undefined means the server said nothing
+   * about the want (older Devon): keep the
+   * local choice, seed nothing. Null is
+   * unset; a boolean is the synced want. */
+  if (raw === undefined) {
+    if (notifyWantOps().length) {
+      notifyWantSyncError = "Not synced " +
+        "yet — Devon did not report the " +
+        "notification choice.";
+      notifyWantApply();
+    }
+    return;
+  }
+  var synced = cleanNotifyWant(raw);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      NOTIFY_WANT_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    if (!notifyWantOps().length) {
+      notifySeedPlan(
+        synced, notifyWantLegacyOn())
+        .forEach(function (op) {
+          notifyWantQueue(op.notify);
+        });
+    }
+    try {
+      localStorage.setItem(
+        NOTIFY_WANT_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue */ }
+  }
+  notifyWantBase = synced;
+  favouritesWrite(NOTIFY_WANT_KEY, synced);
+  notifyWantApply();
+  notifyWantFlush();
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -9639,9 +9888,10 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     });
   }
 
-  /* Unread awareness DOM: per-browser read seq + opt-in notify
-   * toggle persisted in localStorage. Permission is requested
-   * only from the explicit toggle, never unasked. */
+  /* Unread awareness DOM: per-browser read seq + opt-in
+   * notify want synced through Devon (permission stays
+   * per-browser). Permission is requested only from the
+   * explicit toggle or Allow button, never unasked. */
   var CHAT_READ_KEY = "devon.web.chat.readseq";
   var CHAT_NOTIFY_KEY = "devon.web.chat.notify";
   var unreadReadSeq = 0, unreadNotifyOn = false;
@@ -9718,12 +9968,21 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
   }
   function syncNotifyToggle() {
     var box = $("chat-notify"), status = $("chat-notify-status");
+    var allow = $("chat-notify-allow");
     var supported = "Notification" in window;
     var perm = supported ? Notification.permission : "unsupported";
-    if (box) box.checked = unreadNotifyOn && perm === "granted";
+    /* The box is the synced want; the status line
+     * carries this browser's permission truth. */
+    if (box) box.checked = unreadNotifyOn;
+    if (allow) {
+      allow.hidden = !(unreadNotifyOn && supported &&
+        perm === "default");
+    }
     if (status) {
-      status.textContent = unreadNotifyStatus(
-        unreadNotifyOn, supported, perm);
+      status.textContent = notifySyncStatus(
+        unreadNotifyOn, supported, perm) +
+        (notifyWantSyncError
+          ? " " + notifyWantSyncError : "");
     }
   }
   function wireUnread() {
@@ -9739,37 +9998,35 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     window.addEventListener("focus", function () {
       refreshUnread(false);
     });
+    notifyWantAppliers.push(function (want) {
+      unreadNotifyOn = want;
+      syncNotifyToggle();
+    });
     var box = $("chat-notify");
     if (box) box.addEventListener("change", function () {
-      if (!box.checked) {
-        unreadNotifyOn = false;
-        try { localStorage.setItem(CHAT_NOTIFY_KEY, "0"); }
-        catch (e) { /* ignore */ }
-        syncNotifyToggle();
-        return;
-      }
-      var supported = "Notification" in window;
-      if (!supported || Notification.permission === "denied") {
-        unreadNotifyOn = false;
-        syncNotifyToggle();
-        return;
-      }
-      var enable = function (perm) {
-        unreadNotifyOn = perm === "granted";
-        try {
-          localStorage.setItem(CHAT_NOTIFY_KEY,
-            unreadNotifyOn ? "1" : "0");
-        } catch (e) { /* ignore */ }
-        syncNotifyToggle();
-      };
-      if (Notification.permission === "granted") {
-        enable("granted");
-      } else {
-        /* Explicit toggle only — never prompt unasked. */
-        Notification.requestPermission().then(enable)
-          .catch(function () { enable("denied"); });
+      /* Ticking records the want everywhere; the
+       * permission prompt only gates this browser,
+       * so a dismissed prompt leaves the want on
+       * with an Allow button to retry here. */
+      var want = box.checked;
+      notifyWantRecord(want);
+      if (want && "Notification" in window &&
+          Notification.permission === "default") {
+        Notification.requestPermission()
+          .then(syncNotifyToggle)
+          .catch(syncNotifyToggle);
       }
     });
+    var allow = $("chat-notify-allow");
+    if (allow) allow.addEventListener("click", function () {
+      if ("Notification" in window &&
+          Notification.permission === "default") {
+        Notification.requestPermission()
+          .then(syncNotifyToggle)
+          .catch(syncNotifyToggle);
+      }
+    });
+    notifyWantApply();
     syncNotifyToggle();
     refreshUnread(false);
   }
@@ -10601,6 +10858,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
     return api("/console/preferences", {
       method: "POST",
       body: op,
+    });
+  };
+  notifyWantPost = function (op) {
+    return api("/console/notify-preference", {
+      method: "POST",
+      body: { notify: op.notify },
     });
   };
   function setSaved(id, want) {
@@ -11723,11 +11986,13 @@ function lightboxDownloadName(m){
                                  favouritesRaw,
                                  recentsRaw,
                                  emojiRecentsRaw,
-                                 preferencesRaw) {
+                                 preferencesRaw,
+                                 notifyRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
     preferencesNoteSync(preferencesRaw);
+    notifyWantNoteSync(notifyRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -11863,7 +12128,8 @@ function lightboxDownloadName(m){
               d2 && d2.favourites,
               d2 && d2.recents,
               d2 && d2.emoji_recents,
-              d2 ? d2.preferences : undefined);
+              d2 ? d2.preferences : undefined,
+            d2 ? d2.notify_want : undefined);
             noteChatCursor(d2);
           });
       }
@@ -11872,7 +12138,8 @@ function lightboxDownloadName(m){
         d && d.pins, d && d.reactions, d && d.saved,
         d && d.reminders, d && d.favourites,
         d && d.recents, d && d.emoji_recents,
-        d ? d.preferences : undefined);
+        d ? d.preferences : undefined,
+          d ? d.notify_want : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the

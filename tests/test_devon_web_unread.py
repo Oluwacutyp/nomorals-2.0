@@ -145,9 +145,11 @@ console.log(JSON.stringify(out));
 
     def test_wiring_both_uis(self):
         # Vercel UI: jump button, notify toggle, persisted keys,
-        # permission requested exactly once (the toggle handler).
+        # permission requested only from explicit taps
+        # (the toggle handler and the Allow button).
         for needle in ('id="chat-jump-new"', 'id="chat-notify"',
-                       'id="chat-notify-status"'):
+                       'id="chat-notify-status"',
+                       'id="chat-notify-allow"'):
             self.assertIn(needle, HTML)
         self.assertIn(".chat-jump-new", CSS)
         for needle in ("devon.web.chat.readseq",
@@ -160,13 +162,13 @@ console.log(JSON.stringify(out));
                        "new Notification"):
             self.assertIn(needle, JS)
         self.assertEqual(JS.count("Notification.requestPermission"),
-                         1)
+                         2)
         # Autoscroll is guarded, never unconditional in chatAdd.
         self.assertIn("if (wasNearAdd || role === \"user\")", JS)
         self.assertIn("refreshUnread(true)", JS)
         # Console page twin.
         for needle in ('id="jumpnew"', 'id="notify"',
-                       'id="notifystatus"',
+                       'id="notifystatus"', 'id="notifyallow"',
                        "devon.console.chat.readseq",
                        "devon.console.chat.notify",
                        "function refreshUnread",
@@ -177,7 +179,7 @@ console.log(JSON.stringify(out));
                        "new Notification"):
             self.assertIn(needle, CONSOLE)
         self.assertEqual(
-            CONSOLE.count("Notification.requestPermission"), 1)
+            CONSOLE.count("Notification.requestPermission"), 2)
         self.assertIn('if(wasNearText||e.role==="you")', CONSOLE)
         # Notification text is count-only, never message words.
         for source in (JS, CONSOLE):

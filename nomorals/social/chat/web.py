@@ -192,6 +192,24 @@ its own HTTP in-process). Endpoints, all JSON:
   shows the same theme, text size and speed.
   Clear-everywhere keeps preferences: they
   are choices, not messages.
+* ``POST /console/notify-preference
+  {"notify"}`` records the synced
+  notification want (a boolean only —
+  anything else refuses and is never stored
+  or echoed). The want rides every
+  ``GET /console/transcript`` as
+  ``notify_want`` (``null`` while unset, so a
+  browser that never chose cannot turn
+  another device off), so ticking on one
+  device wants notifications everywhere and
+  unticking turns them off everywhere.
+  Browser permission itself never syncs: it
+  is per-browser, granted only from an
+  explicit tap there, and a device that has
+  not allowed it says so instead of
+  claiming to notify. Clear-everywhere
+  keeps the want: it is a choice, not a
+  message.
 * ``POST /console/reminders {"id", "remind_at"}`` sets a
   remind-me on any synced entry (either role; bounded count
   with an honest cap refusal, forged ids refuse, a deleted
@@ -528,6 +546,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
+<button id="notifyallow" type="button" hidden>Allow in this browser</button>
 <div id="replybar" hidden><span id="replytext"></span>
 <button id="replycancel" type="button">Cancel reply</button></div>
 <div id="slashbox" hidden role="listbox" aria-label="Command suggestions"></div>
@@ -1799,6 +1818,111 @@ function preferencesNoteText() {
     "browser and sync when it answers.";
 }
 /* prefsync:end */
+/* notifysync:start — pure notification-want
+ * sync logic, node-tested by extraction,
+ * identical in both UIs. The want (notify me)
+ * syncs through Devon; browser permission
+ * never does — it is per-browser and can only
+ * be granted here, from an explicit tap.
+ * Unset (null) is distinct from an explicit
+ * off, so a browser that never chose cannot
+ * turn another device off. */
+function cleanNotifyWant(raw) {
+  return raw === true || raw === false
+    ? raw : null;
+}
+function cleanNotifyOps(raw) {
+  /* Pending changes queued while Devon is
+   * unreachable, merged last-wins into at
+   * most one update; junk never queues. */
+  var merged = null;
+  if (!Array.isArray(raw)) return [];
+  raw.forEach(function (op) {
+    if (op && typeof op === "object" &&
+        (op.notify === true ||
+         op.notify === false))
+      merged = {notify: op.notify};
+  });
+  return merged ? [merged] : [];
+}
+function applyNotifyOps(base, ops) {
+  var clean = cleanNotifyOps(ops);
+  return clean.length ? clean[0].notify
+    : cleanNotifyWant(base);
+}
+function notifyOpsAfterFlush(ops, sent) {
+  /* Drop only what the flush carried; a newer
+   * change made in flight stays queued. */
+  var current = cleanNotifyOps(ops);
+  if (!current.length || !sent ||
+      current[0].notify === sent.notify)
+    return [];
+  return current;
+}
+function notifySeedPlan(synced, legacyOn) {
+  /* First sync: seed an unset synced want
+   * only from a browser that had it on (off
+   * or absent proves no choice — a denied
+   * prompt also wrote off). A synced want is
+   * adopted as-is. */
+  if (cleanNotifyWant(synced) !== null)
+    return [];
+  return legacyOn ? [{notify: true}] : [];
+}
+function notifySyncStatus(want, supported,
+                          permission) {
+  if (!supported) {
+    return want
+      ? "Wanted on your devices, but " +
+        "browser notifications are not " +
+        "supported in this browser — the " +
+        "unread count and tab title still " +
+        "work here. Untick to turn off " +
+        "everywhere."
+      : "Browser notifications are not " +
+        "supported in this browser — " +
+        "ticking still syncs the choice " +
+        "to your other devices. The " +
+        "unread count and tab title " +
+        "still work.";
+  }
+  if (permission === "denied") {
+    return want
+      ? "Wanted on your devices, but " +
+        "notifications are blocked for " +
+        "this site in this browser — " +
+        "allow them in site settings to " +
+        "use this here. Untick to turn " +
+        "off everywhere."
+      : "Notifications are blocked for " +
+        "this site in this browser — " +
+        "ticking still syncs the choice " +
+        "to your other devices; allow " +
+        "them in site settings to use " +
+        "this here.";
+  }
+  if (want && permission === "granted") {
+    return "On — Devon notifies only " +
+      "while this tab is hidden. The " +
+      "choice is synced to your other " +
+      "devices; each browser still " +
+      "needs its own permission.";
+  }
+  if (want) {
+    return "Wanted on your devices — " +
+      "this browser has not allowed " +
+      "notifications yet. Allow in " +
+      "this browser to be notified " +
+      "here; untick to turn off " +
+      "everywhere.";
+  }
+  return "Off everywhere — turn on to " +
+    "be notified while this tab is " +
+    "hidden. The choice syncs to your " +
+    "other devices; each browser " +
+    "still needs its own permission.";
+}
+/* notifysync:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -4156,6 +4280,150 @@ function preferencesNoteSync(raw) {
     preferencesWriteLocal(preferencesCurrent());
   preferencesApplyAll();
   preferencesFlush();
+}
+var NOTIFY_WANT_KEY =
+  "devon.web.notify.want.v1";
+var NOTIFY_WANT_OPS_KEY =
+  "devon.web.notify.want.ops.v1";
+var NOTIFY_WANT_MERGED_KEY =
+  "devon.web.notify.want.merged.v1";
+var notifyWantBase = (function () {
+  var cached = favouritesRead(
+    NOTIFY_WANT_KEY, undefined);
+  return cached === undefined ? undefined
+    : cleanNotifyWant(cached);
+})();
+var notifyWantPost = null;
+var notifyWantFlushing = false;
+var notifyWantSyncError = "";
+var notifyWantAppliers = [];
+function notifyWantLegacyOn() {
+  /* Pre-sync the want lived under a per-UI
+   * key; either may hold this browser's. */
+  try {
+    return localStorage.getItem(
+      "devon.web.chat.notify") === "1" ||
+      localStorage.getItem(
+        "devon.console.chat.notify") === "1";
+  } catch (e) { return false; }
+}
+function notifyWantOps() {
+  return cleanNotifyOps(favouritesRead(
+    NOTIFY_WANT_OPS_KEY, []));
+}
+function notifyWantCurrent() {
+  var ops = notifyWantOps();
+  if (ops.length) return ops[0].notify;
+  if (notifyWantBase === true ||
+      notifyWantBase === false)
+    return notifyWantBase;
+  if (notifyWantBase === undefined &&
+      notifyWantLegacyOn()) return true;
+  return null;
+}
+function notifyWantApply() {
+  var want = notifyWantCurrent();
+  if (want === true || want === false) {
+    /* Keep both legacy keys in step so a
+     * reload (either UI) starts from the
+     * synced want, never a stale one. */
+    try {
+      localStorage.setItem(
+        "devon.web.chat.notify",
+        want ? "1" : "0");
+      localStorage.setItem(
+        "devon.console.chat.notify",
+        want ? "1" : "0");
+    } catch (e) { /* applies this tab */ }
+  }
+  notifyWantAppliers.forEach(function (fn) {
+    fn(want === true);
+  });
+  return want;
+}
+function notifyWantQueue(want) {
+  favouritesWrite(NOTIFY_WANT_OPS_KEY,
+    cleanNotifyOps([{notify: want}]));
+}
+function notifyWantRecord(want) {
+  if (want !== true && want !== false)
+    return;
+  notifyWantQueue(want);
+  notifyWantSyncError = "";
+  notifyWantApply();
+  notifyWantFlush();
+}
+function notifyWantFlush() {
+  /* Never flush before the first sync that
+   * reports the want: a stale browser must
+   * adopt a synced want, not overwrite it
+   * with a queued change from before. */
+  if (notifyWantFlushing || !notifyWantPost ||
+      notifyWantBase === undefined) return;
+  var ops = notifyWantOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  notifyWantFlushing = true;
+  var ok = false;
+  notifyWantPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(NOTIFY_WANT_OPS_KEY,
+      notifyOpsAfterFlush(
+        notifyWantOps(), op));
+    if (d && "notify_want" in d) {
+      notifyWantBase =
+        cleanNotifyWant(d.notify_want);
+      favouritesWrite(NOTIFY_WANT_KEY,
+        notifyWantBase);
+    }
+    notifyWantSyncError = "";
+  }).catch(function () {
+    notifyWantSyncError = "Not synced yet " +
+      "— kept in this browser until Devon " +
+      "is reachable.";
+  }).then(function () {
+    notifyWantFlushing = false;
+    notifyWantApply();
+    if (ok) notifyWantFlush();
+  });
+}
+function notifyWantNoteSync(raw) {
+  /* Undefined means the server said nothing
+   * about the want (older Devon): keep the
+   * local choice, seed nothing. Null is
+   * unset; a boolean is the synced want. */
+  if (raw === undefined) {
+    if (notifyWantOps().length) {
+      notifyWantSyncError = "Not synced " +
+        "yet — Devon did not report the " +
+        "notification choice.";
+      notifyWantApply();
+    }
+    return;
+  }
+  var synced = cleanNotifyWant(raw);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      NOTIFY_WANT_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    if (!notifyWantOps().length) {
+      notifySeedPlan(
+        synced, notifyWantLegacyOn())
+        .forEach(function (op) {
+          notifyWantQueue(op.notify);
+        });
+    }
+    try {
+      localStorage.setItem(
+        NOTIFY_WANT_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue */ }
+  }
+  notifyWantBase = synced;
+  favouritesWrite(NOTIFY_WANT_KEY, synced);
+  notifyWantApply();
+  notifyWantFlush();
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -9758,9 +10026,10 @@ if(ev.key===AUDIOSPEEDKEY){
 audioSpeed=audioSpeedChoice(ev.newValue);
 refreshAudioSpeed();}});
 })();
-/* Unread awareness DOM: per-browser read seq + opt-in notify
-   toggle in localStorage. Permission requested only from the
-   explicit toggle, never unasked. */
+/* Unread awareness DOM: per-browser read seq + opt-in
+   notify want synced through Devon (permission stays
+   per-browser). Permission requested only from the
+   explicit toggle or Allow button, never unasked. */
 var RKEY="devon.console.chat.readseq";
 var NKEY="devon.console.chat.notify";
 var unreadReadSeq=0,unreadNotifyOn=false,unreadLastCount=0;
@@ -9798,11 +10067,15 @@ markUnreadRead();refreshUnread(false);}
 function syncNotifyToggle(){
 var box=document.getElementById("notify");
 var status=document.getElementById("notifystatus");
+var allow=document.getElementById("notifyallow");
 var supported="Notification" in window;
 var perm=supported?Notification.permission:"unsupported";
-if(box)box.checked=unreadNotifyOn&&perm==="granted";
-if(status)status.textContent=unreadNotifyStatus(
-unreadNotifyOn,supported,perm);}
+if(box)box.checked=unreadNotifyOn;
+if(allow)allow.hidden=!(unreadNotifyOn&&supported&&
+perm==="default");
+if(status)status.textContent=notifySyncStatus(
+unreadNotifyOn,supported,perm)+
+(notifyWantSyncError?" "+notifyWantSyncError:"");}
 function wireUnread(){
 var btn=document.getElementById("jumpnew");
 if(btn)btn.onclick=jumpToNew;
@@ -9811,20 +10084,22 @@ if(unreadNear())refreshUnread(false);});
 document.addEventListener("visibilitychange",function(){
 if(!document.hidden)refreshUnread(false);});
 window.addEventListener("focus",function(){refreshUnread(false);});
+notifyWantAppliers.push(function(want){
+unreadNotifyOn=want;syncNotifyToggle();});
 var box=document.getElementById("notify");
 if(box)box.onchange=function(){
-if(!box.checked){unreadNotifyOn=false;
-try{localStorage.setItem(NKEY,"0");}catch(e){}
-syncNotifyToggle();return;}
-var supported="Notification" in window;
-if(!supported||Notification.permission==="denied"){
-unreadNotifyOn=false;syncNotifyToggle();return;}
-var enable=function(perm){unreadNotifyOn=perm==="granted";
-try{localStorage.setItem(NKEY,unreadNotifyOn?"1":"0");}catch(e){}
-syncNotifyToggle();};
-if(Notification.permission==="granted")enable("granted");
-else Notification.requestPermission().then(enable)
-.catch(function(){enable("denied");});};
+var want=box.checked;notifyWantRecord(want);
+if(want&&"Notification" in window&&
+Notification.permission==="default"){
+Notification.requestPermission()
+.then(syncNotifyToggle).catch(syncNotifyToggle);}};
+var allow=document.getElementById("notifyallow");
+if(allow)allow.onclick=function(){
+if("Notification" in window&&
+Notification.permission==="default"){
+Notification.requestPermission()
+.then(syncNotifyToggle).catch(syncNotifyToggle);}};
+notifyWantApply();
 syncNotifyToggle();refreshUnread(false);}
 
 /* transcript-search:start — pure search logic, node-tested by
@@ -12918,7 +13193,8 @@ favouritesPost=function(op){return call("/console/favourites",{method:"POST",bod
 recentsPost=function(op){return call("/console/recents",{method:"POST",body:JSON.stringify({hash:op.hash,clear:op.clear})});};
 emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST",body:JSON.stringify({emoji:op.emoji})});};
 preferencesPost=function(op){return call("/console/preferences",{method:"POST",body:JSON.stringify(op)});};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);var known={},changed=false;
+notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -12977,10 +13253,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -15223,6 +15499,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/recents",
                         "/console/emoji-recents",
                         "/console/preferences",
+                        "/console/notify-preference",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/scheduled/reschedule",
@@ -15578,6 +15855,16 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 if key in payload}
             status, result = adapter.set_preferences(
                 partial)
+            self._send_json(status, result)
+            return
+        if path == "/console/notify-preference":
+            # Only the boolean crosses into the
+            # adapter; a claimed label, device
+            # or permission state is ignored —
+            # permission is per-browser and
+            # never syncs or is claimed.
+            status, result = adapter.set_notify_want(
+                payload.get("notify"))
             self._send_json(status, result)
             return
         if path == "/console/transcript/react":
@@ -16110,6 +16397,12 @@ class WebAdapter(ChatAdapter):
         #: so a browser that never chose cannot
         #: overwrite another device's choices.
         self._preferences: dict[str, Any] | None = None
+        #: Synced notification want, or None
+        #: while unset — unset is distinct from
+        #: an explicit off, so a browser that
+        #: never chose cannot turn another
+        #: device off. Permission never syncs.
+        self._notify_want: bool | None = None
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -16471,6 +16764,7 @@ class WebAdapter(ChatAdapter):
             "recents": self._recents,
             "emoji_recents": self._emoji_recents,
             "preferences": self._preferences,
+            "notify_want": self._notify_want,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -16683,6 +16977,10 @@ class WebAdapter(ChatAdapter):
             :_MAX_EMOJI_RECENTS or 16]
         self._preferences = _clean_preferences(
             parsed.get("preferences"))
+        raw_notify = parsed.get("notify_want")
+        self._notify_want = (
+            raw_notify if isinstance(
+                raw_notify, bool) else None)
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -17668,6 +17966,7 @@ class WebAdapter(ChatAdapter):
                     self._emoji_recent_list_locked(),
                 "preferences":
                     self._preferences_locked(),
+                "notify_want": self._notify_want,
                 "reminders":
                     self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
@@ -18203,6 +18502,41 @@ class WebAdapter(ChatAdapter):
                 "ok": True,
                 "preferences":
                     self._preferences_locked(),
+                **base}
+
+    def set_notify_want(
+            self, raw: Any) -> tuple[int, dict[str, Any]]:
+        """Record the synced notification want.
+
+        A boolean only, re-validated
+        server-side: anything else refuses and
+        is never stored or echoed. The want
+        rides every transcript sync, so every
+        device wants (or does not want)
+        notifications together; browser
+        permission stays per-browser and is
+        never claimed here."""
+        if not isinstance(raw, bool):
+            return 400, {
+                "ok": False,
+                "code": "invalid_notify_want",
+                "error": "notify must be true "
+                         "or false; nothing was "
+                         "changed"}
+        with self._lock:
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            if self._notify_want is raw:
+                return 200, {
+                    "ok": True,
+                    "already_set": True,
+                    "notify_want": self._notify_want,
+                    **base}
+            self._notify_want = raw
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                "notify_want": self._notify_want,
                 **base}
 
     def _reaction_snapshots_locked(

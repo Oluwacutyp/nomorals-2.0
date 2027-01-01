@@ -2343,6 +2343,36 @@ class APIServer:
                 "POST", "/console/preferences",
                 partial)
 
+        @self.route("POST",
+                    "/console/notify-preference",
+                    description="Record synced "
+                                "Devon web-console "
+                                "notification want "
+                                "(owner only); "
+                                "browser permission "
+                                "never syncs")
+        def console_notify_preference(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            notify = body.get("notify")
+            if not isinstance(notify, bool):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_notify_want",
+                    "error": "notify must be "
+                             "true or false; "
+                             "nothing was changed"}
+            # Only the boolean crosses the
+            # bridge; claimed labels, devices
+            # or permission states cannot ride.
+            return server._console_call(
+                "POST", "/console/notify-preference",
+                {"notify": notify})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "
