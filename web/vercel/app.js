@@ -1049,6 +1049,46 @@ function emojiNextRecents(recents, e) {
     if (clean[i] !== e) out.push(clean[i]);
   return out;
 }
+function cleanEmojiOps(raw) {
+  /* Pending picks queued while Devon is
+   * unreachable; only catalog emoji survive,
+   * a repeat pick keeps only its last place. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (op) {
+    if (!op || typeof op !== "object" ||
+        !emojiKnown(op.emoji)) return;
+    out = out.filter(function (kept) {
+      return kept.emoji !== op.emoji;
+    });
+    out.push({emoji: op.emoji});
+  });
+  return out.slice(-32);
+}
+function applyEmojiOps(list, ops) {
+  var out = cleanEmojiRecents(list);
+  cleanEmojiOps(ops).forEach(function (op) {
+    out = emojiNextRecents(out, op.emoji);
+  });
+  return out;
+}
+function emojiSeedPlan(synced, local) {
+  /* First sync: seed an empty synced list
+   * from this browser's picks, oldest first
+   * so the latest pick ends first. A synced
+   * list with picks is adopted as-is — a
+   * stale browser never evicts another
+   * device's recent emoji. */
+  if (cleanEmojiRecents(synced).length) return [];
+  return cleanEmojiRecents(local).slice().reverse()
+    .map(function (e) { return {emoji: e}; });
+}
+function emojiRecentsNoteText() {
+  return "Recent emoji synced through Devon " +
+    "— the same list on every device. Picks " +
+    "made while Devon is unreachable stay in " +
+    "this browser and sync when it answers.";
+}
 function emojiSearch(query, limit) {
   var cap = typeof limit === "number" && isFinite(limit)
     ? Math.max(1, Math.min(192, Math.floor(limit))) : 96;
@@ -3682,6 +3722,116 @@ function recentsClear() {
   recentsSyncError = "";
   recentsRender();
   recentsFlush();
+}
+var EMOJI_RECENTS_KEY =
+  "devon.web.emoji.recents.v1";
+var EMOJI_RECENTS_OPS_KEY =
+  "devon.web.emoji.recents.ops.v1";
+var EMOJI_RECENTS_MERGED_KEY =
+  "devon.web.emoji.recents.merged.v1";
+var emojiRecentsBase = null;
+var emojiRecentsPost = null;
+var emojiRecentsFlushing = false;
+var emojiRecentsSyncError = "";
+function emojiRecentsLegacy() {
+  /* Pre-sync picks lived under a per-UI key;
+   * either may hold this browser's list. */
+  var web = cleanEmojiRecents(favouritesRead(
+    "devon.web.emoji.recent.v1", []));
+  var consoleList = cleanEmojiRecents(
+    favouritesRead(
+      "devon.console.emoji.recent.v1", []));
+  return cleanEmojiRecents(web.concat(consoleList));
+}
+function emojiRecentsStored() {
+  var cached = favouritesRead(
+    EMOJI_RECENTS_KEY, null);
+  return Array.isArray(cached)
+    ? cleanEmojiRecents(cached)
+    : emojiRecentsLegacy();
+}
+function emojiRecentsOps() {
+  return cleanEmojiOps(favouritesRead(
+    EMOJI_RECENTS_OPS_KEY, []));
+}
+function emojiRecentsList() {
+  var base = emojiRecentsBase === null
+    ? emojiRecentsStored() : emojiRecentsBase;
+  return applyEmojiOps(base, emojiRecentsOps());
+}
+function emojiRecentsQueue(op) {
+  var ops = emojiRecentsOps().filter(
+    function (kept) {
+      return kept.emoji !== op.emoji;
+    }).concat([op]).slice(-32);
+  favouritesWrite(EMOJI_RECENTS_OPS_KEY, ops);
+}
+function emojiRecentsRender() {
+  if (typeof emojiState === "undefined" ||
+      typeof emojiRender !== "function") return;
+  emojiState.recents = emojiRecentsList();
+  if (emojiState.open) emojiRender();
+}
+function emojiRecentsRecord(e) {
+  if (!emojiKnown(e)) return;
+  if (emojiRecentsList()[0] === e &&
+      !emojiRecentsOps().length) return;
+  emojiRecentsQueue({emoji: e});
+  emojiRecentsSyncError = "";
+  emojiRecentsRender();
+  emojiRecentsFlush();
+}
+function emojiRecentsFlush() {
+  if (emojiRecentsFlushing ||
+      !emojiRecentsPost) return;
+  var ops = emojiRecentsOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  emojiRecentsFlushing = true;
+  var ok = false;
+  emojiRecentsPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(EMOJI_RECENTS_OPS_KEY,
+      emojiRecentsOps().filter(function (kept) {
+        return kept.emoji !== op.emoji;
+      }));
+    if (d && Array.isArray(d.emoji_recents)) {
+      emojiRecentsBase =
+        cleanEmojiRecents(d.emoji_recents);
+      favouritesWrite(EMOJI_RECENTS_KEY,
+        emojiRecentsBase);
+    }
+    emojiRecentsSyncError = "";
+  }).catch(function () {
+    emojiRecentsSyncError = "Not synced yet " +
+      "— kept in this browser until Devon " +
+      "is reachable.";
+  }).then(function () {
+    emojiRecentsFlushing = false;
+    emojiRecentsRender();
+    if (ok) emojiRecentsFlush();
+  });
+}
+function emojiRecentsNoteSync(raw) {
+  if (!Array.isArray(raw)) return;
+  var synced = cleanEmojiRecents(raw);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      EMOJI_RECENTS_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    emojiSeedPlan(synced, emojiRecentsLegacy())
+      .forEach(emojiRecentsQueue);
+    try {
+      localStorage.setItem(
+        EMOJI_RECENTS_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue; ops dedupe */ }
+  }
+  emojiRecentsBase = synced;
+  favouritesWrite(EMOJI_RECENTS_KEY, synced);
+  emojiRecentsRender();
+  emojiRecentsFlush();
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -10157,6 +10307,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
       body: { hash: op.hash, clear: op.clear },
     });
   };
+  emojiRecentsPost = function (op) {
+    return api("/console/emoji-recents", {
+      method: "POST",
+      body: { emoji: op.emoji },
+    });
+  };
   function setSaved(id, want) {
     return api("/console/transcript/save", {
       method: "POST", body: { id: id, saved: want },
@@ -11275,9 +11431,11 @@ function lightboxDownloadName(m){
                                  reactionList, savedRaw,
                                  remindersRaw,
                                  favouritesRaw,
-                                 recentsRaw) {
+                                 recentsRaw,
+                                 emojiRecentsRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
+    emojiRecentsNoteSync(emojiRecentsRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -11411,7 +11569,8 @@ function lightboxDownloadName(m){
               d2 && d2.reactions, d2 && d2.saved,
               d2 && d2.reminders,
               d2 && d2.favourites,
-              d2 && d2.recents);
+              d2 && d2.recents,
+              d2 && d2.emoji_recents);
             noteChatCursor(d2);
           });
       }
@@ -11419,7 +11578,7 @@ function lightboxDownloadName(m){
       mergeServerTranscript(d && d.entries, d && d.updates,
         d && d.pins, d && d.reactions, d && d.saved,
         d && d.reminders, d && d.favourites,
-        d && d.recents);
+        d && d.recents, d && d.emoji_recents);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -15970,11 +16129,8 @@ function lightboxDownloadName(m){
   $("chat-input").addEventListener("blur", function () {
     setTimeout(slashHide, 150);
   });
-  var emojiState = { open: false, recents: [] };
-  try {
-    emojiState.recents = cleanEmojiRecents(JSON.parse(
-      localStorage.getItem("devon.web.emoji.recent.v1") || "[]"));
-  } catch (e) { emojiState.recents = []; }
+  var emojiState = { open: false,
+    recents: emojiRecentsList() };
   function emojiButton(item) {
     var b = document.createElement("button");
     b.type = "button";
@@ -15998,7 +16154,14 @@ function lightboxDownloadName(m){
       var label = document.createElement("span");
       label.className = "chat-emoji-recent-label";
       label.textContent = "Recent";
+      label.title = emojiRecentsNoteText();
       recentBox.appendChild(label);
+      if (emojiRecentsSyncError) {
+        var syncNote = document.createElement("span");
+        syncNote.className = "chat-emoji-recent-label";
+        syncNote.textContent = emojiRecentsSyncError;
+        recentBox.appendChild(syncNote);
+      }
       emojiState.recents.forEach(function (e) {
         recentBox.appendChild(
           emojiButton({ e: e, name: emojiName(e) }));
@@ -16023,12 +16186,8 @@ function lightboxDownloadName(m){
         ? input.selectionEnd : null, e);
     if (!done) return;
     input.value = done.text;
-    emojiState.recents =
-      emojiNextRecents(emojiState.recents, e);
-    try {
-      localStorage.setItem("devon.web.emoji.recent.v1",
-        JSON.stringify(emojiState.recents));
-    } catch (err) { /* recents are best-effort */ }
+    emojiRecentsRecord(e);
+    emojiState.recents = emojiRecentsList();
     saveDraft();
     emojiRender();
     input.focus();

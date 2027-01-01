@@ -167,6 +167,17 @@ its own HTTP in-process). Endpoints, all JSON:
   hashes, labels rebuilt per device — the same
   recent list on every device. Clear-everywhere
   keeps recents: they are places, not messages.
+* ``POST /console/emoji-recents {"emoji"}``
+  records one recent-emoji pick (most recent
+  first, bounded at sixteen, oldest evicted).
+  Only catalog emoji are held server-side —
+  anything else, or a claimed name, refuses
+  and is never stored — and the list rides
+  every ``GET /console/transcript`` as
+  ``emoji_recents``, so the picker shows the
+  same recent row on every device.
+  Clear-everywhere keeps recent emoji: they
+  are picks, not messages.
 * ``POST /console/reminders {"id", "remind_at"}`` sets a
   remind-me on any synced entry (either role; bounded count
   with an honest cap refusal, forged ids refuse, a deleted
@@ -1063,6 +1074,46 @@ function emojiNextRecents(recents, e) {
   for (var i = 0; i < clean.length && out.length < 16; i++)
     if (clean[i] !== e) out.push(clean[i]);
   return out;
+}
+function cleanEmojiOps(raw) {
+  /* Pending picks queued while Devon is
+   * unreachable; only catalog emoji survive,
+   * a repeat pick keeps only its last place. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (op) {
+    if (!op || typeof op !== "object" ||
+        !emojiKnown(op.emoji)) return;
+    out = out.filter(function (kept) {
+      return kept.emoji !== op.emoji;
+    });
+    out.push({emoji: op.emoji});
+  });
+  return out.slice(-32);
+}
+function applyEmojiOps(list, ops) {
+  var out = cleanEmojiRecents(list);
+  cleanEmojiOps(ops).forEach(function (op) {
+    out = emojiNextRecents(out, op.emoji);
+  });
+  return out;
+}
+function emojiSeedPlan(synced, local) {
+  /* First sync: seed an empty synced list
+   * from this browser's picks, oldest first
+   * so the latest pick ends first. A synced
+   * list with picks is adopted as-is — a
+   * stale browser never evicts another
+   * device's recent emoji. */
+  if (cleanEmojiRecents(synced).length) return [];
+  return cleanEmojiRecents(local).slice().reverse()
+    .map(function (e) { return {emoji: e}; });
+}
+function emojiRecentsNoteText() {
+  return "Recent emoji synced through Devon " +
+    "— the same list on every device. Picks " +
+    "made while Devon is unreachable stay in " +
+    "this browser and sync when it answers.";
 }
 function emojiSearch(query, limit) {
   var cap = typeof limit === "number" && isFinite(limit)
@@ -3697,6 +3748,116 @@ function recentsClear() {
   recentsSyncError = "";
   recentsRender();
   recentsFlush();
+}
+var EMOJI_RECENTS_KEY =
+  "devon.web.emoji.recents.v1";
+var EMOJI_RECENTS_OPS_KEY =
+  "devon.web.emoji.recents.ops.v1";
+var EMOJI_RECENTS_MERGED_KEY =
+  "devon.web.emoji.recents.merged.v1";
+var emojiRecentsBase = null;
+var emojiRecentsPost = null;
+var emojiRecentsFlushing = false;
+var emojiRecentsSyncError = "";
+function emojiRecentsLegacy() {
+  /* Pre-sync picks lived under a per-UI key;
+   * either may hold this browser's list. */
+  var web = cleanEmojiRecents(favouritesRead(
+    "devon.web.emoji.recent.v1", []));
+  var consoleList = cleanEmojiRecents(
+    favouritesRead(
+      "devon.console.emoji.recent.v1", []));
+  return cleanEmojiRecents(web.concat(consoleList));
+}
+function emojiRecentsStored() {
+  var cached = favouritesRead(
+    EMOJI_RECENTS_KEY, null);
+  return Array.isArray(cached)
+    ? cleanEmojiRecents(cached)
+    : emojiRecentsLegacy();
+}
+function emojiRecentsOps() {
+  return cleanEmojiOps(favouritesRead(
+    EMOJI_RECENTS_OPS_KEY, []));
+}
+function emojiRecentsList() {
+  var base = emojiRecentsBase === null
+    ? emojiRecentsStored() : emojiRecentsBase;
+  return applyEmojiOps(base, emojiRecentsOps());
+}
+function emojiRecentsQueue(op) {
+  var ops = emojiRecentsOps().filter(
+    function (kept) {
+      return kept.emoji !== op.emoji;
+    }).concat([op]).slice(-32);
+  favouritesWrite(EMOJI_RECENTS_OPS_KEY, ops);
+}
+function emojiRecentsRender() {
+  if (typeof emojiState === "undefined" ||
+      typeof emojiRender !== "function") return;
+  emojiState.recents = emojiRecentsList();
+  if (emojiState.open) emojiRender();
+}
+function emojiRecentsRecord(e) {
+  if (!emojiKnown(e)) return;
+  if (emojiRecentsList()[0] === e &&
+      !emojiRecentsOps().length) return;
+  emojiRecentsQueue({emoji: e});
+  emojiRecentsSyncError = "";
+  emojiRecentsRender();
+  emojiRecentsFlush();
+}
+function emojiRecentsFlush() {
+  if (emojiRecentsFlushing ||
+      !emojiRecentsPost) return;
+  var ops = emojiRecentsOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  emojiRecentsFlushing = true;
+  var ok = false;
+  emojiRecentsPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(EMOJI_RECENTS_OPS_KEY,
+      emojiRecentsOps().filter(function (kept) {
+        return kept.emoji !== op.emoji;
+      }));
+    if (d && Array.isArray(d.emoji_recents)) {
+      emojiRecentsBase =
+        cleanEmojiRecents(d.emoji_recents);
+      favouritesWrite(EMOJI_RECENTS_KEY,
+        emojiRecentsBase);
+    }
+    emojiRecentsSyncError = "";
+  }).catch(function () {
+    emojiRecentsSyncError = "Not synced yet " +
+      "— kept in this browser until Devon " +
+      "is reachable.";
+  }).then(function () {
+    emojiRecentsFlushing = false;
+    emojiRecentsRender();
+    if (ok) emojiRecentsFlush();
+  });
+}
+function emojiRecentsNoteSync(raw) {
+  if (!Array.isArray(raw)) return;
+  var synced = cleanEmojiRecents(raw);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      EMOJI_RECENTS_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    emojiSeedPlan(synced, emojiRecentsLegacy())
+      .forEach(emojiRecentsQueue);
+    try {
+      localStorage.setItem(
+        EMOJI_RECENTS_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue; ops dedupe */ }
+  }
+  emojiRecentsBase = synced;
+  favouritesWrite(EMOJI_RECENTS_KEY, synced);
+  emojiRecentsRender();
+  emojiRecentsFlush();
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -12443,7 +12604,8 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    floor keeps a this-browser clear from being resurrected. */
 favouritesPost=function(op){return call("/console/favourites",{method:"POST",body:JSON.stringify({hash:op.hash,pinned:op.pinned})});};
 recentsPost=function(op){return call("/console/recents",{method:"POST",body:JSON.stringify({hash:op.hash,clear:op.clear})});};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);var known={},changed=false;
+emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST",body:JSON.stringify({emoji:op.emoji})});};
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -12502,10 +12664,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -13128,10 +13290,7 @@ if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();slashHide();
 document.getElementById("f").requestSubmit();}});
 document.getElementById("text").addEventListener("blur",function(){
 setTimeout(slashHide,150);});
-var emojiState={open:false,recents:[]};
-try{emojiState.recents=cleanEmojiRecents(JSON.parse(
-localStorage.getItem("devon.console.emoji.recent.v1")||"[]"));}
-catch(e){emojiState.recents=[];}
+var emojiState={open:false,recents:emojiRecentsList()};
 function emojiButton(item){var b=document.createElement("button");
 b.type="button";b.className="emojiitem";b.textContent=item.e;
 b.title=item.name;
@@ -13146,7 +13305,11 @@ recentBox.textContent="";
 if(!query.trim()&&emojiState.recents.length){
 var label=document.createElement("span");
 label.className="emojirecentlabel";label.textContent="Recent";
-recentBox.appendChild(label);
+label.title=emojiRecentsNoteText();recentBox.appendChild(label);
+if(emojiRecentsSyncError){var syncNote=document.createElement("span");
+syncNote.className="emojirecentlabel";
+syncNote.textContent=emojiRecentsSyncError;
+recentBox.appendChild(syncNote);}
 emojiState.recents.forEach(function(e){
 recentBox.appendChild(emojiButton({e:e,name:emojiName(e)}));});}
 var items=emojiSearch(query,96);
@@ -13162,9 +13325,7 @@ var done=emojiInsert(input.value,
 typeof input.selectionStart==="number"?input.selectionStart:null,
 typeof input.selectionEnd==="number"?input.selectionEnd:null,e);
 if(!done)return;input.value=done.text;
-emojiState.recents=emojiNextRecents(emojiState.recents,e);
-try{localStorage.setItem("devon.console.emoji.recent.v1",
-JSON.stringify(emojiState.recents));}catch(err){}
+emojiRecentsRecord(e);emojiState.recents=emojiRecentsList();
 saveDraft();emojiRender();input.focus();
 try{input.setSelectionRange(done.caret,done.caret);}catch(err){}}
 function emojiSetOpen(open,refocus){emojiState.open=open;
@@ -13934,6 +14095,54 @@ _MAX_RECENTS = register_cap(
     protective=True,
 )
 
+#: Recent-emoji bound: picker picks synced
+#: through Devon, catalog emoji only.
+_MAX_EMOJI_RECENTS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_EMOJI_RECENTS",
+    16,
+    area="social",
+    what="recent emoji synced through the web "
+         "console",
+    protective=True,
+)
+
+#: The picker catalog, mirrored server-side:
+#: only these emoji may be held as recents,
+#: so claimed names or arbitrary text refuse
+#: and are never stored. Kept in step with
+#: EMOJI_CATALOG in both UIs by test.
+_EMOJI_CATALOG = frozenset({
+    "😀", "😁", "😂", "🤣", "😊", "😍", "😘", "😎",
+    "🤩", "🥳", "😏", "😌", "😴", "🤔", "🤨", "😐",
+    "😑", "🙄", "😬", "🤐", "🤫", "🫡", "🤯", "🥺",
+    "😢", "😭", "😱", "😤", "😡", "🤬", "😈", "💀",
+    "💩", "🤡", "👻", "👽", "🤖", "🎃", "😺", "🙈",
+    "🙉", "🙊", "👍", "👎", "👏", "🙌", "🙏", "🤝",
+    "💪", "👌", "✌️", "🤞", "🤙", "👀", "🧠", "❤️",
+    "🧡", "💛", "💚", "💙", "💜", "🖤", "💔", "💯",
+    "💥", "💫", "💦", "🔥", "✨", "⭐", "🌟", "⚡",
+    "☀️", "🌙", "🌈", "❄️", "🌊", "🍎", "🍌", "🍇",
+    "🍓", "🍕", "🍔", "🌮", "🍣", "🍰", "☕", "🍺",
+    "🥂", "⚽", "🏀", "🎮", "🎲", "🎯", "🏆", "🥇",
+    "🎉", "🎊", "🎁", "🎂", "🎵", "🎧", "🎤", "📸",
+    "📱", "💻", "⌨️", "🖥️", "🔧", "🔨", "⚙️", "🔒",
+    "🔓", "🔑", "💡", "📌", "📎", "✂️", "📚", "✏️",
+    "📝", "💰", "💸", "📈", "📉", "🚀", "✈️", "🚗",
+    "🏠", "🌍", "🐶", "🐱", "🦁", "🐸", "🦋", "🌸",
+    "🌹", "🌻", "🍀", "✅", "❌", "⚠️", "❓", "❗",
+    "💤", "👋", "🫶", "🤷", "🤦", "🏃", "🧘", "👑",
+    "💎", "🛡️", "⚔️", "🎭", "🃏",
+})
+
+
+def _clean_emoji_recent(raw: Any) -> str:
+    """One catalog emoji, or empty: anything
+    else (claimed names, junk, credential-
+    shaped text) is not a recent pick."""
+    return raw if isinstance(raw, str) and \
+        raw in _EMOJI_CATALOG else ""
+
+
 _FAVOURITE_PANELS = frozenset({
     "saved", "remind", "gallery", "links", "code",
     "reactions", "threads", "outbox", "undelivered",
@@ -14641,6 +14850,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/react",
                         "/console/favourites",
                         "/console/recents",
+                        "/console/emoji-recents",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/scheduled/reschedule",
@@ -14963,6 +15173,25 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # device, so forged words cannot ride.
             status, result = adapter.set_recent(
                 recent_hash, clear)
+            self._send_json(status, result)
+            return
+        if path == "/console/emoji-recents":
+            emoji = payload.get("emoji")
+            if not _clean_emoji_recent(emoji):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_emoji_recent",
+                    "error": "emoji must be one "
+                             "of the picker "
+                             "catalog; nothing "
+                             "was changed"})
+                return
+            # Only the emoji crosses into the
+            # adapter; a claimed name is ignored
+            # — names rebuild from the catalog
+            # per device.
+            status, result = adapter.set_emoji_recent(
+                emoji)
             self._send_json(status, result)
             return
         if path == "/console/transcript/react":
@@ -15484,6 +15713,11 @@ class WebAdapter(ChatAdapter):
         #: rebuild per device, so no claimed
         #: words sync.
         self._recents: list[dict[str, Any]] = []
+        #: Recent-emoji records [{emoji,
+        #: picked_ts}], most recently picked
+        #: first, catalog emoji only — names
+        #: rebuild per device from the catalog.
+        self._emoji_recents: list[dict[str, Any]] = []
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -15843,6 +16077,7 @@ class WebAdapter(ChatAdapter):
             "saved": self._saved,
             "favourites": self._favourites,
             "recents": self._recents,
+            "emoji_recents": self._emoji_recents,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -16031,6 +16266,28 @@ class WebAdapter(ChatAdapter):
                     "hash": recent_hash,
                     "visited_ts": visited_ts})
         self._recents = recents[:_MAX_RECENTS or 8]
+        emoji_recents: list[dict[str, Any]] = []
+        raw_emoji = parsed.get("emoji_recents")
+        if isinstance(raw_emoji, list):
+            seen_emoji: set[str] = set()
+            for raw_item in raw_emoji:
+                if not isinstance(raw_item, dict):
+                    continue
+                emoji = _clean_emoji_recent(
+                    raw_item.get("emoji"))
+                if not emoji or emoji in seen_emoji:
+                    continue
+                try:
+                    picked_ts = float(
+                        raw_item.get("picked_ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+                seen_emoji.add(emoji)
+                emoji_recents.append({
+                    "emoji": emoji,
+                    "picked_ts": picked_ts})
+        self._emoji_recents = emoji_recents[
+            :_MAX_EMOJI_RECENTS or 16]
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -17012,6 +17269,8 @@ class WebAdapter(ChatAdapter):
                     self._favourite_hashes_locked(),
                 "recents":
                     self._recent_hashes_locked(),
+                "emoji_recents":
+                    self._emoji_recent_list_locked(),
                 "reminders":
                     self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
@@ -17439,6 +17698,61 @@ class WebAdapter(ChatAdapter):
                 "ok": True,
                 "recents":
                     self._recent_hashes_locked(),
+                **base}
+
+    def _emoji_recent_list_locked(self) -> list[str]:
+        """Synced recent emoji, most recently
+        picked first. Lock held."""
+        return [str(r.get("emoji") or "")
+                for r in self._emoji_recents
+                if _clean_emoji_recent(
+                    r.get("emoji"))]
+
+    def set_emoji_recent(
+            self, emoji: str) -> tuple[int, dict[str, Any]]:
+        """Record one recent-emoji pick.
+
+        Catalog emoji only, re-validated
+        server-side: a claimed name or junk
+        refuses and is never stored or echoed.
+        A pick moves the emoji to the front and
+        evicts past the bound; re-picking the
+        head is idempotent. The list rides
+        every transcript sync, so every device
+        shows the same recent row."""
+        clean = _clean_emoji_recent(emoji)
+        if not clean:
+            return 400, {
+                "ok": False,
+                "code": "invalid_emoji_recent",
+                "error": "emoji must be one of "
+                         "the picker catalog; "
+                         "nothing was changed"}
+        with self._lock:
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            if self._emoji_recents and \
+                    self._emoji_recents[0].get(
+                        "emoji") == clean:
+                return 200, {
+                    "ok": True,
+                    "already_recent": True,
+                    "emoji_recents":
+                        self._emoji_recent_list_locked(),
+                    **base}
+            cap = _MAX_EMOJI_RECENTS or 16
+            self._emoji_recents = [{
+                "emoji": clean,
+                "picked_ts": time.time()}] + [
+                r for r in self._emoji_recents
+                if r.get("emoji") != clean]
+            self._emoji_recents = \
+                self._emoji_recents[:cap]
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                "emoji_recents":
+                    self._emoji_recent_list_locked(),
                 **base}
 
     def _reaction_snapshots_locked(

@@ -2286,6 +2286,37 @@ class APIServer:
                 "POST", "/console/recents",
                 {"hash": recent_hash, "clear": clear})
 
+        @self.route("POST", "/console/emoji-recents",
+                    description="Record one synced "
+                                "Devon web-console "
+                                "recent emoji pick "
+                                "(owner only)")
+        def console_emoji_recents(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            emoji = body.get("emoji")
+            if not isinstance(emoji, str) or \
+                    not emoji or len(emoji) > 16:
+                return 400, {"ok": False,
+                             "code":
+                                 "invalid_emoji_recent",
+                             "error": "emoji must be "
+                                      "one of the "
+                                      "picker catalog; "
+                                      "nothing was "
+                                      "changed"}
+            # Only the emoji crosses the bridge;
+            # the adapter re-validates against
+            # the catalog, so claimed names or
+            # junk cannot ride along.
+            return server._console_call(
+                "POST", "/console/emoji-recents",
+                {"emoji": emoji})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "
