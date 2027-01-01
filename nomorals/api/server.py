@@ -2119,12 +2119,16 @@ class APIServer:
                                       "empty — delete the "
                                       "message instead; nothing "
                                       "was changed"}
-            # Only id + text cross the bridge; ownership is
-            # re-checked adapter-side against the synced
-            # transcript role.
+            # Only id + text + the random device tag
+            # cross the bridge; ownership is re-checked
+            # adapter-side against the synced transcript
+            # role, and claimed labels cannot ride.
+            device = body.get("device")
             return server._console_call(
                 "POST", "/console/transcript/edit",
-                {"id": entry_id, "text": text[:20000]})
+                {"id": entry_id, "text": text[:20000],
+                 "device": device
+                 if isinstance(device, str) else ""})
 
         @self.route("POST", "/console/transcript/delete",
                     description="Delete your own synced Devon "
@@ -2144,9 +2148,15 @@ class APIServer:
                              "error": "id must be a transcript "
                                       "entry id; nothing was "
                                       "changed"}
+            # Only id + the random device tag cross
+            # the bridge; claimed labels cannot ride,
+            # and the adapter re-validates the tag.
+            device = body.get("device")
             return server._console_call(
                 "POST", "/console/transcript/delete",
-                {"id": entry_id})
+                {"id": entry_id,
+                 "device": device
+                 if isinstance(device, str) else ""})
 
         @self.route("POST", "/console/transcript/pin",
                     description="Pin or unpin one synced Devon "

@@ -105,14 +105,17 @@ its own HTTP in-process). Endpoints, all JSON:
   — instead of fabricating a quote from a client claim.
   ``POST /console/transcript/edit {"id", "text",
   "device"}`` and
-  ``POST /console/transcript/delete {"id"}`` edit/delete your own
-  synced entries (role ``you`` only — Devon's entries, forged ids
-  and already-deleted edits refuse in words). A delete leaves a
-  tombstone (id/seq/role only, text and media descriptors gone);
-  an edit marks the entry ``edited`` and keeps only the
-  random origin-device tag (claimed names never ride;
-  rows compose the owner-chosen presence label, a
-  re-edit re-origins, junk strips). Both allocate a fresh
+  ``POST /console/transcript/delete {"id", "device"}``
+  edit/delete your own synced entries (role ``you`` only —
+  Devon's entries, forged ids and already-deleted edits
+  refuse in words). A delete leaves a wordless tombstone
+  (text and media descriptors gone) keeping only the
+  random deleting-device tag; an edit marks the entry
+  ``edited`` and keeps only the random origin-device tag
+  (claimed names never ride; rows compose the
+  owner-chosen presence label, a re-edit re-origins, an
+  already-deleted re-delete keeps the first deleter, junk
+  strips). Both allocate a fresh
   update seq and ride ``GET /console/transcript`` as ``updates``
   past the client's cursor, so a device that already synced the
   original still honours the change; quote snapshots pointing at
@@ -8750,10 +8753,11 @@ function undeliveredDismissIndexes(entries, index) {
  * forged entry smuggles in. The recorded time is the
  * original send time — edit and deletion times are not
  * recorded. Queued and undelivered sends never list.
- * An edited row names its origin device from the
- * owner-chosen presence label, matched by the random
- * per-browser tag only — claimed names never ride,
- * and a deleted row never names a device. */
+ * Edited and deleted rows name their origin device
+ * from the owner-chosen presence label, matched by
+ * the random per-browser tag only — claimed names
+ * never ride, and a deleted row stays wordless
+ * whatever device deleted it. */
 function editedPanelKind(entry) {
   if (!entry || entry.undelivered === true ||
       entry.queued === true) return "";
@@ -8793,9 +8797,11 @@ function buildEditedPanel(rawEntries, query, filter,
     if (preview.length > 140) {
       preview = preview.slice(0, 139) + "…";
     }
-    var deviceName = (kind === "edited" &&
-        typeof deviceLabelFor === "function")
-      ? deviceLabelFor(entry.edited_device,
+    var deviceName =
+        (typeof deviceLabelFor === "function")
+      ? deviceLabelFor(kind === "edited"
+          ? entry.edited_device
+          : entry.deleted_device,
           presenceRaw) : "";
     var hay = (kind + " " + sender + " " + preview +
       " " + names.join(" ") + " " +
@@ -8844,8 +8850,10 @@ function editedItemLabel(row) {
       return "[" + n + "]";
     }).join(" "));
   }
-  if (row.kind === "edited" && row.deviceName) {
-    parts.push("edited on " + row.deviceName);
+  if (row.deviceName) {
+    parts.push((row.kind === "edited"
+      ? "edited on " : "deleted on ") +
+      row.deviceName);
   }
   parts.push(row.ts
     ? "sent " +
@@ -10471,8 +10479,9 @@ function marksRowLabel(row) {
  * this-browser clear floor stay hidden here too,
  * including a quoted parent under the floor, whose
  * snapshot words are not shown. Deleted rows stay
- * wordless; edited rows show current words only and
- * name their origin device from the presence label.
+ * wordless; edited rows show current words only, and
+ * both name their origin device from the presence
+ * label.
  * The full thread, quoted and
  * edited views stay in each kind's own panel. */
 function conversationKindFilter(raw) {
@@ -13117,6 +13126,9 @@ if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))t.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0)t.seq=Math.floor(r.seq);
 if(exportTs(r.ts))t.ts=exportTs(r.ts);
+if(typeof r.deleted_device==="string"&&
+/^[A-Za-z0-9_-]{8,64}$/.test(r.deleted_device))
+t.deleted_device=r.deleted_device;
 return t.id?t:null;}
 var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
 if(r.edited===true){e.edited=true;
@@ -13388,7 +13400,8 @@ if(!confirm("Delete this message from the synced transcript "+
 "on every device? Devon already received it; this removes "+
 "the shared record."))return;
 call("/console/transcript/delete",{method:"POST",
-body:JSON.stringify({id:e.id})}).then(function(d){
+body:JSON.stringify({id:e.id,
+device:placeDevice()})}).then(function(d){
 applyLocalUpdate(d.entry);meta.textContent=
 "Message deleted everywhere the synced transcript shows.";
 }).catch(function(err){meta.textContent=
@@ -18642,8 +18655,18 @@ def _clean_transcript_entry(
         # history by importing one. Text/media never survive.
         if not allow_deleted or not _ENTRY_ID_RE.match(entry_id):
             return None
-        return {"role": role, "text": "", "deleted": True,
-                "id": entry_id}
+        tombstone: dict[str, Any] = {
+            "role": role, "text": "", "deleted": True,
+            "id": entry_id}
+        # The deleting-device tag only ever comes from
+        # this adapter's own persisted store; an import
+        # claiming a deletion is refused above, so a
+        # browser cannot attribute a delete either.
+        deleted_device = raw.get("deleted_device")
+        if isinstance(deleted_device, str) and \
+                _PLACE_DEVICE_RE.match(deleted_device):
+            tombstone["deleted_device"] = deleted_device
+        return tombstone
     entry: dict[str, Any] = {
         "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
     if raw.get("edited") is True:
@@ -19416,8 +19439,12 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "nothing was changed"})
                 return
             if path == "/console/transcript/delete":
+                # Only id + the random device tag cross
+                # into the adapter; claimed
+                # names/labels are ignored.
                 status, result = adapter.delete_transcript_entry(
-                    entry_id)
+                    entry_id,
+                    device=payload.get("device"))
             else:
                 text = payload.get("text")
                 if not isinstance(text, str) or not text.strip():
@@ -21722,11 +21749,21 @@ class WebAdapter(ChatAdapter):
             else:
                 for field in ("text", "media", "attachments",
                               "quote", "edited", "edited_ts",
-                              "edited_device"):
+                              "edited_device",
+                              "deleted_device"):
                     target.pop(field, None)
                 target["text"] = ""
                 target["deleted"] = True
                 target["deleted_ts"] = time.time()
+                # Only the random deleting-device tag is
+                # kept (re-validated; claimed labels
+                # never ride). A junk/missing tag leaves
+                # the tombstone honestly unnamed; an
+                # already-deleted re-delete returns above
+                # and keeps the first deleter.
+                if isinstance(device, str) and \
+                        _PLACE_DEVICE_RE.match(device):
+                    target["deleted_device"] = device
             snapshot = _quote_snapshot(target)
             for entry in self._transcript:
                 quote = entry.get("quote")
@@ -21758,8 +21795,10 @@ class WebAdapter(ChatAdapter):
             entry_id, "edit", text, device=device)
 
     def delete_transcript_entry(
-            self, entry_id: str) -> tuple[int, dict[str, Any]]:
-        return self._mutate_transcript_entry(entry_id, "delete")
+            self, entry_id: str,
+            device: Any = None) -> tuple[int, dict[str, Any]]:
+        return self._mutate_transcript_entry(
+            entry_id, "delete", device=device)
 
     def _pin_snapshots_locked(self) -> list[dict[str, Any]]:
         """Current pin snapshots, oldest pin first. Lock held."""

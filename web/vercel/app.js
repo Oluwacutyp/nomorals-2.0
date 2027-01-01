@@ -8528,10 +8528,11 @@ function undeliveredDismissIndexes(entries, index) {
  * forged entry smuggles in. The recorded time is the
  * original send time — edit and deletion times are not
  * recorded. Queued and undelivered sends never list.
- * An edited row names its origin device from the
- * owner-chosen presence label, matched by the random
- * per-browser tag only — claimed names never ride,
- * and a deleted row never names a device. */
+ * Edited and deleted rows name their origin device
+ * from the owner-chosen presence label, matched by
+ * the random per-browser tag only — claimed names
+ * never ride, and a deleted row stays wordless
+ * whatever device deleted it. */
 function editedPanelKind(entry) {
   if (!entry || entry.undelivered === true ||
       entry.queued === true) return "";
@@ -8571,9 +8572,11 @@ function buildEditedPanel(rawEntries, query, filter,
     if (preview.length > 140) {
       preview = preview.slice(0, 139) + "…";
     }
-    var deviceName = (kind === "edited" &&
-        typeof deviceLabelFor === "function")
-      ? deviceLabelFor(entry.edited_device,
+    var deviceName =
+        (typeof deviceLabelFor === "function")
+      ? deviceLabelFor(kind === "edited"
+          ? entry.edited_device
+          : entry.deleted_device,
           presenceRaw) : "";
     var hay = (kind + " " + sender + " " + preview +
       " " + names.join(" ") + " " +
@@ -8622,8 +8625,10 @@ function editedItemLabel(row) {
       return "[" + n + "]";
     }).join(" "));
   }
-  if (row.kind === "edited" && row.deviceName) {
-    parts.push("edited on " + row.deviceName);
+  if (row.deviceName) {
+    parts.push((row.kind === "edited"
+      ? "edited on " : "deleted on ") +
+      row.deviceName);
   }
   parts.push(row.ts
     ? "sent " +
@@ -10249,8 +10254,9 @@ function marksRowLabel(row) {
  * this-browser clear floor stay hidden here too,
  * including a quoted parent under the floor, whose
  * snapshot words are not shown. Deleted rows stay
- * wordless; edited rows show current words only and
- * name their origin device from the presence label.
+ * wordless; edited rows show current words only, and
+ * both name their origin device from the presence
+ * label.
  * The full thread, quoted and
  * edited views stay in each kind's own panel. */
 function conversationKindFilter(raw) {
@@ -13277,7 +13283,9 @@ function searchFilterStatusText(rawQuery, rawFilters,
           "transcript on every device? Devon already received " +
           "it; this removes the shared record.")) return;
       api("/console/transcript/delete", {
-        method: "POST", body: { id: entry.id },
+        method: "POST",
+        body: { id: entry.id,
+          device: placeDevice() },
       }).then(function (d) {
         applyLocalUpdate(d && d.entry);
         toast("Message deleted everywhere the synced " +
@@ -14151,6 +14159,11 @@ function searchFilterStatusText(rawQuery, rawFilters,
         t.seq = Math.floor(r.seq);
       }
       if (exportTs(r.ts)) t.ts = exportTs(r.ts);
+      if (typeof r.deleted_device === "string" &&
+          /^[A-Za-z0-9_-]{8,64}$/.test(
+            r.deleted_device)) {
+        t.deleted_device = r.deleted_device;
+      }
       return t.id ? t : null;
     }
     var e = { role: role, text: r.text.slice(0, 20000) };
