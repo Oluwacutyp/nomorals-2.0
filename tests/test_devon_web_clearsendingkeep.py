@@ -85,15 +85,17 @@ console.log("ok");
         # not the looser inline undelivered/queued check
         # that dropped sending entries.
         j = JS.index('chatClearAll.addEventListener')
-        seg = JS[j:j + 1600]
-        self.assertIn("return clearLocalKeep(e);", seg)
+        seg = JS[j:j + 2000]
+        # audit46: clearFlightKeepEntry is the superset
+        # plan (pending stays, post-clear seq stays).
+        self.assertIn("return clearFlightKeepEntry(e, chatSyncFloor);", seg)
         self.assertNotIn("return e.undelivered || e.queued;",
                          seg)
         # Console clear-everywhere: same plan.
         con = web_mod._CONSOLE_PAGE
         k = con.index('getElementById("clearall")')
-        seg2 = con[k:k + 1200]
-        self.assertIn("return clearLocalKeep(e);", seg2)
+        seg2 = con[k:k + 1600]
+        self.assertIn("return clearFlightKeepEntry(e,syncFloor);", seg2)
         self.assertNotIn("return e.undelivered||e.queued;",
                          seg2)
 

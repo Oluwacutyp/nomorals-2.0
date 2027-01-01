@@ -7749,6 +7749,43 @@ function remindSetDonePlan(sentId, currentId) {
   return { closeChooser: ok };
 }
 /* remindset:end */
+/* clearflight:start — pure clear-everywhere in-flight
+ * race logic, identical in both UIs. The button stayed
+ * live while a clear was in flight, so a second confirmed
+ * clear could wipe a message sent after the first; the
+ * settle dropped every synced entry (even one above the
+ * new floor, arrived after the clear point) and cleared
+ * the reply quote and search unconditionally, destroying
+ * a quote picked or search typed in flight. One clear in
+ * flight, post-clear entries stay, and only the captured
+ * reply/search clear. Junk never blocks or clears. */
+function clearFlightBeginPlan(inFlight) {
+  if (inFlight === true)
+    return { send: false,
+      note: "Already clearing everywhere — this clear " +
+        "was not sent. Wait for it to land." };
+  return { send: true, note: "" };
+}
+function clearFlightKeepEntry(entry, floorSeq) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.queued === true ||
+      entry.undelivered === true ||
+      entry.sending === true) return true;
+  return typeof entry.seq === "number" &&
+    isFinite(entry.seq) && entry.seq > 0 &&
+    typeof floorSeq === "number" &&
+    isFinite(floorSeq) && entry.seq > floorSeq;
+}
+function clearFlightDonePlan(capturedReplyId,
+    currentReplyId, capturedSearch, currentSearch) {
+  var replyOk = typeof capturedReplyId === "string" &&
+    capturedReplyId.length > 0 &&
+    capturedReplyId === currentReplyId;
+  var searchOk = typeof capturedSearch === "string" &&
+    capturedSearch === currentSearch;
+  return { clearReply: replyOk, clearSearch: searchOk };
+}
+/* clearflight:end */
 /* thread:start — pure reply-thread logic, node-tested by
  * extraction; identical in both UIs. A thread is the reply
  * chain around one entry, built only from entries already
@@ -14325,6 +14362,20 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
   var chatRemindersOpen = false;
   var remindTarget = null;
   var remindSetInFlight = false;
+  var clearFlightInFlight = false;
+  function clearFlightSearchSnapshot() {
+    return ["chat-search", "chat-search-role",
+      "chat-search-date", "chat-search-from",
+      "chat-search-to"].map(function (id) {
+        var el = $(id);
+        return el ? el.value : "";
+      }).join("|") + "|" +
+      ["chat-search-media", "chat-search-saved",
+       "chat-search-pinned"].map(function (id) {
+        var el = $(id);
+        return el && el.checked ? "1" : "0";
+      }).join("");
+  }
   var chatReactions = [];
   function setReply(entry) {
     if (!canReply(entry)) return;
@@ -21944,10 +21995,18 @@ function pickRemoveConfirmText(item) {
     });
   var chatClearAll = $("chat-clear-all");
   if (chatClearAll) chatClearAll.addEventListener("click", function () {
+    var begin = clearFlightBeginPlan(clearFlightInFlight);
+    if (!begin.send) { toast(begin.note, "err"); return; }
     if (!confirm(clearEverywhereConfirmText(
         schedItems.length, chatReminders.length))) return;
+    var capturedReplyId = pendingReply ? pendingReply.id : null;
+    var capturedSearch = clearFlightSearchSnapshot();
+    clearFlightInFlight = true;
+    chatClearAll.disabled = true;
     api("/console/transcript/clear", { method: "POST", body: {} })
       .then(function (d) {
+        clearFlightInFlight = false;
+        chatClearAll.disabled = false;
         chatSyncEpoch = (d && d.epoch) || chatSyncEpoch;
         chatSyncFloor = (d && d.latest_seq) || chatMaxSeq();
         unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
@@ -21960,7 +22019,7 @@ function pickRemoveConfirmText(item) {
             String(chatSyncCursor));
         } catch (e) { /* ignore */ }
         chatTranscript = chatTranscript.filter(function (e) {
-          return clearLocalKeep(e);
+          return clearFlightKeepEntry(e, chatSyncFloor);
         });
         chatPins = [];
         chatSaved = [];
@@ -21969,8 +22028,11 @@ function pickRemoveConfirmText(item) {
         closeRemindChooser();
         saveChatState();
         renderChatAll();
-        clearReply();
-        clearTranscriptSearch();
+        var donePlan = clearFlightDonePlan(capturedReplyId,
+          pendingReply ? pendingReply.id : null,
+          capturedSearch, clearFlightSearchSnapshot());
+        if (donePlan.clearReply) clearReply();
+        if (donePlan.clearSearch) clearTranscriptSearch();
         renderPins();
         renderSaved();
         renderReminders();
@@ -21981,6 +22043,8 @@ function pickRemoveConfirmText(item) {
           clearEverywhereDoneText(schedItems.length), false);
       })
       .catch(function (err) {
+        clearFlightInFlight = false;
+        chatClearAll.disabled = false;
         toast("Could not clear everywhere: " + err.message, "err");
       });
   });

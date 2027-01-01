@@ -7968,6 +7968,43 @@ function remindSetDonePlan(sentId, currentId) {
   return { closeChooser: ok };
 }
 /* remindset:end */
+/* clearflight:start — pure clear-everywhere in-flight
+ * race logic, identical in both UIs. The button stayed
+ * live while a clear was in flight, so a second confirmed
+ * clear could wipe a message sent after the first; the
+ * settle dropped every synced entry (even one above the
+ * new floor, arrived after the clear point) and cleared
+ * the reply quote and search unconditionally, destroying
+ * a quote picked or search typed in flight. One clear in
+ * flight, post-clear entries stay, and only the captured
+ * reply/search clear. Junk never blocks or clears. */
+function clearFlightBeginPlan(inFlight) {
+  if (inFlight === true)
+    return { send: false,
+      note: "Already clearing everywhere — this clear " +
+        "was not sent. Wait for it to land." };
+  return { send: true, note: "" };
+}
+function clearFlightKeepEntry(entry, floorSeq) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.queued === true ||
+      entry.undelivered === true ||
+      entry.sending === true) return true;
+  return typeof entry.seq === "number" &&
+    isFinite(entry.seq) && entry.seq > 0 &&
+    typeof floorSeq === "number" &&
+    isFinite(floorSeq) && entry.seq > floorSeq;
+}
+function clearFlightDonePlan(capturedReplyId,
+    currentReplyId, capturedSearch, currentSearch) {
+  var replyOk = typeof capturedReplyId === "string" &&
+    capturedReplyId.length > 0 &&
+    capturedReplyId === currentReplyId;
+  var searchOk = typeof capturedSearch === "string" &&
+    capturedSearch === currentSearch;
+  return { clearReply: replyOk, clearSearch: searchOk };
+}
+/* clearflight:end */
 /* thread:start — pure reply-thread logic, node-tested by
  * extraction; identical in both UIs. A thread is the reply
  * chain around one entry, built only from entries already
@@ -14523,6 +14560,15 @@ searchPos=-1;applyTranscriptSearch(false);}
 var pendingReply=null,pins=[],reactions=[],savedList=[],savedOpen=false;
 var reminderList=[],remindersOpen=false,remindTarget=null;
 var remindSetInFlight=false;
+var clearFlightInFlight=false;
+function clearFlightSearchSnapshot(){
+return ["search","searchrole","searchdate",
+"searchfrom","searchto"].map(function(id){
+var el=document.getElementById(id);
+return el?el.value:"";}).join("|")+"|"+
+["searchmedia","searchsaved","searchpinned"]
+.map(function(id){var el=document.getElementById(id);
+return el&&el.checked?"1":"0";}).join("");}
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
 if(entry.sent_device)pendingReply.device=entry.sent_device;
@@ -17950,23 +17996,35 @@ clearTranscriptSearch();renderPins();renderSaved();renderReminders();refreshReac
 "Devon's memory and session are untouched.";};
 var clearAllBtn=document.getElementById("clearall");
 if(clearAllBtn)clearAllBtn.onclick=function(){
+var begin=clearFlightBeginPlan(clearFlightInFlight);
+if(!begin.send){meta.textContent=begin.note;return;}
 if(!confirm(clearEverywhereConfirmText(schedItems.length,reminderList.length)))return;
+var capturedReplyId=pendingReply?pendingReply.id:null;
+var capturedSearch=clearFlightSearchSnapshot();
+clearFlightInFlight=true;clearAllBtn.disabled=true;
 call("/console/transcript/clear",{method:"POST",body:"{}"}).then(function(d){
+clearFlightInFlight=false;clearAllBtn.disabled=false;
 syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
 unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();
 syncCursor=syncFloor;
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 transcript=transcript.filter(function(e){
-return clearLocalKeep(e);});
+return clearFlightKeepEntry(e,syncFloor);});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
-pins=[];reactions=[];savedList=[];reminderList=[];closeRemindChooser();saveTranscript();renderAll();clearReply();
-clearTranscriptSearch();renderPins();renderSaved();renderReminders();meta.textContent=
+pins=[];reactions=[];savedList=[];reminderList=[];closeRemindChooser();saveTranscript();renderAll();
+var donePlan=clearFlightDonePlan(capturedReplyId,
+pendingReply?pendingReply.id:null,capturedSearch,
+clearFlightSearchSnapshot());
+if(donePlan.clearReply)clearReply();
+if(donePlan.clearSearch)clearTranscriptSearch();
+renderPins();renderSaved();renderReminders();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
 "that wrote them. Devon's memory and session are untouched."+
 clearEverywhereDoneText(schedItems.length);
-}).catch(fail);};
+}).catch(function(err){clearFlightInFlight=false;
+clearAllBtn.disabled=false;fail(err);});};
 function call(path,opts){opts=opts||{};opts.headers={"Content-Type":"application/json"};
 if(tok())opts.headers["X-Console-Token"]=tok();
 return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){
