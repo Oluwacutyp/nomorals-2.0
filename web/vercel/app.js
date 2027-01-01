@@ -1140,6 +1140,55 @@ function themeLabel(choice, systemDark) {
   return "Theme: " + (c === "light" ? "Light" : "Dark");
 }
 /* theme:end */
+/* shortcuts:start — pure keyboard-shortcut logic, node-tested
+ * by extraction, identical in both UIs. Only the documented
+ * bindings below fire: Ctrl/Cmd+K and Ctrl/Cmd+/ work while
+ * typing (that is their point); plain "?" never fires while
+ * typing in an input, textarea, select or editable element;
+ * nothing fires during IME composition or with Alt held.
+ * Escape is reported here and layered by the DOM wiring,
+ * which closes only the topmost open layer. */
+var SHORTCUT_BINDINGS = [
+  ["Ctrl/Cmd + K", "Focus transcript search"],
+  ["Ctrl/Cmd + /  or  ?", "Show or hide this shortcuts list"],
+  ["Esc", "Close the topmost open layer (this list, settings, " +
+    "image viewer, emoji picker, slash suggestions), cancel " +
+    "a pending reply, or clear search"],
+  ["Enter", "Send the message (in the composer)"],
+  ["Shift + Enter", "New line in the composer"],
+  ["Enter / Shift + Enter", "Next / previous search match " +
+    "(in the search box)"],
+  ["/", "Slash-command suggestions (at the start of the " +
+    "composer); arrow keys move, Tab or Enter completes " +
+    "without sending"],
+  ["Arrow keys", "Move in the emoji grid; previous / next " +
+    "image in the image viewer"]
+];
+function shortcutAction(ev, ctx) {
+  if (!ev || typeof ev.key !== "string") return null;
+  var c = ctx || {};
+  if (c.composing || ev.isComposing) return null;
+  if (ev.altKey) return null;
+  var mod = !!(ev.ctrlKey || ev.metaKey);
+  if (ev.key === "Escape" && !mod) return "escape";
+  if (mod && !ev.shiftKey &&
+      (ev.key === "k" || ev.key === "K")) {
+    return c.overlay ? null : "search";
+  }
+  if (mod && (ev.key === "/" || ev.key === "?")) {
+    return c.blocked ? null : "help";
+  }
+  if (!mod && ev.key === "?" && !c.typing && !c.overlay) {
+    return "help";
+  }
+  return null;
+}
+function shortcutTypingTarget(tag, editable) {
+  if (editable) return true;
+  var t = String(tag || "").toUpperCase();
+  return t === "INPUT" || t === "TEXTAREA" || t === "SELECT";
+}
+/* shortcuts:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -4795,6 +4844,7 @@ function lightboxDownloadName(m){
         ev.preventDefault();
         jumpTranscriptSearch(ev.shiftKey ? -1 : 1);
       } else if (ev.key === "Escape") {
+        ev.preventDefault();
         clearTranscriptSearch();
       }
     });
@@ -5220,9 +5270,123 @@ function lightboxDownloadName(m){
     });
   }
 
+  /* Keyboard shortcuts: Ctrl/Cmd+K focuses transcript search,
+   * Ctrl/Cmd+/ (or ? outside text fields) toggles the shortcuts
+   * list, and Escape closes only the topmost open layer.
+   * Local handlers (slash, emoji, lightbox, search) run first
+   * and preventDefault, so this document listener never
+   * double-closes. Enter sends / Shift+Enter newline in the
+   * composer are untouched. */
+  var shortcutsReturnFocus = null;
+  function shortcutsOpen() {
+    return !$("shortcuts-modal").hidden;
+  }
+  function renderShortcutsList() {
+    var list = $("shortcuts-list");
+    list.textContent = "";
+    SHORTCUT_BINDINGS.forEach(function (pair) {
+      var dt = document.createElement("dt");
+      var kbd = document.createElement("kbd");
+      kbd.textContent = pair[0];
+      dt.appendChild(kbd);
+      var dd = document.createElement("dd");
+      dd.textContent = pair[1];
+      list.appendChild(dt);
+      list.appendChild(dd);
+    });
+  }
+  function setShortcutsOpen(open) {
+    var modal = $("shortcuts-modal");
+    if (open === !modal.hidden) return;
+    if (open) {
+      renderShortcutsList();
+      shortcutsReturnFocus = document.activeElement;
+      modal.hidden = false;
+      $("shortcuts-btn").setAttribute("aria-expanded", "true");
+      $("shortcuts-close").focus();
+    } else {
+      modal.hidden = true;
+      $("shortcuts-btn").setAttribute("aria-expanded", "false");
+      if (shortcutsReturnFocus &&
+          document.contains(shortcutsReturnFocus)) {
+        shortcutsReturnFocus.focus();
+      }
+      shortcutsReturnFocus = null;
+    }
+  }
+  function lightboxIsOpen() {
+    var box = $("chat-lightbox");
+    return !!(box && !box.hidden);
+  }
+  function wireShortcuts() {
+    $("shortcuts-btn").addEventListener("click", function () {
+      setShortcutsOpen(!shortcutsOpen());
+    });
+    $("shortcuts-close").addEventListener("click", function () {
+      setShortcutsOpen(false);
+    });
+    $("shortcuts-modal").addEventListener("click", function (ev) {
+      if (ev.target === $("shortcuts-modal")) {
+        setShortcutsOpen(false);
+      }
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.defaultPrevented) return;
+      var target = ev.target || {};
+      var typing = shortcutTypingTarget(target.tagName,
+        target.isContentEditable);
+      var settingsOpen = !$("settings-modal").hidden;
+      var overlay = shortcutsOpen() || settingsOpen ||
+        lightboxIsOpen();
+      var action = shortcutAction(ev, {
+        typing: typing,
+        composing: !!ev.isComposing,
+        overlay: overlay,
+        blocked: settingsOpen || lightboxIsOpen()
+      });
+      if (!action) return;
+      if (action === "search") {
+        ev.preventDefault();
+        if (currentView !== "chat") location.hash = "#/chat";
+        var search = $("chat-search");
+        search.focus();
+        search.select();
+        return;
+      }
+      if (action === "help") {
+        ev.preventDefault();
+        setShortcutsOpen(!shortcutsOpen());
+        return;
+      }
+      /* Escape: close only the topmost layer. Slash, emoji,
+       * lightbox and search-input Escape already ran locally
+       * and prevented default, so they never reach here. */
+      if (shortcutsOpen()) {
+        ev.preventDefault();
+        setShortcutsOpen(false);
+      } else if (settingsOpen) {
+        ev.preventDefault();
+        closeSettings();
+      } else if (lightboxIsOpen()) {
+        ev.preventDefault();
+        closeLightbox();
+      } else if (emojiState.open) {
+        ev.preventDefault();
+        emojiSetOpen(false, true);
+      } else if (!$("chat-reply-bar").hidden) {
+        ev.preventDefault();
+        clearReply();
+      } else if (!typing && $("chat-search").value) {
+        ev.preventDefault();
+        clearTranscriptSearch();
+      }
+    });
+  }
+
   /* ── boot ─────────────────────────────────────────────────── */
 
   wireTheme();
+  wireShortcuts();
   loadChatState();
   restoreDraft();
   wireUnread();

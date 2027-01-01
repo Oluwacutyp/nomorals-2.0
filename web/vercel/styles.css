@@ -601,3 +601,12 @@ h6.chat-rich-heading { font-size: 1.02em; }
   font: inherit; }
 .chat-lightbox-btn:disabled { opacity: .4; cursor: default; }
 .chat-lightbox-counter { color: #9fb0c0; }
+
+/* Keyboard shortcuts list */
+.shortcuts-list { display: grid; grid-template-columns: auto 1fr;
+  gap: 8px 16px; margin: 12px 0; }
+.shortcuts-list dt { white-space: nowrap; }
+.shortcuts-list dd { margin: 0; color: var(--muted); }
+.shortcuts-list kbd { font-family: ui-monospace, monospace;
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 6px; padding: 2px 8px; color: var(--text); }

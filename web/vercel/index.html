@@ -21,6 +21,7 @@
     <a href="#/pair" data-view="pair" class="nav-link">Pairing</a>
   </nav>
   <button id="theme-btn" class="btn btn-ghost" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
+  <button id="shortcuts-btn" class="btn btn-ghost" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcuts-modal" title="Keyboard shortcuts (Ctrl/Cmd + /)">Shortcuts</button>
   <button id="settings-btn" class="btn btn-ghost" type="button">Settings</button>
 </header>
 
@@ -213,6 +214,19 @@
         <button id="settings-close" class="btn btn-ghost" type="button">Close</button>
       </div>
     </form>
+  </div>
+</div>
+
+<div id="shortcuts-modal" class="modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+    <dl id="shortcuts-list" class="shortcuts-list"></dl>
+    <p class="panel-note">Ctrl/Cmd+K and Ctrl/Cmd+/ work while typing;
+    plain ? only works outside text fields. Nothing fires while an
+    input method composition is in progress.</p>
+    <div class="row">
+      <button id="shortcuts-close" class="btn btn-primary" type="button">Close</button>
+    </div>
   </div>
 </div>
 

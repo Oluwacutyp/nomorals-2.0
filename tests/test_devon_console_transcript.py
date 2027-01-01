@@ -70,7 +70,10 @@ const ids = {};
  "search", "searchprev", "searchnext", "searchclear",
  "searchstatus", "emojibtn", "emojibox", "emojisearch",
  "emojirecent", "emojigrid", "emojinote",
+ "shortcutsbtn", "shortcutsmodal", "shortcutslist",
+ "shortcutsclose",
  "text", "send"].forEach((id) => { ids[id] = new El("div"); });
+ids.shortcutsmodal.hidden = true;
 ids.replybar.hidden = true;
 ids.tokenbox.hidden = true;
 global.document = {
