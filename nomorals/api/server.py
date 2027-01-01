@@ -76,7 +76,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, urlparse
 
 from ..llm.brain import brain_for
 from ..core.errors import (
@@ -107,6 +107,41 @@ _ROUTE = re.compile(r"^/[A-Za-z0-9_/-]+$")
 #: they must be header-safe: anything outside this token charset is
 #: ignored and a fresh id is minted (blocks response-splitting).
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.~+/-]{1,128}$")
+
+
+#: Query parameter names that carry a credential. A credential in
+#: the URL leaks into server logs, browser history and referrers,
+#: so dispatch refuses the whole class on every route (console
+#: bridge, inference-job polling, trigger webhook, and anything
+#: registered later) instead of each handler remembering to check.
+#: Credentials ride headers: ``Authorization: Bearer`` for the API
+#: principal, ``X-Job-Token`` / ``X-Job-Tokens`` for job polling,
+#: provider signature headers / envelope body for trigger webhooks.
+_CREDENTIAL_QUERY_KEYS = frozenset({
+    "token", "tokens", "access_token", "auth_token", "api_key",
+    "apikey", "secret", "signature", "password",
+})
+
+
+def _credential_query_refusal(
+        query: dict[str, str] | None,
+) -> tuple[int, dict[str, Any]] | None:
+    """403 ``token_in_query`` when a credential rides the query
+    string, else ``None``. The value is never echoed; the hint
+    names the header each surface expects."""
+    for key in (query or {}):
+        if str(key).strip().lower() in _CREDENTIAL_QUERY_KEYS:
+            return 403, {
+                "ok": False, "code": "token_in_query",
+                "error": "credentials in the URL are refused: "
+                         "remove the credential query parameter "
+                         "and send it in a header instead "
+                         "(Authorization: Bearer for the API "
+                         "token, X-Job-Token / X-Job-Tokens for "
+                         "inference-job polling, the provider "
+                         "signature header or envelope body for "
+                         "trigger webhooks)"}
+    return None
 
 
 def _new_request_id(headers: Any) -> str:
@@ -992,6 +1027,9 @@ class APIServer:
         in a header (``X-Hub-Signature-256``, ``Stripe-Signature``) can be
         verified. Every other handler keeps the plain ``(body, query)``
         call shape."""
+        refusal = _credential_query_refusal(query)
+        if refusal is not None:
+            return refusal
         handler = self._routes.get((method.upper(), path))
         if handler is None:
             # A known path under a different method is 405, not 404 — the
@@ -1246,9 +1284,11 @@ class APIServer:
         # ── Inference jobs (/v1/jobs) ─────────────────────────────
         # Async generation jobs with tokens, polling, provider
         # webhooks and wallet gating (core.inference_jobs — the
-        # artcraft-services job-system pattern). The router matches
-        # exact paths only, so the token rides in the query string
-        # (GET /v1/jobs?token=jinf_…) instead of a path parameter.
+        # artcraft-services job-system pattern). The job token is a
+        # capability, so it rides the X-Job-Token header (batch:
+        # X-Job-Tokens), never the query string — dispatch refuses
+        # credential query parameters on every route. The router
+        # matches exact paths only, so no path parameter either.
         @self.route(
             "POST", "/v1/jobs",
             description="Submit an inference job: validate, price, bill "
@@ -1288,26 +1328,33 @@ class APIServer:
 
         @self.route(
             "GET", "/v1/jobs",
-            description="Poll inference-job status: ?token=jinf_… for one "
-                        "job, ?tokens=a,b for a batch. Keep polling while "
+            description="Poll inference-job status: X-Job-Token header "
+                        "for one job, X-Job-Tokens: a,b header for a "
+                        "batch. Keep polling while "
                         "the state is pending, started or attempt_failed; "
                         "complete_success, complete_failure, dead, "
                         "cancelled_by_user and cancelled_by_system are "
                         "terminal. A finished job's result carries the "
                         "media links (cdn_url).")
         def jobs_status(body: dict[str, Any],
-                        query: dict[str, str]) -> dict[str, Any]:
+                        query: dict[str, str],
+                        headers: dict[str, str] | None = None,
+                        ) -> dict[str, Any]:
             store = _inference_job_store(server)
-            tokens = (query.get("tokens") or "").strip()
+            hdrs = headers or {}
+            tokens = str(hdrs.get("x-job-tokens") or "").strip()
             if tokens:
                 asked = [t.strip() for t in tokens.split(",") if t.strip()]
                 if not asked:
-                    raise NoMoralsError("tokens must name at least one job")
+                    raise NoMoralsError(
+                        "X-Job-Tokens must name at least one job")
                 return store.job_status_batch(asked)
-            token = (query.get("token") or "").strip()
+            token = str(hdrs.get("x-job-token") or "").strip()
             if not token:
                 raise NoMoralsError(
-                    "token is required — GET /v1/jobs?token=jinf_…")
+                    "job token is required — send it in the "
+                    "X-Job-Token header (batch: X-Job-Tokens), "
+                    "never in the URL")
             return store.job_status(token)
 
         @self.route(
@@ -2959,6 +3006,15 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
                         return
                     body = parsed_body
             query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            # parse_qs drops blank values; a blank credential
+            # parameter (?token=) must still reach the dispatch
+            # gate so it is refused like any other, not silently
+            # ignored. Only credential keys are restored — other
+            # blank parameters keep their historic dropped shape.
+            for key, value in parse_qsl(parsed.query,
+                                        keep_blank_values=True):
+                if key.strip().lower() in _CREDENTIAL_QUERY_KEYS:
+                    query.setdefault(key, value)
             # The raw headers ride to dispatch alongside the raw body:
             # a provider signature travels in a header, and a handler
             # that declares ``headers`` receives them (keys are lowercased

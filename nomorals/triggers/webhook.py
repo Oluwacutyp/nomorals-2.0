@@ -8,8 +8,10 @@ Two delivery shapes land on ``POST /triggers/webhook``:
 * **Envelope / relay delivery** (the pass #51 + N4 contract) — JSON
   body ``{"trigger_id": "<id>", "secret": "<optional>", "payload":
   {...}, "signature": "<hmac, for hmac schemes>", "timestamp": "<ts>",
-  "event_id": "<idempotency key>"}``. The signature travels outside
-  the signed bytes, in the query string (``?signature=...``).
+  "event_id": "<idempotency key>"}``. The signature travels in the
+  envelope body (or the provider header) — never the query string:
+  dispatch refuses credential query parameters (``?secret=``,
+  ``?signature=``) on every route, this one included.
 * **Direct provider delivery** — the provider's event as the body
   (``trigger_id`` is NOT in it), the trigger identified in the query
   string (``?trigger=<id>``), the signature in the provider's header
@@ -113,10 +115,7 @@ def register_trigger_routes(server: Any, context: Any) -> Any:
         )
         if header_sig:
             candidates.append(header_sig)
-        envelope_sig = (
-            str(data.get("signature") or "")
-            or str(query.get("signature") or "")
-        )
+        envelope_sig = str(data.get("signature") or "")
         if envelope_sig and envelope_sig not in candidates:
             candidates.append(envelope_sig)
         if not candidates:
@@ -137,7 +136,7 @@ def register_trigger_routes(server: Any, context: Any) -> Any:
                 result = engine.fire_webhook(
                     trigger_id,
                     payload=payload,
-                    secret=data.get("secret") or query.get("secret"),
+                    secret=data.get("secret"),
                     signature=signature,
                     timestamp=data.get("timestamp")
                     or query.get("timestamp"),

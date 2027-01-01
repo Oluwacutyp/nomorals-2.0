@@ -803,7 +803,7 @@ class InferenceJobStore:
         with self._lock:
             job = self._jobs.get(str(token or ""))
             if job is None:
-                raise ValidationError(f"unknown job token {token!r}")
+                raise ValidationError("unknown job token")
             if InferenceJobStatus.is_terminal(job.status):
                 raise IllegalTransition(
                     f"cannot bind a provider to a {job.status} job")
@@ -828,7 +828,7 @@ class InferenceJobStore:
         """The single-job poll answer: ``{success, state}``."""
         job = self.get(token)
         if job is None:
-            raise ValidationError(f"unknown job token {token!r}")
+            raise ValidationError("unknown job token")
         return {"success": True, "state": job.to_state()}
 
     def job_status_batch(self, tokens: list[str]) -> dict[str, Any]:
@@ -841,7 +841,7 @@ class InferenceJobStore:
             if job is None:
                 states.append({
                     "job_token": str(token),
-                    "error": f"unknown job token {token!r}",
+                    "error": "unknown job token",
                 })
             else:
                 states.append(job.to_state())
@@ -872,7 +872,7 @@ class InferenceJobStore:
         with self._lock:
             job = self._jobs.get(str(token or ""))
             if job is None:
-                raise ValidationError(f"unknown job token {token!r}")
+                raise ValidationError("unknown job token")
             allowed = TRANSITIONS.get(job.status, frozenset())
             if target not in allowed:
                 raise IllegalTransition(
@@ -907,7 +907,7 @@ class InferenceJobStore:
         with self._lock:
             job = self._jobs.get(str(token or ""))
             if job is None:
-                raise ValidationError(f"unknown job token {token!r}")
+                raise ValidationError("unknown job token")
             if job.status != InferenceJobStatus.STARTED:
                 raise IllegalTransition(
                     f"cannot report progress on a {job.status} job")
@@ -947,7 +947,7 @@ class InferenceJobStore:
         with self._lock:
             job = self._jobs.get(str(token or ""))
             if job is None:
-                raise ValidationError(f"unknown job token {token!r}")
+                raise ValidationError("unknown job token")
             if job.status != InferenceJobStatus.STARTED:
                 raise IllegalTransition(
                     "record_attempt_failure needs a started job, got "
@@ -986,7 +986,7 @@ class InferenceJobStore:
         """
         job = self.get(token)
         if job is None:
-            raise ValidationError(f"unknown job token {token!r}")
+            raise ValidationError("unknown job token")
         if job.status != InferenceJobStatus.PENDING:
             raise IllegalTransition(
                 f"run_local needs a pending job, got {job.status}")
