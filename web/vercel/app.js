@@ -1600,6 +1600,16 @@ function cleanPin(raw) {
       raw.attachment_name) {
     out.attachment_name = raw.attachment_name.slice(0, 200);
   }
+  if (["image", "audio", "video", "document", "voice",
+      "file"].indexOf(raw.attachment_kind) >= 0) {
+    out.attachment_kind = raw.attachment_kind;
+  }
+  if ((out.attachment_kind || out.attachment_name) &&
+      typeof raw.attachment_count === "number" &&
+      raw.attachment_count > 0) {
+    out.attachment_count = Math.min(10,
+      Math.floor(raw.attachment_count));
+  }
   return out;
 }
 function cleanPins(raw) {
@@ -1625,9 +1635,15 @@ function pinLabel(pin) {
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.length > 140
     ? p.text.slice(0, 140) + "…" : p.text;
-  if (!text && p.attachment_name) {
-    text = "[" + p.attachment_name + "]";
+  var media = "";
+  if (p.attachment_kind || p.attachment_name) {
+    media = "[" + (p.attachment_kind
+      ? p.attachment_kind + (p.attachment_name
+          ? ": " + p.attachment_name : "")
+      : p.attachment_name) + "]";
   }
+  if (!text) text = media;
+  else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Pinned · " + who + ": " + text +
     (p.edited ? " (edited)" : "");
@@ -1651,6 +1667,109 @@ function visiblePins(pins, floor) {
     return !(typeof p.seq === "number" && floor > 0 &&
       p.seq <= floor);
   });
+}
+function pinHasMedia(pin) {
+  var p = cleanPin(pin);
+  return !!(p && !p.deleted && !p.unavailable &&
+    (p.attachment_name || p.attachment_kind ||
+     p.attachment_count));
+}
+function filterPins(pins, floor, query, role, media,
+    retainedIds) {
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var wantRole = role === "user" ? "you" : role;
+  if (wantRole !== "you" && wantRole !== "devon") {
+    wantRole = "all";
+  }
+  var wantMedia = media === true ? "with" : media;
+  if (wantMedia !== "with" && wantMedia !== "without") {
+    wantMedia = "all";
+  }
+  var retained = {};
+  (Array.isArray(retainedIds) ? retainedIds : [])
+    .slice(0, 500).forEach(function (id) {
+      if (typeof id === "string" &&
+          /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        retained[id] = true;
+      }
+    });
+  var shown = visiblePins(pins, floor);
+  var retainedTotal = 0, unknown = 0;
+  var items = [];
+  shown.forEach(function (pin) {
+    var isRetained = !!retained[pin.id];
+    if (isRetained) retainedTotal++;
+    var gone = pin.deleted === true ||
+      pin.unavailable === true;
+    if (gone) unknown++;
+    if (wantRole !== "all" &&
+        (gone || pin.role !== wantRole)) return;
+    if (wantMedia !== "all") {
+      if (gone) return;
+      if (wantMedia === "with" &&
+          !pinHasMedia(pin)) return;
+      if (wantMedia === "without" &&
+          pinHasMedia(pin)) return;
+    }
+    if (q) {
+      var hay = [
+        gone ? pinLabel(pin)
+          : (pin.role === "devon" ? "devon" : "you"),
+        gone ? "" : pin.text,
+        gone ? "" : (pin.attachment_name || ""),
+        gone ? "" : (pin.attachment_kind || ""),
+        pin.edited === true ? "edited" : "",
+        isRetained ? "retained" : "outside retained",
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return;
+    }
+    var copy = {};
+    Object.keys(pin).forEach(function (k) {
+      copy[k] = pin[k];
+    });
+    copy.retained = isRetained;
+    items.push(copy);
+  });
+  return { items: items, total: shown.length,
+    matching: items.length, retained: retainedTotal,
+    outside: shown.length - retainedTotal,
+    unknown: unknown, query: q, role: wantRole,
+    media: wantMedia };
+}
+function pinnedSearchHeader(panel) {
+  var p = panel || {};
+  var head = "Pinned messages synced from Devon: " +
+    (p.total || 0) + " pinned here — " +
+    (p.retained || 0) + " in this browser's retained " +
+    "window, " + (p.outside || 0) + " outside it " +
+    "(still pinned; jumping to one may need a device " +
+    "that kept it).";
+  if (!p.total) {
+    return head + " Nothing pinned yet — Pin on any " +
+      "message keeps it in this list on every synced " +
+      "device.";
+  }
+  var filters = [];
+  if (p.query) filters.push("matching \"" + p.query + "\"");
+  if (p.role === "you") filters.push("from you");
+  if (p.role === "devon") filters.push("from Devon");
+  if (p.media === "with") filters.push("with media");
+  if (p.media === "without") filters.push("without media");
+  if (filters.length) {
+    head += " Showing " + (p.matching || 0) + " " +
+      filters.join(", ") + ".";
+    if (!p.matching) {
+      head += " No pinned message matches those filters.";
+    }
+  }
+  if (p.unknown && (p.role !== "all" ||
+      p.media !== "all")) {
+    head += " Deleted or aged-out pinned messages have " +
+      "no sender or media details, so sender/media " +
+      "filters hide them.";
+  }
+  return head;
 }
 /* pins:end */
 /* saved:start — pure saved-message logic, node-tested by
@@ -5066,13 +5185,38 @@ function searchFilterStatusText(rawQuery, rawFilters,
   }
   function renderPins() {
     var bar = $("chat-pin-bar");
+    var filters = $("chat-pin-filters");
+    var shown = visiblePins(chatPins, chatSyncFloor);
+    if (filters) filters.hidden = !shown.length;
     if (!bar) return;
     bar.innerHTML = "";
-    var shown = visiblePins(chatPins, chatSyncFloor);
     bar.hidden = !shown.length;
-    shown.forEach(function (pin) {
+    if (!shown.length) return;
+    var search = $("chat-pin-search");
+    var role = $("chat-pin-role");
+    var media = $("chat-pin-media");
+    var retainedIds = chatTranscript.filter(function (e) {
+      return e && e.id && !(typeof e.seq === "number" &&
+        chatSyncFloor > 0 && e.seq <= chatSyncFloor);
+    }).map(function (e) { return e.id; });
+    var panel = filterPins(chatPins, chatSyncFloor,
+      search ? search.value : "",
+      role ? role.value : "all",
+      media ? media.value : "all", retainedIds);
+    var status = $("chat-pin-status");
+    if (status) {
+      status.textContent = pinnedSearchHeader(panel);
+    }
+    if (!panel.items.length) {
+      bar.appendChild(el("div", "chat-pin-empty",
+        "No pinned message matches those filters."));
+      return;
+    }
+    panel.items.forEach(function (pin) {
       var item = el("div", "chat-pin-item");
-      var jump = el("button", "chat-pin-jump", pinLabel(pin));
+      var jump = el("button", "chat-pin-jump",
+        pinLabel(pin) + (pin.retained ? ""
+          : " · outside this browser's retained window"));
       jump.type = "button";
       jump.addEventListener("click", function () {
         jumpToPin(pin);
@@ -5222,6 +5366,14 @@ function searchFilterStatusText(rawQuery, rawFilters,
       renderSaved();
     });
   }
+  ["chat-pin-search", "chat-pin-role",
+   "chat-pin-media"].forEach(function (id) {
+    var control = $(id);
+    if (control) {
+      control.addEventListener("input", renderPins);
+      control.addEventListener("change", renderPins);
+    }
+  });
   ["chat-saved-search", "chat-saved-role",
    "chat-saved-media"].forEach(function (id) {
     var control = $(id);

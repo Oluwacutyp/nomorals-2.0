@@ -62,6 +62,12 @@
         <label><input id="chat-search-to" type="date" aria-label="Search to date" hidden></label>
         <span id="chat-search-status" class="field-hint" role="status"></span>
       </div>
+      <div id="chat-pin-filters" hidden>
+        <input id="chat-pin-search" type="search" placeholder="Search pinned messages" aria-label="Search pinned messages">
+        <label>From <select id="chat-pin-role" aria-label="Filter pinned by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+        <label>Media <select id="chat-pin-media" aria-label="Filter pinned by media"><option value="all">All</option><option value="with">With media</option><option value="without">Without media</option></select></label>
+        <span id="chat-pin-status" class="field-hint" role="status"></span>
+      </div>
       <div id="chat-pin-bar" class="chat-pin-bar" hidden aria-label="Pinned messages"></div>
       <button id="chat-saved-toggle" class="btn btn-ghost chat-saved-toggle" type="button" aria-expanded="false" aria-controls="chat-saved-bar">Saved (0) — show</button>
       <div id="chat-saved-filters" hidden>
