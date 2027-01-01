@@ -2046,6 +2046,42 @@ function clearLocalKeep(entry) {
      entry.sending === true);
 }
 /* clearlocalkeep:end */
+/* pendingcancel:start — pure pending-cancel
+ * confirmation logic, node-tested by extraction;
+ * identical in both UIs. Deleting one synced message
+ * and both clears ask first, but Cancel queued,
+ * Dismiss undelivered and Cancel scheduled fired on
+ * one click: none had reached Devon (scheduled now
+ * never will), there is no undo and no copy is kept,
+ * and a queued/undelivered note's only resendable
+ * copy lives in this browser -- Dismiss sits beside
+ * Resend. Every handler confirms through this text
+ * before touching outbox, transcript, sync or server
+ * state, so cancelling the dialog changes nothing. */
+function pendingCancelConfirmText(kind, mine) {
+  var fate = "This cannot be undone and no copy " +
+    "is kept.";
+  if (kind === "queued")
+    return (mine === false
+      ? "Cancel that queued message on your other " +
+        "device? It has not been sent and will not " +
+        "be sent. "
+      : "Cancel this queued message? It has not " +
+        "been sent and will not be sent. ") + fate;
+  if (kind === "undelivered")
+    return (mine === false
+      ? "Dismiss that undelivered message on your " +
+        "other device? It never reached Devon. "
+      : "Dismiss this undelivered message? It " +
+        "never reached Devon, and this browser " +
+        "holds its only resendable copy. ") + fate;
+  if (kind === "scheduled")
+    return "Cancel this scheduled message? It " +
+      "will not be sent. " + fate;
+  return "Cancel this pending message? It will " +
+    "not be sent. " + fate;
+}
+/* pendingcancel:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -17100,6 +17136,8 @@ function panelCacheLive(id,entries,floor){
     var mine = outbox.some(function (q) {
       return q.client_id === clientId;
     });
+    if (!confirm(pendingCancelConfirmText("queued", mine)))
+      return;
     if (!mine) {
       outboxSyncRecord("cancel", clientId);
       $("chat-meta").textContent =
@@ -17928,6 +17966,8 @@ function panelCacheLive(id,entries,floor){
       btn.setAttribute("data-sched-focus",
         scheduledFocusKey(item.id, "cancel"));
       btn.addEventListener("click", function () {
+        if (!confirm(pendingCancelConfirmText(
+            "scheduled", true))) return;
         api("/console/scheduled/cancel", { method: "POST",
           body: { id: item.id } }).then(function () {
           setSchedState("Scheduled message cancelled - " +
@@ -19355,6 +19395,8 @@ function panelCacheLive(id,entries,floor){
     var drop = undeliveredDismissIndexes(
       chatTranscript, index);
     if (!drop.length) return;
+    if (!confirm(pendingCancelConfirmText(
+        "undelivered", true))) return;
     var gone = chatTranscript[index];
     if (gone && gone.client_id) {
       undeliveredSyncRecord("resolve",
@@ -19520,6 +19562,8 @@ function panelCacheLive(id,entries,floor){
       (function (idx, r) {
         db.addEventListener("click", function () {
           if (r.mine === false) {
+            if (!confirm(pendingCancelConfirmText(
+                "undelivered", false))) return;
             undeliveredSyncRecord("resolve",
               r.client_id);
             renderUndeliveredPanel();
