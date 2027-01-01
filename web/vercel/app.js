@@ -6537,7 +6537,7 @@ function cleanPin(raw) {
 }
 function cleanPins(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.slice(0, 20).forEach(function (item) {
     var pin = cleanPin(item);
     if (pin && !seen[pin.id]) {
@@ -6616,7 +6616,7 @@ function filterPins(pins, floor, query, role, media,
   if (wantMedia !== "with" && wantMedia !== "without") {
     wantMedia = "all";
   }
-  var retained = {};
+  var retained = Object.create(null);
   (Array.isArray(retainedIds) ? retainedIds : [])
     .slice(0, 500).forEach(function (id) {
       if (typeof id === "string" &&
@@ -6769,7 +6769,7 @@ function cleanSavedItem(raw) {
 }
 function cleanSaved(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.slice(0, 200).forEach(function (item) {
     var saved = cleanSavedItem(item);
     if (saved && !seen[saved.id]) {
@@ -6854,7 +6854,7 @@ function filterSaved(saved, floor, query, role, media,
   if (wantMedia !== "with" && wantMedia !== "without") {
     wantMedia = "all";
   }
-  var retained = {};
+  var retained = Object.create(null);
   (Array.isArray(retainedIds) ? retainedIds : [])
     .slice(0, 500).forEach(function (id) {
       if (typeof id === "string" &&
@@ -7004,7 +7004,7 @@ function cleanReminderItem(raw) {
 }
 function cleanReminders(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.slice(0, 50).forEach(function (item) {
     var reminder = cleanReminderItem(item);
     if (reminder && !seen[reminder.reminder_id]) {
@@ -7139,7 +7139,7 @@ function filterReminders(reminders, floor, query, role,
   if (wantMedia !== "with" && wantMedia !== "without") {
     wantMedia = "all";
   }
-  var retained = {};
+  var retained = Object.create(null);
   (Array.isArray(retainedIds) ? retainedIds : [])
     .slice(0, 500).forEach(function (id) {
       if (typeof id === "string" &&
@@ -7648,7 +7648,7 @@ function cleanReaction(raw) {
 }
 function cleanReactions(raw) {
   if (!Array.isArray(raw)) return [];
-  var out = [], seen = {};
+  var out = [], seen = Object.create(null);
   raw.slice(0, 500).forEach(function (item) {
     var r = cleanReaction(item);
     if (r && !seen[r.id]) { seen[r.id] = true; out.push(r); }
@@ -9678,7 +9678,7 @@ function buildActivityOverview(rawEntries, floor, tz,
     latest: { today: null, yesterday: null,
       you: null, devon: null, overall: null },
     items: [], query: q, day: df, sender: sf };
-  var seenMedia = {};
+  var seenMedia = Object.create(null);
   entries.forEach(function (entry, idx) {
     if (!entry || typeof entry !== "object") return;
     var role = entry.role === "user" ? "you"
@@ -11029,14 +11029,14 @@ function buildTranscriptExport(entries, pins, reactions, floor,
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var shownPins = visiblePins(pins, fl);
-  var pinnedIds = {};
+  var pinnedIds = Object.create(null);
   shownPins.forEach(function (p) { pinnedIds[p.id] = true; });
   var shownReactions = visibleReactions(reactions, fl);
   var shownSaved = visibleSaved(saved, fl);
-  var savedIds = {};
+  var savedIds = Object.create(null);
   shownSaved.forEach(function (p) { savedIds[p.id] = true; });
   var shownReminders = visibleReminders(reminders, fl);
-  var remindersById = {};
+  var remindersById = Object.create(null);
   shownReminders.forEach(function (r) {
     if (!remindersById[r.id]) remindersById[r.id] = [];
     remindersById[r.id].push(r);
@@ -11120,7 +11120,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
       }
       item.quote = exportedQuote;
     }
-    var list = [], seen = {};
+    var list = [], seen = Object.create(null);
     (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
       : []).forEach(function (m) {
         var d = exportAttachment(m);
@@ -11353,7 +11353,7 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
       item.quote = quote;
       if (!item.reply_to) item.reply_to = quote.id;
     }
-    var list = [], seen = {};
+    var list = [], seen = Object.create(null);
     (Array.isArray(raw.attachments)
       ? raw.attachments.slice(0, 10) : [])
       .forEach(function (m) {
@@ -11445,7 +11445,8 @@ function parseTranscriptImport(rawText) {
     "saved_on");
   reminders = importMarks(reminders, data.reminders,
     "reminder_id", "set_on");
-  var pinnedIds = {}, savedIds = {};
+  var pinnedIds = Object.create(null),
+      savedIds = Object.create(null);
   pins.forEach(function (p) { pinnedIds[p.id] = true; });
   saved.forEach(function (p) { savedIds[p.id] = true; });
   var entries = [], dropped = 0;
@@ -11584,7 +11585,7 @@ function buildTranscriptStats(entries, pins, reactions, floor,
     daysActive: 0, firstDay: "", lastDay: "",
     busiestDay: "", busiestCount: 0, noTime: 0,
     zone: stampZone(tz), serverZone: !!cleanTimezone(tz) };
-  var ids = {}, days = {};
+  var ids = Object.create(null), days = {};
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
     var role = e.role === "user" ? "you" : e.role;
@@ -11632,7 +11633,7 @@ function buildTranscriptStats(entries, pins, reactions, floor,
     if (typeof e.text === "string") {
       stats.characters += Math.min(e.text.length, 20000);
     }
-    var list = [], seen = {};
+    var list = [], seen = Object.create(null);
     (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
       : []).forEach(function (m) {
         var d = exportAttachment(m);
@@ -13175,7 +13176,7 @@ function searchDateZoneNote(raw, tz) {
     "number never match a date filter.";
 }
 function searchIdSet(list) {
-  var set = {};
+  var set = Object.create(null);
   (Array.isArray(list) ? list : []).slice(0, 1000)
     .forEach(function (item) {
       var id = typeof item === "string" ? item
