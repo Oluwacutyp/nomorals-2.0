@@ -1990,7 +1990,7 @@ function markFocusKey(panel, id, action) {
     pin: ["jump", "unpin"],
     saved: ["jump", "unsave"],
     remind: ["jump", "1h", "tomorrow", "cancel",
-      "undo"],
+      "undo", "undosnooze"],
     outbox: ["retry", "cancel"],
     undelivered: ["resend", "dismiss"]
   };
@@ -2166,6 +2166,46 @@ function remindCancelConfirmText(item, nowMs) {
     "undone.";
 }
 /* remindcancel:end */
+/* remindsnooze:start — pure reminder-snooze
+ * undo logic, node-tested by extraction;
+ * identical in both UIs. Snooze +1h / tomorrow
+ * 9am moved a reminder on one click with no
+ * undo and the original exact time kept
+ * nowhere: a stray click beside Cancel lost a
+ * custom due time, and tomorrow-9am on a
+ * reminder set weeks out even moved it
+ * earlier. A snooze now leaves an Undo door
+ * that moves the same reminder back to exactly
+ * its original time while that time is still
+ * ahead; the reminder record exists even for a
+ * deleted or aged-out message, so undo works
+ * there too. No move, a past original, or junk
+ * never restores. */
+function remindSnoozeUndoPlan(item, newAtMs, nowMs) {
+  if (!item || typeof item !== "object" ||
+      typeof item.reminder_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(item.reminder_id) ||
+      typeof item.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(item.id) ||
+      typeof item.remind_at !== "number" ||
+      !isFinite(item.remind_at) || item.remind_at <= 0 ||
+      item.remind_at >= 4102444800 ||
+      typeof newAtMs !== "number" ||
+      !isFinite(newAtMs) ||
+      typeof nowMs !== "number" || !isFinite(nowMs))
+    return { undo: null };
+  var atMs = item.remind_at * 1000;
+  if (atMs <= nowMs + 4000 ||
+      atMs > nowMs + 366 * 24 * 3600 * 1000 ||
+      newAtMs <= nowMs + 4000 ||
+      newAtMs > nowMs + 366 * 24 * 3600 * 1000 ||
+      newAtMs === atMs)
+    return { undo: null };
+  return { undo: { reminder_id: item.reminder_id,
+    id: item.id, remind_at: item.remind_at,
+    snoozed_at: newAtMs / 1000 } };
+}
+/* remindsnooze:end */
 /* schedcomposer:start — pure scheduled-composer race
  * logic, node-tested by extraction; identical in both
  * UIs. Scheduling captures the composer words but the box
@@ -15952,6 +15992,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }
     var undoRow = remindUndoRow();
     if (undoRow) bar.appendChild(undoRow);
+    var snoozeUndoRow = remindSnoozeUndoRow();
+    if (snoozeUndoRow) bar.appendChild(snoozeUndoRow);
     if (!panel.items.length) {
       var empty = el("div", "chat-remind-empty",
         panel.total
@@ -15961,8 +16003,10 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
             "the time you pick, on every synced device.");
       bar.appendChild(empty);
       restoreMarkFocus("remind", bar,
-        lastCancelledReminder
-          ? [lastCancelledReminder.reminder_id] : []);
+        (lastCancelledReminder
+          ? [lastCancelledReminder.reminder_id] : [])
+        .concat(lastSnoozedReminder
+          ? [lastSnoozedReminder.reminder_id] : []));
       return;
     }
     panel.items.forEach(function (item) {
@@ -16011,7 +16055,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       panel.items.map(function (item) {
         return item.reminder_id;
       }).concat(lastCancelledReminder
-        ? [lastCancelledReminder.reminder_id] : []));
+        ? [lastCancelledReminder.reminder_id] : [])
+        .concat(lastSnoozedReminder
+          ? [lastSnoozedReminder.reminder_id] : []));
   }
   var remindRowInFlight = [];
   function snoozeReminder(item, kind) {
@@ -16035,6 +16081,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     }).then(function (d) {
       remindRowInFlight = remindRowSettlePlan(
         remindRowInFlight, item && item.reminder_id);
+      lastSnoozedReminder =
+        remindSnoozeUndoPlan(item, atMs,
+          Date.now()).undo;
       if (markListMutationSettlePlan(
           markListMutations, "remind", mutation).apply) {
         chatReminders =
@@ -16044,7 +16093,10 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       toast("Reminder snoozed — Devon will surface " +
         "that message " +
         reminderWhenText(atMs, Date.now()) +
-        ", on every synced device.");
+        ", on every synced device." +
+        (lastSnoozedReminder
+          ? " Undo in this panel moves it back to " +
+            "exactly the original time." : ""));
     }).catch(function (err) {
       remindRowInFlight = remindRowSettlePlan(
         remindRowInFlight, item && item.reminder_id);
@@ -16154,6 +16206,79 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     });
   }
   var lastCancelledReminder = null;
+  var lastSnoozedReminder = null;
+  function remindSnoozeUndoRow() {
+    if (!lastSnoozedReminder) return null;
+    if (!remindSnoozeUndoPlan(lastSnoozedReminder,
+        lastSnoozedReminder.snoozed_at * 1000,
+        Date.now()).undo) {
+      lastSnoozedReminder = null;
+      return null;
+    }
+    var row = el("div", "chat-remind-item");
+    var undo = el("button",
+      "btn btn-ghost chat-remind-undo",
+      "Undo snooze — move that reminder back to " +
+      "exactly the original time");
+    undo.type = "button";
+    undo.setAttribute("data-mark-focus",
+      markFocusKey("remind",
+        lastSnoozedReminder.reminder_id,
+        "undosnooze"));
+    undo.addEventListener("click", function () {
+      undoSnoozeReminder();
+    });
+    row.appendChild(undo);
+    return row;
+  }
+  function undoSnoozeReminder() {
+    var plan = lastSnoozedReminder
+      ? remindSnoozeUndoPlan(lastSnoozedReminder,
+          lastSnoozedReminder.snoozed_at * 1000,
+          Date.now())
+      : { undo: null };
+    if (!plan.undo) {
+      lastSnoozedReminder = null;
+      renderReminders();
+      toast("That reminder can no longer be moved " +
+        "back to its original time.", "err");
+      return;
+    }
+    var begin = remindRowBeginPlan(remindRowInFlight,
+      plan.undo.reminder_id);
+    if (!begin.send) { toast(begin.note, "err"); return; }
+    remindRowInFlight = begin.inFlight;
+    markListMutations =
+      markListBumpPlan(markListMutations, "remind");
+    var mutation = markListMutations.remind;
+    api("/console/reminders/snooze", {
+      method: "POST",
+      body: { id: plan.undo.reminder_id,
+        remind_at: plan.undo.remind_at },
+    }).then(function (d) {
+      remindRowInFlight = remindRowSettlePlan(
+        remindRowInFlight, plan.undo.reminder_id);
+      lastSnoozedReminder = null;
+      if (markListMutationSettlePlan(
+          markListMutations, "remind", mutation).apply) {
+        chatReminders =
+          cleanReminders(d && d.reminders);
+        renderReminders();
+      } else syncTranscript();
+      toast("Reminder moved back — Devon will surface " +
+        "that message " +
+        reminderWhenText(plan.undo.remind_at * 1000,
+          Date.now()) +
+        ", on every synced device.");
+    }).catch(function (err) {
+      remindRowInFlight = remindRowSettlePlan(
+        remindRowInFlight, plan.undo.reminder_id);
+      lastSnoozedReminder = null;
+      renderReminders();
+      toast("Could not move that reminder back: " +
+        err.message, "err");
+    });
+  }
   function remindUndoRow() {
     if (!lastCancelledReminder) return null;
     if (!remindCancelUndoPlan(lastCancelledReminder,
@@ -16240,6 +16365,10 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
         remindRowInFlight, reminderId);
       lastCancelledReminder =
         remindCancelUndoPlan(item, Date.now()).undo;
+      if (lastSnoozedReminder &&
+          lastSnoozedReminder.reminder_id ===
+            reminderId)
+        lastSnoozedReminder = null;
       if (markListMutationSettlePlan(
           markListMutations, "remind", mutation).apply) {
         chatReminders =
