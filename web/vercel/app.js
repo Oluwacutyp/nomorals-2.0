@@ -1951,6 +1951,33 @@ function rescheduleScheduledAt(kind, item, nowMs) {
   return NaN;
 }
 /* scheduled:end */
+/* schedfocus:start — pure scheduled-row focus logic,
+ * node-tested by extraction; identical in both UIs.
+ * The list rebuilds on a timer; a focused row button
+ * keeps its identity by scheduled id + action, never
+ * by its words, and a gone row invents no focus. */
+function scheduledFocusKey(id, action) {
+  if (typeof id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return "";
+  if (action !== "1h" && action !== "tomorrow" &&
+      action !== "cancel") return "";
+  return id + "|" + action;
+}
+function scheduledFocusPlan(savedKey, items) {
+  if (typeof savedKey !== "string" ||
+      !Array.isArray(items)) return null;
+  var cut = savedKey.lastIndexOf("|");
+  if (cut < 1) return null;
+  var id = savedKey.slice(0, cut);
+  var action = savedKey.slice(cut + 1);
+  if (scheduledFocusKey(id, action) !== savedKey)
+    return null;
+  for (var i = 0; i < items.length; i++) {
+    if (items[i] && items[i].id === id) return savedKey;
+  }
+  return null;
+}
+/* schedfocus:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -17630,6 +17657,28 @@ function panelCacheLive(id,entries,floor){
     if (elx) elx.textContent = note || "";
   }
   var schedItems = [];
+  var schedFocusStash = null;
+  function stashSchedFocus(box) {
+    schedFocusStash = null;
+    var a = document.activeElement;
+    if (!box || !a || !box.contains(a) ||
+        !a.getAttribute) return;
+    schedFocusStash = a.getAttribute("data-sched-focus");
+  }
+  function restoreSchedFocus(box, items) {
+    var plan = scheduledFocusPlan(schedFocusStash, items);
+    schedFocusStash = null;
+    if (!plan || !box) return;
+    var buttons =
+      box.querySelectorAll("[data-sched-focus]");
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i].getAttribute("data-sched-focus") ===
+          plan) {
+        buttons[i].focus();
+        return;
+      }
+    }
+  }
   function renderScheduled(items) {
     if (items !== undefined) schedItems = items;
     renderPendingOverview();
@@ -17647,12 +17696,14 @@ function panelCacheLive(id,entries,floor){
     if (status) {
       status.textContent = scheduledSearchHeader(panel);
     }
+    stashSchedFocus(box);
     box.textContent = "";
     if (panel.total && !panel.items.length) {
       var empty = document.createElement("div");
       empty.textContent = "No pending scheduled " +
         "message matches those filters.";
       box.appendChild(empty);
+      restoreSchedFocus(box, panel.items);
       return;
     }
     panel.items.forEach(function (item) {
@@ -17669,6 +17720,8 @@ function panelCacheLive(id,entries,floor){
           sn.type = "button";
           sn.className = "btn btn-ghost";
           sn.textContent = pair[1];
+          sn.setAttribute("data-sched-focus",
+            scheduledFocusKey(item.id, pair[0]));
           sn.addEventListener("click", function () {
             rescheduleScheduled(item, pair[0]);
           });
@@ -17678,6 +17731,8 @@ function panelCacheLive(id,entries,floor){
       btn.type = "button";
       btn.className = "btn btn-ghost";
       btn.textContent = "Cancel";
+      btn.setAttribute("data-sched-focus",
+        scheduledFocusKey(item.id, "cancel"));
       btn.addEventListener("click", function () {
         api("/console/scheduled/cancel", { method: "POST",
           body: { id: item.id } }).then(function () {
@@ -17691,6 +17746,7 @@ function panelCacheLive(id,entries,floor){
       row.appendChild(btn);
       box.appendChild(row);
     });
+    restoreSchedFocus(box, panel.items);
   }
   function rescheduleScheduled(item, kind) {
     var atMs = rescheduleScheduledAt(kind, item,
