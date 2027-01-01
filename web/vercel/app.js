@@ -2010,6 +2010,48 @@ function markFocusPlan(savedKey, panel, ids) {
   return null;
 }
 /* markfocus:end */
+/* clearconfirm:start — pure clear-everywhere
+ * confirmation logic, node-tested by extraction;
+ * identical in both UIs. Deleting one message asks
+ * first; clearing everywhere (synced transcript on
+ * every device, pins/saved/reactions removed,
+ * reminders cancelled, irreversible) must ask too,
+ * and must name that scheduled messages are NOT
+ * cancelled and will still send. */
+function clearConfirmCount(n) {
+  if (typeof n !== "number" || !isFinite(n) || n <= 0)
+    return 0;
+  return Math.floor(n);
+}
+function clearEverywhereConfirmText(scheduledCount,
+    reminderCount) {
+  var s = clearConfirmCount(scheduledCount);
+  var r = clearConfirmCount(reminderCount);
+  var lines = [
+    "Clear the synced transcript on every device? " +
+      "This cannot be undone.",
+    "Pins, saved messages and reactions are removed" +
+      (r ? ", and " + r + " reminder(s) will be " +
+        "cancelled." : ", and reminders are cancelled."),
+    s ? s + " scheduled message(s) will NOT be " +
+        "cancelled — they will still send at their " +
+        "time. Cancel them in Scheduled first if you " +
+        "do not want that."
+      : "Scheduled messages are not cancelled by " +
+        "this — cancel any in Scheduled first if you " +
+        "do not want them to send.",
+    "Undelivered notes stay on the device that wrote " +
+      "them. Devon's memory and session are untouched."
+  ];
+  return lines.join("\n\n");
+}
+function clearEverywhereDoneText(scheduledCount) {
+  var s = clearConfirmCount(scheduledCount);
+  if (!s) return "";
+  return " " + s + " scheduled message(s) were not " +
+    "cancelled and will still send at their time.";
+}
+/* clearconfirm:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -21405,6 +21447,8 @@ function panelCacheLive(id,entries,floor){
     });
   var chatClearAll = $("chat-clear-all");
   if (chatClearAll) chatClearAll.addEventListener("click", function () {
+    if (!confirm(clearEverywhereConfirmText(
+        schedItems.length, chatReminders.length))) return;
     api("/console/transcript/clear", { method: "POST", body: {} })
       .then(function (d) {
         chatSyncEpoch = (d && d.epoch) || chatSyncEpoch;
@@ -21436,7 +21480,8 @@ function panelCacheLive(id,entries,floor){
         chatAdd("devon", "Synced transcript cleared everywhere — " +
           "other devices drop their synced copy on next sync. " +
           "Undelivered notes stay on the device that wrote them. " +
-          "My memory and session are untouched.", false);
+          "My memory and session are untouched." +
+          clearEverywhereDoneText(schedItems.length), false);
       })
       .catch(function (err) {
         toast("Could not clear everywhere: " + err.message, "err");

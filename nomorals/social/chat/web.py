@@ -2228,6 +2228,48 @@ function markFocusPlan(savedKey, panel, ids) {
   return null;
 }
 /* markfocus:end */
+/* clearconfirm:start — pure clear-everywhere
+ * confirmation logic, node-tested by extraction;
+ * identical in both UIs. Deleting one message asks
+ * first; clearing everywhere (synced transcript on
+ * every device, pins/saved/reactions removed,
+ * reminders cancelled, irreversible) must ask too,
+ * and must name that scheduled messages are NOT
+ * cancelled and will still send. */
+function clearConfirmCount(n) {
+  if (typeof n !== "number" || !isFinite(n) || n <= 0)
+    return 0;
+  return Math.floor(n);
+}
+function clearEverywhereConfirmText(scheduledCount,
+    reminderCount) {
+  var s = clearConfirmCount(scheduledCount);
+  var r = clearConfirmCount(reminderCount);
+  var lines = [
+    "Clear the synced transcript on every device? " +
+      "This cannot be undone.",
+    "Pins, saved messages and reactions are removed" +
+      (r ? ", and " + r + " reminder(s) will be " +
+        "cancelled." : ", and reminders are cancelled."),
+    s ? s + " scheduled message(s) will NOT be " +
+        "cancelled — they will still send at their " +
+        "time. Cancel them in Scheduled first if you " +
+        "do not want that."
+      : "Scheduled messages are not cancelled by " +
+        "this — cancel any in Scheduled first if you " +
+        "do not want them to send.",
+    "Undelivered notes stay on the device that wrote " +
+      "them. Devon's memory and session are untouched."
+  ];
+  return lines.join("\\n\\n");
+}
+function clearEverywhereDoneText(scheduledCount) {
+  var s = clearConfirmCount(scheduledCount);
+  if (!s) return "";
+  return " " + s + " scheduled message(s) were not " +
+    "cancelled and will still send at their time.";
+}
+/* clearconfirm:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -17521,6 +17563,7 @@ clearTranscriptSearch();renderPins();renderSaved();renderReminders();refreshReac
 "Devon's memory and session are untouched.";};
 var clearAllBtn=document.getElementById("clearall");
 if(clearAllBtn)clearAllBtn.onclick=function(){
+if(!confirm(clearEverywhereConfirmText(schedItems.length,reminderList.length)))return;
 call("/console/transcript/clear",{method:"POST",body:"{}"}).then(function(d){
 syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
 unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();
@@ -17534,7 +17577,8 @@ pins=[];reactions=[];savedList=[];reminderList=[];closeRemindChooser();saveTrans
 clearTranscriptSearch();renderPins();renderSaved();renderReminders();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
-"that wrote them. Devon's memory and session are untouched.";
+"that wrote them. Devon's memory and session are untouched."+
+clearEverywhereDoneText(schedItems.length);
 }).catch(fail);};
 function call(path,opts){opts=opts||{};opts.headers={"Content-Type":"application/json"};
 if(tok())opts.headers["X-Console-Token"]=tok();
