@@ -2179,6 +2179,37 @@ class APIServer:
                 "POST", "/console/transcript/pin",
                 {"id": entry_id, "pinned": pinned})
 
+        @self.route("POST", "/console/transcript/save",
+                    description="Save or unsave one synced Devon "
+                                "web-console transcript entry "
+                                "(owner only)")
+        def console_transcript_save(body: dict[str, Any],
+                                    query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            entry_id = body.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(entry_id):
+                return 400, {"ok": False,
+                             "code": "invalid_entry_id",
+                             "error": "id must be a transcript "
+                                      "entry id; nothing was "
+                                      "changed"}
+            saved = body.get("saved")
+            if not isinstance(saved, bool):
+                return 400, {"ok": False,
+                             "code": "invalid_saved",
+                             "error": "saved must be true or "
+                                      "false; nothing was changed"}
+            # Only id + saved cross the bridge; the adapter
+            # rebuilds the saved snapshot from its own synced
+            # transcript, so claimed words cannot ride along.
+            return server._console_call(
+                "POST", "/console/transcript/save",
+                {"id": entry_id, "saved": saved})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "

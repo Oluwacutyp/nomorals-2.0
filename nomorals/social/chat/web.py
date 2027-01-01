@@ -129,6 +129,20 @@ its own HTTP in-process). Endpoints, all JSON:
   at all — never stale text. Clear-everywhere wipes pins with
   the entries; a this-browser clear hides pins at/under its
   local floor in that browser only.
+* ``POST /console/transcript/save {"id", "saved"}`` saves or
+  unsaves any synced entry (either role; larger bounded
+  count than pins with an honest cap refusal, forged ids
+  refuse, a deleted entry cannot be newly saved). Saved
+  messages are held server-side as entry ids only and ride
+  every ``GET /console/transcript`` as ``saved`` snapshots
+  rebuilt from the current entry, newest saved first, so
+  they sync across devices, an edited saved message shows
+  current words marked edited, and a deleted or aged-out
+  one shows no words at all — never stale text. The saved
+  list sits behind a toggle in both UIs (pins stay the few
+  always-shown highlights). Clear-everywhere wipes saved
+  with the entries; a this-browser clear hides saved
+  at/under its local floor in that browser only.
 * ``POST /console/transcript/react {"id", "emoji"}`` places the
   owner seat's one reaction on any synced entry from a bounded
   emoji set (empty emoji, or the same emoji again, clears it;
@@ -228,7 +242,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row.queued{outline:1px dashed var(--queued)}
 .quote{border-left:3px solid var(--accent);padding:2px 8px;margin-bottom:6px;
 color:var(--quote-text);background:var(--accent-soft);border-radius:6px;font-size:.92em}
-button.reply,button.copybtn,button.listenbtn,button.editbtn,button.deletebtn,button.pinbtn,button.reactbtn{background:none;
+button.reply,button.copybtn,button.listenbtn,button.editbtn,button.deletebtn,button.pinbtn,button.savebtn,button.reactbtn{background:none;
 border:1px solid var(--line);color:var(--muted);padding:2px 10px;
 margin-top:6px;margin-right:6px;font-size:.85em}
 .row.deleted{opacity:.65;font-style:italic}
@@ -278,6 +292,14 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .pinjump{background:none;border:none;color:var(--text);text-align:left;flex:1;padding:2px 4px}
 .pinunpin{background:none;border:1px solid var(--line);color:var(--muted);padding:2px 10px;font-size:.85em}
 .row.pincurrent{outline:2px solid var(--warn);outline-offset:2px}
+#savedtoggle{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;margin:10px 0 0}
+#savedbar{display:flex;flex-direction:column;gap:6px;margin:10px 0;max-height:40vh;overflow-y:auto}
+#savedbar[hidden]{display:none}
+.saveditem{display:flex;gap:8px;align-items:center;border-left:3px solid var(--accent);padding:4px 8px;background:var(--accent-soft);border-radius:6px}
+.savedjump{background:none;border:none;color:var(--text);text-align:left;flex:1;padding:2px 4px}
+.savedunsave{background:none;border:1px solid var(--line);color:var(--muted);padding:2px 10px;font-size:.85em}
+.savedempty{color:var(--muted);font-size:.9em;padding:4px 8px}
+.row.savedcurrent{outline:2px solid var(--accent);outline-offset:2px}
 .reactbar{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
 button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
 button.reactbtn.on{border-color:var(--warn);background:var(--warn-soft);color:var(--text)}
@@ -350,6 +372,8 @@ aria-label="Search transcript" autocomplete="off">
 <button id="searchclear" type="button">Clear search</button>
 <span id="searchstatus" role="status"></span></div>
 <div id="pinbar" hidden aria-label="Pinned messages"></div>
+<button id="savedtoggle" type="button" aria-expanded="false" aria-controls="savedbar">Saved (0) — show</button>
+<div id="savedbar" hidden aria-label="Saved messages"></div>
 <div id="log" aria-live="polite"></div>
 <button id="jumpnew" type="button" hidden>New messages</button>
 <div id="meta" role="status"></div>
@@ -1625,6 +1649,108 @@ function visiblePins(pins, floor) {
   });
 }
 /* pins:end */
+/* saved:start — pure saved-message logic, node-tested by
+ * extraction; identical in both UIs. Saved messages are
+ * server-held entry ids (bounded, newest saved first); the
+ * snapshot shown is rebuilt server-side from the current
+ * entry on every sync, so an edited saved message shows
+ * current words marked edited and a deleted/aged-out one
+ * shows no words at all — never stale. The client only
+ * ever sends the entry id. Distinct from pins: pins are
+ * the few always-shown highlights; saved is the larger
+ * keep-for-later list behind its toggle. */
+function cleanSavedItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
+  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+    ? Math.floor(raw.seq) : 0;
+  var savedTs = (typeof raw.saved_ts === "number" &&
+    isFinite(raw.saved_ts) && raw.saved_ts > 0)
+    ? raw.saved_ts : 0;
+  if (raw.deleted === true) {
+    var gone = { id: raw.id, deleted: true };
+    if (seq) gone.seq = seq;
+    if (savedTs) gone.saved_ts = savedTs;
+    return gone;
+  }
+  if (raw.unavailable === true) {
+    var aged = { id: raw.id, unavailable: true };
+    if (seq) aged.seq = seq;
+    if (savedTs) aged.saved_ts = savedTs;
+    return aged;
+  }
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  if (typeof raw.text !== "string") return null;
+  var out = { id: raw.id, role: role,
+    text: raw.text.slice(0, 1000) };
+  if (raw.edited === true) out.edited = true;
+  if (seq) out.seq = seq;
+  if (savedTs) out.saved_ts = savedTs;
+  if (typeof raw.attachment_name === "string" &&
+      raw.attachment_name) {
+    out.attachment_name = raw.attachment_name.slice(0, 200);
+  }
+  return out;
+}
+function cleanSaved(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 200).forEach(function (item) {
+    var saved = cleanSavedItem(item);
+    if (saved && !seen[saved.id]) {
+      seen[saved.id] = true;
+      out.push(saved);
+    }
+  });
+  return out;
+}
+function savedLabel(item) {
+  var p = cleanSavedItem(item);
+  if (!p) return "";
+  if (p.deleted) return "Saved message was deleted.";
+  if (p.unavailable) {
+    return "Saved message is no longer in the " +
+      "synced transcript.";
+  }
+  var who = p.role === "devon" ? "Devon" : "you";
+  var text = p.text.split(String.fromCharCode(10))
+    .join(" ");
+  if (text.length > 140) text = text.slice(0, 140) + "…";
+  if (!text && p.attachment_name) {
+    text = "[" + p.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return "Saved · " + who + ": " + text +
+    (p.edited ? " (edited)" : "");
+}
+function canSaveEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true &&
+    entry.queued !== true);
+}
+function isSaved(saved, id) {
+  return cleanSaved(saved).some(function (p) {
+    return p.id === id;
+  });
+}
+function visibleSaved(saved, floor) {
+  /* A this-browser clear sets a floor: saved entries at or
+   * under it stay hidden here (their words were cleared
+   * from this browser) even though the server still holds
+   * them for other devices. */
+  return cleanSaved(saved).filter(function (p) {
+    return !(typeof p.seq === "number" && floor > 0 &&
+      p.seq <= floor);
+  });
+}
+function savedToggleLabel(count, open) {
+  return "Saved (" + count + ")" +
+    (open ? " — hide" : " — show");
+}
+/* saved:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -2950,7 +3076,7 @@ function clearTranscriptSearch(){
 var input=document.getElementById("search");
 if(input)input.value="";
 searchPos=-1;applyTranscriptSearch(false);}
-var pendingReply=null,pins=[],reactions=[];
+var pendingReply=null,pins=[],reactions=[],savedList=[],savedOpen=false;
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
 var bar=document.getElementById("replybar"),
@@ -3098,6 +3224,62 @@ b.className="pinbtn";if(b.setAttribute)b.setAttribute("data-pin-id",e.id);
 b.textContent=isPinned(pins,e.id)?"Unpin":"Pin";
 b.onclick=function(){setPin(e.id,!isPinned(pins,e.id));};
 return b;}
+function refreshSaveButtons(){
+document.querySelectorAll("button.savebtn").forEach(function(b){
+b.textContent=isSaved(savedList,b.getAttribute("data-save-id"))?
+"Unsave":"Save";});}
+function jumpToSaved(item){
+var e=null;transcript.forEach(function(x){
+if(x.id===item.id)e=x;});
+if(!e||!e._node){meta.textContent=
+"That saved message is not in this browser's retained "+
+"window — it is still saved on Devon and shows on devices "+
+"that kept it.";return;}
+transcript.forEach(function(x){
+if(x._node)x._node.classList.remove("savedcurrent");});
+e._node.classList.add("savedcurrent");
+if(e._node.scrollIntoView)
+e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+function setSaved(id,want){
+return call("/console/transcript/save",{method:"POST",
+body:JSON.stringify({id:id,saved:want})}).then(function(d){
+savedList=cleanSaved(d.saved_list);renderSaved();refreshSaveButtons();
+meta.textContent=want?
+"Saved — find it under Saved on every synced device.":
+"Unsaved everywhere the synced transcript shows.";
+}).catch(function(err){meta.textContent=
+"Could not "+(want?"save":"unsave")+": "+err.message;});}
+function renderSaved(){var bar=document.getElementById("savedbar");
+var toggle=document.getElementById("savedtoggle");
+var shown=visibleSaved(savedList,syncFloor);
+if(toggle){toggle.textContent=savedToggleLabel(shown.length,savedOpen);
+toggle.setAttribute("aria-expanded",savedOpen?"true":"false");}
+if(!bar)return;bar.innerHTML="";bar.hidden=!savedOpen;
+if(!savedOpen)return;
+if(!shown.length){var empty=document.createElement("div");
+empty.className="savedempty";
+empty.textContent="No saved messages here yet — Save on any "+
+"message keeps it in this list on every synced device.";
+bar.appendChild(empty);return;}
+shown.forEach(function(item){
+var row=document.createElement("div");row.className="saveditem";
+var jump=document.createElement("button");jump.type="button";
+jump.className="savedjump";jump.textContent=savedLabel(item);
+jump.onclick=function(){jumpToSaved(item);};
+row.appendChild(jump);
+var un=document.createElement("button");un.type="button";
+un.className="savedunsave";un.textContent="Unsave";
+un.onclick=function(){setSaved(item.id,false);};
+row.appendChild(un);bar.appendChild(row);});}
+function saveButton(e){if(!canSaveEntry(e))return null;
+var b=document.createElement("button");b.type="button";
+b.className="savebtn";if(b.setAttribute)b.setAttribute("data-save-id",e.id);
+b.textContent=isSaved(savedList,e.id)?"Unsave":"Save";
+b.onclick=function(){setSaved(e.id,!isSaved(savedList,e.id));};
+return b;}
+var savedToggleBtn=document.getElementById("savedtoggle");
+if(savedToggleBtn)savedToggleBtn.onclick=function(){
+savedOpen=!savedOpen;renderSaved();};
 function refreshReactions(){
 if(!document.querySelectorAll)return;
 var shown=visibleReactions(reactions,syncFloor);
@@ -3176,6 +3358,7 @@ cb.onclick=function(){cancelQueued(e.client_id);};
 d.appendChild(cb);}
 editDeleteButtons(e,d);
 var pb=pinButton(e);if(pb)d.appendChild(pb);
+var svb=saveButton(e);if(svb)d.appendChild(svb);
 var xb=reactionBar(e);if(xb)d.appendChild(xb);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
 Object.defineProperty(e,"_displayText",
@@ -3207,7 +3390,7 @@ readAloudState.adopted=false;
 transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
-renderPins();refreshReactions();
+renderPins();renderSaved();refreshReactions();
 var si=document.getElementById("search");
 if(si&&searchQuery(si.value))applyTranscriptSearch(false);
 if(!wasNearAll)window.scrollTo(0,prevY);
@@ -3534,6 +3717,7 @@ d.appendChild(copyButton(entry));
 var lb2=listenButton(entry);if(lb2)d.appendChild(lb2);
 editDeleteButtons(entry,d);
 var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
+var svb2=saveButton(entry);if(svb2)d.appendChild(svb2);
 var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 appendStampDivider(entry||{ts:ts});
@@ -3607,7 +3791,7 @@ try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
 transcript=transcript.filter(function(e){return e.queued;});
 saveTranscript();renderAll();clearReply();
-clearTranscriptSearch();renderPins();refreshReactions();meta.textContent=
+clearTranscriptSearch();renderPins();renderSaved();refreshReactions();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
 "Devon's memory and session are untouched.";};
@@ -3622,8 +3806,8 @@ transcript=transcript.filter(function(e){
 return e.undelivered||e.queued;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
-pins=[];reactions=[];saveTranscript();renderAll();clearReply();
-clearTranscriptSearch();renderPins();meta.textContent=
+pins=[];reactions=[];savedList=[];saveTranscript();renderAll();clearReply();
+clearTranscriptSearch();renderPins();renderSaved();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
 "that wrote them. Devon's memory and session are untouched.";
@@ -3642,7 +3826,7 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    never imports -- it never reached Devon); a server epoch bump
    (clear everywhere) drops this browser's synced copy; the local
    floor keeps a this-browser clear from being resurrected. */
-function mergeServer(entries,updates,pinList,reactionList){var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw){var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -3650,6 +3834,9 @@ if(Array.isArray(reactionList)){
 var cleanedReactions=cleanReactions(reactionList);
 if(JSON.stringify(cleanedReactions)!==JSON.stringify(reactions)){
 reactions=cleanedReactions;refreshReactions();}}
+if(Array.isArray(savedRaw)){var cleanedSaved=cleanSaved(savedRaw);
+if(JSON.stringify(cleanedSaved)!==JSON.stringify(savedList)){
+savedList=cleanedSaved;renderSaved();refreshSaveButtons();}}
 transcript.forEach(function(e){if(e.id)known[e.id]=true;});
 (entries||[]).forEach(function(raw){var e=cleanEntry(raw);
 if(!e||!e.id||known[e.id])return;
@@ -3695,10 +3882,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -4582,6 +4769,20 @@ _MAX_PINS = register_cap(
     protective=True,
 )
 
+#: Saved-message bound. Saved entries are server-held ids
+#: like pins, but the keep-for-later list is larger and sits
+#: behind a toggle; snapshots rebuild from the current
+#: entry on every sync, so a saved message never carries
+#: stale words. Over the cap, saving refuses in words
+#: naming the bound — never a silent evict.
+_MAX_SAVED = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_SAVED",
+    200,
+    area="social",
+    what="saved web-console transcript entries retained",
+    protective=True,
+)
+
 #: The bounded reaction set for the web console — a subset of
 #: the Telegram Bot API standard set (expression.REACTION_SETS),
 #: so a reaction placed here is one Devon could place anywhere.
@@ -4948,6 +5149,25 @@ def _pin_snapshot(
     return out
 
 
+def _saved_snapshot(
+        entry: dict[str, Any] | None,
+        record: dict[str, Any]) -> dict[str, Any]:
+    """The server-built snapshot for one saved entry id.
+
+    Same honesty as pins (rebuilt current, edited marked,
+    deleted/aged-out wordless), plus when it was saved so
+    the list can show newest saved first.
+    """
+    out = _pin_snapshot(entry, record)
+    try:
+        saved_ts = float(record.get("saved_ts") or 0)
+    except (TypeError, ValueError):
+        saved_ts = 0.0
+    if saved_ts > 0:
+        out["saved_ts"] = saved_ts
+    return out
+
+
 def _clean_transcript_entry(
         raw: Any, *, allow_deleted: bool = False,
 ) -> dict[str, Any] | None:
@@ -5209,6 +5429,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/edit",
                         "/console/transcript/delete",
                         "/console/transcript/pin",
+                        "/console/transcript/save",
                         "/console/transcript/react",
                         "/console/scheduled",
                         "/console/scheduled/cancel"):
@@ -5354,6 +5575,28 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # client-claimed words/role are ignored — the pin
             # snapshot is rebuilt server-side from the entry.
             status, result = adapter.set_pin(entry_id, pinned)
+            self._send_json(status, result)
+            return
+        if path == "/console/transcript/save":
+            entry_id = payload.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _ENTRY_ID_RE.match(entry_id):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_entry_id",
+                    "error": "id must be a transcript entry id; "
+                             "nothing was changed"})
+                return
+            saved = payload.get("saved")
+            if not isinstance(saved, bool):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_saved",
+                    "error": "saved must be true or false; "
+                             "nothing was changed"})
+                return
+            # Only id + saved cross into the adapter; any
+            # client-claimed words/role are ignored — the
+            # saved snapshot is rebuilt server-side.
+            status, result = adapter.set_saved(entry_id, saved)
             self._send_json(status, result)
             return
         if path == "/console/transcript/react":
@@ -5854,6 +6097,11 @@ class WebAdapter(ChatAdapter):
         #: only — snapshots rebuild from current entries on
         #: every sync, so pins never carry stale words.
         self._pins: list[dict[str, Any]] = []
+        #: Saved entry records [{id, seq, saved_ts}], ids
+        #: only — snapshots rebuild from current entries on
+        #: every sync, newest saved first, so saved messages
+        #: never carry stale words.
+        self._saved: list[dict[str, Any]] = []
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -6202,6 +6450,7 @@ class WebAdapter(ChatAdapter):
             "entries": self._transcript,
             "updates": self._transcript_updates,
             "pins": self._pins,
+            "saved": self._saved,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -6323,6 +6572,28 @@ class WebAdapter(ChatAdapter):
                              "seq": max(0, pin_seq),
                              "pinned_ts": pinned_ts})
         self._pins = pins[:_MAX_PINS or 20]
+        saved: list[dict[str, Any]] = []
+        raw_saved = parsed.get("saved")
+        if isinstance(raw_saved, list):
+            seen_saved: set[str] = set()
+            for raw_item in raw_saved:
+                if not isinstance(raw_item, dict):
+                    continue
+                saved_id = str(raw_item.get("id") or "")
+                if not _ENTRY_ID_RE.match(saved_id) or \
+                        saved_id in seen_saved:
+                    continue
+                try:
+                    saved_seq = int(raw_item.get("seq") or 0)
+                    saved_ts = float(
+                        raw_item.get("saved_ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+                seen_saved.add(saved_id)
+                saved.append({"id": saved_id,
+                              "seq": max(0, saved_seq),
+                              "saved_ts": saved_ts})
+        self._saved = saved[-(_MAX_SAVED or 200):]
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -6777,6 +7048,7 @@ class WebAdapter(ChatAdapter):
                 "entries": fresh[:max(1, limit)],
                 "updates": updates[:max(1, limit)],
                 "pins": self._pin_snapshots_locked(),
+                "saved": self._saved_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
                 "latest_seq": self._transcript_seq,
                 "timezone": _console_timezone_name(),
@@ -6957,6 +7229,108 @@ class WebAdapter(ChatAdapter):
                 "ok": True, "pinned": False,
                 "already_unpinned": True,
                 "pins": self._pin_snapshots_locked(), **base}
+
+    def _saved_snapshots_locked(self) -> list[dict[str, Any]]:
+        """Current saved snapshots, newest saved first.
+
+        Lock held. Ties break by entry seq descending so the
+        order is stable across restarts.
+        """
+        by_id = {e["id"]: e for e in self._transcript}
+        records = sorted(
+            self._saved,
+            key=lambda r: (float(r.get("saved_ts") or 0),
+                           int(r.get("seq") or 0)),
+            reverse=True)
+        return [_saved_snapshot(
+            by_id.get(str(r.get("id") or "")), r)
+            for r in records]
+
+    def set_saved(
+            self, entry_id: str,
+            saved: bool) -> tuple[int, dict[str, Any]]:
+        """Save/unsave one synced entry; (status, payload).
+
+        Any role may be saved — this is the owner seat's own
+        keep-for-later list. The client sends only the id: a
+        forged id refuses as unknown, a deleted entry cannot
+        be newly saved, and over the bounded cap saving
+        refuses naming the bound (never a silent evict).
+        Unsaving a saved entry whose target aged out still
+        works, so a wordless saved item can always be
+        removed. Saved snapshots ride every transcript sync
+        rebuilt current, so no cursor can miss them.
+        """
+        with self._lock:
+            target = None
+            for entry in self._transcript:
+                if entry.get("id") == entry_id:
+                    target = entry
+                    break
+            existing = None
+            for record in self._saved:
+                if record.get("id") == entry_id:
+                    existing = record
+                    break
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            if saved:
+                if existing is not None:
+                    return 200, {
+                        "ok": True, "saved": True,
+                        "already_saved": True,
+                        "saved_list":
+                            self._saved_snapshots_locked(),
+                        **base}
+                if target is None:
+                    return 404, {
+                        "ok": False, "code": "entry_unknown",
+                        "error": "that message is not in the "
+                                 "synced transcript (it may "
+                                 "have been cleared or aged "
+                                 "out); nothing was saved"}
+                if target.get("deleted") is True:
+                    return 409, {
+                        "ok": False, "code": "entry_deleted",
+                        "error": "that message was deleted; "
+                                 "it cannot be saved"}
+                cap = _MAX_SAVED or 200
+                if len(self._saved) >= cap:
+                    return 409, {
+                        "ok": False,
+                        "code": "saved_limit_reached",
+                        "error": f"at most {cap} messages can "
+                                 "be saved; unsave one first "
+                                 "— nothing was saved"}
+                self._saved.append({
+                    "id": entry_id,
+                    "seq": int(target.get("seq") or 0),
+                    "saved_ts": time.time()})
+                self._persist_transcript_locked()
+                return 200, {
+                    "ok": True, "saved": True,
+                    "saved_list":
+                        self._saved_snapshots_locked(), **base}
+            if existing is not None:
+                self._saved = [r for r in self._saved
+                               if r.get("id") != entry_id]
+                self._persist_transcript_locked()
+                return 200, {
+                    "ok": True, "saved": False,
+                    "saved_list":
+                        self._saved_snapshots_locked(), **base}
+            if target is None:
+                return 404, {
+                    "ok": False, "code": "entry_unknown",
+                    "error": "that message is not in the "
+                             "synced transcript (it may have "
+                             "been cleared or aged out); "
+                             "nothing was changed"}
+            return 200, {
+                "ok": True, "saved": False,
+                "already_unsaved": True,
+                "saved_list": self._saved_snapshots_locked(),
+                **base}
 
     def _reaction_snapshots_locked(
             self) -> list[dict[str, Any]]:
@@ -7168,6 +7542,7 @@ class WebAdapter(ChatAdapter):
             self._transcript = []
             self._transcript_updates = []
             self._pins = []
+            self._saved = []
             self._reactions = []
             self._transcript_epoch += 1
             self._persist_transcript_locked()

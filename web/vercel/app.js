@@ -1653,6 +1653,108 @@ function visiblePins(pins, floor) {
   });
 }
 /* pins:end */
+/* saved:start — pure saved-message logic, node-tested by
+ * extraction; identical in both UIs. Saved messages are
+ * server-held entry ids (bounded, newest saved first); the
+ * snapshot shown is rebuilt server-side from the current
+ * entry on every sync, so an edited saved message shows
+ * current words marked edited and a deleted/aged-out one
+ * shows no words at all — never stale. The client only
+ * ever sends the entry id. Distinct from pins: pins are
+ * the few always-shown highlights; saved is the larger
+ * keep-for-later list behind its toggle. */
+function cleanSavedItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
+  var seq = (typeof raw.seq === "number" && raw.seq > 0)
+    ? Math.floor(raw.seq) : 0;
+  var savedTs = (typeof raw.saved_ts === "number" &&
+    isFinite(raw.saved_ts) && raw.saved_ts > 0)
+    ? raw.saved_ts : 0;
+  if (raw.deleted === true) {
+    var gone = { id: raw.id, deleted: true };
+    if (seq) gone.seq = seq;
+    if (savedTs) gone.saved_ts = savedTs;
+    return gone;
+  }
+  if (raw.unavailable === true) {
+    var aged = { id: raw.id, unavailable: true };
+    if (seq) aged.seq = seq;
+    if (savedTs) aged.saved_ts = savedTs;
+    return aged;
+  }
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  if (typeof raw.text !== "string") return null;
+  var out = { id: raw.id, role: role,
+    text: raw.text.slice(0, 1000) };
+  if (raw.edited === true) out.edited = true;
+  if (seq) out.seq = seq;
+  if (savedTs) out.saved_ts = savedTs;
+  if (typeof raw.attachment_name === "string" &&
+      raw.attachment_name) {
+    out.attachment_name = raw.attachment_name.slice(0, 200);
+  }
+  return out;
+}
+function cleanSaved(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 200).forEach(function (item) {
+    var saved = cleanSavedItem(item);
+    if (saved && !seen[saved.id]) {
+      seen[saved.id] = true;
+      out.push(saved);
+    }
+  });
+  return out;
+}
+function savedLabel(item) {
+  var p = cleanSavedItem(item);
+  if (!p) return "";
+  if (p.deleted) return "Saved message was deleted.";
+  if (p.unavailable) {
+    return "Saved message is no longer in the " +
+      "synced transcript.";
+  }
+  var who = p.role === "devon" ? "Devon" : "you";
+  var text = p.text.split(String.fromCharCode(10))
+    .join(" ");
+  if (text.length > 140) text = text.slice(0, 140) + "…";
+  if (!text && p.attachment_name) {
+    text = "[" + p.attachment_name + "]";
+  }
+  if (!text) text = "(no text)";
+  return "Saved · " + who + ": " + text +
+    (p.edited ? " (edited)" : "");
+}
+function canSaveEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true &&
+    entry.queued !== true);
+}
+function isSaved(saved, id) {
+  return cleanSaved(saved).some(function (p) {
+    return p.id === id;
+  });
+}
+function visibleSaved(saved, floor) {
+  /* A this-browser clear sets a floor: saved entries at or
+   * under it stay hidden here (their words were cleared
+   * from this browser) even though the server still holds
+   * them for other devices. */
+  return cleanSaved(saved).filter(function (p) {
+    return !(typeof p.seq === "number" && floor > 0 &&
+      p.seq <= floor);
+  });
+}
+function savedToggleLabel(count, open) {
+  return "Saved (" + count + ")" +
+    (open ? " — hide" : " — show");
+}
+/* saved:end */
 /* reactions:start — pure reaction logic, node-tested by
  * extraction. One owner-seat reaction per synced entry from a
  * bounded emoji set; tapping the same emoji toggles it off,
@@ -2998,6 +3100,8 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
 
   var pendingReply = null;
   var chatPins = [];
+  var chatSaved = [];
+  var chatSavedOpen = false;
   var chatReactions = [];
   function setReply(entry) {
     if (!canReply(entry)) return;
@@ -3246,6 +3350,108 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     return btn;
   }
 
+  function refreshSaveButtons() {
+    document.querySelectorAll("button.chat-save-btn")
+      .forEach(function (b) {
+        b.textContent = isSaved(
+          chatSaved, b.getAttribute("data-save-id"))
+          ? "Unsave" : "Save";
+      });
+  }
+  function jumpToSaved(item) {
+    var entry = null;
+    chatTranscript.forEach(function (e) {
+      if (e.id === item.id) entry = e;
+    });
+    if (!entry || !entry._node) {
+      toast("That saved message is not in this browser's " +
+        "retained window — it is still saved on Devon and " +
+        "shows on devices that kept it.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove("chat-saved-current");
+    });
+    entry._node.classList.add("chat-saved-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function setSaved(id, want) {
+    return api("/console/transcript/save", {
+      method: "POST", body: { id: id, saved: want },
+    }).then(function (d) {
+      chatSaved = cleanSaved(d && d.saved_list);
+      renderSaved();
+      refreshSaveButtons();
+      toast(want
+        ? "Saved — find it under Saved on every synced device."
+        : "Unsaved everywhere the synced transcript shows.");
+    }).catch(function (err) {
+      toast("Could not " + (want ? "save" : "unsave") +
+        ": " + err.message, "err");
+    });
+  }
+  function renderSaved() {
+    var bar = $("chat-saved-bar");
+    var toggle = $("chat-saved-toggle");
+    var shown = visibleSaved(chatSaved, chatSyncFloor);
+    if (toggle) {
+      toggle.textContent = savedToggleLabel(
+        shown.length, chatSavedOpen);
+      toggle.setAttribute("aria-expanded",
+        chatSavedOpen ? "true" : "false");
+    }
+    if (!bar) return;
+    bar.innerHTML = "";
+    bar.hidden = !chatSavedOpen;
+    if (!chatSavedOpen) return;
+    if (!shown.length) {
+      var empty = el("div", "chat-saved-empty",
+        "No saved messages here yet — Save on any message " +
+        "keeps it in this list on every synced device.");
+      bar.appendChild(empty);
+      return;
+    }
+    shown.forEach(function (item) {
+      var row = el("div", "chat-saved-item");
+      var jump = el("button", "chat-saved-jump",
+        savedLabel(item));
+      jump.type = "button";
+      jump.addEventListener("click", function () {
+        jumpToSaved(item);
+      });
+      row.appendChild(jump);
+      var un = el("button",
+        "btn btn-ghost chat-saved-unsave", "Unsave");
+      un.type = "button";
+      un.addEventListener("click", function () {
+        setSaved(item.id, false);
+      });
+      row.appendChild(un);
+      bar.appendChild(row);
+    });
+  }
+  function saveButton(entry) {
+    if (!canSaveEntry(entry)) return null;
+    var btn = el("button", "btn btn-ghost chat-save-btn",
+      isSaved(chatSaved, entry.id) ? "Unsave" : "Save");
+    btn.type = "button";
+    btn.setAttribute("data-save-id", entry.id);
+    btn.addEventListener("click", function () {
+      setSaved(entry.id, !isSaved(chatSaved, entry.id));
+    });
+    return btn;
+  }
+  var chatSavedToggle = $("chat-saved-toggle");
+  if (chatSavedToggle) {
+    chatSavedToggle.addEventListener("click", function () {
+      chatSavedOpen = !chatSavedOpen;
+      renderSaved();
+    });
+  }
+
   function refreshReactions() {
     if (!document.querySelectorAll) return;
     var shown = visibleReactions(chatReactions, chatSyncFloor);
@@ -3451,6 +3657,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       stopReadAloud();
     }
     renderPins();
+    renderSaved();
     refreshReactions();
     var input = $("chat-search");
     if (input && searchQuery(input.value)) {
@@ -3510,6 +3717,8 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       editDeleteButtons(opts.entry, bubble);
       var pb = pinButton(opts.entry);
       if (pb) bubble.appendChild(pb);
+      var svb = saveButton(opts.entry);
+      if (svb) bubble.appendChild(svb);
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
     }
@@ -3755,6 +3964,8 @@ function lightboxDownloadName(m){
       editDeleteButtons(opts.entry, bubble);
       var pb = pinButton(opts.entry);
       if (pb) bubble.appendChild(pb);
+      var svb = saveButton(opts.entry);
+      if (svb) bubble.appendChild(svb);
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
     }
@@ -3871,7 +4082,7 @@ function lightboxDownloadName(m){
    * an epoch bump (clear everywhere) drops this browser's synced
    * copy; the local floor keeps a this-browser clear cleared. */
   function mergeServerTranscript(entries, updates, pinList,
-                                 reactionList) {
+                                 reactionList, savedRaw) {
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -3887,6 +4098,15 @@ function lightboxDownloadName(m){
           JSON.stringify(chatReactions)) {
         chatReactions = cleanedReactions;
         refreshReactions();
+      }
+    }
+    if (Array.isArray(savedRaw)) {
+      var cleanedSaved = cleanSaved(savedRaw);
+      if (JSON.stringify(cleanedSaved) !==
+          JSON.stringify(chatSaved)) {
+        chatSaved = cleanedSaved;
+        renderSaved();
+        refreshSaveButtons();
       }
     }
     var known = {}, changed = false;
@@ -3985,13 +4205,13 @@ function lightboxDownloadName(m){
             noteChatTimezone(d2);
           mergeServerTranscript(d2 && d2.entries,
               d2 && d2.updates, d2 && d2.pins,
-              d2 && d2.reactions);
+              d2 && d2.reactions, d2 && d2.saved);
             noteChatCursor(d2);
           });
       }
       noteChatTimezone(d);
       mergeServerTranscript(d && d.entries, d && d.updates,
-        d && d.pins, d && d.reactions);
+        d && d.pins, d && d.reactions, d && d.saved);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -5566,6 +5786,7 @@ function lightboxDownloadName(m){
     clearReply();
     clearTranscriptSearch();
     renderPins();
+    renderSaved();
     refreshReactions();
     newChatSession();
     saveChatState();
@@ -5632,12 +5853,14 @@ function lightboxDownloadName(m){
           return e.undelivered || e.queued;
         });
         chatPins = [];
+        chatSaved = [];
         chatReactions = [];
         saveChatState();
         renderChatAll();
         clearReply();
         clearTranscriptSearch();
         renderPins();
+        renderSaved();
         chatAdd("devon", "Synced transcript cleared everywhere — " +
           "other devices drop their synced copy on next sync. " +
           "Undelivered notes stay on the device that wrote them. " +
