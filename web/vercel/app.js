@@ -2991,6 +2991,137 @@ function breadcrumbNoteText() {
     "choose one to go back up to that level.";
 }
 /* breadcrumbs:end */
+/* recents:start — pure recent-places
+ * coherence logic, node-tested by extraction,
+ * identical in both UIs. Breadcrumbs say where
+ * you are and Back steps where you were, but
+ * nothing listed the places you visited lately
+ * to jump straight back to one. A recent place
+ * is the canonical composed hash rebuilt from
+ * the breadcrumb trail — never the raw address,
+ * so junk and credential-shaped segments cannot
+ * be stored — with the Search crumb left out:
+ * search words are never persisted, and the
+ * label never claims a search the link does not
+ * restore. Settings on top of a search is kept
+ * by rebuilding it on the pre-search base.
+ * Stored entries are revalidated against this
+ * same rebuild; anything forged, stale-shaped
+ * or search-carrying is dropped, never echoed.
+ * Most recent first, duplicates move to the
+ * front, capped. */
+var RECENTS_CAP = 8;
+function recentEntry(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var trail = breadcrumbTrail(raw);
+  var view = viewDeepLinkParse(raw).view;
+  var search = searchDeepLinkParse(raw);
+  var hasSearch = view === "chat" &&
+    searchDeepLinkActive(search.query,
+      search.filters);
+  var section = settingsDeepLinkParse(raw).section;
+  var labels = [];
+  var base = trail[0].hash;
+  trail.forEach(function (crumb, i) {
+    if (hasSearch && crumb.label === "Search") return;
+    if (section && i === trail.length - 1) return;
+    labels.push(crumb.label);
+    base = crumb.hash;
+  });
+  if (section) {
+    labels.push("Settings: " +
+      (BREADCRUMB_SETTINGS_TITLES[section] ||
+        breadcrumbTitle(section)));
+    base = settingsDeepLinkHash(base, section);
+  }
+  return {label: labels.join(" › "), hash: base};
+}
+function cleanRecents(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object" ||
+        typeof entry.label !== "string" ||
+        typeof entry.hash !== "string") return;
+    var rebuilt = recentEntry(entry.hash);
+    if (rebuilt.hash !== entry.hash ||
+        rebuilt.label !== entry.label) return;
+    if (out.some(function (kept) {
+      return kept.hash === entry.hash;
+    })) return;
+    out.push({label: entry.label, hash: entry.hash});
+  });
+  return out.slice(0, RECENTS_CAP);
+}
+function nextRecents(recents, hash) {
+  var entry = recentEntry(hash);
+  var rest = cleanRecents(recents).filter(
+    function (kept) {
+      return kept.hash !== entry.hash;
+    });
+  return [entry].concat(rest).slice(0, RECENTS_CAP);
+}
+function recentsNoteText() {
+  return "Recent places in this browser — " +
+    "search words are never stored. Clear " +
+    "forgets the others; where you are now " +
+    "starts the list again.";
+}
+/* recents:end */
+var RECENTS_KEY = "devon.web.recents.v1";
+function recentsRender() {
+  if (typeof document === "undefined" ||
+      typeof location === "undefined") return;
+  var nav = document.getElementById("recents");
+  if (!nav) return;
+  var stored = [];
+  try {
+    stored = JSON.parse(
+      localStorage.getItem(RECENTS_KEY) || "[]");
+  } catch (e) { stored = []; }
+  var current = recentEntry(location.hash || "");
+  var list = nextRecents(stored, location.hash || "");
+  try {
+    localStorage.setItem(RECENTS_KEY,
+      JSON.stringify(list));
+  } catch (e) { /* recents are best-effort */ }
+  nav.textContent = "";
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Recent";
+  title.title = recentsNoteText();
+  nav.appendChild(title);
+  list.forEach(function (entry) {
+    if (entry.hash === current.hash) {
+      var cur = document.createElement("span");
+      cur.className = "recent-current";
+      cur.setAttribute("aria-current", "page");
+      cur.textContent = entry.label;
+      nav.appendChild(cur);
+    } else {
+      var a = document.createElement("a");
+      a.className = "recent-link";
+      a.href = entry.hash;
+      a.textContent = entry.label;
+      a.title = "Go to " + entry.label;
+      nav.appendChild(a);
+    }
+  });
+  var clear = document.createElement("button");
+  clear.className = "recent-clear";
+  clear.type = "button";
+  clear.textContent = "Clear";
+  clear.title = recentsNoteText();
+  clear.addEventListener("click", recentsClear);
+  nav.appendChild(clear);
+  nav.hidden = list.length < 2;
+}
+function recentsClear() {
+  try {
+    localStorage.removeItem(RECENTS_KEY);
+  } catch (e) { /* nothing stored to forget */ }
+  recentsRender();
+}
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
@@ -3022,6 +3153,7 @@ function breadcrumbRender() {
     }
   });
   nav.hidden = trail.length < 2;
+  recentsRender();
 }
 var hashHistoryApplying = false;
 function hashHistoryWrite(want, mode) {

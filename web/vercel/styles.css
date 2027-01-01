@@ -133,6 +133,14 @@ code {
 .breadcrumb-link:hover, .breadcrumb-link:focus-visible { color: var(--text); text-decoration: underline; }
 .breadcrumb-current { color: var(--text); font-weight: 600; }
 .breadcrumb-sep { color: var(--muted); }
+.recents { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 16px 8px; font-size: .9em; }
+.recents[hidden] { display: none; }
+.recent-title { color: var(--muted); font-weight: 600; }
+.recent-link { color: var(--muted); text-decoration: none; }
+.recent-link:hover, .recent-link:focus-visible { color: var(--text); text-decoration: underline; }
+.recent-current { color: var(--text); font-weight: 600; }
+.recent-clear { color: var(--muted); background: none; border: none; cursor: pointer; font: inherit; padding: 0; }
+.recent-clear:hover, .recent-clear:focus-visible { color: var(--text); text-decoration: underline; }
 .conn-bar {
   display: flex;
   align-items: center;
