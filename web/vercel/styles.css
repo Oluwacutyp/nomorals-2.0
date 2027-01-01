@@ -395,6 +395,11 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
   flex-direction: column;
   gap: 10px;
 }
+.account-card.linked {
+  border-color: var(--accent, var(--ok));
+  outline: 2px solid var(--accent, var(--ok));
+  outline-offset: 2px;
+}
 .account-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .account-head strong { font-size: 15px; }
 .account-meta { font-size: 13px; color: var(--muted); word-break: break-word; }

@@ -1764,7 +1764,8 @@ function panelDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "settings" ||
-        parts[i] === "session") { i++; continue; }
+        parts[i] === "session" ||
+        parts[i] === "account") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1820,7 +1821,8 @@ function msgDeepLinkParse(hash) {
         parts[i] === "thread" ||
         parts[i] === "search" ||
         parts[i] === "settings" ||
-        parts[i] === "session") { i++; continue; }
+        parts[i] === "session" ||
+        parts[i] === "account") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1899,7 +1901,8 @@ function threadDeepLinkParse(hash) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
         parts[i] === "search" ||
         parts[i] === "settings" ||
-        parts[i] === "session") {
+        parts[i] === "session" ||
+        parts[i] === "account") {
       i++;
       continue;
     }
@@ -2059,7 +2062,8 @@ function searchDeepLinkParse(hash) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
         parts[i] === "thread" ||
         parts[i] === "settings" ||
-        parts[i] === "session") { i++; continue; }
+        parts[i] === "session" ||
+        parts[i] === "account") { i++; continue; }
     if (parts[i] === "search") {
       var seg = typeof parts[i + 1] === "string"
         ? parts[i + 1] : "";
@@ -2205,6 +2209,10 @@ function viewDeepLinkParse(hash) {
         view === "browser" && !viewDropped) {
       i++; continue;
     }
+    if (parts[i] === "account" &&
+        view === "pair" && !viewDropped) {
+      i++; continue;
+    }
     if (view === "chat" && !viewDropped &&
         (parts[i] === "panel" || parts[i] === "msg" ||
          parts[i] === "thread" ||
@@ -2287,7 +2295,8 @@ function settingsDeepLinkParse(hash) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
         parts[i] === "thread" ||
         parts[i] === "search" ||
-        parts[i] === "session") { i++; continue; }
+        parts[i] === "session" ||
+        parts[i] === "account") { i++; continue; }
     if (parts[i] === "settings") {
       var clean = settingsDeepLinkClean(parts[i + 1]);
       if (clean && !section) {
@@ -2422,6 +2431,7 @@ function browserDeepLinkParse(hash) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
         parts[i] === "thread" ||
         parts[i] === "search" ||
+        parts[i] === "account" ||
         parts[i] === "settings") { i++; continue; }
     if (parts[i] === "session") {
       var clean = browserDeepLinkDecode(parts[i + 1]);
@@ -2488,6 +2498,179 @@ function browserDeepLinkConsoleText() {
     "dropped from the address. Try /browser watch.";
 }
 /* browser-deeplink:end */
+/* pair-deeplink:start — pure pairing-account
+ * deep-link logic, node-tested by extraction,
+ * identical in both UIs. A pairing account card
+ * lives in the hash as
+ * #/pair/account/<platform>~<label>, composed
+ * before any settings segment, so a copied or
+ * bookmarked link reopens Pairing on the same
+ * account card. Only the platform and the
+ * owner-chosen label ever ride the link — never
+ * the number, identity, account id, pairing code,
+ * login code or any credential — so an account
+ * with no label, or a phone-shaped or
+ * credential-shaped label, gets no link at all.
+ * Junk, duplicate or credential-shaped segments
+ * are dropped and named, never echoed; a card
+ * that is gone is named missing, and two cards
+ * sharing platform+label match neither. The
+ * console UI has no Pairing view, so a pairing
+ * link there is named and dropped, preserving
+ * the chat state. */
+var PAIR_DEEP_LINK_PLATFORMS =
+  ["whatsapp", "telegram"];
+function pairDeepLinkPlatform(raw) {
+  if (typeof raw !== "string") return "";
+  var platform = raw.trim().toLowerCase();
+  return PAIR_DEEP_LINK_PLATFORMS
+    .indexOf(platform) >= 0 ? platform : "";
+}
+function pairDeepLinkCleanLabel(raw) {
+  if (typeof raw !== "string") return "";
+  var label = raw.trim();
+  if (!label || label.length > 80) return "";
+  for (var i = 0; i < label.length; i++) {
+    var code = label.charCodeAt(i);
+    if (code <= 31 || code === 127 ||
+        "/?#~".indexOf(label.charAt(i)) >= 0 ||
+        code === 92) return "";
+  }
+  if (label.indexOf("://") >= 0) return "";
+  if (/^[+0-9][0-9 .()-]{6,}$/.test(label)) {
+    return "";
+  }
+  if (/(token|password|passwd|secret|api[_ -]?key|bearer|authorization|cookie|pairing[_ -]?code|login[_ -]?code)\s*[:=]/i
+      .test(label)) return "";
+  return label;
+}
+function pairDeepLinkKey(account) {
+  if (!account || typeof account !== "object") {
+    return "";
+  }
+  var platform =
+    pairDeepLinkPlatform(account.platform);
+  var label = pairDeepLinkCleanLabel(account.label);
+  return platform && label
+    ? platform + "~" + label : "";
+}
+function pairDeepLinkCleanKey(raw) {
+  if (typeof raw !== "string") return "";
+  var at = raw.indexOf("~");
+  if (at < 0) return "";
+  var platform =
+    pairDeepLinkPlatform(raw.slice(0, at));
+  var label =
+    pairDeepLinkCleanLabel(raw.slice(at + 1));
+  return platform && label
+    ? platform + "~" + label : "";
+}
+function pairDeepLinkDecode(raw) {
+  if (typeof raw !== "string" || !raw ||
+      raw.length > 300) return "";
+  try {
+    return pairDeepLinkCleanKey(
+      decodeURIComponent(raw));
+  } catch (e) { return ""; }
+}
+function pairDeepLinkMatch(accounts, raw) {
+  var key = pairDeepLinkCleanKey(raw);
+  if (!key || !Array.isArray(accounts)) return -1;
+  var exact = -1;
+  for (var i = 0; i < accounts.length; i++) {
+    if (pairDeepLinkKey(accounts[i]) === key) {
+      if (exact >= 0) return -2;
+      exact = i;
+    }
+  }
+  return exact;
+}
+function pairDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = (parts[0] || "chat").toLowerCase();
+  var account = "";
+  var dropped = 0;
+  var pairDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "thread" ||
+        parts[i] === "search" ||
+        parts[i] === "session" ||
+        parts[i] === "settings") { i++; continue; }
+    if (parts[i] === "account") {
+      var clean = pairDeepLinkDecode(parts[i + 1]);
+      if (view === "pair" && clean && !account) {
+        account = clean;
+      } else {
+        dropped++;
+        pairDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, account: account,
+    dropped: dropped, pairDropped: pairDropped};
+}
+function pairDeepLinkSegment(raw) {
+  var clean = pairDeepLinkCleanKey(raw);
+  if (!clean) return "";
+  var at = clean.indexOf("~");
+  return "/account/" + clean.slice(0, at) + "~" +
+    encodeURIComponent(clean.slice(at + 1));
+}
+function pairDeepLinkHash(baseHash, raw) {
+  var base = typeof baseHash === "string" &&
+    /^#\/(chat|status|browser|pair)(\/[A-Za-z0-9_,~.%/-]*)?$/
+      .test(baseHash) ? baseHash : "#/pair";
+  base = base.replace(/\/account\/[^/]*/g, "");
+  var segment = pairDeepLinkSegment(raw);
+  if (!segment || base.indexOf("#/pair") !== 0) {
+    return base;
+  }
+  var at = base.indexOf("/settings/");
+  return at >= 0
+    ? base.slice(0, at) + segment + base.slice(at)
+    : base + segment;
+}
+function pairDeepLinkUrl(origin, pathname,
+    baseHash, raw) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path +
+    pairDeepLinkHash(baseHash, raw);
+}
+function pairDeepLinkFeedback(ok) {
+  return ok ? "Pairing link copied" :
+    "Copy failed — copy the address bar link";
+}
+function pairDeepLinkInvalidText() {
+  return "That pairing link was not valid, so it " +
+    "was dropped from the address.";
+}
+function pairDeepLinkMissingText() {
+  return "That pairing account is not in the " +
+    "pool right now — the link stays in the " +
+    "address, and Refresh will show it if it " +
+    "comes back.";
+}
+function pairDeepLinkAmbiguousText() {
+  return "More than one pairing account shares " +
+    "that platform and label, so the link " +
+    "highlights neither — rename one to link " +
+    "it exactly.";
+}
+function pairDeepLinkConsoleText() {
+  return "Pairing is not in this console — it " +
+    "only has Chat, so the pairing link was " +
+    "dropped from the address. Try /pair.";
+}
+/* pair-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -12140,13 +12323,17 @@ function panelDeepLinkApply() {
   var viewParsed = viewDeepLinkParse(location.hash);
   var browserParsed =
     browserDeepLinkParse(location.hash);
+  var pairParsed =
+    pairDeepLinkParse(location.hash);
   if (viewParsed.view !== "chat" ||
       viewParsed.viewDropped) {
     meta.textContent =
-      (browserParsed.session ||
-        browserParsed.browserDropped)
-        ? browserDeepLinkConsoleText()
-        : viewDeepLinkConsoleText();
+      (pairParsed.account || pairParsed.pairDropped)
+        ? pairDeepLinkConsoleText()
+        : (browserParsed.session ||
+            browserParsed.browserDropped)
+          ? browserDeepLinkConsoleText()
+          : viewDeepLinkConsoleText();
     panelDeepLinkSync();
     return;
   }
@@ -12236,6 +12423,9 @@ function panelDeepLinkApply() {
   if (browserParsed.session ||
       browserParsed.browserDropped) {
     meta.textContent = browserDeepLinkConsoleText();
+  }
+  if (pairParsed.account || pairParsed.pairDropped) {
+    meta.textContent = pairDeepLinkConsoleText();
   }
   panelDeepLinkSync();
 }
