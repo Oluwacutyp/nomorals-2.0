@@ -5135,6 +5135,12 @@ function presenceNoteSync(raw) {
   ownerTypingRender();
   ownerRecordingRender();
   ownerDictatingRender();
+  /* A label arriving on sync renames the
+   * other-device outbox/undelivered rows. */
+  if (typeof outboxSyncRender === "function")
+    outboxSyncRender();
+  if (typeof undeliveredSyncRender === "function")
+    undeliveredSyncRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6185,7 +6191,8 @@ function outboxSyncRecord(action, itemOrId) {
     ? { action: action,
         client_id: itemOrId &&
           itemOrId.client_id,
-        item: outboxMetadata(itemOrId) }
+        item: outboxMetadata(itemOrId,
+          placeDevice()) }
     : { action: action, client_id: itemOrId };
   if (!cleanOutboxOp(op)) return;
   outboxSyncQueue(op);
@@ -6276,7 +6283,7 @@ function outboxSyncNoteSync(itemsRaw,
     ? outboxSyncLocal() : [];
   var plan = outboxSyncPlan(local,
     outboxSyncBase.items,
-    outboxSyncBase.cancelled);
+    outboxSyncBase.cancelled, placeDevice());
   if (plan.drop.length && outboxSyncDrop)
     outboxSyncDrop(plan.drop);
   plan.register.forEach(function (meta) {
@@ -6311,7 +6318,8 @@ function undeliveredSyncRecord(action, entryOrId) {
   var op = action === "register"
     ? { action: action,
         client_id: entryOrId && entryOrId.client_id,
-        item: undeliveredMetadata(entryOrId) }
+        item: undeliveredMetadata(entryOrId,
+          placeDevice()) }
     : { action: action, client_id: entryOrId };
   if (!cleanUndeliveredOp(op)) return;
   undeliveredSyncQueue(op);
@@ -6394,7 +6402,7 @@ function undeliveredSyncNoteSync(itemsRaw, resolvedRaw) {
     ? undeliveredSyncLocal() : [];
   var plan = undeliveredSyncPlan(local,
     undeliveredSyncBase.items,
-    undeliveredSyncBase.resolved);
+    undeliveredSyncBase.resolved, placeDevice());
   if (plan.drop.length && undeliveredSyncDrop)
     undeliveredSyncDrop(plan.drop);
   plan.register.forEach(function (meta) {
@@ -7906,7 +7914,7 @@ function outboxPanelPreview(item) {
   return label || "[attachment]";
 }
 function buildOutboxPanel(rawItems, query, busy,
-                          syncedRaw) {
+                          syncedRaw, presenceRaw) {
   var queue = cleanOutbox(rawItems);
   var synced = cleanSyncedOutbox(syncedRaw);
   var syncedIds = {};
@@ -7951,7 +7959,12 @@ function buildOutboxPanel(rawItems, query, busy,
             : String(a.mime || "").split("/")[0] ||
               "file" };
       });
-    var hay = (item.preview + " " + atts.map(
+    var deviceName = (typeof deviceLabelFor ===
+        "function")
+      ? deviceLabelFor(item.device, presenceRaw)
+      : "";
+    var hay = (item.preview + " " + deviceName +
+      " " + atts.map(
       function (a) {
         return a.name + " " + a.kind;
       }).join(" ")).toLowerCase();
@@ -7964,6 +7977,7 @@ function buildOutboxPanel(rawItems, query, busy,
       queued_ts: item.queued_ts || 0,
       reply: item.reply === true,
       attachments: atts, mine: false,
+      deviceName: deviceName,
       synced: true, sending: false });
   });
   return { total: queue.length +
@@ -8016,8 +8030,10 @@ function outboxItemLabel(row) {
       new Date(row.queued_ts).toLocaleString());
   }
   if (row.mine === false) {
-    parts.push("queued on another device — its " +
-      "payload stays there; cancelling here stops it");
+    parts.push("queued on " +
+      (row.deviceName || "another device") +
+      " — its payload stays there; " +
+      "cancelling here stops it");
   } else if (row.sending) parts.push("sending now…");
   else if (!row.head) {
     parts.push("waiting behind earlier queued messages");
@@ -8074,6 +8090,13 @@ function cleanSyncedOutboxItem(raw) {
       isFinite(raw.queued_ts) && raw.queued_ts > 0
       ? raw.queued_ts : 0,
     reply: raw.reply === true };
+  /* Only the random per-browser tag rides, so
+   * another device can name where this queued
+   * from the label already synced with
+   * presence; claimed names never ride. */
+  if (typeof raw.device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
+    item.device = raw.device;
   if (atts.length) item.attachments = atts;
   return item;
 }
@@ -8103,7 +8126,7 @@ function cleanOutboxCancelled(raw) {
   });
   return out;
 }
-function outboxMetadata(item) {
+function outboxMetadata(item, device) {
   var clean = cleanOutboxItem(item);
   if (!clean) return null;
   var meta = { client_id: clean.client_id,
@@ -8111,6 +8134,9 @@ function outboxMetadata(item) {
     attempts: clean.attempts,
     queued_ts: clean.queued_ts || 0,
     reply: !!clean.payload.reply_to };
+  if (typeof device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(device))
+    meta.device = device;
   var atts = (clean.payload.attachments || []).map(
     function (a) {
       return { name: a.name, mime: a.mime,
@@ -8165,7 +8191,7 @@ function outboxOpsQueue(ops, rawOp) {
   }).concat([op]);
 }
 function outboxSyncPlan(localItems, syncedRaw,
-                        cancelledRaw) {
+                        cancelledRaw, device) {
   var local = cleanOutbox(localItems);
   var synced = cleanSyncedOutbox(syncedRaw);
   var cancelled = cleanOutboxCancelled(
@@ -8185,8 +8211,12 @@ function outboxSyncPlan(localItems, syncedRaw,
       return;
     }
     var held = syncedById[item.client_id];
-    if (!held || held.attempts !== item.attempts)
-      register.push(outboxMetadata(item));
+    var tag = (typeof device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(device))
+      ? device : "";
+    if (!held || held.attempts !== item.attempts ||
+        (tag && held.device !== tag))
+      register.push(outboxMetadata(item, tag));
   });
   return { drop: drop,
     register: register.filter(Boolean),
@@ -8228,7 +8258,8 @@ function undeliveredAttachmentOnly(text) {
     });
 }
 function buildUndeliveredPanel(rawEntries, query,
-                                syncedRaw) {
+                                syncedRaw,
+                                presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var q = String(query || "").trim().toLowerCase();
   var rows = [], total = 0;
@@ -8281,8 +8312,12 @@ function buildUndeliveredPanel(rawEntries, query,
     total += 1;
     var names = (item.attachments || []).map(
       function (m) { return m.name; });
-    var hay = (item.text + " " + names.join(" "))
-      .toLowerCase();
+    var deviceName = (typeof deviceLabelFor ===
+        "function")
+      ? deviceLabelFor(item.device, presenceRaw)
+      : "";
+    var hay = (item.text + " " + deviceName +
+      " " + names.join(" ")).toLowerCase();
     if (q && hay.indexOf(q) < 0) return;
     var preview = item.text.replace(/\s+/g, " ").trim();
     if (preview.length > 140) {
@@ -8294,6 +8329,7 @@ function buildUndeliveredPanel(rawEntries, query,
       !undeliveredAttachmentOnly(item.text);
     rows.push({ index: -1, client_id: item.client_id,
       mine: false, synced: true, text: item.text,
+      deviceName: deviceName,
       quote_id: item.quote_id || "",
       preview: preview || "[attachment]",
       ts: item.ts, reply: item.reply,
@@ -8342,8 +8378,9 @@ function undeliveredItemLabel(row) {
     : "attempt time not recorded");
   if (row.reply) parts.push("reply");
   if (row.mine === false) {
-    parts.push("failed on another device — " +
-      "resend or dismiss here");
+    parts.push("failed on " +
+      (row.deviceName || "another device") +
+      " — resend or dismiss here");
   }
   if (!row.resendable) parts.push(row.reason);
   return parts.join(" · ");
@@ -8378,6 +8415,13 @@ function cleanSyncedUndeliveredItem(raw) {
   if (typeof raw.quote_id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(raw.quote_id))
     item.quote_id = raw.quote_id;
+  /* Only the random per-browser tag rides, so
+   * another device can name where this failed
+   * from the label already synced with
+   * presence; claimed names never ride. */
+  if (typeof raw.device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
+    item.device = raw.device;
   if (atts.length) item.attachments = atts;
   return item;
 }
@@ -8405,7 +8449,7 @@ function cleanUndeliveredResolved(raw) {
   });
   return out;
 }
-function undeliveredMetadata(entry) {
+function undeliveredMetadata(entry, device) {
   if (!isUndeliveredOwn(entry) ||
       typeof entry.client_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))
@@ -8429,6 +8473,9 @@ function undeliveredMetadata(entry) {
       voice: !!(m && m.voice === true) };
   });
   if (desc.length) meta.attachments = desc;
+  if (typeof device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(device))
+    meta.device = device;
   return cleanSyncedUndeliveredItem(meta);
 }
 function cleanUndeliveredOp(raw) {
@@ -8470,7 +8517,7 @@ function cleanUndeliveredOps(raw) {
   return out;
 }
 function undeliveredSyncPlan(localEntries, syncedRaw,
-                             resolvedRaw) {
+                             resolvedRaw, device) {
   var synced = cleanSyncedUndelivered(syncedRaw);
   var resolved = cleanUndeliveredResolved(resolvedRaw);
   var syncedById = {}, resolvedIds = {};
@@ -8483,7 +8530,7 @@ function undeliveredSyncPlan(localEntries, syncedRaw,
   var drop = [], register = [], ack = [];
   (Array.isArray(localEntries) ? localEntries : [])
     .forEach(function (entry) {
-      var meta = undeliveredMetadata(entry);
+      var meta = undeliveredMetadata(entry, device);
       if (!meta) return;
       if (resolvedIds[meta.client_id]) {
         drop.push(meta.client_id);
@@ -9741,7 +9788,8 @@ function pendingPreview(text) {
 }
 function buildPendingOverview(scheduled, reminders,
     floor, outboxItems, entries, nowMs, query, kind,
-    busy, syncedOutboxRaw, syncedUndeliveredRaw) {
+    busy, syncedOutboxRaw, syncedUndeliveredRaw,
+    presenceRaw) {
   var now = (typeof nowMs === "number" &&
     isFinite(nowMs)) ? nowMs : Date.now();
   var q = String(query || "").trim().toLowerCase()
@@ -9807,7 +9855,7 @@ function buildPendingOverview(scheduled, reminders,
           item.remind_at * 1000, now) });
     });
   buildOutboxPanel(outboxItems, "", busy,
-      syncedOutboxRaw).items
+      syncedOutboxRaw, presenceRaw).items
     .forEach(function (row) {
       rows.push({ kind: "queued",
         id: row.client_id, due: 0,
@@ -9818,14 +9866,15 @@ function buildPendingOverview(scheduled, reminders,
         sending: row.sending, mine: row.mine,
         attachments: row.attachments,
         when: row.mine === false
-          ? "queued on another device"
+          ? "queued on " +
+            (row.deviceName || "another device")
           : row.sending ? "sending now"
           : row.head ? "next to send when Devon " +
               "is reachable"
           : "waiting behind earlier queued messages" });
     });
   buildUndeliveredPanel(list, "",
-      syncedUndeliveredRaw).items
+      syncedUndeliveredRaw, presenceRaw).items
     .forEach(function (row) {
       rows.push({ kind: "undelivered",
         id: row.client_id || "",
@@ -14281,7 +14330,7 @@ var bar=document.getElementById("outboxbar");if(!bar)return;
 bar.hidden=!outboxOpen;if(!outboxOpen)return;
 var search=document.getElementById("outboxsearch");
 var panel=buildOutboxPanel(outbox,
-search?search.value:"",outboxBusy,outboxSyncItems(),undeliveredSyncItems());
+search?search.value:"",outboxBusy,outboxSyncItems(),presenceSynced);
 document.getElementById("outboxhead").textContent=
 outboxPanelHeader(panel)+(outboxSyncError?" "+outboxSyncError:"");
 var retry=document.getElementById("outboxretry");
@@ -14388,7 +14437,7 @@ if(!bar)return;
 bar.hidden=!undeliveredOpen;if(!undeliveredOpen)return;
 var search=document.getElementById("undeliveredsearch");
 var panel=buildUndeliveredPanel(transcript,
-search?search.value:"",undeliveredSyncItems());
+search?search.value:"",undeliveredSyncItems(),presenceSynced);
 document.getElementById("undeliveredhead").textContent=
 undeliveredPanelHeader(panel)+
 (undeliveredSyncError?" "+undeliveredSyncError:"");
@@ -15231,7 +15280,7 @@ function renderPendingOverview(){
 renderHomeOverview();
 var ov0=buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),"","all",
-outboxBusy,outboxSyncItems(),undeliveredSyncItems());
+outboxBusy,outboxSyncItems(),undeliveredSyncItems(),presenceSynced);
 var toggle=document.getElementById("pendingtoggle");
 if(toggle){toggle.textContent=ov0.total?
 "Pending ("+ov0.total+")":"Pending";
@@ -15246,7 +15295,7 @@ var kind=document.getElementById("pendingkind");
 var ov=buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),
 search?search.value:"",kind?kind.value:"all",
-outboxBusy,outboxSyncItems(),undeliveredSyncItems());
+outboxBusy,outboxSyncItems(),undeliveredSyncItems(),presenceSynced);
 var head=document.getElementById("pendinghead");
 head.textContent="";
 pendingOverviewLines(ov).forEach(function(line){
@@ -15494,7 +15543,7 @@ function homeParts(){
 return {
 pending:buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),"","all",
-outboxBusy,outboxSyncItems(),undeliveredSyncItems()),
+outboxBusy,outboxSyncItems(),undeliveredSyncItems(),presenceSynced),
 marks:buildMarksOverview(transcript,savedList,pins,
 reactions,syncFloor,"","all",tzName),
 activity:buildActivityOverview(transcript,syncFloor,
@@ -17409,9 +17458,12 @@ def _clean_synced_outbox_item(
     """One queued-send preview, or None.
 
     Capped words + attachment descriptors
-    only — payload bytes, claimed labels
-    and device claims are stripped, never
-    stored. Mirrors the UIs'
+    plus the random origin-device tag only —
+    payload bytes and claimed labels are
+    stripped, never stored; the tag lets
+    another device name where it queued from
+    the label already synced with presence.
+    Mirrors the UIs'
     ``cleanSyncedOutboxItem``."""
     if not isinstance(raw, dict):
         return None
@@ -17451,6 +17503,10 @@ def _clean_synced_outbox_item(
             queued_ts, (int, float)) and not isinstance(
             queued_ts, bool) and queued_ts > 0 else 0,
         "reply": raw.get("reply") is True}
+    device = raw.get("device")
+    if isinstance(device, str) and \
+            _PLACE_DEVICE_RE.match(device):
+        item["device"] = device
     if atts:
         item["attachments"] = atts
     return item
@@ -17496,9 +17552,12 @@ def _clean_synced_undelivered_item(
     """One failed-send record, or None.
 
     Capped words + attachment descriptors
-    only — payload bytes, claimed labels
-    and device claims are stripped, never
-    stored. Mirrors the UIs'
+    plus the random origin-device tag only —
+    payload bytes and claimed labels are
+    stripped, never stored; the tag lets
+    another device name where it failed from
+    the label already synced with presence.
+    Mirrors the UIs'
     ``cleanSyncedUndeliveredItem``."""
     if not isinstance(raw, dict):
         return None
@@ -17539,6 +17598,10 @@ def _clean_synced_undelivered_item(
     if isinstance(quote_id, str) and \
             _ENTRY_ID_RE.match(quote_id):
         item["quote_id"] = quote_id
+    device = raw.get("device")
+    if isinstance(device, str) and \
+            _PLACE_DEVICE_RE.match(device):
+        item["device"] = device
     if atts:
         item["attachments"] = atts
     return item
