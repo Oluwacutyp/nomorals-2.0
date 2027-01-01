@@ -149,11 +149,12 @@ console.log(JSON.stringify(out));
 
     def test_wiring_both_uis(self):
         self.assertIn("chatSaved", JS)
-        self.assertIn("chatReminders);", JS)
+        self.assertIn("chatReminders, presenceSynced)", JS)
         page = web_mod._CONSOLE_PAGE
         self.assertIn(
             "buildTranscriptExport(transcript,pins,"
-            "reactions,syncFloor,at,savedList,reminderList)",
+            "reactions,syncFloor,at,savedList,"
+            "reminderList,presenceSynced)",
             page)
 
 

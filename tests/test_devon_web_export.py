@@ -202,7 +202,7 @@ console.log(JSON.stringify(out));
                        "downloadTranscriptExport",
                        "buildTranscriptExport(transcript,pins,"
                        "reactions,syncFloor,at,savedList,"
-                       "reminderList)",
+                       "reminderList,presenceSynced)",
                        "transcriptExportFilename(ext,at)",
                        "URL.createObjectURL",
                        "exportTs(r.ts)"):

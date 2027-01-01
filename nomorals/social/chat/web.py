@@ -11187,6 +11187,49 @@ function homeCardLabel(card) {
  * queued state rides along. Saved and reminder snapshots are
  * rebuilt by their cleaners (smuggled fields dropped, deleted
  * or aged-out targets wordless) and respect the clear floor. */
+function cleanExportDeviceName(raw) {
+  /* Same label grammar as presence/device naming:
+   * bounded, never markup, address, URL, long digit
+   * run or single long token. Import re-validates
+   * with this, so a forged file cannot smuggle a
+   * claimed name past the preview. */
+  if (typeof raw !== "string") return "";
+  var label = raw;
+  [9, 10, 13].forEach(function (code) {
+    label = label.split(
+      String.fromCharCode(code)).join(" ");
+  });
+  label = label.trim();
+  while (label.indexOf("  ") !== -1)
+    label = label.split("  ").join(" ");
+  if (!label || label.length > 24 ||
+      label.indexOf("://") !== -1 ||
+      (label.length >= 20 &&
+       label.indexOf(" ") === -1)) return "";
+  var bad = "<>&@" + String.fromCharCode(92);
+  for (var i = 0; i < bad.length; i++) {
+    if (label.indexOf(bad.charAt(i)) !== -1)
+      return "";
+  }
+  var digits = 0;
+  for (var j = 0; j < label.length; j++) {
+    var ch = label.charAt(j);
+    digits = ch >= "0" && ch <= "9"
+      ? digits + 1 : 0;
+    if (digits >= 7) return "";
+  }
+  return label;
+}
+function exportDeviceName(device, presenceRaw) {
+  /* Only the random tag already on the entry is
+   * read; the owner-chosen label already synced
+   * with presence is composed from it. Claimed
+   * names never ride, junk tags/labels name none,
+   * and the raw tag itself never enters the file. */
+  return (typeof deviceLabelFor === "function")
+    ? cleanExportDeviceName(
+        deviceLabelFor(device, presenceRaw)) : "";
+}
 function exportTs(raw) {
   return (typeof raw === "number" && isFinite(raw) &&
     raw > 0 && raw < 4102444800) ? raw : 0;
@@ -11205,7 +11248,7 @@ function exportAttachment(raw) {
   return out;
 }
 function buildTranscriptExport(entries, pins, reactions, floor,
-    exportedAt, saved, reminders) {
+    exportedAt, saved, reminders, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var shownPins = visiblePins(pins, fl);
@@ -11221,6 +11264,26 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     if (!remindersById[r.id]) remindersById[r.id] = [];
     remindersById[r.id].push(r);
   });
+  function exportMark(item, field) {
+    var copy = {};
+    Object.keys(item).forEach(function (k) {
+      if (k !== "device") copy[k] = item[k];
+    });
+    var name = exportDeviceName(item.device,
+      presenceRaw);
+    if (name) copy[field] = name;
+    return copy;
+  }
+  var exportPins = shownPins.map(function (p) {
+    return exportMark(p, "pinned_on");
+  });
+  var exportSaved = shownSaved.map(function (p) {
+    return exportMark(p, "saved_on");
+  });
+  var exportReminders = shownReminders.map(
+    function (r) {
+      return exportMark(r, "set_on");
+    });
   var out = [];
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -11257,6 +11320,12 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     if (e.edited === true) item.edited = true;
     if (e.undelivered === true) item.undelivered = true;
     if (e.queued === true) item.queued = true;
+    if (role === "you" && e.queued !== true &&
+        e.undelivered !== true) {
+      var sentOn = exportDeviceName(e.sent_device,
+        presenceRaw);
+      if (sentOn) item.sent_on = sentOn;
+    }
     if (quote && quote.id !== item.id) {
       var exportedQuote = { id: quote.id };
       if (quote.unresolved) exportedQuote.unresolved = true;
@@ -11265,6 +11334,12 @@ function buildTranscriptExport(entries, pins, reactions, floor,
         exportedQuote.role = quote.role;
         exportedQuote.text = quote.text;
         if (quote.edited) exportedQuote.edited = true;
+        if (quote.role === "you") {
+          var quoteSentOn = exportDeviceName(
+            quote.device, presenceRaw);
+          if (quoteSentOn)
+            exportedQuote.sent_on = quoteSentOn;
+        }
       }
       item.quote = exportedQuote;
     }
@@ -11311,12 +11386,15 @@ function buildTranscriptExport(entries, pins, reactions, floor,
         "messages are not included, and this is not " +
         "Devon's memory. Attachment bytes are not " +
         "included — descriptors only (name, kind, mime, " +
-        "caption). Deleted messages export wordless."
+        "caption). Deleted messages export wordless. " +
+        "Your messages name the device they were " +
+        "sent on where known; raw device tags are " +
+        "never included."
     },
     entries: out,
-    pins: shownPins,
-    saved: shownSaved,
-    reminders: shownReminders
+    pins: exportPins,
+    saved: exportSaved,
+    reminders: exportReminders
   };
 }
 function exportInline(raw) {
@@ -11346,6 +11424,10 @@ function transcriptExportMarkdown(exp) {
     if (e.edited) marks.push("edited");
     if (e.undelivered) marks.push("undelivered");
     if (e.queued) marks.push("queued");
+    var sentOn = (e.role !== "devon" && !e.deleted &&
+        !e.queued && !e.undelivered)
+      ? cleanExportDeviceName(e.sent_on) : "";
+    if (sentOn) marks.push("sent on " + sentOn);
     if (marks.length) head += " (" + marks.join(", ") + ")";
     lines.push(head, "");
     if (e.deleted) {
@@ -11369,7 +11451,10 @@ function transcriptExportMarkdown(exp) {
         String(q.text || "").split("\\n").forEach(function (ln) {
           lines.push("> " + ln);
         });
+        var qSentOn = q.role !== "devon"
+          ? cleanExportDeviceName(q.sent_on) : "";
         lines.push("> — " + qwho +
+          (qSentOn ? " (sent on " + qSentOn + ")" : "") +
           (q.edited ? " (edited)" : ""), "");
       }
     }
@@ -11390,14 +11475,21 @@ function transcriptExportMarkdown(exp) {
   if (exp.pins && exp.pins.length) {
     lines.push("## Pinned messages", "");
     exp.pins.forEach(function (p) {
-      lines.push("- " + pinLabel(p));
+      var pinnedOn = cleanExportDeviceName(
+        p.pinned_on);
+      lines.push("- " + pinLabel(p) +
+        (pinnedOn ? " · pinned on " + pinnedOn
+          : ""));
     });
     lines.push("");
   }
   if (exp.saved && exp.saved.length) {
     lines.push("## Saved messages", "");
     exp.saved.forEach(function (p) {
-      lines.push("- " + savedLabel(p));
+      var savedOn = cleanExportDeviceName(p.saved_on);
+      lines.push("- " + savedLabel(p) +
+        (savedOn ? " · saved on " + savedOn
+          : ""));
     });
     lines.push("");
   }
@@ -11413,7 +11505,9 @@ function transcriptExportMarkdown(exp) {
             exportInline(r.text || r.attachment_name ||
               "(no text)") +
             (r.edited ? " (edited)" : "");
+      var setOn = cleanExportDeviceName(r.set_on);
       lines.push("- " + when + " · " + label +
+        (setOn ? " · set on " + setOn : "") +
         " (entry `" + exportInline(r.id) + "`)");
     });
     lines.push("");
@@ -11467,8 +11561,18 @@ function cleanImportEntry(raw, pinnedIds, savedIds) {
     if (raw.edited === true) item.edited = true;
     if (raw.undelivered === true) item.undelivered = true;
     if (raw.queued === true) item.queued = true;
+    if (role === "you" && raw.queued !== true &&
+        raw.undelivered !== true) {
+      var sentOn = cleanExportDeviceName(raw.sent_on);
+      if (sentOn) item.sent_on = sentOn;
+    }
     var quote = cleanQuote(raw.quote);
     if (quote && quote.id !== id) {
+      if (quote.role === "you" && raw.quote) {
+        var quoteSentOn = cleanExportDeviceName(
+          raw.quote.sent_on);
+        if (quoteSentOn) quote.sent_on = quoteSentOn;
+      }
       item.quote = quote;
       if (!item.reply_to) item.reply_to = quote.id;
     }
@@ -11541,6 +11645,29 @@ function parseTranscriptImport(rawText) {
   var pins = cleanPins(data.pins);
   var saved = cleanSaved(data.saved);
   var reminders = cleanReminders(data.reminders);
+  function importMarks(cleaned, rawList, key, field) {
+    return cleaned.map(function (item) {
+      var copy = {};
+      Object.keys(item).forEach(function (k) {
+        if (k !== "device") copy[k] = item[k];
+      });
+      (Array.isArray(rawList) ? rawList : [])
+        .forEach(function (raw) {
+          if (raw && raw[key] === item[key]) {
+            var name = cleanExportDeviceName(
+              raw[field]);
+            if (name) copy[field] = name;
+          }
+        });
+      return copy;
+    });
+  }
+  pins = importMarks(pins, data.pins, "id",
+    "pinned_on");
+  saved = importMarks(saved, data.saved, "id",
+    "saved_on");
+  reminders = importMarks(reminders, data.reminders,
+    "reminder_id", "set_on");
   var pinnedIds = {}, savedIds = {};
   pins.forEach(function (p) { pinnedIds[p.id] = true; });
   saved.forEach(function (p) { savedIds[p.id] = true; });
@@ -11587,6 +11714,13 @@ function searchImportPreview(preview, query) {
   entries.forEach(function (e, i) {
     if (!q) { out.push(i); return; }
     var hay = [e.text || ""];
+    if (e.sent_on) {
+      hay.push(e.sent_on, "sent on " + e.sent_on);
+    }
+    if (e.quote && e.quote.sent_on) {
+      hay.push(e.quote.sent_on,
+        "sent on " + e.quote.sent_on);
+    }
     (e.attachments || []).forEach(function (a) {
       hay.push(a.name || "", a.caption || "");
     });
@@ -11630,6 +11764,11 @@ function importPreviewLabel(entry) {
   });
   if (entry.reaction) marks.push("reaction " + entry.reaction);
   if (entry.edited) marks.push("edited");
+  var sentOn = (entry.role !== "devon" &&
+      !entry.deleted && !entry.queued &&
+      !entry.undelivered)
+    ? cleanExportDeviceName(entry.sent_on) : "";
+  if (sentOn) marks.push("sent on " + sentOn);
   if (marks.length) head += " (" + marks.join(", ") + ")";
   if (entry.deleted) return head + ": (deleted message)";
   var body = String(entry.text || "").slice(0, 500);
@@ -14565,7 +14704,7 @@ if(control)control.addEventListener("change",function(){
 applyTranscriptSearch(true);});});
 function downloadTranscriptExport(ext){
 var at=new Date().toISOString();
-var exp=buildTranscriptExport(transcript,pins,reactions,syncFloor,at,savedList,reminderList);
+var exp=buildTranscriptExport(transcript,pins,reactions,syncFloor,at,savedList,reminderList,presenceSynced);
 if(!exp.entries.length){meta.textContent=
 "Nothing to export yet — the retained transcript window in "+
 "this browser is empty.";return;}
