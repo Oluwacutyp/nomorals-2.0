@@ -4003,6 +4003,180 @@ function videoDownloadStateLabel(state) {
   return "Not downloaded yet";
 }
 /* video-panel:end */
+/* attachments-overview:start — pure attachments
+ * overview logic, identical in both UIs, node-tested
+ * by extraction. One place counts every delivered
+ * attachment kind in the retained window (images,
+ * audio incl. voice, video, documents), who sent
+ * them, how many messages carry them, and the latest
+ * of each kind, with cross-kind search and Jump to
+ * message. Playback and download stay in the Voice,
+ * Documents, Images and Video panels; this overview
+ * never duplicates them. Queued and undelivered
+ * attachments are counted separately in words and
+ * never merged into the delivered total (the gallery
+ * and stats count them in, the kind panels leave
+ * them out — here the split is named). Descriptors
+ * only via exportAttachment; bytes are never fetched
+ * here, and media past its server TTL answers expired
+ * in the kind panels. Deleted, forged and at/under
+ * clear-floor entries count nowhere. */
+function attachmentsKindFilter(raw) {
+  return ["image", "audio", "voice", "video",
+    "document"].indexOf(raw) >= 0 ? raw : "all";
+}
+function attachmentsSenderFilter(raw) {
+  return ["you", "devon"].indexOf(raw) >= 0
+    ? raw : "all";
+}
+function buildAttachmentsOverview(rawEntries, floor,
+    query, kind, sender) {
+  var entries = Array.isArray(rawEntries)
+    ? rawEntries : [];
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase();
+  var kf = attachmentsKindFilter(kind);
+  var sf = attachmentsSenderFilter(sender);
+  var ov = { total: 0, voice: 0, mine: 0, devon: 0,
+    messages: 0, multiMessages: 0, queued: 0,
+    undelivered: 0,
+    counts: { image: 0, audio: 0, video: 0,
+      document: 0 },
+    latest: { image: null, audio: null, video: null,
+      document: null },
+    items: [], query: q, kind: kf, sender: sf };
+  var seen = {}, seenPending = {};
+  entries.forEach(function (entry, idx) {
+    if (!entry || typeof entry !== "object" ||
+        entry.deleted === true) return;
+    var role = entry.role === "user" ? "you"
+      : entry.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof entry.seq === "number" &&
+      entry.seq > 0) ? Math.floor(entry.seq) : 0;
+    if (seq && fl && seq <= fl) return;
+    var list = [];
+    (Array.isArray(entry.attachments)
+      ? entry.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d) list.push(d);
+      });
+    if (!list.length) {
+      var single = exportAttachment(entry.media);
+      if (single) list = [single];
+    }
+    if (!list.length) return;
+    if (entry.queued === true ||
+        entry.undelivered === true) {
+      list.forEach(function (d) {
+        if (seen[d.id] || seenPending[d.id]) return;
+        seenPending[d.id] = true;
+        if (entry.queued === true) ov.queued += 1;
+        else ov.undelivered += 1;
+      });
+      return;
+    }
+    var preview = String(entry.text || "")
+      .replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var carried = 0;
+    list.forEach(function (d) {
+      if (seen[d.id]) return;
+      seen[d.id] = true;
+      carried += 1;
+      ov.total += 1;
+      ov.counts[d.kind] += 1;
+      if (d.voice === true) ov.voice += 1;
+      if (role === "you") ov.mine += 1;
+      else ov.devon += 1;
+      var row = { index: idx, mediaId: d.id,
+        kind: d.kind,
+        sender: role === "devon" ? "Devon" : "you",
+        role: role, name: d.name,
+        caption: d.caption, mime: d.mime,
+        preview: preview,
+        ts: (typeof entry.ts === "number" &&
+          isFinite(entry.ts) && entry.ts > 0)
+          ? entry.ts : 0 };
+      if (d.voice === true) row.voice = true;
+      ov.latest[d.kind] = row;
+      if (kf === "voice" && d.voice !== true) return;
+      if (kf !== "all" && kf !== "voice" &&
+          d.kind !== kf) return;
+      if (sf !== "all" && role !== sf) return;
+      var hay = (row.sender + " " +
+        (row.voice ? "voice " : "") + row.kind +
+        " " + row.name + " " + row.caption + " " +
+        row.mime + " " + row.preview).toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+      ov.items.push(row);
+    });
+    if (carried) {
+      ov.messages += 1;
+      if (carried > 1) ov.multiMessages += 1;
+    }
+  });
+  return ov;
+}
+function attachmentsOverviewLines(ov) {
+  var o = ov || {};
+  var c = o.counts || {};
+  var scope = "Only delivered attachments in the " +
+    "retained window in this browser are counted. " +
+    "Play and Download live in the Voice, Documents, " +
+    "Images and Video panels; bytes past their " +
+    "server expiry answer expired in words there.";
+  if (!o.total && !o.queued && !o.undelivered) {
+    return ["Attachments — none in this window. " +
+      scope];
+  }
+  var lines = ["Attachments — " + (o.total || 0) +
+    " delivered (images " + (c.image || 0) +
+    ", audio " + (c.audio || 0) + " incl. " +
+    (o.voice || 0) + " voice, video " +
+    (c.video || 0) + ", documents " +
+    (c.document || 0) + "). " + scope];
+  lines.push("From you: " + (o.mine || 0) +
+    " · From Devon: " + (o.devon || 0) +
+    " · In " + (o.messages || 0) + " message(s)" +
+    (o.multiMessages
+      ? ", " + o.multiMessages +
+        " carrying more than one"
+      : "") + ".");
+  if (o.queued || o.undelivered) {
+    lines.push("Not delivered yet, not in the " +
+      "total above: " + (o.queued || 0) +
+      " queued, " + (o.undelivered || 0) +
+      " undelivered.");
+  }
+  if ((o.query || o.kind !== "all" ||
+       o.sender !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No attachment matches that search " +
+        "or filter.");
+  }
+  return lines;
+}
+function attachmentOverviewLabel(row) {
+  var kind = row.voice === true ? "voice"
+    : row.kind;
+  var parts = [kind + " · from " + row.sender];
+  if (row.caption) parts.push(row.caption);
+  if (row.name) parts.push("[" + row.name + "]");
+  if (row.mime) parts.push(row.mime);
+  if (row.preview) parts.push(row.preview);
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+/* attachments-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -7144,6 +7318,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderDocumentsPanel();
     renderImagesPanel();
     renderVideoPanel();
+    renderAttachmentsOverview();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -10826,6 +11001,142 @@ function lightboxDownloadName(m){
   if (chatVideoFilter) {
     chatVideoFilter.addEventListener("change",
       renderVideoPanel);
+  }
+
+  var chatAttachmentsOpen = false;
+  function jumpToAttachmentRow(row) {
+    var entry = chatTranscript[row.index];
+    var ok = false;
+    if (entry && entry._node &&
+        entry.queued !== true &&
+        entry.undelivered !== true &&
+        entry.deleted !== true) {
+      var list = Array.isArray(entry.attachments)
+        ? entry.attachments
+        : (entry.media ? [entry.media] : []);
+      list.forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && d.id === row.mediaId &&
+            d.kind === row.kind) ok = true;
+      });
+    }
+    if (!ok) {
+      toast("That attachment is no longer in this " +
+        "browser's retained window.", "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function renderAttachmentsOverview() {
+    var total = buildAttachmentsOverview(
+      chatTranscript, chatSyncFloor, "", "all",
+      "all").total;
+    var toggle = $("chat-attachments-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Attachments (" + total + ")"
+        : "Attachments";
+      toggle.setAttribute("aria-expanded",
+        chatAttachmentsOpen ? "true" : "false");
+    }
+    var bar = $("chat-attachments-bar");
+    if (!bar) return;
+    bar.hidden = !chatAttachmentsOpen;
+    if (!chatAttachmentsOpen) return;
+    var search = $("chat-attachments-search");
+    var kind = $("chat-attachments-kind");
+    var sender = $("chat-attachments-sender");
+    var ov = buildAttachmentsOverview(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      kind ? kind.value : "all",
+      sender ? sender.value : "all");
+    var head = $("chat-attachments-head");
+    head.textContent = "";
+    attachmentsOverviewLines(ov).forEach(
+      function (line) {
+        var div = document.createElement("div");
+        div.textContent = line;
+        head.appendChild(div);
+      });
+    var latest = $("chat-attachments-latest");
+    latest.textContent = "";
+    ["image", "audio", "video", "document"]
+      .forEach(function (k) {
+        var row = ov.latest[k];
+        if (!row) return;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "Jump to latest " + k +
+          ": " + (row.caption || row.name);
+        (function (r) {
+          btn.addEventListener("click", function () {
+            jumpToAttachmentRow(r);
+          });
+        })(row);
+        latest.appendChild(btn);
+      });
+    var list = $("chat-attachments-list");
+    list.textContent = "";
+    ov.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent =
+        attachmentOverviewLabel(row);
+      div.appendChild(label);
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.textContent = "Jump to message";
+      (function (r) {
+        jump.addEventListener("click", function () {
+          jumpToAttachmentRow(r);
+        });
+      })(row);
+      div.appendChild(jump);
+      list.appendChild(div);
+    });
+  }
+  var chatAttachmentsToggle =
+    $("chat-attachments-toggle");
+  if (chatAttachmentsToggle) {
+    chatAttachmentsToggle.addEventListener("click",
+      function () {
+        chatAttachmentsOpen = !chatAttachmentsOpen;
+        renderAttachmentsOverview();
+      });
+  }
+  var chatAttachmentsClose =
+    $("chat-attachments-close");
+  if (chatAttachmentsClose) {
+    chatAttachmentsClose.addEventListener("click",
+      function () {
+        chatAttachmentsOpen = false;
+        renderAttachmentsOverview();
+      });
+  }
+  var chatAttachmentsSearch =
+    $("chat-attachments-search");
+  if (chatAttachmentsSearch) {
+    chatAttachmentsSearch.addEventListener("input",
+      renderAttachmentsOverview);
+  }
+  var chatAttachmentsKind = $("chat-attachments-kind");
+  if (chatAttachmentsKind) {
+    chatAttachmentsKind.addEventListener("change",
+      renderAttachmentsOverview);
+  }
+  var chatAttachmentsSender =
+    $("chat-attachments-sender");
+  if (chatAttachmentsSender) {
+    chatAttachmentsSender.addEventListener("change",
+      renderAttachmentsOverview);
   }
 
   var chatStatsOpen = false;

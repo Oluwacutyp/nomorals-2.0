@@ -157,6 +157,7 @@
         <button id="chat-documents-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-documents-bar">Documents</button>
         <button id="chat-images-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-images-bar">Images</button>
         <button id="chat-video-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-video-bar">Video</button>
+        <button id="chat-attachments-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-attachments-bar">Attachments</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -247,6 +248,15 @@
         <label>Show <select id="chat-video-filter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
         <div id="chat-video-list"></div>
         <button id="chat-video-close" class="btn btn-ghost" type="button">Close video</button>
+      </div>
+      <div id="chat-attachments-bar" hidden aria-label="Attachments overview">
+        <div id="chat-attachments-head" role="status"></div>
+        <div id="chat-attachments-latest"></div>
+        <input id="chat-attachments-search" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments">
+        <label>Kind <select id="chat-attachments-kind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label>
+        <label>From <select id="chat-attachments-sender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+        <div id="chat-attachments-list"></div>
+        <button id="chat-attachments-close" class="btn btn-ghost" type="button">Close attachments</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
