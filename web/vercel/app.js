@@ -354,6 +354,7 @@
 
   function route() {
     if (typeof stopReadAloud === "function") stopReadAloud();
+    if (typeof stopDictation === "function") stopDictation();
     var hash = (location.hash || "#/chat").replace(/^#\/?/, "");
     if (VIEWS.indexOf(hash) === -1) hash = "chat";
     currentView = hash;
@@ -1235,6 +1236,107 @@ function readAloudButtonLabel(speaking, supported) {
   return speaking ? "Stop" : "Listen";
 }
 /* read-aloud:end */
+/* dictation:start — pure dictation logic, node-tested by
+ * extraction, identical in both UIs. SpeechRecognition
+ * results are composed into the composer at the caret anchor
+ * captured when dictation started: interim words show live
+ * and final words replace them in place, so nothing is ever
+ * duplicated or auto-sent. Unsupported browsers and denied
+ * microphone permission are said in words. */
+function dictationCtor(win) {
+  if (!win) return null;
+  var ctor = win.SpeechRecognition ||
+    win.webkitSpeechRecognition || null;
+  return typeof ctor === "function" ? ctor : null;
+}
+function dictationSupported(win) {
+  return dictationCtor(win) !== null;
+}
+function dictationLabel(listening, supported) {
+  if (!supported) return "Dictate unavailable";
+  return listening ? "Stop dictating" : "Dictate";
+}
+function dictationClean(text) {
+  return String(text || "").replace(/\s+/g, " ").trim()
+    .slice(0, 20000);
+}
+function dictationResultText(results) {
+  var finalText = "", interimText = "";
+  if (!results || typeof results.length !== "number") {
+    return { finalText: "", interimText: "" };
+  }
+  for (var i = 0; i < results.length; i++) {
+    var result = results[i];
+    var alt = result && result[0];
+    var words = dictationClean(alt && alt.transcript);
+    if (!words) continue;
+    if (result.isFinal) {
+      finalText = finalText ? finalText + " " + words : words;
+    } else {
+      interimText = interimText ?
+        interimText + " " + words : words;
+    }
+  }
+  return { finalText: dictationClean(finalText),
+    interimText: dictationClean(interimText) };
+}
+function dictationCompose(base, start, end, finalText,
+    interimText) {
+  var text = String(base || "");
+  var from = typeof start === "number" &&
+    isFinite(start) ? Math.floor(start) : text.length;
+  var to = typeof end === "number" && isFinite(end) ?
+    Math.floor(end) : from;
+  from = Math.max(0, Math.min(from, text.length));
+  to = Math.max(from, Math.min(to, text.length));
+  var spoken = dictationClean(
+    [dictationClean(finalText), dictationClean(interimText)]
+      .filter(function (part) { return !!part; }).join(" "));
+  if (!spoken) {
+    return { text: text, caret: from, spoken: "" };
+  }
+  var before = text.slice(0, from);
+  var after = text.slice(to);
+  var lead = "";
+  if (before && !/\s/.test(before.charAt(before.length - 1)) &&
+      !/^[,.!?;:%]/.test(spoken)) lead = " ";
+  var trail = "";
+  if (after && !/\s/.test(after.charAt(0)) &&
+      !/\s/.test(spoken.charAt(spoken.length - 1))) {
+    trail = " ";
+  }
+  var composed = before + lead + spoken + trail + after;
+  return { text: composed,
+    caret: before.length + lead.length + spoken.length,
+    spoken: spoken };
+}
+function dictationErrorNote(error) {
+  var code = String(error || "");
+  if (code === "not-allowed" ||
+      code === "service-not-allowed") {
+    return "Microphone permission was denied - allow it " +
+      "in the browser to dictate, or type instead.";
+  }
+  if (code === "audio-capture") {
+    return "No microphone was found on this device - " +
+      "type instead.";
+  }
+  if (code === "no-speech") {
+    return "Dictation heard no speech - tap Dictate " +
+      "and try again, or type instead.";
+  }
+  if (code === "network") {
+    return "Dictation needs a network connection in this " +
+      "browser and it failed - type instead.";
+  }
+  if (code === "language-not-supported") {
+    return "Dictation does not support this browser " +
+      "language - type instead.";
+  }
+  if (code === "aborted") return "";
+  return "Dictation failed in this browser - type instead.";
+}
+/* dictation:end */
 /* theme:start — pure theme logic, node-tested by extraction,
  * identical in both UIs. The choice is auto/light/dark; auto
  * follows the operating system (prefers-color-scheme) live.
@@ -4467,6 +4569,7 @@ function lightboxDownloadName(m){
         "a voice note.");
       return;
     }
+    if (typeof stopDictation === "function") stopDictation();
     clearRecording();
     navigator.mediaDevices.getUserMedia({ audio: true })
       .then(function (stream) {
@@ -4547,6 +4650,163 @@ function lightboxDownloadName(m){
       startRecording();
     }
   }
+
+
+  /* Dictation: mic speech-to-text into the composer via the
+   * browser SpeechRecognition where available. Interim words
+   * show live at the caret anchor and final words replace
+   * them; dictation never sends, the draft autosave picks
+   * the words up, and Send / navigation / pagehide stop it.
+   * Unsupported or denied is said in words. */
+  var dictationState = { rec: null, listening: false,
+    base: "", start: 0, end: 0, note: "", heard: false };
+  function setDictateState(note) {
+    var elx = $("chat-dictate-state");
+    if (elx) elx.textContent = note || "";
+  }
+  function syncDictateButton() {
+    var btn = $("chat-dictate");
+    if (!btn) return;
+    var supported = dictationSupported(window);
+    btn.textContent = dictationLabel(
+      dictationState.listening, supported);
+    btn.setAttribute("aria-pressed",
+      dictationState.listening ? "true" : "false");
+    if (!supported) {
+      btn.disabled = true;
+      btn.title = "Dictation is not supported in this " +
+        "browser - type, or record a voice note instead";
+      btn.setAttribute("aria-label", btn.title);
+    } else {
+      btn.disabled = false;
+      btn.title = dictationState.listening ?
+        "Stop dictating into the message box" :
+        "Dictate into the message box (never sends)";
+      btn.setAttribute("aria-label", btn.title);
+    }
+  }
+  function stopDictation(note) {
+    var rec = dictationState.rec;
+    dictationState.rec = null;
+    var was = dictationState.listening;
+    dictationState.listening = false;
+    if (note) dictationState.note = note;
+    syncDictateButton();
+    if (rec) {
+      try { rec.stop(); } catch (e) { /* already stopped */ }
+    }
+    return was;
+  }
+  function startDictation() {
+    var Ctor = dictationCtor(window);
+    if (!Ctor) {
+      setDictateState("Dictation is not supported in this " +
+        "browser - type, or record a voice note instead.");
+      syncDictateButton();
+      return;
+    }
+    if (typeof recorder !== "undefined" && recorder &&
+        recorder.state === "recording") {
+      setDictateState("Stop the voice recording first - " +
+        "the microphone is busy.");
+      return;
+    }
+    if (typeof stopReadAloud === "function") stopReadAloud();
+    var input = $("chat-input");
+    if (!input) return;
+    var rec;
+    try { rec = new Ctor(); } catch (e) {
+      setDictateState(dictationErrorNote(""));
+      return;
+    }
+    dictationState.base = input.value;
+    dictationState.start = typeof input.selectionStart ===
+      "number" ? input.selectionStart : input.value.length;
+    dictationState.end = typeof input.selectionEnd ===
+      "number" ? input.selectionEnd : dictationState.start;
+    dictationState.note = "";
+    dictationState.heard = false;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    if (navigator.language) rec.lang = navigator.language;
+    rec.onresult = function (ev) {
+      if (dictationState.rec !== rec) return;
+      var parts = dictationResultText(ev && ev.results);
+      var done = dictationCompose(dictationState.base,
+        dictationState.start, dictationState.end,
+        parts.finalText, parts.interimText);
+      if (!done.spoken) return;
+      dictationState.heard = true;
+      input.value = done.text;
+      try { input.setSelectionRange(done.caret, done.caret); }
+      catch (e) { /* caret is best-effort */ }
+      saveDraft();
+      setDictateState(parts.interimText ?
+        "Listening... interim words show in the box; " +
+          "nothing sends until you tap Send." :
+        "Listening... words are in the box; nothing " +
+          "sends until you tap Send.");
+    };
+    rec.onerror = function (ev) {
+      if (dictationState.rec !== rec) return;
+      var note = dictationErrorNote(ev && ev.error);
+      if (note) {
+        dictationState.note = note;
+        setDictateState(note);
+      }
+    };
+    rec.onend = function () {
+      if (dictationState.rec !== rec) return;
+      dictationState.rec = null;
+      dictationState.listening = false;
+      syncDictateButton();
+      if (dictationState.note) {
+        setDictateState(dictationState.note);
+      } else if (dictationState.heard) {
+        setDictateState("Dictation stopped - the words " +
+          "are in the box and saved as a draft. Tap " +
+          "Dictate to add more, or Send when ready.");
+      } else {
+        setDictateState("Dictation stopped - tap Dictate " +
+          "to try again, or type instead.");
+      }
+      saveDraft();
+    };
+    dictationState.rec = rec;
+    dictationState.listening = true;
+    syncDictateButton();
+    setDictateState("Listening... speak now; interim " +
+      "words show in the box and nothing sends itself.");
+    input.focus();
+    try { rec.start(); } catch (e) {
+      dictationState.rec = null;
+      dictationState.listening = false;
+      syncDictateButton();
+      setDictateState(dictationErrorNote(""));
+    }
+  }
+  function toggleDictation() {
+    if (dictationState.listening) {
+      var heard = dictationState.heard;
+      stopDictation();
+      setDictateState(heard ?
+        "Dictation stopped - the words are in the box " +
+          "and saved as a draft. Send when ready." :
+        "Dictation stopped - nothing was added.");
+      saveDraft();
+    } else {
+      startDictation();
+    }
+  }
+  var dictateBtn = $("chat-dictate");
+  if (dictateBtn) {
+    dictateBtn.addEventListener("click", toggleDictation);
+  }
+  syncDictateButton();
+  window.addEventListener("pagehide", function () {
+    stopDictation();
+  });
 
   /* ── status ───────────────────────────────────────────────── */
 
@@ -4980,6 +5240,7 @@ function lightboxDownloadName(m){
 
   $("chat-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
+    if (typeof stopDictation === "function") stopDictation();
     var input = $("chat-input");
     var text = input.value.trim();
     if (recorder && recorder.state === "recording") {
