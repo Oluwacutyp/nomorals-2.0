@@ -127,6 +127,12 @@ code {
 
 /* ── connection bar ──────────────────────────────────────── */
 
+.breadcrumbs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 16px; font-size: .9em; }
+.breadcrumbs[hidden] { display: none; }
+.breadcrumb-link { color: var(--muted); text-decoration: none; }
+.breadcrumb-link:hover, .breadcrumb-link:focus-visible { color: var(--text); text-decoration: underline; }
+.breadcrumb-current { color: var(--text); font-weight: 600; }
+.breadcrumb-sep { color: var(--muted); }
 .conn-bar {
   display: flex;
   align-items: center;

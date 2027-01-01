@@ -452,6 +452,7 @@
     } else if (!$("settings-modal").hidden) {
       closeSettings();
     }
+    breadcrumbRender();
   }
 
   /* Copy view link: origin + pathname + hash only, the
@@ -2879,17 +2880,164 @@ function hashHistoryNoteText() {
     "instead of adding one per keystroke.";
 }
 /* hash-history:end */
+/* breadcrumbs:start — pure breadcrumb
+ * coherence logic, node-tested by extraction,
+ * identical in both UIs. The composed hash is
+ * the address; the breadcrumb trail is that
+ * address in words — view, then each open panel
+ * in stack order, then message, thread, search
+ * and Settings (or the Status section, browser
+ * session or pairing account, then Settings).
+ * Every crumb but the last links to the hash
+ * trimmed to that level, so going back up closes
+ * exactly the deeper state and nothing else;
+ * the last crumb is the current place, marked
+ * aria-current, never a link to itself. Labels
+ * come only from the same whitelists and
+ * cleaners the deep links use — panel and view
+ * titles, fixed section names, the session
+ * display name and account label already in the
+ * link. Search words, message words, ids,
+ * numbers, codes and credentials never appear
+ * as a label; junk segments earn no crumb. */
+var BREADCRUMB_SETTINGS_TITLES = {
+  connection: "Connection", token: "Token",
+  mode: "Mode"};
+var BREADCRUMB_PLATFORM_TITLES = {
+  whatsapp: "WhatsApp", telegram: "Telegram"};
+function breadcrumbTitle(raw) {
+  var s = typeof raw === "string" ? raw : "";
+  return s ? s.charAt(0).toUpperCase() + s.slice(1)
+    : "";
+}
+function breadcrumbTrail(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var view = viewDeepLinkParse(raw).view;
+  var crumbs = [{label: VIEW_DEEP_LINK_TITLES[view],
+    hash: "#/" + view, current: false}];
+  var base = "#/" + view;
+  if (view === "chat") {
+    var panels = panelDeepLinkParse(raw).panels;
+    panels.forEach(function (key, i) {
+      crumbs.push({label: PANEL_NAV_TITLES[key],
+        hash: panelDeepLinkHash(
+          panels.slice(0, i + 1)),
+        current: false});
+    });
+    var msg = msgDeepLinkParse(raw).msg;
+    var thread = threadDeepLinkParse(raw).thread;
+    if (msg) {
+      crumbs.push({label: "Message",
+        hash: msgDeepLinkHash(panels, msg),
+        current: false});
+    }
+    if (thread) {
+      crumbs.push({label: "Thread",
+        hash: threadDeepLinkHash(panels, msg,
+          thread),
+        current: false});
+    }
+    var search = searchDeepLinkParse(raw);
+    if (searchDeepLinkActive(search.query,
+        search.filters)) {
+      crumbs.push({label: "Search",
+        hash: searchDeepLinkHash(panels, msg,
+          thread, search.query, search.filters),
+        current: false});
+    }
+    base = crumbs[crumbs.length - 1].hash;
+  } else if (view === "status") {
+    var part = statusDeepLinkParse(raw).part;
+    if (part) {
+      base = statusDeepLinkHash(base, part);
+      crumbs.push({label: breadcrumbTitle(part),
+        hash: base, current: false});
+    }
+  } else if (view === "browser") {
+    var session = browserDeepLinkParse(raw).session;
+    if (session) {
+      base = browserDeepLinkHash(base, session);
+      crumbs.push({label: session, hash: base,
+        current: false});
+    }
+  } else if (view === "pair") {
+    var account = pairDeepLinkParse(raw).account;
+    if (account) {
+      base = pairDeepLinkHash(base, account);
+      var at = account.indexOf("~");
+      var platform = at >= 0
+        ? account.slice(0, at) : "";
+      var label = at >= 0
+        ? account.slice(at + 1) : account;
+      crumbs.push({label:
+        (BREADCRUMB_PLATFORM_TITLES[platform] ||
+          breadcrumbTitle(platform)) + ": " + label,
+        hash: base, current: false});
+    }
+  }
+  var section = settingsDeepLinkParse(raw).section;
+  if (section) {
+    crumbs.push({label: "Settings: " +
+      (BREADCRUMB_SETTINGS_TITLES[section] ||
+        breadcrumbTitle(section)),
+      hash: settingsDeepLinkHash(base, section),
+      current: false});
+  }
+  crumbs[crumbs.length - 1].current = true;
+  return crumbs;
+}
+function breadcrumbNoteText() {
+  return "Breadcrumbs show where you are — " +
+    "choose one to go back up to that level.";
+}
+/* breadcrumbs:end */
+function breadcrumbRender() {
+  if (typeof document === "undefined" ||
+      typeof location === "undefined") return;
+  var nav = document.getElementById("breadcrumbs");
+  if (!nav) return;
+  var trail = breadcrumbTrail(location.hash || "");
+  nav.textContent = "";
+  trail.forEach(function (crumb, i) {
+    if (i) {
+      var sep = document.createElement("span");
+      sep.className = "breadcrumb-sep";
+      sep.setAttribute("aria-hidden", "true");
+      sep.textContent = "›";
+      nav.appendChild(sep);
+    }
+    if (crumb.current) {
+      var cur = document.createElement("span");
+      cur.className = "breadcrumb-current";
+      cur.setAttribute("aria-current", "page");
+      cur.textContent = crumb.label;
+      nav.appendChild(cur);
+    } else {
+      var a = document.createElement("a");
+      a.className = "breadcrumb-link";
+      a.href = crumb.hash;
+      a.textContent = crumb.label;
+      a.title = "Go back up to " + crumb.label;
+      nav.appendChild(a);
+    }
+  });
+  nav.hidden = trail.length < 2;
+}
 var hashHistoryApplying = false;
 function hashHistoryWrite(want, mode) {
   if (typeof location === "undefined" ||
       typeof history === "undefined") return "none";
   var action = hashHistoryAction(location.hash || "",
     want, mode, hashHistoryApplying);
-  if (action === "none") return action;
+  if (action === "none") {
+    breadcrumbRender();
+    return action;
+  }
   try {
     history[action + "State"](null, "",
       hashHistoryUrl(location.pathname, want));
   } catch (e) { /* file:// etc: link just lags */ }
+  breadcrumbRender();
   return action;
 }
 /* textsize:start — pure text-size logic, node-tested by
