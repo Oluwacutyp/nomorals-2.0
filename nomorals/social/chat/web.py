@@ -20785,6 +20785,12 @@ class WebAdapter(ChatAdapter):
         #: Opaque media id -> fetchable reply bytes metadata. The
         #: server path lives only here, never in a part or response.
         self._media: dict[str, dict[str, Any]] = {}
+        #: Media ids whose last retained entry was deleted,
+        #: cleared or trimmed before their bytes were loaded
+        #: (e.g. a load-time trim runs before the media store
+        #: loads): dropped on the next store load instead of
+        #: resurrecting. Bounded; ids only.
+        self._media_drop_pending: list[str] = []
         self._parts_seq: dict[str, int] = {}
         #: (chat key, session id) -> {"cursor": last delivered seq,
         #: "seen": last activity}. Session id "" is the legacy shared
@@ -21065,17 +21071,79 @@ class WebAdapter(ChatAdapter):
     def _transcript_path(self) -> str:
         return os.path.join(self.transcript_dir, "transcript.json")
 
+    @staticmethod
+    def _entry_media_ids(
+            entry: dict[str, Any]) -> list[str]:
+        """Descriptor ids one transcript entry references."""
+        ids: list[str] = []
+        attachments = entry.get("attachments")
+        if isinstance(attachments, list):
+            for descriptor in attachments:
+                if isinstance(descriptor, dict):
+                    media_id = str(descriptor.get("id") or "")
+                    if _DESCRIPTOR_ID_RE.match(media_id) and \
+                            media_id not in ids:
+                        ids.append(media_id)
+        media = entry.get("media")
+        if isinstance(media, dict):
+            media_id = str(media.get("id") or "")
+            if _DESCRIPTOR_ID_RE.match(media_id) and \
+                    media_id not in ids:
+                ids.append(media_id)
+        return ids
+
+    def _drop_unreferenced_media_locked(
+            self, candidates: list[str]) -> None:
+        """Drop media no retained entry references. Lock held.
+
+        Deleting a media message, clearing everywhere, or
+        trimming past the retained window removes the
+        descriptor from every record; the bytes must go too,
+        or a deleted photo stays fetchable by id until the
+        TTL on any device that saw the descriptor. Only ids
+        a removed entry referenced are candidates, so
+        in-flight uploads and non-owner parts are untouched;
+        a descriptor another retained entry still references
+        stays fetchable. Ids whose bytes are not loaded yet
+        (a load-time trim runs before the media store loads)
+        pend for the next store load instead of resurrecting.
+        """
+        if not candidates:
+            return
+        retained: set[str] = set()
+        for entry in self._transcript:
+            if entry.get("deleted") is not True:
+                retained.update(self._entry_media_ids(entry))
+        dropped_stored = False
+        for media_id in candidates:
+            if media_id in retained:
+                continue
+            if media_id in self._media:
+                dropped_stored = self._drop_media_locked(
+                    media_id) or dropped_stored
+            elif media_id not in self._media_drop_pending:
+                self._media_drop_pending.append(media_id)
+                del self._media_drop_pending[:-1024]
+        if dropped_stored:
+            self._persist_media_index_locked()
+
     def _trim_transcript_locked(self) -> None:
         """Enforce entry/byte bounds, oldest first. Lock held."""
+        trimmed_media: list[str] = []
         if _TRANSCRIPT_MAX_ENTRIES and \
                 len(self._transcript) > _TRANSCRIPT_MAX_ENTRIES:
-            del self._transcript[
-                :len(self._transcript) - _TRANSCRIPT_MAX_ENTRIES]
+            cut = len(self._transcript) - \
+                _TRANSCRIPT_MAX_ENTRIES
+            for entry in self._transcript[:cut]:
+                trimmed_media.extend(
+                    self._entry_media_ids(entry))
+            del self._transcript[:cut]
         if _TRANSCRIPT_MAX_BYTES:
             while self._transcript and len(json.dumps(
                     self._transcript).encode()) > \
                     _TRANSCRIPT_MAX_BYTES:
-                self._transcript.pop(0)
+                trimmed_media.extend(self._entry_media_ids(
+                    self._transcript.pop(0)))
         # Updates for trimmed entries (and past the update cap)
         # go too — a device that far behind gets `truncated`
         # honesty from transcript(), not a partial replay.
@@ -21091,6 +21159,9 @@ class WebAdapter(ChatAdapter):
         # a quote/descriptor copy must not outlive the entry
         # it was copied from.
         self._rebuild_delivered_locked()
+        # Media bytes of trimmed entries go too, unless a
+        # retained entry still references the descriptor.
+        self._drop_unreferenced_media_locked(trimmed_media)
 
     def _persist_transcript_locked(self) -> None:
         """Write the transcript atomically. Lock held.
@@ -22692,6 +22763,7 @@ class WebAdapter(ChatAdapter):
                 else:
                     target.pop("edited_device", None)
             else:
+                deleted_media = self._entry_media_ids(target)
                 for field in ("text", "media", "attachments",
                               "quote", "edited", "edited_ts",
                               "edited_device",
@@ -22749,6 +22821,11 @@ class WebAdapter(ChatAdapter):
                 self._reactions = [
                     r for r in self._reactions
                     if r.get("id") != entry_id]
+                # The media bytes go too, unless a retained
+                # entry still references the descriptor: a
+                # deleted photo must not stay fetchable by id.
+                self._drop_unreferenced_media_locked(
+                    deleted_media)
             self._transcript_seq += 1
             self._transcript_updates.append({
                 "seq": self._transcript_seq, "kind": kind,
@@ -24274,8 +24351,15 @@ class WebAdapter(ChatAdapter):
         synced copy. Devon's memory and session are untouched.
         """
         with self._lock:
+            cleared_media: list[str] = []
+            for entry in self._transcript:
+                cleared_media.extend(
+                    self._entry_media_ids(entry))
             self._transcript = []
             self._transcript_updates = []
+            # Cleared media bytes go too: clear-everywhere
+            # must not leave photos fetchable by id.
+            self._drop_unreferenced_media_locked(cleared_media)
             self._pins = []
             self._saved = []
             self._reactions = []
@@ -24515,6 +24599,14 @@ class WebAdapter(ChatAdapter):
                 "name": name[:120] or "media", "size": size,
                 "expires": expires, "seen": seen, "stored": True,
             }
+        if self._media_drop_pending:
+            # Bytes whose last retained entry was deleted,
+            # cleared or trimmed before this load (a load-time
+            # trim runs before the store loads) drop here
+            # instead of resurrecting fetchable by id.
+            pending = list(self._media_drop_pending)
+            self._drop_unreferenced_media_locked(pending)
+            changed = True
         if sweep_orphans:
             try:
                 names = os.listdir(self.media_dir)
