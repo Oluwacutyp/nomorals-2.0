@@ -1029,6 +1029,135 @@ function unreadNotifyStatus(enabled, supported, permission) {
   return "Off — turn on to be notified while this tab is hidden.";
 }
 /* unread-awareness:end */
+/* code-render:start — pure code parsing, node-tested by
+ * extraction, identical in both UIs. Fenced blocks and inline
+ * code are split out of the raw reply text; the raw text itself
+ * is never mutated, so search, export and quotes still see
+ * exactly what Devon sent. Rendering builds nodes with
+ * textContent only — reply words are never parsed as HTML. */
+function codeLang(raw) {
+  var s = String(raw === undefined || raw === null ? "" : raw)
+    .trim().toLowerCase().split(/\s+/)[0] || "";
+  return /^[a-z0-9][a-z0-9_+#.-]{0,31}$/.test(s) ? s : "";
+}
+function parseCodeSegments(text) {
+  var s = String(text === undefined || text === null ? "" : text);
+  var lines = s.split("\n"), out = [], buf = [];
+  function flushText() {
+    if (buf.length) {
+      out.push({ type: "text", text: buf.join("\n") });
+      buf = [];
+    }
+  }
+  for (var i = 0; i < lines.length; i++) {
+    var m = lines[i].match(/^\s{0,3}`{3,}([^`]*)$/);
+    if (m) {
+      flushText();
+      var code = [];
+      i++;
+      for (; i < lines.length; i++) {
+        if (/^\s{0,3}`{3,}\s*$/.test(lines[i])) break;
+        code.push(lines[i]);
+      }
+      out.push({ type: "code", lang: codeLang(m[1]),
+        code: code.join("\n") });
+    } else {
+      buf.push(lines[i]);
+    }
+  }
+  flushText();
+  return out.length ? out : [{ type: "text", text: "" }];
+}
+function parseInlineCode(text) {
+  var s = String(text === undefined || text === null ? "" : text);
+  var out = [], re = /`([^`\n]+)`/g, pos = 0, m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > pos) {
+      out.push({ text: s.slice(pos, m.index), code: false });
+    }
+    out.push({ text: m[1], code: true });
+    pos = m.index + m[0].length;
+  }
+  if (pos < s.length || !out.length) {
+    out.push({ text: s.slice(pos), code: false });
+  }
+  return out;
+}
+function codeBlockLabel(lang) {
+  return codeLang(lang) || "code";
+}
+function copyFeedbackText(ok) {
+  return ok ? "Copied"
+    : "Copy failed — select the code and copy it manually";
+}
+/* code-render:end */
+
+  /* Code rendering DOM: fenced blocks become a labelled,
+   * horizontally scrolling <pre> with a Copy button; inline
+   * code is styled. Every node is built with textContent /
+   * text nodes only, so markup in a reply stays inert words. */
+  function copyCodeText(code, btn) {
+    function done(ok) {
+      btn.textContent = copyFeedbackText(ok);
+      setTimeout(function () { btn.textContent = "Copy"; }, 2500);
+    }
+    function fallback() {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = code;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand &&
+          document.execCommand("copy");
+        document.body.removeChild(ta);
+        done(!!ok);
+      } catch (e) { done(false); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(
+        function () { done(true); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+  function renderRichText(body, text) {
+    body.textContent = "";
+    parseCodeSegments(text).forEach(function (seg) {
+      if (seg.type === "code") {
+        var wrap = el("div", "chat-codeblock");
+        var head = el("div", "chat-codeblock-head");
+        head.appendChild(el("span", "chat-codeblock-lang",
+          codeBlockLabel(seg.lang)));
+        var btn = el("button", "chat-codeblock-copy", "Copy");
+        btn.type = "button";
+        btn.setAttribute("aria-label",
+          "Copy " + codeBlockLabel(seg.lang) + " code");
+        (function (code, b) {
+          b.addEventListener("click", function () {
+            copyCodeText(code, b);
+          });
+        })(seg.code, btn);
+        head.appendChild(btn);
+        wrap.appendChild(head);
+        var pre = el("pre", "chat-codeblock-pre");
+        pre.appendChild(el("code", "", seg.code));
+        wrap.appendChild(pre);
+        body.appendChild(wrap);
+      } else {
+        parseInlineCode(seg.text).forEach(function (p) {
+          if (p.code) {
+            body.appendChild(el("code", "chat-inline-code",
+              p.text));
+          } else if (p.text) {
+            body.appendChild(document.createTextNode(p.text));
+          }
+        });
+      }
+    });
+  }
 
   /* Unread awareness DOM: per-browser read seq + opt-in notify
    * toggle persisted in localStorage. Permission is requested
@@ -1285,7 +1414,7 @@ function unreadNotifyStatus(enabled, supported, permission) {
     searchPainted = [];
     chatTranscript.forEach(function (e) {
       if (e._body && typeof e._displayText === "string") {
-        e._body.textContent = e._displayText;
+        renderRichText(e._body, e._displayText);
       }
       if (e._node) e._node.classList.remove("chat-search-current");
     });
@@ -1742,7 +1871,8 @@ function unreadNotifyStatus(enabled, supported, permission) {
     var bubble = el("div", "chat-bubble");
     var qb = opts && quoteBlock(opts.quote);
     if (qb) bubble.appendChild(qb);
-    var body = el("div", "", text);
+    var body = el("div", "");
+    renderRichText(body, text);
     bubble.appendChild(body);
     if (opts && opts.entry && opts.entry.edited &&
         !opts.entry.deleted) {

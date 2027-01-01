@@ -71,6 +71,9 @@ ids.tokenbox.hidden = true;
 global.document = {
   getElementById: (id) => ids[id],
   createElement: (tag) => new El(tag),
+  createTextNode: (t) => {
+    const e = new El("#text"); e._text = String(t); return e;
+  },
   addEventListener() {},
   body: { scrollHeight: 0 },
 };

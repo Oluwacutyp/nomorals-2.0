@@ -216,6 +216,12 @@ padding:8px;margin-top:6px}
 #search{flex:1;min-width:220px;padding:10px;border-radius:10px}
 #searchstatus{color:#9fb0c0;font-size:.9em}
 mark.searchmark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 1px}
+.codeblock{margin:6px 0;border-radius:8px;background:rgba(0,0,0,.3);overflow:hidden}
+.codeblockhead{display:flex;justify-content:space-between;align-items:center;padding:4px 10px;font-size:.8em;opacity:.85}
+.codeblocklang{font-family:ui-monospace,monospace;text-transform:lowercase}
+.codeblockcopy{background:none;border:1px solid currentColor;border-radius:6px;color:inherit;padding:2px 10px;cursor:pointer}
+.codeblockpre{margin:0;padding:10px 12px;overflow-x:auto;white-space:pre;word-break:normal;font-family:ui-monospace,Menlo,monospace;font-size:.88em;line-height:1.45}
+.inlinecode{font-family:ui-monospace,Menlo,monospace;font-size:.92em;background:rgba(0,0,0,.25);border-radius:4px;padding:0 4px}
 .searchline{margin-top:6px;font-size:.92em}
 .row.searchcurrent{outline:2px solid #6ea8fe;outline-offset:2px}
 #pinbar{display:flex;flex-direction:column;gap:6px;margin:10px 0}
@@ -886,6 +892,118 @@ function unreadNotifyStatus(enabled, supported, permission) {
   return "Off — turn on to be notified while this tab is hidden.";
 }
 /* unread-awareness:end */
+/* code-render:start — pure code parsing, node-tested by
+ * extraction, identical in both UIs. Fenced blocks and inline
+ * code are split out of the raw reply text; the raw text itself
+ * is never mutated, so search, export and quotes still see
+ * exactly what Devon sent. Rendering builds nodes with
+ * textContent only — reply words are never parsed as HTML. */
+function codeLang(raw) {
+  var s = String(raw === undefined || raw === null ? "" : raw)
+    .trim().toLowerCase().split(/\\s+/)[0] || "";
+  return /^[a-z0-9][a-z0-9_+#.-]{0,31}$/.test(s) ? s : "";
+}
+function parseCodeSegments(text) {
+  var s = String(text === undefined || text === null ? "" : text);
+  var lines = s.split("\\n"), out = [], buf = [];
+  function flushText() {
+    if (buf.length) {
+      out.push({ type: "text", text: buf.join("\\n") });
+      buf = [];
+    }
+  }
+  for (var i = 0; i < lines.length; i++) {
+    var m = lines[i].match(/^\\s{0,3}`{3,}([^`]*)$/);
+    if (m) {
+      flushText();
+      var code = [];
+      i++;
+      for (; i < lines.length; i++) {
+        if (/^\\s{0,3}`{3,}\\s*$/.test(lines[i])) break;
+        code.push(lines[i]);
+      }
+      out.push({ type: "code", lang: codeLang(m[1]),
+        code: code.join("\\n") });
+    } else {
+      buf.push(lines[i]);
+    }
+  }
+  flushText();
+  return out.length ? out : [{ type: "text", text: "" }];
+}
+function parseInlineCode(text) {
+  var s = String(text === undefined || text === null ? "" : text);
+  var out = [], re = /`([^`\\n]+)`/g, pos = 0, m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > pos) {
+      out.push({ text: s.slice(pos, m.index), code: false });
+    }
+    out.push({ text: m[1], code: true });
+    pos = m.index + m[0].length;
+  }
+  if (pos < s.length || !out.length) {
+    out.push({ text: s.slice(pos), code: false });
+  }
+  return out;
+}
+function codeBlockLabel(lang) {
+  return codeLang(lang) || "code";
+}
+function copyFeedbackText(ok) {
+  return ok ? "Copied"
+    : "Copy failed — select the code and copy it manually";
+}
+/* code-render:end */
+
+/* Code rendering DOM: fenced blocks become a labelled,
+ * horizontally scrolling <pre> with a Copy button; inline code
+ * is styled. Nodes are built with textContent / text nodes
+ * only, so markup in a reply stays inert words. */
+function copyCodeText(code,btn){
+function done(ok){btn.textContent=copyFeedbackText(ok);
+setTimeout(function(){btn.textContent="Copy";},2500);}
+function fallback(){try{
+var ta=document.createElement("textarea");ta.value=code;
+ta.setAttribute("readonly","");
+ta.style.position="fixed";ta.style.opacity="0";
+document.body.appendChild(ta);ta.select();
+var ok=document.execCommand&&document.execCommand("copy");
+document.body.removeChild(ta);done(!!ok);
+}catch(e){done(false);}}
+if(navigator.clipboard&&navigator.clipboard.writeText){
+navigator.clipboard.writeText(code).then(
+function(){done(true);},fallback);}else fallback();}
+function renderRichText(body,text){body.textContent="";
+parseCodeSegments(text).forEach(function(seg){
+if(seg.type==="code"){
+var wrap=document.createElement("div");
+wrap.className="codeblock";
+var head=document.createElement("div");
+head.className="codeblockhead";
+var lang=document.createElement("span");
+lang.className="codeblocklang";
+lang.textContent=codeBlockLabel(seg.lang);
+head.appendChild(lang);
+var btn=document.createElement("button");btn.type="button";
+btn.className="codeblockcopy";btn.textContent="Copy";
+if(btn.setAttribute)btn.setAttribute("aria-label",
+"Copy "+codeBlockLabel(seg.lang)+" code");
+(function(code,b){b.onclick=function(){
+copyCodeText(code,b);};})(seg.code,btn);
+head.appendChild(btn);wrap.appendChild(head);
+var pre=document.createElement("pre");
+pre.className="codeblockpre";
+var codeEl=document.createElement("code");
+codeEl.textContent=seg.code;pre.appendChild(codeEl);
+wrap.appendChild(pre);body.appendChild(wrap);
+}else{
+parseInlineCode(seg.text).forEach(function(p){
+if(p.code){var c=document.createElement("code");
+c.className="inlinecode";c.textContent=p.text;
+body.appendChild(c);}
+else if(p.text)
+body.appendChild(document.createTextNode(p.text));});
+}});}
 
 /* Unread awareness DOM: per-browser read seq + opt-in notify
    toggle in localStorage. Permission requested only from the
@@ -1081,7 +1199,7 @@ rec.line.parentNode.removeChild(rec.line);});
 searchPainted=[];
 transcript.forEach(function(e){
 if(e._body&&typeof e._displayText==="string")
-e._body.textContent=e._displayText;
+renderRichText(e._body,e._displayText);
 if(e._node&&e._node.classList)e._node.classList.remove("searchcurrent");});}
 function searchStatusLine(q){
 var status=document.getElementById("searchstatus");if(!status)return;
@@ -1280,9 +1398,10 @@ d.className="row "+e.role+(e.undelivered?" undelivered":"")+
 (e.queued?" queued":"")+(e.deleted?" deleted":"");
 var q=quoteBlock(e);if(q)d.appendChild(q);
 var body=document.createElement("div");
-body.textContent=e.deleted?deletedEntryText():
+var displayText=e.deleted?deletedEntryText():
 e.queued?queuedEntryText(e.text):
 (e.undelivered?"Undelivered — ":"")+e.text;
+renderRichText(body,displayText);
 d.appendChild(body);
 if(e.edited&&!e.deleted){var em=document.createElement("div");
 em.className="editedmark";em.textContent="(edited)";
@@ -1298,7 +1417,7 @@ var pb=pinButton(e);if(pb)d.appendChild(pb);
 var xb=reactionBar(e);if(xb)d.appendChild(xb);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
 Object.defineProperty(e,"_displayText",
-{value:body.textContent,configurable:true});
+{value:displayText,configurable:true});
 Object.defineProperty(e,"_node",{value:d,configurable:true});
 Object.defineProperty(e,"_replyBtn",{value:rb,configurable:true});
 var wasNearText=unreadNear();log.appendChild(d);
