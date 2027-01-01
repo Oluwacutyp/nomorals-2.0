@@ -20887,13 +20887,18 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        # default-src does not cover frame-ancestors:
+        # without it any site could iframe the console
+        # and clickjack the owner (clear/send doors).
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; "
             "style-src 'unsafe-inline'; connect-src 'self'; "
             "worker-src 'self'; "
             "img-src blob: 'self'; media-src blob: 'self'; "
-            "base-uri 'none'; form-action 'self'")
+            "base-uri 'none'; form-action 'self'; "
+            "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -21047,9 +21052,17 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         given = self.headers.get("X-Console-Token", "")
         # Bytes compare: compare_digest on str raises TypeError for
         # non-ASCII header values, which would kill the handler.
-        return hmac.compare_digest(
-            given.encode("utf-8", "surrogatepass"),
-            adapter.token.encode("utf-8", "surrogatepass"))
+        # The header parser decodes wire bytes as latin-1, so a
+        # UTF-8 token arrives mojibake'd; re-encoding latin-1
+        # recovers the wire bytes. Without that, a token with
+        # non-ASCII characters could never match and the correct
+        # credential answered 403 -- operator locked out.
+        want = adapter.token.encode("utf-8", "surrogatepass")
+        wire = given.encode("iso-8859-1", "surrogatepass") \
+            if all(ord(c) <= 255 for c in given) else b""
+        direct = given.encode("utf-8", "surrogatepass")
+        return hmac.compare_digest(wire, want) or \
+            hmac.compare_digest(direct, want)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
         refusal = self._host_refusal() or \
@@ -22100,6 +22113,17 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             return
         self._serve_parts_typing(parsed, path)
 
+    def _media_protective_headers(self) -> None:
+        """The media law on every answer, 416 included."""
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; sandbox; "
+            "frame-ancestors 'none'")
+
     def _serve_media(self, handle: Any, total: int, mime: str,
                      name: str, kind: str) -> None:
         """Stream one media reply (or its requested byte range).
@@ -22125,6 +22149,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "Content-Range", f"bytes */{total}")
                     self.send_header("Content-Length", "0")
                     self.send_header("Accept-Ranges", "bytes")
+                    self._media_protective_headers()
                     self.end_headers()
                     return
                 if match and (match.group(1) or match.group(2)):
@@ -22149,6 +22174,9 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         self.send_header(
                             "Content-Range", f"bytes */{total}")
                         self.send_header("Content-Length", "0")
+                        self.send_header(
+                            "Accept-Ranges", "bytes")
+                        self._media_protective_headers()
                         self.end_headers()
                         return
                     end = min(end, total - 1)
@@ -22161,19 +22189,27 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(length))
+            # send_header encodes latin-1 strict: a
+            # non-Latin-1 name (an ordinary phone photo,
+            # e.g. Korean/emoji) crashed the handler --
+            # empty response, bytes unfetchable forever.
+            # ASCII fallback + RFC 5987 filename* with
+            # the real name, both header-safe.
+            fallback = "".join(
+                c if 32 <= ord(c) < 127
+                and c not in '"\\' else "_"
+                for c in name).strip(" .") or "media"
+            star = urllib.parse.quote(name, safe="")
             self.send_header(
                 "Content-Disposition",
-                f'{disposition}; filename="{name}"')
+                f'{disposition}; filename="{fallback}"; '
+                f"filename*=UTF-8''{star}")
             self.send_header("Accept-Ranges", "bytes")
             if status == 206:
                 self.send_header(
                     "Content-Range",
                     f"bytes {start}-{end}/{total}")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header(
-                "Content-Security-Policy", "default-src 'none'; sandbox")
+            self._media_protective_headers()
             self.end_headers()
             handle.seek(start)
             remaining = length
