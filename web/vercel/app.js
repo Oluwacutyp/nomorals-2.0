@@ -3781,6 +3781,78 @@ function presenceNoteText() {
     "address is stored or shown.";
 }
 /* presence:end */
+/* ownertyping:start — pure multi-device
+ * owner-typing logic, node-tested by
+ * extraction, identical in both UIs.
+ * Presence said which devices are online;
+ * nothing said the owner is typing on
+ * another device right now, so a second
+ * device could start a competing draft
+ * blind. Typing activity is only the
+ * random per-browser tag, a whitelisted
+ * UI kind and a short server expiry —
+ * never composer words, length or quote.
+ * It expires in seconds and is never
+ * persisted, so a closed tab can never
+ * read as typing for long. */
+var OWNER_TYPING_CAP = 12;
+function cleanOwnerTyping(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var device = cleanPlaceDevice(entry.device);
+    if (!device) return;
+    if (entry.ui !== "web" &&
+        entry.ui !== "console") return;
+    var until = typeof entry.until === "number" &&
+      isFinite(entry.until) ? entry.until : 0;
+    if (until <= 0) return;
+    var kept = null;
+    out.forEach(function (row) {
+      if (row.device === device) kept = row;
+    });
+    if (kept) {
+      if (until > kept.until) {
+        kept.until = until;
+        kept.ui = entry.ui;
+      }
+      return;
+    }
+    out.push({device: device, ui: entry.ui,
+      until: until});
+  });
+  out.sort(function (a, b) {
+    return b.until - a.until;
+  });
+  return out.slice(0, OWNER_TYPING_CAP);
+}
+function ownerTypingRows(raw, ownDevice, now) {
+  var own = cleanPlaceDevice(ownDevice);
+  return cleanOwnerTyping(raw).filter(
+    function (row) {
+      return row.until > now &&
+        row.until - now <= 30 &&
+        (!own || row.device !== own);
+    });
+}
+function ownerTypingSummaryText(raw, ownDevice,
+    now) {
+  var rows = ownerTypingRows(raw, ownDevice, now);
+  if (!rows.length) return "";
+  var names = rows.map(function (row) {
+    return row.ui === "web" ? "Web" : "Console";
+  });
+  return "Typing on " + names.join(" and ") +
+    " now";
+}
+function ownerTypingNoteText() {
+  return "Typing shows only that the composer " +
+    "on another device is active right now. " +
+    "No words, length or quote ever ride, " +
+    "and it expires in seconds.";
+}
+/* ownertyping:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4522,6 +4594,76 @@ function presenceNoteSync(raw) {
   presenceSynced = raw;
   presenceRender();
   presenceBeat();
+}
+var ownerTypingPost = null;
+var ownerTypingSynced = undefined;
+var ownerTypingLastBeat = 0;
+var ownerTypingLocal = false;
+function ownerTypingRender() {
+  if (typeof document === "undefined") return;
+  var nav = document.getElementById("owner-typing");
+  if (!nav) return;
+  var text = ownerTypingSynced === undefined ? ""
+    : ownerTypingSummaryText(ownerTypingSynced,
+        placeDevice(), Date.now() / 1000);
+  nav.textContent = "";
+  if (!text) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Activity";
+  title.title = ownerTypingNoteText();
+  nav.appendChild(title);
+  var span = document.createElement("span");
+  span.textContent = text;
+  span.title = ownerTypingNoteText();
+  nav.appendChild(span);
+  nav.hidden = false;
+}
+function ownerTypingActivity(active) {
+  /* Composer activity beats at most every
+   * 4s while words are present, and stops
+   * at once when cleared or sent. Only
+   * after a sync reporting owner_typing
+   * (an older Devon keeps us honestly
+   * unseen). No queue: a missed beat just
+   * expires, never a fake typing. */
+  if (!ownerTypingPost ||
+      ownerTypingSynced === undefined) return;
+  var now = Date.now() / 1000;
+  if (!active) {
+    if (!ownerTypingLocal) return;
+    ownerTypingLocal = false;
+    ownerTypingLastBeat = 0;
+    ownerTypingPost({device: placeDevice(),
+      typing: false}).then(function (d) {
+      if (d && d.owner_typing !== undefined) {
+        ownerTypingSynced = d.owner_typing;
+      }
+      ownerTypingRender();
+    }).catch(function () {});
+    return;
+  }
+  if (ownerTypingLocal &&
+      now - ownerTypingLastBeat < 4) return;
+  ownerTypingLocal = true;
+  ownerTypingLastBeat = now;
+  ownerTypingPost({device: placeDevice(),
+    typing: true}).then(function (d) {
+    if (d && d.owner_typing !== undefined) {
+      ownerTypingSynced = d.owner_typing;
+    }
+    ownerTypingRender();
+  }).catch(function () {
+    ownerTypingLastBeat = 0;
+  });
+}
+function ownerTypingNoteSync(raw) {
+  if (raw === undefined) return;
+  ownerTypingSynced = raw;
+  ownerTypingRender();
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -12272,6 +12414,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var draft = buildDraft(input ? input.value : "",
       pendingReply, draftAttachCount(), Date.now());
     draftSyncRecord(draft);
+    ownerTypingActivity(!!(input && input.value));
     var status = $("chat-draft-status");
     try {
       if (draft) {
@@ -12291,6 +12434,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
   }
   function clearDraft() {
     draftSyncRecord(null);
+    ownerTypingActivity(false);
     try { localStorage.removeItem(CHAT_DRAFT_KEY); }
     catch (e) { /* nothing stored to clear */ }
     var status = $("chat-draft-status");
@@ -12561,6 +12705,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
     return api("/console/presence", {
       method: "POST",
       body: { device: op.device, ui: "web" },
+    });
+  };
+  ownerTypingPost = function (op) {
+    return api("/console/owner-typing", {
+      method: "POST",
+      body: { device: op.device, ui: "web",
+        typing: op.typing },
     });
   };
   emojiRecentsPost = function (op) {
@@ -13792,7 +13943,8 @@ function lightboxDownloadName(m){
                                  undeliveredRaw,
                                  undeliveredResolvedRaw,
                                  currentPlaceRaw,
-                                 presenceRaw) {
+                                 presenceRaw,
+                                 ownerTypingRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -13806,6 +13958,7 @@ function lightboxDownloadName(m){
       undeliveredResolvedRaw);
     placeNoteSync(currentPlaceRaw);
     presenceNoteSync(presenceRaw);
+    ownerTypingNoteSync(ownerTypingRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -13950,7 +14103,8 @@ function lightboxDownloadName(m){
             d2 ? d2.undelivered_items : undefined,
             d2 ? d2.undelivered_resolved : undefined,
             d2 ? d2.current_place : undefined,
-            d2 ? d2.presence : undefined);
+            d2 ? d2.presence : undefined,
+            d2 ? d2.owner_typing : undefined);
             noteChatCursor(d2);
           });
       }
@@ -13968,7 +14122,8 @@ function lightboxDownloadName(m){
           d ? d.undelivered_items : undefined,
           d ? d.undelivered_resolved : undefined,
           d ? d.current_place : undefined,
-          d ? d.presence : undefined);
+          d ? d.presence : undefined,
+          d ? d.owner_typing : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the

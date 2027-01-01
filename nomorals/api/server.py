@@ -2365,6 +2365,40 @@ class APIServer:
                 "POST", "/console/presence",
                 {"device": device, "ui": ui})
 
+        @self.route("POST", "/console/owner-typing",
+                    description="Record synced Devon "
+                                "web-console owner "
+                                "typing activity "
+                                "(owner only)")
+        def console_owner_typing(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            device = body.get("device")
+            ui = body.get("ui")
+            typing = body.get("typing")
+            if not isinstance(device, str) or \
+                    not (8 <= len(device) <= 64) or \
+                    ui not in ("web", "console") or \
+                    not isinstance(typing, bool):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_owner_typing",
+                    "error": "device must be a "
+                             "browser tag, ui web or "
+                             "console and typing a "
+                             "boolean; nothing was "
+                             "changed"}
+            # Only tag + UI kind + boolean cross;
+            # composer words cannot ride along.
+            return server._console_call(
+                "POST", "/console/owner-typing",
+                {"device": device, "ui": ui,
+                 "typing": typing})
+
         @self.route("POST", "/console/emoji-recents",
                     description="Record one synced "
                                 "Devon web-console "

@@ -192,6 +192,15 @@ its own HTTP in-process). Endpoints, all JSON:
   inside ninety seconds) and when each was
   last seen. Clear-everywhere keeps presence:
   devices are not messages.
+* ``POST /console/owner-typing {"device",
+  "ui", "typing"}`` is one composer-activity
+  beat: random tag, whitelisted UI kind and
+  a boolean only — never composer words,
+  length or quote. It rides every transcript
+  sync as ``owner_typing`` with a twelve-
+  second server expiry, in memory only, so
+  every other device shows typing now and
+  a closed tab expires honestly.
 * ``POST /console/emoji-recents {"emoji"}``
   records one recent-emoji pick (most recent
   first, bounded at sixteen, oldest evicted).
@@ -572,6 +581,8 @@ button.audiospeedbtn{background:none;border:1px solid var(--line);color:var(--mu
 #elsewhere[hidden]{display:none}
 #presence{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
 #presence[hidden]{display:none}
+#owner-typing{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px;font-size:.9em}
+#owner-typing[hidden]{display:none}
 .recent-title{color:var(--muted);font-weight:600}
 .recent-link{color:var(--muted);text-decoration:none}
 .recent-link:hover,.recent-link:focus-visible{color:var(--text);text-decoration:underline}
@@ -599,6 +610,7 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <nav id="recents" aria-label="Recent places" hidden></nav>
 <nav id="elsewhere" aria-label="Current place on another device" hidden></nav>
 <nav id="presence" aria-label="Devices online and last seen" hidden></nav>
+<nav id="owner-typing" aria-label="Typing activity on another device" hidden></nav>
 <nav id="favourites" aria-label="Favourite places"></nav>
 <div id="tokenbox" hidden><label>Console token
 <input id="token" type="password" autocomplete="current-password"></label>
@@ -3944,6 +3956,78 @@ function presenceNoteText() {
     "address is stored or shown.";
 }
 /* presence:end */
+/* ownertyping:start — pure multi-device
+ * owner-typing logic, node-tested by
+ * extraction, identical in both UIs.
+ * Presence said which devices are online;
+ * nothing said the owner is typing on
+ * another device right now, so a second
+ * device could start a competing draft
+ * blind. Typing activity is only the
+ * random per-browser tag, a whitelisted
+ * UI kind and a short server expiry —
+ * never composer words, length or quote.
+ * It expires in seconds and is never
+ * persisted, so a closed tab can never
+ * read as typing for long. */
+var OWNER_TYPING_CAP = 12;
+function cleanOwnerTyping(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var device = cleanPlaceDevice(entry.device);
+    if (!device) return;
+    if (entry.ui !== "web" &&
+        entry.ui !== "console") return;
+    var until = typeof entry.until === "number" &&
+      isFinite(entry.until) ? entry.until : 0;
+    if (until <= 0) return;
+    var kept = null;
+    out.forEach(function (row) {
+      if (row.device === device) kept = row;
+    });
+    if (kept) {
+      if (until > kept.until) {
+        kept.until = until;
+        kept.ui = entry.ui;
+      }
+      return;
+    }
+    out.push({device: device, ui: entry.ui,
+      until: until});
+  });
+  out.sort(function (a, b) {
+    return b.until - a.until;
+  });
+  return out.slice(0, OWNER_TYPING_CAP);
+}
+function ownerTypingRows(raw, ownDevice, now) {
+  var own = cleanPlaceDevice(ownDevice);
+  return cleanOwnerTyping(raw).filter(
+    function (row) {
+      return row.until > now &&
+        row.until - now <= 30 &&
+        (!own || row.device !== own);
+    });
+}
+function ownerTypingSummaryText(raw, ownDevice,
+    now) {
+  var rows = ownerTypingRows(raw, ownDevice, now);
+  if (!rows.length) return "";
+  var names = rows.map(function (row) {
+    return row.ui === "web" ? "Web" : "Console";
+  });
+  return "Typing on " + names.join(" and ") +
+    " now";
+}
+function ownerTypingNoteText() {
+  return "Typing shows only that the composer " +
+    "on another device is active right now. " +
+    "No words, length or quote ever ride, " +
+    "and it expires in seconds.";
+}
+/* ownertyping:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4685,6 +4769,76 @@ function presenceNoteSync(raw) {
   presenceSynced = raw;
   presenceRender();
   presenceBeat();
+}
+var ownerTypingPost = null;
+var ownerTypingSynced = undefined;
+var ownerTypingLastBeat = 0;
+var ownerTypingLocal = false;
+function ownerTypingRender() {
+  if (typeof document === "undefined") return;
+  var nav = document.getElementById("owner-typing");
+  if (!nav) return;
+  var text = ownerTypingSynced === undefined ? ""
+    : ownerTypingSummaryText(ownerTypingSynced,
+        placeDevice(), Date.now() / 1000);
+  nav.textContent = "";
+  if (!text) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Activity";
+  title.title = ownerTypingNoteText();
+  nav.appendChild(title);
+  var span = document.createElement("span");
+  span.textContent = text;
+  span.title = ownerTypingNoteText();
+  nav.appendChild(span);
+  nav.hidden = false;
+}
+function ownerTypingActivity(active) {
+  /* Composer activity beats at most every
+   * 4s while words are present, and stops
+   * at once when cleared or sent. Only
+   * after a sync reporting owner_typing
+   * (an older Devon keeps us honestly
+   * unseen). No queue: a missed beat just
+   * expires, never a fake typing. */
+  if (!ownerTypingPost ||
+      ownerTypingSynced === undefined) return;
+  var now = Date.now() / 1000;
+  if (!active) {
+    if (!ownerTypingLocal) return;
+    ownerTypingLocal = false;
+    ownerTypingLastBeat = 0;
+    ownerTypingPost({device: placeDevice(),
+      typing: false}).then(function (d) {
+      if (d && d.owner_typing !== undefined) {
+        ownerTypingSynced = d.owner_typing;
+      }
+      ownerTypingRender();
+    }).catch(function () {});
+    return;
+  }
+  if (ownerTypingLocal &&
+      now - ownerTypingLastBeat < 4) return;
+  ownerTypingLocal = true;
+  ownerTypingLastBeat = now;
+  ownerTypingPost({device: placeDevice(),
+    typing: true}).then(function (d) {
+    if (d && d.owner_typing !== undefined) {
+      ownerTypingSynced = d.owner_typing;
+    }
+    ownerTypingRender();
+  }).catch(function () {
+    ownerTypingLastBeat = 0;
+  });
+}
+function ownerTypingNoteSync(raw) {
+  if (raw === undefined) return;
+  ownerTypingSynced = raw;
+  ownerTypingRender();
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -12369,6 +12523,7 @@ var box=document.getElementById("text");
 var draft=buildDraft(box?box.value:"",pendingReply,
 draftAttachCount(),Date.now());
 draftSyncRecord(draft);
+ownerTypingActivity(!!(box&&box.value));
 var status=document.getElementById("draftstatus");
 try{
 if(draft){localStorage.setItem(DKEY,JSON.stringify(draft));
@@ -12381,6 +12536,7 @@ if(status)status.textContent=draft?
 "(storage refused) - it will not survive a reload.":"";}}
 function clearDraft(){
 draftSyncRecord(null);
+ownerTypingActivity(false);
 try{localStorage.removeItem(DKEY);}catch(e){}
 var status=document.getElementById("draftstatus");
 if(status)status.textContent="";}
@@ -15012,6 +15168,7 @@ favouritesPost=function(op){return call("/console/favourites",{method:"POST",bod
 recentsPost=function(op){return call("/console/recents",{method:"POST",body:JSON.stringify({hash:op.hash,clear:op.clear})});};
 placePost=function(op){return call("/console/current-place",{method:"POST",body:JSON.stringify({hash:op.hash,device:op.device})});};
 presencePost=function(op){return call("/console/presence",{method:"POST",body:JSON.stringify({device:op.device,ui:"console"})});};
+ownerTypingPost=function(op){return call("/console/owner-typing",{method:"POST",body:JSON.stringify({device:op.device,ui:"console",typing:op.typing})});};
 emojiRecentsPost=function(op){return call("/console/emoji-recents",{method:"POST",body:JSON.stringify({emoji:op.emoji})});};
 preferencesPost=function(op){return call("/console/preferences",{method:"POST",body:JSON.stringify(op)});};
 notifyWantPost=function(op){return call("/console/notify-preference",{method:"POST",body:JSON.stringify({notify:op.notify})});};
@@ -15040,7 +15197,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -15099,10 +15256,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined,d2?d2.presence:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined,d2?d2.current_place:undefined,d2?d2.presence:undefined,d2?d2.owner_typing:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined,d?d.current_place:undefined,d?d.presence:undefined,d?d.owner_typing:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -17102,6 +17259,50 @@ def _clean_presence(
                   key=lambda r: -r["last_seen"])
     return rows[:_PRESENCE_CAP]
 
+_OWNER_TYPING_CAP = 12
+_OWNER_TYPING_SECONDS = 12.0
+
+def _clean_owner_typing(
+        raw: Any,
+        now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Ephemeral owner-typing rows, cleaned.
+
+    Random device tag, whitelisted UI kind
+    and a bounded expiry only — words or
+    claimed labels read as absent. With
+    ``now``, expired and far-future rows
+    drop; deduped keeping the latest."""
+    if not isinstance(raw, list):
+        return []
+    by_device: dict[str, dict[str, Any]] = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        device = entry.get("device")
+        ui = entry.get("ui")
+        until = entry.get("until")
+        if not isinstance(device, str) or \
+                not _PLACE_DEVICE_RE.match(device) or \
+                ui not in ("web", "console") or \
+                not isinstance(until, (int, float)) or \
+                isinstance(until, bool) or \
+                not (0 < float(until) < 4102444800):
+            continue
+        if now is not None and (
+                float(until) <= now or
+                float(until) - now > 30):
+            continue
+        kept = by_device.get(device)
+        if kept is None or float(until) > \
+                kept["until"]:
+            by_device[device] = {
+                "device": device, "ui": ui,
+                "until": float(until)}
+    rows = sorted(by_device.values(),
+                  key=lambda r: -r["until"])
+    return rows[:_OWNER_TYPING_CAP]
+
 def _console_timezone_name() -> str:
     """Configured chat timezone for web timestamps, or "".
 
@@ -17680,6 +17881,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/recents",
                         "/console/current-place",
                         "/console/presence",
+                        "/console/owner-typing",
                         "/console/emoji-recents",
                         "/console/preferences",
                         "/console/notify-preference",
@@ -18031,6 +18233,16 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 adapter.set_presence(
                     payload.get("device"),
                     payload.get("ui"))
+            self._send_json(status, result)
+            return
+        if path == "/console/owner-typing":
+            # Only tag + UI kind + boolean cross;
+            # composer words cannot ride along.
+            status, result = \
+                adapter.set_owner_typing(
+                    payload.get("device"),
+                    payload.get("ui"),
+                    payload.get("typing"))
             self._send_json(status, result)
             return
         if path == "/console/emoji-recents":
@@ -18664,6 +18876,9 @@ class WebAdapter(ChatAdapter):
         #: device shows online / last seen
         #: without a name or address riding.
         self._presence: list[dict[str, Any]] = []
+        #: Ephemeral owner-typing rows; never
+        #: persisted, expires in seconds.
+        self._owner_typing: list[dict[str, Any]] = []
         #: Recent-emoji records [{emoji,
         #: picked_ts}], most recently picked
         #: first, catalog emoji only — names
@@ -20315,6 +20530,8 @@ class WebAdapter(ChatAdapter):
                     self._current_place_locked(),
                 "presence":
                     self._presence_locked(),
+                "owner_typing":
+                    self._owner_typing_locked(),
                 "emoji_recents":
                     self._emoji_recent_list_locked(),
                 "preferences":
@@ -20882,6 +21099,56 @@ class WebAdapter(ChatAdapter):
             return 200, {
                 "ok": True,
                 "presence": self._presence_locked(),
+                **base}
+
+    def _owner_typing_locked(
+            self) -> list[dict[str, Any]]:
+        """Live owner-typing rows. Lock held."""
+        self._owner_typing = _clean_owner_typing(
+            self._owner_typing, now=time.time())
+        return [dict(r) for r in self._owner_typing]
+
+    def set_owner_typing(
+            self, device: Any, ui: Any,
+            typing: Any) -> tuple[int, dict[str, Any]]:
+        """Record one composer-activity beat.
+
+        Tag + UI kind + boolean only, junk
+        refuses unstored un-echoed. True sets
+        a twelve-second server expiry, false
+        removes at once. In memory only: a
+        restart honestly shows nobody typing."""
+        if not isinstance(device, str) or \
+                not _PLACE_DEVICE_RE.match(device) or \
+                ui not in ("web", "console") or \
+                not isinstance(typing, bool):
+            return 400, {
+                "ok": False,
+                "code": "invalid_owner_typing",
+                "error": "device must be a "
+                         "browser tag, ui web or "
+                         "console and typing a "
+                         "boolean; nothing was "
+                         "changed"}
+        with self._lock:
+            base = {"latest_seq":
+                        self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            now = time.time()
+            rows = [r for r in _clean_owner_typing(
+                        self._owner_typing, now=now)
+                    if r["device"] != device]
+            if typing:
+                rows.insert(0, {
+                    "device": device, "ui": ui,
+                    "until": now +
+                        _OWNER_TYPING_SECONDS})
+            self._owner_typing = \
+                rows[:_OWNER_TYPING_CAP]
+            return 200, {
+                "ok": True,
+                "owner_typing":
+                    self._owner_typing_locked(),
                 **base}
 
     def _emoji_recent_list_locked(self) -> list[str]:
