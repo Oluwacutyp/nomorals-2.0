@@ -433,6 +433,11 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
   padding: 2px 10px; font-size: .85em; }
 .chat-row.chat-pin-current .chat-bubble {
   outline: 2px solid #e0a458; outline-offset: 2px; }
+.chat-react-bar { display: flex; gap: 4px; flex-wrap: wrap;
+  margin-top: 6px; }
+.chat-react-btn { padding: 2px 8px; }
+.chat-react-btn.chat-react-on { outline: 2px solid #e0a458;
+  outline-offset: 1px; }
 .chat-edit-btn, .chat-delete-btn { margin-top: 6px;
   margin-right: 6px; padding: 2px 10px; font-size: .85em; }
 .chat-edited-mark { opacity: .7; font-size: .85em;

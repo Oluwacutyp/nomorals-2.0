@@ -119,6 +119,17 @@ its own HTTP in-process). Endpoints, all JSON:
   at all — never stale text. Clear-everywhere wipes pins with
   the entries; a this-browser clear hides pins at/under its
   local floor in that browser only.
+* ``POST /console/transcript/react {"id", "emoji"}`` places the
+  owner seat's one reaction on any synced entry from a bounded
+  emoji set (empty emoji, or the same emoji again, clears it;
+  another emoji replaces it). Reactions are held server-side
+  and ride every ``GET /console/transcript`` as ``reactions``,
+  so they sync across devices; forged ids and emoji outside
+  the set refuse, deleted entries cannot be newly reacted to,
+  and Devon receives the same ``meta.service == "reaction"``
+  shape a Telegram group reaction takes. Clear-everywhere
+  wipes reactions with the entries; a this-browser clear hides
+  reactions at/under its local floor.
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
@@ -185,7 +196,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row.undelivered{outline:1px dashed #e0a458}
 .quote{border-left:3px solid #6ea8fe;padding:2px 8px;margin-bottom:6px;
 color:#c7d5e4;background:rgba(110,168,254,.12);border-radius:6px;font-size:.92em}
-button.reply,button.editbtn,button.deletebtn,button.pinbtn{background:none;
+button.reply,button.editbtn,button.deletebtn,button.pinbtn,button.reactbtn{background:none;
 border:1px solid #33404e;color:#9fb0c0;padding:2px 10px;
 margin-top:6px;margin-right:6px;font-size:.85em}
 .row.deleted{opacity:.65;font-style:italic}
@@ -206,6 +217,9 @@ mark.searchmark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 1px
 .pinjump{background:none;border:none;color:#e8edf2;text-align:left;flex:1;padding:2px 4px}
 .pinunpin{background:none;border:1px solid #33404e;color:#9fb0c0;padding:2px 10px;font-size:.85em}
 .row.pincurrent{outline:2px solid #e0a458;outline-offset:2px}
+.reactbar{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
+button.reactbtn.on{border-color:#e0a458;background:rgba(224,164,88,.18);color:#e8edf2}
 #clear,#clearall{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
 </style></head><body><main>
 <h1>Devon</h1>
@@ -428,6 +442,60 @@ function visiblePins(pins, floor) {
   });
 }
 /* pins:end */
+/* reactions:start — pure reaction logic, node-tested by
+ * extraction. One owner-seat reaction per synced entry from a
+ * bounded emoji set; tapping the same emoji toggles it off,
+ * tapping another replaces it. Reactions are server-held and
+ * ride every transcript sync, so they show on every device;
+ * the client only ever sends the entry id + chosen emoji. */
+var REACTION_EMOJIS = ["👍", "❤️", "😂", "🎉", "🤔", "😢", "🔥", "👀"];
+function cleanReaction(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
+      REACTION_EMOJIS.indexOf(raw.emoji) < 0) return null;
+  var out = { id: raw.id, emoji: raw.emoji };
+  if (typeof raw.seq === "number" && raw.seq > 0) {
+    out.seq = Math.floor(raw.seq);
+  }
+  return out;
+}
+function cleanReactions(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 500).forEach(function (item) {
+    var r = cleanReaction(item);
+    if (r && !seen[r.id]) { seen[r.id] = true; out.push(r); }
+  });
+  return out;
+}
+function reactionFor(reactions, id) {
+  var found = "";
+  cleanReactions(reactions).forEach(function (r) {
+    if (r.id === id) found = r.emoji;
+  });
+  return found;
+}
+function canReactEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true);
+}
+function nextReaction(current, emoji) {
+  /* Toggle/replace: same emoji clears, another replaces. */
+  if (REACTION_EMOJIS.indexOf(emoji) < 0) return current || "";
+  return current === emoji ? "" : emoji;
+}
+function visibleReactions(reactions, floor) {
+  /* A this-browser clear sets a floor: reactions on entries at
+   * or under it stay hidden here even though the server still
+   * holds them for other devices. */
+  return cleanReactions(reactions).filter(function (r) {
+    return !(typeof r.seq === "number" && floor > 0 &&
+      r.seq <= floor);
+  });
+}
+/* reactions:end */
 
 /* transcript-search:start — pure search logic, node-tested by
  * extraction. Search covers only the retained transcript window
@@ -606,7 +674,7 @@ function clearTranscriptSearch(){
 var input=document.getElementById("search");
 if(input)input.value="";
 searchPos=-1;applyTranscriptSearch(false);}
-var pendingReply=null,pins=[];
+var pendingReply=null,pins=[],reactions=[];
 function setReply(entry){if(!canReply(entry))return;
 pendingReply={id:entry.id,role:entry.role,text:entry.text};
 var bar=document.getElementById("replybar"),
@@ -711,6 +779,38 @@ b.className="pinbtn";b.setAttribute("data-pin-id",e.id);
 b.textContent=isPinned(pins,e.id)?"Unpin":"Pin";
 b.onclick=function(){setPin(e.id,!isPinned(pins,e.id));};
 return b;}
+function refreshReactions(){
+if(!document.querySelectorAll)return;
+var shown=visibleReactions(reactions,syncFloor);
+document.querySelectorAll(".reactbar").forEach(function(bar){
+var cur=reactionFor(shown,bar.getAttribute("data-react-id"));
+bar.querySelectorAll("button.reactbtn").forEach(function(b){
+var on=b.getAttribute("data-emoji")===cur;
+b.className="reactbtn"+(on?" on":"");
+b.setAttribute("aria-pressed",on?"true":"false");});});}
+function setReaction(id,emoji){
+return call("/console/transcript/react",{method:"POST",
+body:JSON.stringify({id:id,emoji:emoji})}).then(function(d){
+reactions=cleanReactions(d.reactions);refreshReactions();
+meta.textContent=d.emoji?
+"Reacted "+d.emoji+" — it now shows on every synced device.":
+"Reaction removed everywhere the synced transcript shows.";
+}).catch(function(err){meta.textContent=
+"Could not react: "+err.message;});}
+function reactionBar(e){if(!canReactEntry(e))return null;
+var bar=document.createElement("div");bar.className="reactbar";
+bar.setAttribute("data-react-id",e.id);
+bar.setAttribute("aria-label","React to this message");
+REACTION_EMOJIS.forEach(function(emoji){
+var b=document.createElement("button");b.type="button";
+b.className="reactbtn";b.textContent=emoji;
+b.setAttribute("data-emoji",emoji);
+b.setAttribute("aria-pressed","false");
+b.setAttribute("aria-label","React "+emoji);
+b.onclick=function(){setReaction(e.id,
+nextReaction(reactionFor(visibleReactions(reactions,syncFloor),e.id),emoji));};
+bar.appendChild(b);});
+return bar;}
 function renderText(e){var d=document.createElement("div");
 d.className="row "+e.role+(e.undelivered?" undelivered":"")+
 (e.deleted?" deleted":"");
@@ -725,6 +825,7 @@ d.appendChild(em);}
 var rb=replyButton(e);if(rb)d.appendChild(rb);
 editDeleteButtons(e,d);
 var pb=pinButton(e);if(pb)d.appendChild(pb);
+var xb=reactionBar(e);if(xb)d.appendChild(xb);
 Object.defineProperty(e,"_body",{value:body,configurable:true});
 Object.defineProperty(e,"_displayText",
 {value:body.textContent,configurable:true});
@@ -745,7 +846,7 @@ var list=e.attachments&&e.attachments.length?e.attachments:(e.media?[e.media]:[]
 if(list.length)list.forEach(function(m,i){
 renderMedia(m,e.role,e.undelivered,i===0?e:null);});else renderText(e);}
 function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);
-renderPins();
+renderPins();refreshReactions();
 var si=document.getElementById("search");
 if(si&&searchQuery(si.value))applyTranscriptSearch(false);}
 function maxSeq(){var m=Math.max(syncFloor,syncCursor);
@@ -822,6 +923,7 @@ var label=document.createElement("div");d.appendChild(label);
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
 editDeleteButtons(entry,d);
 var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
+var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
 Object.defineProperty(entry,"_node",{value:d,configurable:true});}
 log.appendChild(d);
 fetchMedia(d,label,m);return d;}
@@ -863,7 +965,7 @@ try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 try{localStorage.setItem(FKEY,String(syncFloor));
 localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
 transcript=[];log.innerHTML="";clearReply();
-clearTranscriptSearch();renderPins();meta.textContent=
+clearTranscriptSearch();renderPins();refreshReactions();meta.textContent=
 "Cleared in this browser only — the synced transcript still exists "+
 "on Devon and other devices; new messages will appear here. "+
 "Devon's memory and session are untouched.";};
@@ -876,7 +978,7 @@ try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 transcript=transcript.filter(function(e){return e.undelivered;});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
-pins=[];saveTranscript();renderAll();clearReply();
+pins=[];reactions=[];saveTranscript();renderAll();clearReply();
 clearTranscriptSearch();renderPins();meta.textContent=
 "Synced transcript cleared everywhere — other devices drop their "+
 "synced copy on next sync. Undelivered notes stay on the device "+
@@ -896,10 +998,14 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    never imports -- it never reached Devon); a server epoch bump
    (clear everywhere) drops this browser's synced copy; the local
    floor keeps a this-browser clear from being resurrected. */
-function mergeServer(entries,updates,pinList){var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList){var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
+if(Array.isArray(reactionList)){
+var cleanedReactions=cleanReactions(reactionList);
+if(JSON.stringify(cleanedReactions)!==JSON.stringify(reactions)){
+reactions=cleanedReactions;refreshReactions();}}
 transcript.forEach(function(e){if(e.id)known[e.id]=true;});
 (entries||[]).forEach(function(raw){var e=cleanEntry(raw);
 if(!e||!e.id||known[e.id])return;
@@ -943,9 +1049,9 @@ try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
-.then(function(d2){mergeServer(d2.entries,d2.updates,d2.pins);
+.then(function(d2){mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions);
 noteCursor(d2);});}
-mergeServer(d.entries,d.updates,d.pins);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -1263,12 +1369,12 @@ var sq=cleanQuote(d.quote);if(sq)mine.quote=sq;
 saveTranscript();
 if(mine._node&&!mine._replyBtn){var rb2=replyButton(mine);
 if(rb2)mine._node.appendChild(rb2);
-editDeleteButtons(mine,mine._node);var pb3=pinButton(mine);if(pb3)mine._node.appendChild(pb3);}}
+editDeleteButtons(mine,mine._node);var pb3=pinButton(mine);if(pb3)mine._node.appendChild(pb3);var xb3=reactionBar(mine);if(xb3)mine._node.appendChild(xb3);}}
 meta.textContent="Devon is working…";poll();})
 .catch(function(e){fail(e);mine.undelivered=true;saveTranscript();
 if(mine._node){mine._node.className+=" undelivered";
 if(mine._body)mine._body.textContent="Undelivered — "+mine.text;
-if(mine._replyBtn&&mine._replyBtn.remove)mine._replyBtn.remove();var pb4=mine._node.querySelector?mine._node.querySelector(".pinbtn"):null;if(pb4)pb4.remove();}
+if(mine._replyBtn&&mine._replyBtn.remove)mine._replyBtn.remove();var pb4=mine._node.querySelector?mine._node.querySelector(".pinbtn"):null;if(pb4)pb4.remove();var xb4=mine._node.querySelector?mine._node.querySelector(".reactbar"):null;if(xb4)xb4.remove();}
 add("devon","That did not reach Devon: "+e.message,{undelivered:true});});};
 document.getElementById("text").addEventListener("keydown",function(ev){
 if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
@@ -1421,6 +1527,25 @@ _MAX_PINS = register_cap(
     20,
     area="social",
     what="pinned web-console transcript entries retained",
+    protective=True,
+)
+
+#: The bounded reaction set for the web console — a subset of
+#: the Telegram Bot API standard set (expression.REACTION_SETS),
+#: so a reaction placed here is one Devon could place anywhere.
+#: One owner-seat reaction per entry; anything outside this set
+#: refuses server-side, never stored or rendered.
+_REACTION_EMOJIS = ("👍", "❤️", "😂", "🎉", "🤔", "😢", "🔥", "👀")
+
+#: Reaction bound: at most this many entries carry the owner
+#: seat's reaction at once (the transcript window itself is
+#: bounded at 500 entries). Over the cap, reacting to a new
+#: entry refuses naming the bound — never a silent evict.
+_MAX_REACTIONS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_REACTIONS",
+    500,
+    area="social",
+    what="web-console transcript entries carrying a reaction",
     protective=True,
 )
 
@@ -1918,7 +2043,8 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/clear",
                         "/console/transcript/edit",
                         "/console/transcript/delete",
-                        "/console/transcript/pin"):
+                        "/console/transcript/pin",
+                        "/console/transcript/react"):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
@@ -1984,6 +2110,31 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # client-claimed words/role are ignored — the pin
             # snapshot is rebuilt server-side from the entry.
             status, result = adapter.set_pin(entry_id, pinned)
+            self._send_json(status, result)
+            return
+        if path == "/console/transcript/react":
+            entry_id = payload.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _ENTRY_ID_RE.match(entry_id):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_entry_id",
+                    "error": "id must be a transcript entry id; "
+                             "nothing was changed"})
+                return
+            emoji = payload.get("emoji")
+            if not isinstance(emoji, str) or \
+                    (emoji != "" and emoji not in _REACTION_EMOJIS):
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_emoji",
+                    "error": "emoji must be one of " +
+                             " ".join(_REACTION_EMOJIS) +
+                             " (or empty to clear); nothing "
+                             "was changed"})
+                return
+            # Only id + emoji cross into the adapter; claimed
+            # words/role/person are ignored — the reaction is
+            # resolved against the server transcript.
+            status, result = adapter.set_reaction(entry_id, emoji)
             self._send_json(status, result)
             return
         if path in ("/console/transcript/edit",
@@ -2397,6 +2548,10 @@ class WebAdapter(ChatAdapter):
         #: only — snapshots rebuild from current entries on
         #: every sync, so pins never carry stale words.
         self._pins: list[dict[str, Any]] = []
+        #: Owner-seat reaction records [{id, seq, emoji,
+        #: reacted_ts}], at most one per entry — they ride
+        #: every sync like pins, so no cursor can miss them.
+        self._reactions: list[dict[str, Any]] = []
         self._transcript_seq = 0
         self._transcript_epoch = 0
         self._media_store_error = ""
@@ -2713,6 +2868,7 @@ class WebAdapter(ChatAdapter):
             "entries": self._transcript,
             "updates": self._transcript_updates,
             "pins": self._pins,
+            "reactions": self._reactions,
         }, sort_keys=True).encode()
         try:
             os.makedirs(self.transcript_dir, mode=0o700, exist_ok=True)
@@ -2832,6 +2988,30 @@ class WebAdapter(ChatAdapter):
                              "seq": max(0, pin_seq),
                              "pinned_ts": pinned_ts})
         self._pins = pins[:_MAX_PINS or 20]
+        reactions: list[dict[str, Any]] = []
+        raw_reactions = parsed.get("reactions")
+        if isinstance(raw_reactions, list):
+            seen_reactions: set[str] = set()
+            for raw_reaction in raw_reactions:
+                if not isinstance(raw_reaction, dict):
+                    continue
+                react_id = str(raw_reaction.get("id") or "")
+                emoji = raw_reaction.get("emoji")
+                if not _ENTRY_ID_RE.match(react_id) or \
+                        react_id in seen_reactions or \
+                        emoji not in _REACTION_EMOJIS:
+                    continue
+                try:
+                    react_seq = int(raw_reaction.get("seq") or 0)
+                    reacted_ts = float(
+                        raw_reaction.get("reacted_ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+                seen_reactions.add(react_id)
+                reactions.append({
+                    "id": react_id, "seq": max(0, react_seq),
+                    "emoji": emoji, "reacted_ts": reacted_ts})
+        self._reactions = reactions[:_MAX_REACTIONS or 500]
         self._transcript_seq = max(
             seq, entries[-1]["seq"] if entries else 0,
             updates[-1]["seq"] if updates else 0)
@@ -2906,6 +3086,7 @@ class WebAdapter(ChatAdapter):
                 "entries": fresh[:max(1, limit)],
                 "updates": updates[:max(1, limit)],
                 "pins": self._pin_snapshots_locked(),
+                "reactions": self._reaction_snapshots_locked(),
                 "latest_seq": self._transcript_seq,
                 "epoch": self._transcript_epoch,
                 "truncated": after < oldest - 1,
@@ -2972,6 +3153,12 @@ class WebAdapter(ChatAdapter):
                 if isinstance(quote, dict) and \
                         quote.get("id") == entry_id:
                     entry["quote"] = dict(snapshot)
+            if kind == "delete":
+                # A deleted entry carries no reaction: the
+                # words are gone, so the gesture goes too.
+                self._reactions = [
+                    r for r in self._reactions
+                    if r.get("id") != entry_id]
             self._transcript_seq += 1
             self._transcript_updates.append({
                 "seq": self._transcript_seq, "kind": kind,
@@ -3079,6 +3266,157 @@ class WebAdapter(ChatAdapter):
                 "already_unpinned": True,
                 "pins": self._pin_snapshots_locked(), **base}
 
+    def _reaction_snapshots_locked(
+            self) -> list[dict[str, Any]]:
+        """Current reactions, oldest entry first. Lock held.
+
+        A reaction whose entry was deleted is dropped at delete
+        time; one whose entry aged out of the retained window
+        still rides (id + emoji + entry seq) so a device that
+        kept the entry renders it and the this-browser floor
+        can hide it — it carries no words, so nothing stale
+        can leak.
+        """
+        return [{"id": str(r.get("id") or ""),
+                 "seq": int(r.get("seq") or 0),
+                 "emoji": str(r.get("emoji") or "")}
+                for r in self._reactions]
+
+    def set_reaction(
+            self, entry_id: str,
+            emoji: str) -> tuple[int, dict[str, Any]]:
+        """Place/clear the owner seat's reaction; (status, payload).
+
+        One reaction per entry: the same emoji again (or an
+        empty emoji) clears it, another emoji replaces it.
+        Any role may be reacted to. A forged id refuses as
+        unknown, a deleted entry cannot be newly reacted to,
+        and over the bounded cap reacting to a new entry
+        refuses naming the bound. Clearing a reaction whose
+        target aged out still works. A real change delivers
+        the Telegram group-reaction shape to the runtime
+        (``meta.service == "reaction"`` with reaction_new /
+        reaction_old); an idempotent no-change delivers
+        nothing, so toggling cannot spam Devon.
+        """
+        if emoji != "" and emoji not in _REACTION_EMOJIS:
+            return 400, {
+                "ok": False, "code": "invalid_emoji",
+                "error": "emoji must be one of " +
+                         " ".join(_REACTION_EMOJIS) +
+                         " (or empty to clear); nothing "
+                         "was changed"}
+        delivery: ChatMessage | None = None
+        with self._lock:
+            target = None
+            for entry in self._transcript:
+                if entry.get("id") == entry_id:
+                    target = entry
+                    break
+            existing = None
+            for record in self._reactions:
+                if record.get("id") == entry_id:
+                    existing = record
+                    break
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            current = str(existing.get("emoji") or "") \
+                if existing is not None else ""
+            # Toggle: same emoji again clears.
+            want = "" if emoji == current else emoji
+            if want == current:
+                if not current and target is None:
+                    return 404, {
+                        "ok": False, "code": "entry_unknown",
+                        "error": "that message is not in the "
+                                 "synced transcript (it may "
+                                 "have been cleared or aged "
+                                 "out); nothing was changed"}
+                return 200, {
+                    "ok": True, "emoji": current,
+                    "already_reacted": bool(current),
+                    "already_cleared": not current,
+                    "reactions":
+                        self._reaction_snapshots_locked(),
+                    **base}
+            if want:
+                if target is None:
+                    return 404, {
+                        "ok": False, "code": "entry_unknown",
+                        "error": "that message is not in the "
+                                 "synced transcript (it may "
+                                 "have been cleared or aged "
+                                 "out); nothing was changed"}
+                if target.get("deleted") is True:
+                    return 409, {
+                        "ok": False, "code": "entry_deleted",
+                        "error": "that message was deleted; "
+                                 "it cannot be reacted to"}
+                cap = _MAX_REACTIONS or 500
+                if existing is None and \
+                        len(self._reactions) >= cap:
+                    return 409, {
+                        "ok": False,
+                        "code": "reaction_limit_reached",
+                        "error": f"at most {cap} messages can "
+                                 "carry a reaction; clear one "
+                                 "first — nothing was changed"}
+            elif existing is None:
+                if target is None:
+                    return 404, {
+                        "ok": False, "code": "entry_unknown",
+                        "error": "that message is not in the "
+                                 "synced transcript (it may "
+                                 "have been cleared or aged "
+                                 "out); nothing was changed"}
+                return 200, {
+                    "ok": True, "emoji": "",
+                    "already_cleared": True,
+                    "reactions":
+                        self._reaction_snapshots_locked(),
+                    **base}
+            if want:
+                record = {
+                    "id": entry_id,
+                    "seq": int(target.get("seq") or 0)
+                    if target is not None else
+                    int(existing.get("seq") or 0),
+                    "emoji": want,
+                    "reacted_ts": time.time()}
+                if existing is not None:
+                    self._reactions = [
+                        record if r.get("id") == entry_id
+                        else r for r in self._reactions]
+                else:
+                    self._reactions.append(record)
+                    self._reactions.sort(
+                        key=lambda r: int(r.get("seq") or 0))
+            else:
+                self._reactions = [
+                    r for r in self._reactions
+                    if r.get("id") != entry_id]
+            self._persist_transcript_locked()
+            result = {
+                "ok": True, "emoji": want,
+                "reactions": self._reaction_snapshots_locked(),
+                **base}
+            if self._handler is not None:
+                delivery = ChatMessage(
+                    chat=self.chat, incoming=True, text="",
+                    sender="you", message_id=entry_id,
+                    meta={"surface": "web-console",
+                          "service": "reaction",
+                          "reaction_new": [want] if want else [],
+                          "reaction_old":
+                              [current] if current else [],
+                          "reacted_message_id": entry_id,
+                          "reacted_role":
+                              str(target.get("role") or "")
+                              if target is not None else ""})
+        if delivery is not None and self._handler is not None:
+            self._deliver(self._handler, delivery)
+        return 200, result
+
     def import_transcript(
             self, raw_entries: list[Any]) -> dict[str, Any]:
         """Merge a browser's pre-sync local history, deduped by id.
@@ -3138,6 +3476,7 @@ class WebAdapter(ChatAdapter):
             self._transcript = []
             self._transcript_updates = []
             self._pins = []
+            self._reactions = []
             self._transcript_epoch += 1
             self._persist_transcript_locked()
             return {"epoch": self._transcript_epoch,

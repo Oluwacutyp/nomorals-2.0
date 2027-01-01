@@ -600,6 +600,60 @@ function visiblePins(pins, floor) {
   });
 }
 /* pins:end */
+/* reactions:start — pure reaction logic, node-tested by
+ * extraction. One owner-seat reaction per synced entry from a
+ * bounded emoji set; tapping the same emoji toggles it off,
+ * tapping another replaces it. Reactions are server-held and
+ * ride every transcript sync, so they show on every device;
+ * the client only ever sends the entry id + chosen emoji. */
+var REACTION_EMOJIS = ["👍", "❤️", "😂", "🎉", "🤔", "😢", "🔥", "👀"];
+function cleanReaction(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
+      REACTION_EMOJIS.indexOf(raw.emoji) < 0) return null;
+  var out = { id: raw.id, emoji: raw.emoji };
+  if (typeof raw.seq === "number" && raw.seq > 0) {
+    out.seq = Math.floor(raw.seq);
+  }
+  return out;
+}
+function cleanReactions(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.slice(0, 500).forEach(function (item) {
+    var r = cleanReaction(item);
+    if (r && !seen[r.id]) { seen[r.id] = true; out.push(r); }
+  });
+  return out;
+}
+function reactionFor(reactions, id) {
+  var found = "";
+  cleanReactions(reactions).forEach(function (r) {
+    if (r.id === id) found = r.emoji;
+  });
+  return found;
+}
+function canReactEntry(entry) {
+  return !!(entry && typeof entry.id === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
+    entry.undelivered !== true && entry.deleted !== true);
+}
+function nextReaction(current, emoji) {
+  /* Toggle/replace: same emoji clears, another replaces. */
+  if (REACTION_EMOJIS.indexOf(emoji) < 0) return current || "";
+  return current === emoji ? "" : emoji;
+}
+function visibleReactions(reactions, floor) {
+  /* A this-browser clear sets a floor: reactions on entries at
+   * or under it stay hidden here even though the server still
+   * holds them for other devices. */
+  return cleanReactions(reactions).filter(function (r) {
+    return !(typeof r.seq === "number" && floor > 0 &&
+      r.seq <= floor);
+  });
+}
+/* reactions:end */
 
 
   /* transcript-search:start — pure search logic, node-tested by
@@ -810,6 +864,7 @@ function visiblePins(pins, floor) {
 
   var pendingReply = null;
   var chatPins = [];
+  var chatReactions = [];
   function setReply(entry) {
     if (!canReply(entry)) return;
     pendingReply = { id: entry.id,
@@ -996,6 +1051,60 @@ function visiblePins(pins, floor) {
     return btn;
   }
 
+  function refreshReactions() {
+    if (!document.querySelectorAll) return;
+    var shown = visibleReactions(chatReactions, chatSyncFloor);
+    document.querySelectorAll(".chat-react-bar")
+      .forEach(function (bar) {
+        var cur = reactionFor(
+          shown, bar.getAttribute("data-react-id"));
+        bar.querySelectorAll("button.chat-react-btn")
+          .forEach(function (b) {
+            var on = b.getAttribute("data-emoji") === cur;
+            b.className = "btn btn-ghost chat-react-btn" +
+              (on ? " chat-react-on" : "");
+            b.setAttribute("aria-pressed",
+              on ? "true" : "false");
+          });
+      });
+  }
+  function setReaction(id, emoji) {
+    return api("/console/transcript/react", {
+      method: "POST", body: { id: id, emoji: emoji },
+    }).then(function (d) {
+      chatReactions = cleanReactions(d && d.reactions);
+      refreshReactions();
+      toast(d && d.emoji
+        ? "Reacted " + d.emoji +
+          " — it now shows on every synced device."
+        : "Reaction removed everywhere the synced " +
+          "transcript shows.");
+    }).catch(function (err) {
+      toast("Could not react: " + err.message, "err");
+    });
+  }
+  function reactionBar(entry) {
+    if (!canReactEntry(entry)) return null;
+    var bar = el("div", "chat-react-bar");
+    bar.setAttribute("data-react-id", entry.id);
+    bar.setAttribute("aria-label", "React to this message");
+    REACTION_EMOJIS.forEach(function (emoji) {
+      var btn = el("button", "btn btn-ghost chat-react-btn",
+        emoji);
+      btn.type = "button";
+      btn.setAttribute("data-emoji", emoji);
+      btn.setAttribute("aria-pressed", "false");
+      btn.setAttribute("aria-label", "React " + emoji);
+      btn.addEventListener("click", function () {
+        setReaction(entry.id, nextReaction(
+          reactionFor(visibleReactions(
+            chatReactions, chatSyncFloor), entry.id), emoji));
+      });
+      bar.appendChild(btn);
+    });
+    return bar;
+  }
+
   function cleanChatEntry(r) {
     if (!r || typeof r.text !== "string") return null;
     var role = r.role === "you" ? "user" : r.role;
@@ -1088,6 +1197,7 @@ function visiblePins(pins, floor) {
     $("chat-log").innerHTML = "";
     chatTranscript.forEach(renderChatEntry);
     renderPins();
+    refreshReactions();
     var input = $("chat-search");
     if (input && searchQuery(input.value)) {
       applyTranscriptSearch(false);
@@ -1121,6 +1231,8 @@ function visiblePins(pins, floor) {
       editDeleteButtons(opts.entry, bubble);
       var pb = pinButton(opts.entry);
       if (pb) bubble.appendChild(pb);
+      var xb = reactionBar(opts.entry);
+      if (xb) bubble.appendChild(xb);
     }
     row.appendChild(who);
     row.appendChild(bubble);
@@ -1181,6 +1293,8 @@ function visiblePins(pins, floor) {
       editDeleteButtons(opts.entry, bubble);
       var pb = pinButton(opts.entry);
       if (pb) bubble.appendChild(pb);
+      var xb = reactionBar(opts.entry);
+      if (xb) bubble.appendChild(xb);
     }
     row.appendChild(bubble);
     log.appendChild(row);
@@ -1275,7 +1389,8 @@ function visiblePins(pins, floor) {
    * imports (it never reached Devon, so it stays local, labelled);
    * an epoch bump (clear everywhere) drops this browser's synced
    * copy; the local floor keeps a this-browser clear cleared. */
-  function mergeServerTranscript(entries, updates, pinList) {
+  function mergeServerTranscript(entries, updates, pinList,
+                                 reactionList) {
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -1283,6 +1398,14 @@ function visiblePins(pins, floor) {
         chatPins = cleanedPins;
         renderPins();
         refreshPinButtons();
+      }
+    }
+    if (Array.isArray(reactionList)) {
+      var cleanedReactions = cleanReactions(reactionList);
+      if (JSON.stringify(cleanedReactions) !==
+          JSON.stringify(chatReactions)) {
+        chatReactions = cleanedReactions;
+        refreshReactions();
       }
     }
     var known = {}, changed = false;
@@ -1377,12 +1500,13 @@ function visiblePins(pins, floor) {
         return api("/console/transcript?after=0&limit=200")
           .then(function (d2) {
             mergeServerTranscript(d2 && d2.entries,
-              d2 && d2.updates, d2 && d2.pins);
+              d2 && d2.updates, d2 && d2.pins,
+              d2 && d2.reactions);
             noteChatCursor(d2);
           });
       }
       mergeServerTranscript(d && d.entries, d && d.updates,
-        d && d.pins);
+        d && d.pins, d && d.reactions);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -1665,6 +1789,9 @@ function visiblePins(pins, floor) {
           editDeleteButtons(mine, mine._bubble);
           var pb2 = pinButton(mine);
           if (pb2) mine._bubble.appendChild(pb2);
+          var xb2 = reactionBar(mine);
+          if (xb2) mine._bubble.appendChild(xb2);
+          refreshReactions();
         }
       }
       chatWaitingSince = Date.now();
@@ -2468,6 +2595,7 @@ function visiblePins(pins, floor) {
     clearReply();
     clearTranscriptSearch();
     renderPins();
+    refreshReactions();
     newChatSession();
     saveChatState();
     $("chat-log").innerHTML = "";
@@ -2530,6 +2658,7 @@ function visiblePins(pins, floor) {
           return e.undelivered;
         });
         chatPins = [];
+        chatReactions = [];
         saveChatState();
         renderChatAll();
         clearReply();

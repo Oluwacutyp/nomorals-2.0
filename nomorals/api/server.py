@@ -2138,6 +2138,42 @@ class APIServer:
                 "POST", "/console/transcript/pin",
                 {"id": entry_id, "pinned": pinned})
 
+        @self.route("POST", "/console/transcript/react",
+                    description="React to one synced Devon "
+                                "web-console transcript entry "
+                                "(owner only)")
+        def console_transcript_react(body: dict[str, Any],
+                                     query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            entry_id = body.get("id")
+            if not isinstance(entry_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(entry_id):
+                return 400, {"ok": False,
+                             "code": "invalid_entry_id",
+                             "error": "id must be a transcript "
+                                      "entry id; nothing was "
+                                      "changed"}
+            emoji = body.get("emoji")
+            if not isinstance(emoji, str) or \
+                    (emoji != "" and emoji not in (
+                        "👍", "❤️", "😂", "🎉",
+                        "🤔", "😢", "🔥", "👀")):
+                return 400, {"ok": False,
+                             "code": "invalid_emoji",
+                             "error": "emoji must be one of "
+                                      "👍 ❤️ 😂 🎉 🤔 😢 🔥 👀 "
+                                      "(or empty to clear); "
+                                      "nothing was changed"}
+            # Only id + emoji cross the bridge; the adapter
+            # resolves the entry server-side, so claimed
+            # words/identity cannot ride along.
+            return server._console_call(
+                "POST", "/console/transcript/react",
+                {"id": entry_id, "emoji": emoji})
+
         @self.route("POST", "/console/transcript/clear",
                     description="Clear the synced web-console "
                                 "transcript everywhere (owner only)")
