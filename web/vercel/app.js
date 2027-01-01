@@ -15064,10 +15064,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var log = $("chat-log");
     var wasNear = unreadNear();
     var prevTop = log ? log.scrollTop : 0;
+    stashInlinePlayers();
     log.innerHTML = "";
     lastStampDay = "";
     readAloudState.adopted = false;
     chatTranscript.forEach(renderChatEntry);
+    dropInlinePlayers();
     if (readAloudState.btn && !readAloudState.adopted) {
       stopReadAloud();
     }
@@ -15332,6 +15334,33 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
   return {action:"move",index:at,prune:prune};}
 /* lightbox:end */
 
+/* inlineplayer:start — pure logic, identical in both UIs */
+function inlinePlayerKey(id,kind){
+  if(kind!=="audio"&&kind!=="video")return "";
+  if(typeof id!=="string"||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(id))return "";
+  return kind+":"+id;}
+function inlinePlayerAdoptPlan(savedKeys,entries){
+  var live={};
+  (Array.isArray(entries)?entries:[]).forEach(function(e){
+    if(!e||e.deleted===true)return;
+    var list=Array.isArray(e.attachments)&&e.attachments.length?
+      e.attachments:(e.media?[e.media]:[]);
+    list.forEach(function(m){
+      if(!m)return;
+      var key=inlinePlayerKey(
+        typeof m.id==="string"?m.id:"",m.kind);
+      if(key)live[key]=true;});});
+  var keep=[],drop=[],seen={};
+  (Array.isArray(savedKeys)?savedKeys:[]).forEach(
+    function(key){
+      if(typeof key!=="string"||seen[key])return;
+      seen[key]=true;
+      if(live[key])keep.push(key);else drop.push(key);});
+  return {keep:keep,drop:drop};}
+/* inlineplayer:end */
+
+
 
   /* Image lightbox: tapping a transcript image opens a full-screen
    * viewer over every image in the retained transcript (deleted
@@ -15339,6 +15368,67 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
    * (apiBlob) into a blob object URL — no credential in any URL —
    * so an expired image says so honestly instead of showing a
    * broken frame, and Download saves those same bytes. */
+
+  /* Inline player adoption: a transcript rebuild (any sync
+   * change) must not stop a playing voice note/video whose
+   * entry survives, nor keep one whose entry was deleted or
+   * cleared. Active players are stashed before the log
+   * clears, reattached as the same node on render, and any
+   * unadopted player is stopped and dropped. */
+  var inlinePlayerStash = {};
+  function stopInlinePlayer(saved) {
+    var node = saved && saved.node;
+    if (!node) return;
+    try { node.pause(); } catch (e) { /* already stopped */ }
+    var src = node.getAttribute && node.getAttribute("src");
+    if (src && src.indexOf("blob:") === 0) {
+      try { URL.revokeObjectURL(src); }
+      catch (e) { /* already gone */ }
+    }
+    if (node.removeAttribute) node.removeAttribute("src");
+    try { node.load(); } catch (e) { /* no source now */ }
+  }
+  function stashInlinePlayers() {
+    inlinePlayerStash = {};
+    var log = $("chat-log");
+    if (!log || !log.querySelectorAll) return;
+    var nodes = log.querySelectorAll(
+      "audio[data-inline-player]," +
+      "video[data-inline-player]");
+    Array.prototype.forEach.call(nodes, function (node) {
+      var key = node.getAttribute("data-inline-player");
+      if (!key || inlinePlayerStash[key]) return;
+      var active = !node.paused ||
+        (node.currentTime > 0 && !node.ended);
+      if (!active) return;
+      var speed = null;
+      if (node.parentNode &&
+          node.parentNode.querySelector) {
+        speed = node.parentNode.querySelector(
+          '[data-inline-speed="' + key + '"]');
+      }
+      inlinePlayerStash[key] = { node: node, speed: speed,
+        playing: !node.paused };
+    });
+    var plan = inlinePlayerAdoptPlan(
+      Object.keys(inlinePlayerStash), chatTranscript);
+    plan.drop.forEach(function (key) {
+      stopInlinePlayer(inlinePlayerStash[key]);
+      delete inlinePlayerStash[key];
+    });
+  }
+  function adoptInlinePlayer(key) {
+    var saved = key && inlinePlayerStash[key];
+    if (!saved) return null;
+    delete inlinePlayerStash[key];
+    return saved;
+  }
+  function dropInlinePlayers() {
+    Object.keys(inlinePlayerStash).forEach(function (key) {
+      stopInlinePlayer(inlinePlayerStash[key]);
+    });
+    inlinePlayerStash = {};
+  }
   var lightboxState = { list: [], index: -1, urls: {},
     returnFocus: null, seq: 0 };
   function lightboxEl() { return $("chat-lightbox"); }
@@ -15630,6 +15720,33 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
         "Media unavailable: no media id was supplied.";
       return;
     }
+    var adoptedPlayer = adoptInlinePlayer(
+      inlinePlayerKey(String(media.id), kind));
+    if (adoptedPlayer) {
+      var adoptedOrigin = (opts && opts.originEntry) ||
+        (opts && opts.entry) || { role: role };
+      adoptedPlayer.node.setAttribute("aria-label",
+        mediaNodeLabel(
+          { id: media.id, kind: kind, name: name,
+            caption: caption, voice: media.voice,
+            caption_truncated:
+              media.caption_truncated === true },
+          adoptedOrigin, presenceSynced));
+      label.textContent = caption;
+      bubble.appendChild(adoptedPlayer.node);
+      if (adoptedPlayer.speed) {
+        bubble.appendChild(adoptedPlayer.speed);
+      }
+      if (adoptedPlayer.playing &&
+          adoptedPlayer.node.paused &&
+          adoptedPlayer.node.play) {
+        var resumed = adoptedPlayer.node.play();
+        if (resumed && resumed.catch) {
+          resumed.catch(function () { /* tap to resume */ });
+        }
+      }
+      return;
+    }
     var streamable = kind === "image" || kind === "audio" ||
       kind === "video";
     var mediaReady = streamable && settings.mode === "proxy"
@@ -15674,12 +15791,16 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
           })(node, media.id);
         } else if (kind === "audio") {
           node = el("audio", "chat-media-audio");
+          node.setAttribute("data-inline-player",
+            inlinePlayerKey(String(media.id), kind));
           node.setAttribute("aria-label", mediaLabel);
           node.controls = true;
           node.preload = "metadata";
           speedBtn = wireAudioPlayer(node);
         } else if (kind === "video") {
           node = el("video", "chat-media-video");
+          node.setAttribute("data-inline-player",
+            inlinePlayerKey(String(media.id), kind));
           node.setAttribute("aria-label", mediaLabel);
           node.controls = true;
           node.preload = "metadata";
@@ -15694,6 +15815,9 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
         if (node.tagName === "A") node.href = url;
         label.textContent = caption;
         bubble.appendChild(node);
+        if (speedBtn) speedBtn.setAttribute(
+          "data-inline-speed",
+          inlinePlayerKey(String(media.id), kind));
         if (speedBtn) bubble.appendChild(speedBtn);
         if (unreadNear()) log.scrollTop = log.scrollHeight;
       })
