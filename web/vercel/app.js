@@ -2102,6 +2102,28 @@ function pendingRestoreText(current, words) {
   return draft.replace(/\s+$/, "") + "\n\n" + held;
 }
 /* pendingrestore:end */
+/* schedcomposer:start — pure scheduled-composer race
+ * logic, node-tested by extraction; identical in both
+ * UIs. Scheduling captures the composer words but the box
+ * stays editable while the request is in flight, so success
+ * may clear only a composer still exactly as scheduled:
+ * words typed or a quote picked in flight were never part
+ * of the scheduled message and must survive as the draft.
+ * Junk never clears. */
+function scheduledComposerPlan(currentText, scheduledText,
+    currentReplyId, scheduledReplyId) {
+  function rid(v) {
+    return typeof v === "string" || typeof v === "number"
+      ? String(v) : "";
+  }
+  var same = typeof currentText === "string" &&
+    typeof scheduledText === "string" &&
+    currentText === scheduledText &&
+    rid(currentReplyId) === rid(scheduledReplyId);
+  return { clearText: same, clearReply: same,
+    saveDraft: !same };
+}
+/* schedcomposer:end */
 /* recorddiscard:start — pure recording-discard
  * confirmation logic, node-tested by extraction;
  * identical in both UIs. A finished voice note lives
@@ -18111,19 +18133,33 @@ function panelCacheLive(id,entries,floor){
       var payload = { text: text,
         send_at: sendAtMs / 1000,
         device: placeDevice() };
-      if (typeof pendingReply !== "undefined" &&
+      var scheduledReplyId =
+        (typeof pendingReply !== "undefined" &&
           pendingReply && pendingReply.id)
-        payload.reply_to = pendingReply.id;
+          ? pendingReply.id : "";
+      if (scheduledReplyId)
+        payload.reply_to = scheduledReplyId;
       schedBtn.disabled = true;
       api("/console/scheduled", { method: "POST",
         body: payload }).then(function (d) {
         schedBtn.disabled = false;
-        if (box) box.value = "";
-        if (typeof clearReply === "function") clearReply();
-        clearDraft();
+        var plan = scheduledComposerPlan(
+          box ? box.value : "", text,
+          (typeof pendingReply !== "undefined" &&
+            pendingReply && pendingReply.id)
+            ? pendingReply.id : "",
+          scheduledReplyId);
+        if (plan.clearText && box) box.value = "";
+        if (plan.clearReply &&
+            typeof clearReply === "function") clearReply();
+        if (plan.saveDraft) saveDraft(); else clearDraft();
         setSchedState("Scheduled - Devon will get it " +
           scheduledWhenText(sendAtMs, Date.now()) +
-          ". Cancel it below any time before then.");
+          ". Cancel it below any time before then." +
+          (plan.clearText ? "" :
+            " Anything you changed in the box while it " +
+            "was scheduling is still there, saved as " +
+            "your draft."));
         renderScheduled((d && d.scheduled) || []);
       }).catch(function (e) {
         schedBtn.disabled = false;

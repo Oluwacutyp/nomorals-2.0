@@ -2321,6 +2321,28 @@ function pendingRestoreText(current, words) {
   return draft.replace(/\\s+$/, "") + "\\n\\n" + held;
 }
 /* pendingrestore:end */
+/* schedcomposer:start — pure scheduled-composer race
+ * logic, node-tested by extraction; identical in both
+ * UIs. Scheduling captures the composer words but the box
+ * stays editable while the request is in flight, so success
+ * may clear only a composer still exactly as scheduled:
+ * words typed or a quote picked in flight were never part
+ * of the scheduled message and must survive as the draft.
+ * Junk never clears. */
+function scheduledComposerPlan(currentText, scheduledText,
+    currentReplyId, scheduledReplyId) {
+  function rid(v) {
+    return typeof v === "string" || typeof v === "number"
+      ? String(v) : "";
+  }
+  var same = typeof currentText === "string" &&
+    typeof scheduledText === "string" &&
+    currentText === scheduledText &&
+    rid(currentReplyId) === rid(scheduledReplyId);
+  return { clearText: same, clearReply: same,
+    saveDraft: !same };
+}
+/* schedcomposer:end */
 /* recorddiscard:start — pure recording-discard
  * confirmation logic, node-tested by extraction;
  * identical in both UIs. A finished voice note lives
@@ -18392,16 +18414,25 @@ var check=scheduledValidate(text,sendAtMs,Date.now(),
 attachCount);
 if(!check.ok){setSchedState(check.error);return;}
 var payload={text:text,send_at:sendAtMs/1000,device:placeDevice()};
-if(pendingReply&&pendingReply.id)
-payload.reply_to=pendingReply.id;
+var scheduledReplyId=(pendingReply&&pendingReply.id)?
+pendingReply.id:"";
+if(scheduledReplyId)payload.reply_to=scheduledReplyId;
 schedBtn.disabled=true;
 call("/console/scheduled",{method:"POST",
 body:JSON.stringify(payload)}).then(function(d){
 schedBtn.disabled=false;
-if(box)box.value="";clearReply();clearDraft();
+var plan=scheduledComposerPlan(box?box.value:"",text,
+(pendingReply&&pendingReply.id)?pendingReply.id:"",
+scheduledReplyId);
+if(plan.clearText&&box)box.value="";
+if(plan.clearReply)clearReply();
+if(plan.saveDraft)saveDraft();else clearDraft();
 setSchedState("Scheduled - Devon will get it "+
 scheduledWhenText(sendAtMs,Date.now())+
-". Cancel it below any time before then.");
+". Cancel it below any time before then."+
+(plan.clearText?"":" Anything you changed in the box "+
+"while it was scheduling is still there, saved as "+
+"your draft."));
 renderScheduled(d.scheduled||[]);
 }).catch(function(e){schedBtn.disabled=false;
 setSchedState("Not scheduled: "+e.message+
