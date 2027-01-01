@@ -9871,7 +9871,7 @@ function activityBucket() {
       document: 0 } };
 }
 function buildActivityOverview(rawEntries, floor, tz,
-    nowTs, query, day, sender) {
+    nowTs, query, day, sender, presenceRaw) {
   var entries = Array.isArray(rawEntries)
     ? rawEntries : [];
   var fl = (typeof floor === "number" && floor > 0)
@@ -9968,6 +9968,10 @@ function buildActivityOverview(rawEntries, floor, tz,
     if (preview.length > 140) {
       preview = preview.slice(0, 139) + "…";
     }
+    var deviceName = (role === "you" &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(entry.sent_device,
+          presenceRaw) : "";
     var row = { index: idx,
       id: (typeof entry.id === "string" &&
         entry.id.length <= 128) ? entry.id : "",
@@ -9978,6 +9982,7 @@ function buildActivityOverview(rawEntries, floor, tz,
       time: parts ? parts.time : "",
       ts: parts ? entry.ts : 0,
       preview: preview, kinds: kinds,
+      deviceName: deviceName,
       edited: entry.edited === true };
     ov.latest.overall = row;
     ov.latest[role] = row;
@@ -9987,7 +9992,8 @@ function buildActivityOverview(rawEntries, floor, tz,
     }
     if (df !== "all" && bucketName !== df) return;
     if (sf !== "all" && role !== sf) return;
-    var hay = (row.sender + " " + bucketName + " " +
+    var hay = (row.sender + " " + deviceName + " " +
+      bucketName + " " +
       row.day + " " + kinds.join(" ") + " " +
       preview).toLowerCase();
     if (q && hay.indexOf(q) < 0) return;
@@ -10059,7 +10065,12 @@ function activityOverviewLines(ov) {
   return lines;
 }
 function activityRowLabel(row) {
-  var parts = [row.bucket + " · from " + row.sender];
+  var sentName = (row.role === "you" &&
+      typeof row.deviceName === "string" &&
+      row.deviceName.length <= 24)
+    ? row.deviceName : "";
+  var parts = [row.bucket + " · from " + row.sender +
+    (sentName ? " (sent on " + sentName + ")" : "")];
   if (row.kinds && row.kinds.length) {
     parts.push(row.kinds.join(", "));
   }
@@ -10795,7 +10806,8 @@ function buildContentOverview(entries, floor,
     });
   var rows = [];
   var seenLinks = {}, distinctLinks = 0;
-  buildLinksPanel(delivered, fl, "", tz).items
+  buildLinksPanel(delivered, fl, "", tz,
+    presenceRaw).items
     .forEach(function (item) {
       if (!seenLinks[item.href]) {
         seenLinks[item.href] = true;
@@ -10804,17 +10816,20 @@ function buildContentOverview(entries, floor,
       rows.push({ kind: "link",
         entryId: item.entryId || "",
         preview: linkItemLabel(item),
-        search: item.href + " " + item.label });
+        search: item.href + " " + item.label +
+          " " + (item.deviceName || "") });
     });
   var codeLines = 0;
-  buildCodePanel(delivered, fl, "", tz).items
+  buildCodePanel(delivered, fl, "", tz,
+    presenceRaw).items
     .forEach(function (item) {
       codeLines += item.lines || 0;
       rows.push({ kind: "code",
         entryId: item.entryId || "",
         preview: codeItemLabel(item),
         search: item.lang + " " +
-          String(item.code || "").slice(0, 2000) });
+          String(item.code || "").slice(0, 2000) +
+          " " + (item.deviceName || "") });
     });
   var gallery = buildMediaGallery(delivered, fl,
     "all", presenceRaw);
@@ -11929,7 +11944,8 @@ function extractEntryLinks(text) {
   }
   return out;
 }
-function buildLinksPanel(entries, floor, query, tz) {
+function buildLinksPanel(entries, floor, query, tz,
+    presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
@@ -11966,11 +11982,19 @@ function buildLinksPanel(entries, floor, query, tz) {
     var p = stampParts(e.ts, tz);
     var when = p ? p.day + " " + p.time + " (" + p.zone + ")"
       : "Time not recorded";
+    var deviceName = (role === "you" &&
+        e.queued !== true &&
+        e.undelivered !== true &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(e.sent_device,
+          presenceRaw) : "";
     found.forEach(function (l) {
       total += 1;
       var item = { href: l.href, label: l.label, role: role,
-        entryId: entryId, when: when };
+        entryId: entryId, when: when,
+        deviceName: deviceName };
       if (q && (l.href + " " + l.label + " " +
+          deviceName + " " +
           (role === "you" ? "you" : "devon"))
           .toLowerCase().indexOf(q) === -1) return;
       items.push(item);
@@ -12000,8 +12024,14 @@ function linksHeader(panel) {
 function linkItemLabel(item) {
   var l = item || {};
   var who = l.role === "you" ? "You" : "Devon";
+  var sentName = (l.role === "you" &&
+      typeof l.deviceName === "string" &&
+      l.deviceName.length <= 24)
+    ? l.deviceName : "";
   var label = (l.label || l.href || "link") + " · from " +
-    who + " · " + (l.when || "Time not recorded");
+    who + (sentName
+      ? " (sent on " + sentName + ")" : "") +
+    " · " + (l.when || "Time not recorded");
   if (l.label && l.href && l.label !== l.href) {
     label += " (" + l.href + ")";
   }
@@ -12157,7 +12187,8 @@ function extractEntryCode(text) {
   });
   return out;
 }
-function buildCodePanel(entries, floor, query, tz) {
+function buildCodePanel(entries, floor, query, tz,
+    presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
@@ -12192,12 +12223,20 @@ function buildCodePanel(entries, floor, query, tz) {
     var p = stampParts(e.ts, tz);
     var when = p ? p.day + " " + p.time + " (" + p.zone + ")"
       : "Time not recorded";
+    var deviceName = (role === "you" &&
+        e.queued !== true &&
+        e.undelivered !== true &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(e.sent_device,
+          presenceRaw) : "";
     found.forEach(function (c) {
       total += 1;
       var lines = c.code.split("\\n").length;
       var item = { lang: c.lang, code: c.code, lines: lines,
-        role: role, entryId: entryId, when: when };
+        role: role, entryId: entryId, when: when,
+        deviceName: deviceName };
       if (q && (c.lang + " " + c.code + " " +
+          deviceName + " " +
           (role === "you" ? "you" : "devon"))
           .toLowerCase().indexOf(q) === -1) return;
       items.push(item);
@@ -12227,10 +12266,15 @@ function codeHeader(panel) {
 function codeItemLabel(item) {
   var c = item || {};
   var who = c.role === "you" ? "You" : "Devon";
+  var sentName = (c.role === "you" &&
+      typeof c.deviceName === "string" &&
+      c.deviceName.length <= 24)
+    ? c.deviceName : "";
   var n = c.lines || 1;
   return (c.lang || "code") + " · " + n + " line" +
-    (n === 1 ? "" : "s") + " · from " + who + " · " +
-    (c.when || "Time not recorded");
+    (n === 1 ? "" : "s") + " · from " + who +
+    (sentName ? " (sent on " + sentName + ")" : "") +
+    " · " + (c.when || "Time not recorded");
 }
 /* code-panel:end */
 /* rich-render:start — pure rich-text parsing, node-tested by
@@ -14579,7 +14623,7 @@ linksOpen?"true":"false");
 if(!linksOpen)return;
 var search=document.getElementById("linkssearch");
 var panel=buildLinksPanel(transcript,syncFloor,
-search?search.value:"",tzName);
+search?search.value:"",tzName,presenceSynced);
 document.getElementById("linkshead").textContent=
 linksHeader(panel);
 var list=document.getElementById("linkslist");
@@ -14614,7 +14658,7 @@ codeOpen?"true":"false");
 if(!codeOpen)return;
 var search=document.getElementById("codesearch");
 var panel=buildCodePanel(transcript,syncFloor,
-search?search.value:"",tzName);
+search?search.value:"",tzName,presenceSynced);
 document.getElementById("codehead").textContent=
 codeHeader(panel);
 var list=document.getElementById("codelist");
@@ -15576,7 +15620,7 @@ entry._node.scrollIntoView({block:"center",
 behavior:"smooth"});}
 function renderActivityOverview(){
 var today=buildActivityOverview(transcript,syncFloor,
-tzName,Date.now()/1000,"","all","all")
+tzName,Date.now()/1000,"","all","all",presenceSynced)
 .buckets.today.total;
 var toggle=document.getElementById("activitytoggle");
 if(toggle){toggle.textContent=today?
@@ -15592,7 +15636,8 @@ var day=document.getElementById("activityday");
 var sender=document.getElementById("activitysender");
 var ov=buildActivityOverview(transcript,syncFloor,
 tzName,Date.now()/1000,search?search.value:"",
-day?day.value:"all",sender?sender.value:"all");
+day?day.value:"all",sender?sender.value:"all",
+presenceSynced);
 var head=document.getElementById("activityhead");
 head.textContent="";
 activityOverviewLines(ov).forEach(function(line){
@@ -15610,7 +15655,8 @@ var row=ov.latest[pair[0]];if(!row)return;
 var btn=document.createElement("button");
 btn.type="button";
 btn.textContent=pair[1]+": "+
-(row.preview||row.kinds.join(", ")||row.sender);
+(row.preview||row.kinds.join(", ")||row.sender)+
+(row.deviceName?" (sent on "+row.deviceName+")":"");
 (function(r){btn.onclick=function(){
 jumpToActivityRow(r);};})(row);
 latest.appendChild(btn);});
@@ -15969,7 +16015,7 @@ outboxBusy,outboxSyncItems(),undeliveredSyncItems(),presenceSynced),
 marks:buildMarksOverview(transcript,savedList,pins,
 reactions,syncFloor,"","all",tzName,presenceSynced),
 activity:buildActivityOverview(transcript,syncFloor,
-tzName,Date.now()/1000,"","all","all"),
+tzName,Date.now()/1000,"","all","all",presenceSynced),
 attachments:buildAttachmentsOverview(transcript,
 syncFloor,"","all","all",presenceSynced),
 conversation:buildConversationOverview(transcript,
