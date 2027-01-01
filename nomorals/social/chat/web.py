@@ -20995,6 +20995,15 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
     # Python/x.y.z"); the console names itself only.
     server_version = "DevonConsole"
     sys_version = ""
+    # HTTP/1.1 keep-alive: the page polls parts/
+    # typing/transcript, and the stdlib HTTP/1.0
+    # default silently closed every connection
+    # (fresh TCP + thread per poll, unadvertised).
+    # Every answer carries Content-Length; the
+    # framing law below keeps reuse from ever
+    # parsing an unread refused body as the next
+    # request.
+    protocol_version = "HTTP/1.1"
     # No timeout meant a partial-header (slowloris)
     # or trickling-body connection held its handler
     # thread forever -- 30 such sockets, 30 threads,
@@ -21046,6 +21055,101 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:  # quiet stdlib chatter
         _log.debug("web console http: " + fmt, *args)
 
+    def handle_expect_100(self) -> bool:
+        # Defer: the stdlib default invites the
+        # upload before auth/bound checks run.
+        # do_POST sends 100 only after they pass;
+        # a refusal is the final answer instead.
+        return True
+
+    def _content_length(self) -> int | None:
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return None
+        raw = raw.strip()
+        if not raw or not raw.isascii() \
+                or not raw.isdigit() \
+                or len(raw) > 18:
+            return None
+        return int(raw)
+
+    def _framing_refusal(
+            self) -> tuple[int, dict[str, Any]] | None:
+        """Refusal for ambiguous body/target framing.
+
+        Duplicate Host/Content-Length/token/Origin
+        headers were first-wins (local,evil and
+        good,bad both passed; a proxy reading the
+        other copy disagrees -- smuggle shape).
+        ``1_3``/``+13`` parsed as lengths, a
+        5000-digit length answered "empty body",
+        chunked bodies the same, and absolute-form
+        targets naming a foreign authority were
+        served as local. All refuse named and
+        close; nothing is dispatched.
+        """
+        def refuse(status: int, code: str,
+                   error: str):
+            self.close_connection = True
+            return status, {"ok": False,
+                            "code": code,
+                            "error": error}
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://",
+                    self.path):
+            return refuse(
+                400, "absolute_form_refused",
+                "absolute-form request targets are "
+                "refused; use the console path")
+        for name in ("Host", "Content-Length",
+                     "Transfer-Encoding",
+                     "X-Console-Token", "Origin",
+                     "Sec-Fetch-Site", "Expect"):
+            values = self.headers.get_all(name)
+            if values is not None and len(values) > 1:
+                return refuse(
+                    400, "ambiguous_headers",
+                    f"duplicate {name} headers are "
+                    "refused; send exactly one")
+        if self.headers.get("Transfer-Encoding"):
+            return refuse(
+                400, "transfer_encoding_unsupported",
+                "Transfer-Encoding bodies are not "
+                "decoded; send Content-Length")
+        expect = self.headers.get(
+            "Expect", "").strip().lower()
+        if expect and expect != "100-continue":
+            return refuse(
+                417, "expect_unsupported",
+                "only Expect: 100-continue is "
+                "supported")
+        raw = self.headers.get("Content-Length")
+        if raw is not None:
+            digits = raw.strip()
+            if not digits or not digits.isascii() \
+                    or not digits.isdigit():
+                return refuse(
+                    400, "invalid_content_length",
+                    "Content-Length must be a "
+                    "non-negative integer")
+            if len(digits) > 18:
+                return refuse(
+                    413, "body_too_large",
+                    "request body exceeds the "
+                    "console limit")
+        return None
+
+    def _close_header(self) -> None:
+        """Advertise close when reuse would desync.
+
+        An unread body (refused POST, body-carrying
+        GET) must never be parsed as the next
+        request on a kept-alive connection.
+        """
+        if getattr(self, "_body_unread", False):
+            self.close_connection = True
+        if self.close_connection:
+            self.send_header("Connection", "close")
+
     def _send_page(self) -> None:
         body = _CONSOLE_PAGE.encode()
         self.send_response(200)
@@ -21058,6 +21162,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         # without it any site could iframe the console
         # and clickjack the owner (clear/send doors).
         self.send_header("X-Frame-Options", "DENY")
+        self._close_header()
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; "
@@ -21082,6 +21187,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self._close_header()
         self.end_headers()
         self.wfile.write(body)
 
@@ -21232,6 +21338,12 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             hmac.compare_digest(direct, want)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
+        framing = self._framing_refusal()
+        if framing is not None:
+            self._send_json(framing[0], framing[1])
+            return
+        self._body_unread = bool(
+            self._content_length())
         refusal = self._host_refusal() or \
             self._cross_site_refusal()
         if refusal is not None:
@@ -21279,10 +21391,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                   "error": "bad token: send the "
                                            "X-Console-Token header"})
             return
-        try:
-            length = int(self.headers.get("Content-Length", "0") or 0)
-        except ValueError:
-            length = 0
+        length = self._content_length() or 0
         bound = _MAX_BODY_BYTES
         if path == "/console/message":
             bound = max(bound, _upload_body_bound())
@@ -21297,13 +21406,21 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                          f"at {_MAX_UPLOAD_BYTES} decoded bytes "
                          f"each, {_MAX_UPLOAD_TOTAL_BYTES} total"})
             return
+        if self.headers.get(
+                "Expect", "").strip().lower() \
+                == "100-continue":
+            self.send_response_only(100)
+            self.end_headers()
         try:
             # RecursionError: a 10000-deep nested
             # body (well under the byte bound)
             # killed the handler thread and
             # dropped the connection, no JSON.
+            raw_body = self.rfile.read(length)
+            if len(raw_body) == length:
+                self._body_unread = False
             payload = _scrub_surrogates(
-                json.loads(self.rfile.read(length)))
+                json.loads(raw_body))
         except (ValueError, OSError,
                 RecursionError):
             self._send_json(400, {"ok": False, "error": "invalid JSON"})
@@ -22161,6 +22278,15 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         self._send_json(200, reply)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+        framing = self._framing_refusal()
+        if framing is not None:
+            self._send_json(framing[0], framing[1])
+            return
+        # A body-carrying GET is served, then the
+        # connection closes: the unread body must
+        # not be parsed as the next request.
+        self._body_unread = bool(
+            self._content_length())
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
         refusal = self._host_refusal()
@@ -22197,6 +22323,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self.send_header("Service-Worker-Allowed", "/")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            self._close_header()
             self.end_headers()
             self.wfile.write(body)
             return
@@ -22290,6 +22417,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             "default-src 'none'; sandbox; "
             "frame-ancestors 'none'")
+        self._close_header()
 
     def _serve_media(self, handle: Any, total: int, mime: str,
                      name: str, kind: str) -> None:
@@ -22416,6 +22544,10 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
 
 class _ConsoleServer(ThreadingHTTPServer):
     daemon_threads = True
+    # Stdlib backlog 5 refused bursts of polls/
+    # media fetches before accept; keep-alive
+    # helps, a sane queue covers the rest.
+    request_queue_size = 128
 
     def handle_error(self, request,
                      client_address) -> None:
