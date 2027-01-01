@@ -10647,6 +10647,11 @@ function buildConversationOverview(entries, floor,
       rows.push({ kind: "thread",
         entryId: item.rootId, index: -1,
         count: item.count || 0, partial: partial,
+        deviceName: (item.rootRole === "you" &&
+            item.rootDeviceName)
+          ? item.rootDeviceName
+          : (item.latestRole === "you"
+            ? (item.latestDeviceName || "") : ""),
         preview: threadItemLabel(item) });
     });
   var quotedInWindow = 0, quotedOutside = 0;
@@ -10674,11 +10679,18 @@ function buildConversationOverview(entries, floor,
       } else {
         quotedOutside += 1;
       }
+      var entryRole = entry.role === "user"
+        ? "you" : entry.role;
       rows.push({ kind: "quoted",
         entryId: conversationEntryId(entry),
         index: row.index, quoteId: row.quoteId,
         parentIndex: shown.parentIndex,
         parentState: shown.parentState,
+        deviceName: (entryRole === "you" &&
+            entry.deleted !== true &&
+            typeof deviceLabelFor === "function")
+          ? deviceLabelFor(entry.sent_device,
+              presenceRaw) : "",
         preview: quotedItemLabel(shown) });
     });
   buildEditedPanel(list, "", "all",
@@ -10689,6 +10701,7 @@ function buildConversationOverview(entries, floor,
       rows.push({ kind: row.kind,
         entryId: conversationEntryId(entry),
         index: row.index,
+        deviceName: row.deviceName || "",
         preview: editedItemLabel(row) });
     });
   var counts = { thread: 0, quoted: 0,
@@ -10702,6 +10715,7 @@ function buildConversationOverview(entries, floor,
     if (kf !== "all" && row.kind !== kf) return false;
     if (!q) return true;
     var hay = (row.kind + " " + row.preview + " " +
+      (row.deviceName || "") + " " +
       (row.partial ? "partial " : "") +
       (row.parentState || "")).toLowerCase();
     return hay.indexOf(q) >= 0;
@@ -10815,6 +10829,7 @@ function buildContentOverview(entries, floor,
       }
       rows.push({ kind: "link",
         entryId: item.entryId || "",
+        deviceName: item.deviceName || "",
         preview: linkItemLabel(item),
         search: item.href + " " + item.label +
           " " + (item.deviceName || "") });
@@ -10826,6 +10841,7 @@ function buildContentOverview(entries, floor,
       codeLines += item.lines || 0;
       rows.push({ kind: "code",
         entryId: item.entryId || "",
+        deviceName: item.deviceName || "",
         preview: codeItemLabel(item),
         search: item.lang + " " +
           String(item.code || "").slice(0, 2000) +
@@ -10840,6 +10856,7 @@ function buildContentOverview(entries, floor,
       entryId: item.entryId || "",
       mediaKind: item.voice === true
         ? "voice" : item.kind,
+      deviceName: item.deviceName || "",
       preview: galleryItemLabel(item),
       search: item.kind + " " +
         (item.caption || "") + " " +
@@ -10864,6 +10881,7 @@ function buildContentOverview(entries, floor,
     if (kf !== "all" && row.kind !== kf) return false;
     if (!q) return true;
     var hay = (row.kind + " " + row.preview + " " +
+      (row.deviceName || "") + " " +
       (row.mediaKind || "") + " " + row.search)
       .toLowerCase();
     return hay.indexOf(q) >= 0;
@@ -10939,10 +10957,15 @@ function contentRowLabel(row) {
  * attention, what is marked, what happened today
  * and what is in this conversation" in one place.
  * Cards are built only from the existing overview
- * builders' counts — no message words, previews,
- * descriptors or credentials are copied here, and
- * the next pending item is named by kind and time
- * only. Panel counts overlap (one message can be
+ * builders' counts and the validated origin-device
+ * name already composed on each overview row — no
+ * message words, previews, descriptors, raw device
+ * tags or credentials are copied here, and the
+ * next pending item is named by kind and time
+ * only. Each card appends a bounded named-origins
+ * breakdown so Home answers which of your devices
+ * its items came from, and Home search matches the
+ * device name. Panel counts overlap (one message can be
  * marked, carry an attachment and hold a link),
  * so they are never added into a grand total.
  * Scopes differ per card and are stated on each:
@@ -10960,6 +10983,69 @@ function homeCount(raw) {
   var n = (typeof raw === "number" &&
     isFinite(raw) && raw > 0) ? Math.floor(raw) : 0;
   return Math.min(n, 1000000);
+}
+function cleanHomeDeviceName(raw) {
+  /* Same label grammar as presence/device naming:
+   * bounded, never markup, address, URL, long digit
+   * run or single long token. Home re-validates the
+   * name already composed on each overview row, so
+   * a claimed or junk label names none and the raw
+   * random tag never enters a card. */
+  if (typeof raw !== "string") return "";
+  var label = raw;
+  [9, 10, 13].forEach(function (code) {
+    label = label.split(
+      String.fromCharCode(code)).join(" ");
+  });
+  label = label.trim();
+  while (label.indexOf("  ") !== -1)
+    label = label.split("  ").join(" ");
+  if (!label || label.length > 24 ||
+      label.indexOf("://") !== -1 ||
+      (label.length >= 20 &&
+       label.indexOf(" ") === -1)) return "";
+  var bad = "<>&@" + String.fromCharCode(92);
+  for (var i = 0; i < bad.length; i++) {
+    if (label.indexOf(bad.charAt(i)) !== -1)
+      return "";
+  }
+  var digits = 0;
+  for (var j = 0; j < label.length; j++) {
+    var ch = label.charAt(j);
+    digits = ch >= "0" && ch <= "9"
+      ? digits + 1 : 0;
+    if (digits >= 7) return "";
+  }
+  return label;
+}
+function homeDeviceBreakdown(part) {
+  var items = (part && Array.isArray(part.items))
+    ? part.items.slice(0, 10000) : [];
+  var counts = {}, order = [];
+  items.forEach(function (row) {
+    var name = cleanHomeDeviceName(
+      row && row.deviceName);
+    if (!name) return;
+    if (!counts[name]) order.push(name);
+    counts[name] = (counts[name] || 0) + 1;
+  });
+  order.sort(function (a, b) {
+    if (counts[b] !== counts[a])
+      return counts[b] - counts[a];
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  var shown = order.slice(0, 4).map(function (name) {
+    return { name: name, count: counts[name] };
+  });
+  if (!shown.length) return { devices: [], text: "" };
+  var text = " · named origins in this overview: " +
+    shown.map(function (d) {
+      return d.name + " ×" + d.count;
+    }).join(", ") +
+    (order.length > shown.length
+      ? ", +" + (order.length - shown.length) +
+        " more device(s)" : "");
+  return { devices: shown, text: text };
 }
 function buildHomeOverview(parts, query, scope) {
   var p = (parts && typeof parts === "object")
@@ -11130,6 +11216,16 @@ function buildHomeOverview(parts, query, scope) {
           contentTotal) + " message(s)",
       attention: false }
   ];
+  var homePartsByKey = { pending: pending,
+    marks: marks, activity: activity,
+    attachments: attach, conversation: conv,
+    content: content };
+  cards.forEach(function (card) {
+    var breakdown = homeDeviceBreakdown(
+      homePartsByKey[card.key]);
+    card.devices = breakdown.devices;
+    card.detail += breakdown.text;
+  });
   var items = cards.filter(function (card) {
     if (sf === "attention" && !card.attention) {
       return false;
