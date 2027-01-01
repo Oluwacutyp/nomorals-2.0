@@ -8875,7 +8875,8 @@ function voicePanelFilter(raw) {
   return ["voice", "audio", "you", "devon"]
     .indexOf(raw) >= 0 ? raw : "all";
 }
-function buildVoicePanel(rawEntries, floor, query, filter) {
+function buildVoicePanel(rawEntries, floor, query,
+    filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
@@ -8919,15 +8920,21 @@ function buildVoicePanel(rawEntries, floor, query, filter) {
       if ((f === "you" || f === "devon") && role !== f) {
         return;
       }
+      var deviceName = (role === "you" &&
+          typeof deviceLabelFor === "function")
+        ? deviceLabelFor(entry.sent_device,
+            presenceRaw) : "";
       var row = { index: idx, mediaId: d.id,
         voice: isVoice,
         sender: role === "devon" ? "Devon" : "you",
+        deviceName: deviceName,
         role: role, name: d.name, caption: d.caption,
         preview: preview,
         ts: (typeof entry.ts === "number" &&
           isFinite(entry.ts) && entry.ts > 0)
           ? entry.ts : 0 };
       var hay = (row.sender + " " +
+        (row.deviceName || "") + " " +
         (isVoice ? "voice" : "audio") + " " + row.name +
         " " + row.caption + " " + row.preview)
         .toLowerCase();
@@ -8964,7 +8971,9 @@ function voicePanelHeader(panel) {
 }
 function voiceItemLabel(row) {
   var parts = [(row.voice ? "voice" : "audio") +
-    " · from " + row.sender];
+    " · from " + row.sender +
+    (row.deviceName
+      ? " (sent on " + row.deviceName + ")" : "")];
   if (row.caption) parts.push(row.caption);
   if (row.name) parts.push("[" + row.name + "]");
   if (row.preview) parts.push(row.preview);
@@ -9002,7 +9011,7 @@ function documentsPanelFilter(raw) {
   return ["you", "devon"].indexOf(raw) >= 0 ? raw : "all";
 }
 function buildDocumentsPanel(rawEntries, floor, query,
-    filter) {
+    filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
@@ -9042,14 +9051,21 @@ function buildDocumentsPanel(rawEntries, floor, query,
       if ((f === "you" || f === "devon") && role !== f) {
         return;
       }
+      var deviceName = (role === "you" &&
+          typeof deviceLabelFor === "function")
+        ? deviceLabelFor(entry.sent_device,
+            presenceRaw) : "";
       var row = { index: idx, mediaId: d.id,
         sender: role === "devon" ? "Devon" : "you",
+        deviceName: deviceName,
         role: role, name: d.name, caption: d.caption,
         mime: d.mime, preview: preview,
         ts: (typeof entry.ts === "number" &&
           isFinite(entry.ts) && entry.ts > 0)
           ? entry.ts : 0 };
-      var hay = (row.sender + " document " + row.name +
+      var hay = (row.sender + " " +
+        (row.deviceName || "") + " document " +
+        row.name +
         " " + row.caption + " " + row.mime + " " +
         row.preview).toLowerCase();
       if (q && hay.indexOf(q) < 0) return;
@@ -9081,7 +9097,9 @@ function documentsPanelHeader(panel) {
   return head + scope;
 }
 function documentItemLabel(row) {
-  var parts = ["document · from " + row.sender];
+  var parts = ["document · from " + row.sender +
+    (row.deviceName
+      ? " (sent on " + row.deviceName + ")" : "")];
   if (row.caption) parts.push(row.caption);
   if (row.name) parts.push("[" + row.name + "]");
   if (row.mime) parts.push(row.mime);
@@ -9134,7 +9152,7 @@ function imagesPanelFilter(raw) {
   return ["you", "devon"].indexOf(raw) >= 0 ? raw : "all";
 }
 function buildImagesPanel(rawEntries, floor, query,
-    filter) {
+    filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
@@ -9174,14 +9192,21 @@ function buildImagesPanel(rawEntries, floor, query,
       if ((f === "you" || f === "devon") && role !== f) {
         return;
       }
+      var deviceName = (role === "you" &&
+          typeof deviceLabelFor === "function")
+        ? deviceLabelFor(entry.sent_device,
+            presenceRaw) : "";
       var row = { index: idx, mediaId: d.id,
         sender: role === "devon" ? "Devon" : "you",
+        deviceName: deviceName,
         role: role, name: d.name, caption: d.caption,
         mime: d.mime, preview: preview,
         ts: (typeof entry.ts === "number" &&
           isFinite(entry.ts) && entry.ts > 0)
           ? entry.ts : 0 };
-      var hay = (row.sender + " image " + row.name +
+      var hay = (row.sender + " " +
+        (row.deviceName || "") + " image " +
+        row.name +
         " " + row.caption + " " + row.mime + " " +
         row.preview).toLowerCase();
       if (q && hay.indexOf(q) < 0) return;
@@ -9213,7 +9238,9 @@ function imagesPanelHeader(panel) {
   return head + scope;
 }
 function imageItemLabel(row) {
-  var parts = ["image · from " + row.sender];
+  var parts = ["image · from " + row.sender +
+    (row.deviceName
+      ? " (sent on " + row.deviceName + ")" : "")];
   if (row.caption) parts.push(row.caption);
   if (row.name) parts.push("[" + row.name + "]");
   if (row.mime) parts.push(row.mime);
@@ -9266,7 +9293,7 @@ function videoPanelFilter(raw) {
   return ["you", "devon"].indexOf(raw) >= 0 ? raw : "all";
 }
 function buildVideoPanel(rawEntries, floor, query,
-    filter) {
+    filter, presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
@@ -9306,14 +9333,21 @@ function buildVideoPanel(rawEntries, floor, query,
       if ((f === "you" || f === "devon") && role !== f) {
         return;
       }
+      var deviceName = (role === "you" &&
+          typeof deviceLabelFor === "function")
+        ? deviceLabelFor(entry.sent_device,
+            presenceRaw) : "";
       var row = { index: idx, mediaId: d.id,
         sender: role === "devon" ? "Devon" : "you",
+        deviceName: deviceName,
         role: role, name: d.name, caption: d.caption,
         mime: d.mime, preview: preview,
         ts: (typeof entry.ts === "number" &&
           isFinite(entry.ts) && entry.ts > 0)
           ? entry.ts : 0 };
-      var hay = (row.sender + " video " + row.name +
+      var hay = (row.sender + " " +
+        (row.deviceName || "") + " video " +
+        row.name +
         " " + row.caption + " " + row.mime + " " +
         row.preview).toLowerCase();
       if (q && hay.indexOf(q) < 0) return;
@@ -9345,7 +9379,9 @@ function videoPanelHeader(panel) {
   return head + scope;
 }
 function videoItemLabel(row) {
-  var parts = ["video · from " + row.sender];
+  var parts = ["video · from " + row.sender +
+    (row.deviceName
+      ? " (sent on " + row.deviceName + ")" : "")];
   if (row.caption) parts.push(row.caption);
   if (row.name) parts.push("[" + row.name + "]");
   if (row.mime) parts.push(row.mime);
@@ -9418,7 +9454,7 @@ function attachmentsSenderFilter(raw) {
     ? raw : "all";
 }
 function buildAttachmentsOverview(rawEntries, floor,
-    query, kind, sender) {
+    query, kind, sender, presenceRaw) {
   var entries = Array.isArray(rawEntries)
     ? rawEntries : [];
   var fl = (typeof floor === "number" && floor > 0)
@@ -9481,9 +9517,14 @@ function buildAttachmentsOverview(rawEntries, floor,
       if (d.voice === true) ov.voice += 1;
       if (role === "you") ov.mine += 1;
       else ov.devon += 1;
+      var deviceName = (role === "you" &&
+          typeof deviceLabelFor === "function")
+        ? deviceLabelFor(entry.sent_device,
+            presenceRaw) : "";
       var row = { index: idx, mediaId: d.id,
         kind: d.kind,
         sender: role === "devon" ? "Devon" : "you",
+        deviceName: deviceName,
         role: role, name: d.name,
         caption: d.caption, mime: d.mime,
         preview: preview,
@@ -9497,6 +9538,7 @@ function buildAttachmentsOverview(rawEntries, floor,
           d.kind !== kf) return;
       if (sf !== "all" && role !== sf) return;
       var hay = (row.sender + " " +
+        (row.deviceName || "") + " " +
         (row.voice ? "voice " : "") + row.kind +
         " " + row.name + " " + row.caption + " " +
         row.mime + " " + row.preview).toLowerCase();
@@ -9553,7 +9595,9 @@ function attachmentsOverviewLines(ov) {
 function attachmentOverviewLabel(row) {
   var kind = row.voice === true ? "voice"
     : row.kind;
-  var parts = [kind + " · from " + row.sender];
+  var parts = [kind + " · from " + row.sender +
+    (row.deviceName
+      ? " (sent on " + row.deviceName + ")" : "")];
   if (row.caption) parts.push(row.caption);
   if (row.name) parts.push("[" + row.name + "]");
   if (row.mime) parts.push(row.mime);
@@ -10513,7 +10557,7 @@ function contentKindFilter(raw) {
     .indexOf(raw) >= 0 ? raw : "all";
 }
 function buildContentOverview(entries, floor,
-    query, kind, tz) {
+    query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
@@ -10548,7 +10592,7 @@ function buildContentOverview(entries, floor,
           String(item.code || "").slice(0, 2000) });
     });
   var gallery = buildMediaGallery(delivered, fl,
-    "all");
+    "all", presenceRaw);
   var voice = 0;
   gallery.items.forEach(function (item) {
     if (item.voice === true) voice += 1;
@@ -10559,7 +10603,8 @@ function buildContentOverview(entries, floor,
       preview: galleryItemLabel(item),
       search: item.kind + " " +
         (item.caption || "") + " " +
-        (item.name || "") });
+        (item.name || "") + " " +
+        (item.deviceName || "") });
   });
   var counts = { link: 0, code: 0, media: 0 };
   var seenEntries = {}, distinctMessages = 0;
@@ -11527,7 +11572,8 @@ function galleryFilter(raw) {
   return ["image", "audio", "video", "document"]
     .indexOf(raw) >= 0 ? raw : "all";
 }
-function buildMediaGallery(entries, floor, filter) {
+function buildMediaGallery(entries, floor, filter,
+    presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var want = galleryFilter(filter);
@@ -11558,9 +11604,13 @@ function buildMediaGallery(entries, floor, filter) {
       seen[d.id] = true;
       counts[d.kind] += 1;
       if (want !== "all" && d.kind !== want) return;
+      var deviceName = (role === "you" &&
+          typeof deviceLabelFor === "function")
+        ? deviceLabelFor(e.sent_device,
+            presenceRaw) : "";
       var item = { id: d.id, kind: d.kind, name: d.name,
         caption: d.caption, mime: d.mime, entryId: entryId,
-        role: role };
+        role: role, deviceName: deviceName };
       if (d.voice === true) item.voice = true;
       items.push(item);
     });
@@ -11598,7 +11648,9 @@ function galleryItemLabel(item) {
   var kind = m.voice === true ? "voice" : (m.kind || "file");
   var who = m.role === "you" ? "You" : "Devon";
   var label = kind + " · " + (m.caption || m.name || "file") +
-    " · from " + who;
+    " · from " + who +
+    (m.deviceName
+      ? " (sent on " + m.deviceName + ")" : "");
   if (m.caption && m.name && m.caption !== m.name) {
     label += " (" + m.name + ")";
   }
@@ -17044,7 +17096,8 @@ function lightboxDownloadName(m){
     }
     if (!chatGalleryOpen) return;
     var gallery = buildMediaGallery(chatTranscript,
-      chatSyncFloor, chatGalleryFilter);
+      chatSyncFloor, chatGalleryFilter,
+      presenceSynced);
     $("chat-gallery-head").textContent =
       galleryHeader(gallery);
     var grid = $("chat-gallery-grid");
@@ -17935,13 +17988,14 @@ function lightboxDownloadName(m){
     var filter = $("chat-voice-filter");
     var panel = buildVoicePanel(chatTranscript,
       chatSyncFloor, search ? search.value : "",
-      filter ? filter.value : "all");
+      filter ? filter.value : "all", presenceSynced);
     /* Rebuilding the list would kill a playing player, so
      * an unchanged panel (same rows, search and filter)
      * is left exactly as it is. */
     var signature = panel.query + "|" + panel.filter +
       "|" + panel.items.map(function (r) {
-        return r.mediaId;
+        return r.mediaId + ":" +
+          (r.deviceName || "");
       }).join(",");
     if (signature === chatVoiceSignature) return;
     chatVoiceSignature = signature;
@@ -18089,7 +18143,7 @@ function lightboxDownloadName(m){
     var filter = $("chat-documents-filter");
     var panel = buildDocumentsPanel(chatTranscript,
       chatSyncFloor, search ? search.value : "",
-      filter ? filter.value : "all");
+      filter ? filter.value : "all", presenceSynced);
     $("chat-documents-head").textContent =
       documentsPanelHeader(panel);
     var list = $("chat-documents-list");
@@ -18226,7 +18280,7 @@ function lightboxDownloadName(m){
     var filter = $("chat-images-filter");
     var panel = buildImagesPanel(chatTranscript,
       chatSyncFloor, search ? search.value : "",
-      filter ? filter.value : "all");
+      filter ? filter.value : "all", presenceSynced);
     $("chat-images-head").textContent =
       imagesPanelHeader(panel);
     var list = $("chat-images-list");
@@ -18406,13 +18460,14 @@ function lightboxDownloadName(m){
     var filter = $("chat-video-filter");
     var panel = buildVideoPanel(chatTranscript,
       chatSyncFloor, search ? search.value : "",
-      filter ? filter.value : "all");
+      filter ? filter.value : "all", presenceSynced);
     /* Rebuilding the list would kill a playing player, so
      * an unchanged panel (same rows, search and filter)
      * is left exactly as it is. */
     var signature = panel.query + "|" + panel.filter +
       "|" + panel.items.map(function (r) {
-        return r.mediaId;
+        return r.mediaId + ":" +
+          (r.deviceName || "");
       }).join(",");
     if (signature === chatVideoSignature) return;
     chatVideoSignature = signature;
@@ -18586,7 +18641,7 @@ function lightboxDownloadName(m){
   function renderAttachmentsOverview() {
     var total = buildAttachmentsOverview(
       chatTranscript, chatSyncFloor, "", "all",
-      "all").total;
+      "all", presenceSynced).total;
     var toggle = $("chat-attachments-toggle");
     if (toggle) {
       toggle.textContent = total
@@ -18605,7 +18660,8 @@ function lightboxDownloadName(m){
     var ov = buildAttachmentsOverview(chatTranscript,
       chatSyncFloor, search ? search.value : "",
       kind ? kind.value : "all",
-      sender ? sender.value : "all");
+      sender ? sender.value : "all",
+      presenceSynced);
     var head = $("chat-attachments-head");
     head.textContent = "";
     attachmentsOverviewLines(ov).forEach(
@@ -18623,7 +18679,10 @@ function lightboxDownloadName(m){
         var btn = document.createElement("button");
         btn.type = "button";
         btn.textContent = "Jump to latest " + k +
-          ": " + (row.caption || row.name);
+          ": " + (row.caption || row.name) +
+          (row.deviceName
+            ? " (sent on " + row.deviceName + ")"
+            : "");
         (function (r) {
           btn.addEventListener("click", function () {
             jumpToAttachmentRow(r);
@@ -19198,7 +19257,8 @@ function lightboxDownloadName(m){
   var chatContentOpen = false;
   function renderContentOverview() {
     var ov0 = buildContentOverview(chatTranscript,
-      chatSyncFloor, "", "all", chatTimezone);
+      chatSyncFloor, "", "all", chatTimezone,
+      presenceSynced);
     var toggle = $("chat-content-toggle");
     if (toggle) {
       toggle.textContent = ov0.total
@@ -19215,7 +19275,8 @@ function lightboxDownloadName(m){
     var kind = $("chat-content-kind");
     var ov = buildContentOverview(chatTranscript,
       chatSyncFloor, search ? search.value : "",
-      kind ? kind.value : "all", chatTimezone);
+      kind ? kind.value : "all", chatTimezone,
+      presenceSynced);
     var head = $("chat-content-head");
     head.textContent = "";
     contentOverviewLines(ov).forEach(function (line) {
@@ -19287,12 +19348,13 @@ function lightboxDownloadName(m){
         Date.now() / 1000, "", "all", "all"),
       attachments: buildAttachmentsOverview(
         chatTranscript, chatSyncFloor, "", "all",
-        "all"),
+        "all", presenceSynced),
       conversation: buildConversationOverview(
         chatTranscript, chatSyncFloor, "", "all",
         chatTimezone, presenceSynced),
       content: buildContentOverview(chatTranscript,
-        chatSyncFloor, "", "all", chatTimezone)
+        chatSyncFloor, "", "all", chatTimezone,
+        presenceSynced)
     };
   }
   function homeCardAction(card) {
