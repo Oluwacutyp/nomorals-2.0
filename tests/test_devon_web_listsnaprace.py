@@ -52,11 +52,13 @@ const assert = require("assert");
 // All six revision-less snapshot kinds are covered.
 assert.deepStrictEqual(syncSnapKinds(),
   ["preferences", "notify", "place",
-   "favourites", "recents", "emoji"]);
+   "favourites", "recents", "emoji",
+   "read", "outbox", "undelivered"]);
 let mut = syncSnapSnapshotPlan(null);
 assert.deepStrictEqual(mut,
   { preferences: 0, notify: 0, place: 0,
-    favourites: 0, recents: 0, emoji: 0 });
+    favourites: 0, recents: 0, emoji: 0,
+    read: 0, outbox: 0, undelivered: 0 });
 let snap = syncSnapSnapshotPlan(mut);
 for (const kind of syncSnapKinds()) {
   assert.deepStrictEqual(
@@ -116,7 +118,8 @@ assert.deepStrictEqual(
   syncSnapSnapshotPlan(
     { favourites: -1, recents: 1.5, emoji: "x" }),
   { preferences: 0, notify: 0, place: 0,
-    favourites: 0, recents: 0, emoji: 0 });
+    favourites: 0, recents: 0, emoji: 0,
+    read: 0, outbox: 0, undelivered: 0 });
 console.log("ok");
 """
         out = subprocess.run(

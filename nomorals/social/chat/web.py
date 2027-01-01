@@ -6440,6 +6440,7 @@ function readSeqRecord(seq) {
   if (!clean || clean <= readSeqCurrent())
     return;
   readSeqQueue(clean);
+  syncSnapBump("read");
   readSeqSyncError = "";
   readSeqApply();
   readSeqFlush();
@@ -6474,11 +6475,12 @@ function readSeqFlush() {
       "until Devon is reachable.";
   }).then(function () {
     readSeqFlushing = false;
+    syncSnapBump("read");
     readSeqApply();
     if (ok) readSeqFlush();
   });
 }
-function readSeqNoteSync(raw) {
+function readSeqNoteSync(raw, snap) {
   /* Undefined means the server said nothing
    * about the read seq (older Devon): keep
    * the local read, seed nothing. Null is
@@ -6490,6 +6492,19 @@ function readSeqNoteSync(raw) {
         "the read state.";
       readSeqApply();
     }
+    return;
+  }
+  if (snap && readSeqBase !== undefined &&
+      !syncSnapSyncApplyPlan(syncSnapMutations, snap,
+        "read").apply) {
+    /* Stale snapshot: a read advance began since this
+     * sync began and may already have flushed and
+     * landed; regressing the base would resurrect
+     * unread. Keep the base, still apply/flush. An
+     * undefined base still seeds: no flush can have
+     * landed before seeding. */
+    readSeqApply();
+    readSeqFlush();
     return;
   }
   var synced = cleanReadSeq(raw);
@@ -6809,6 +6824,7 @@ function outboxSyncRecord(action, itemOrId) {
     : { action: action, client_id: itemOrId };
   if (!cleanOutboxOp(op)) return;
   outboxSyncQueue(op);
+  syncSnapBump("outbox");
   outboxSyncError = "";
   outboxSyncFlush();
 }
@@ -6870,13 +6886,14 @@ function outboxSyncFlush() {
       "until Devon is reachable.";
   }).then(function () {
     outboxSyncFlushing = false;
+    syncSnapBump("outbox");
     if (outboxSyncRender) outboxSyncRender();
     if (ok && outboxSyncOps().length)
       outboxSyncFlush();
   });
 }
 function outboxSyncNoteSync(itemsRaw,
-                            cancelledRaw) {
+                            cancelledRaw, snap) {
   /* Undefined means the server said
    * nothing about the outbox (older
    * Devon): keep the local queue, flush
@@ -6886,6 +6903,18 @@ function outboxSyncNoteSync(itemsRaw,
       outboxSyncError = "Queued preview " +
         "not synced yet — Devon did not " +
         "report the outbox.";
+    return;
+  }
+  if (snap && outboxSyncBase !== undefined &&
+      !syncSnapSyncApplyPlan(syncSnapMutations, snap,
+        "outbox").apply) {
+    /* Stale snapshot: a register/cancel began since
+     * this sync began and may already have flushed;
+     * applying it would resurrect a cancelled preview
+     * or drop a registered one. Keep the base, still
+     * render/flush. An undefined base still seeds. */
+    if (outboxSyncRender) outboxSyncRender();
+    outboxSyncFlush();
     return;
   }
   outboxSyncBase = {
@@ -6936,6 +6965,7 @@ function undeliveredSyncRecord(action, entryOrId) {
     : { action: action, client_id: entryOrId };
   if (!cleanUndeliveredOp(op)) return;
   undeliveredSyncQueue(op);
+  syncSnapBump("undelivered");
   undeliveredSyncError = "";
   undeliveredSyncFlush();
 }
@@ -6995,17 +7025,31 @@ function undeliveredSyncFlush() {
       "until Devon is reachable.";
   }).then(function () {
     undeliveredSyncFlushing = false;
+    syncSnapBump("undelivered");
     if (undeliveredSyncRender)
       undeliveredSyncRender();
     if (ok && undeliveredSyncOps().length)
       undeliveredSyncFlush();
   });
 }
-function undeliveredSyncNoteSync(itemsRaw, resolvedRaw) {
+function undeliveredSyncNoteSync(itemsRaw, resolvedRaw, snap) {
   if (itemsRaw === undefined) {
     if (undeliveredSyncOps().length)
       undeliveredSyncError = "Undelivered words " +
         "not synced yet — Devon did not report them.";
+    return;
+  }
+  if (snap && undeliveredSyncBase !== undefined &&
+      !syncSnapSyncApplyPlan(syncSnapMutations, snap,
+        "undelivered").apply) {
+    /* Stale snapshot: a register/dismiss began since
+     * this sync began and may already have flushed;
+     * applying it would resurrect a resolved preview
+     * or drop a registered one. Keep the base, still
+     * render/flush. An undefined base still seeds. */
+    if (undeliveredSyncRender)
+      undeliveredSyncRender();
+    undeliveredSyncFlush();
     return;
   }
   undeliveredSyncBase = {
@@ -8319,7 +8363,8 @@ function draftRevPlan(baseRev, syncedRev) {
 /* syncsnap:start — pure stale sync snapshot race
  * logic, identical in both UIs. Preferences, the
  * notification want, the current place, favourites,
- * recents and emoji recents arrived in the
+ * recents, emoji recents, the read seq and the synced
+ * outbox/undelivered previews arrived in the
  * transcript-sync snapshot with no server revision
  * and were applied unconditionally, so a slow sync
  * begun before the user changed theme (or the notify
@@ -8330,7 +8375,9 @@ function draftRevPlan(baseRev, syncedRev) {
  * queued op was already gone, and the choice visibly
  * reverted (theme/text-size/audio-speed, the notify
  * want, the elsewhere place, a vanished pin, a
- * resurrected unpin/clear, emoji order), with the
+ * resurrected unpin/clear, emoji order, resurrected
+ * unread, a resurrected cancelled/resolved preview),
+ * with the
  * stored/legacy keys rewritten to match. Every local
  * record
  * and every flush settle bumps its kind's counter;
@@ -8346,11 +8393,13 @@ function syncSnapCleanGen(gen) {
 }
 function syncSnapKinds() {
   return ["preferences", "notify", "place",
-    "favourites", "recents", "emoji"];
+    "favourites", "recents", "emoji",
+    "read", "outbox", "undelivered"];
 }
 function syncSnapSnapshotPlan(mutations) {
   var out = { preferences: 0, notify: 0, place: 0,
-    favourites: 0, recents: 0, emoji: 0 };
+    favourites: 0, recents: 0, emoji: 0,
+    read: 0, outbox: 0, undelivered: 0 };
   if (!mutations || typeof mutations !== "object")
     return out;
   syncSnapKinds().forEach(function (kind) {
@@ -8377,7 +8426,8 @@ function syncSnapSyncApplyPlan(mutations, snapshot,
 }
 /* syncsnap:end */
 var syncSnapMutations = { preferences: 0, notify: 0,
-  place: 0, favourites: 0, recents: 0, emoji: 0 };
+  place: 0, favourites: 0, recents: 0, emoji: 0,
+  read: 0, outbox: 0, undelivered: 0 };
 function syncSnapBump(kind) {
   syncSnapMutations =
     syncSnapBumpPlan(syncSnapMutations, kind);
@@ -18570,7 +18620,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw,syncSnap);recentsNoteSync(recentsRaw,syncSnap);emojiRecentsNoteSync(emojiRecentsRaw,syncSnap);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw,syncSnap);recentsNoteSync(recentsRaw,syncSnap);emojiRecentsNoteSync(emojiRecentsRaw,syncSnap);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw,syncSnap);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw,syncSnap);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw,syncSnap);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
 if(Array.isArray(pinList)&&markListSyncApplyPlan(markListMutations,markSnap,"pin").apply){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
