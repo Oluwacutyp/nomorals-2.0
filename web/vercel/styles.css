@@ -220,6 +220,7 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
 .chat-form { display: flex; gap: 8px; margin-top: 10px; }
 .chat-form { flex-wrap: wrap; align-items: center; }
 .chat-form textarea { flex: 1 1 240px; }
+.chat-form.drag-over { outline: 2px dashed var(--accent, #6ea8fe); outline-offset: 4px; border-radius: 10px; }
 .chat-form input { flex: 1; }
 #chat-record[aria-pressed="true"] { color: var(--danger, #e06c5c); }
 #chat-record-preview { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }

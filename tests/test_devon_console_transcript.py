@@ -68,9 +68,10 @@ ids.tokenbox.hidden = true;
 global.document = {
   getElementById: (id) => ids[id],
   createElement: (tag) => new El(tag),
+  addEventListener() {},
   body: { scrollHeight: 0 },
 };
-global.window = { scrollTo() {} };
+global.window = { scrollTo() {}, addEventListener() {} };
 global.setInterval = () => 0;
 global.URL.createObjectURL = () => "blob:fake";
 

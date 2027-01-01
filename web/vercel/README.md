@@ -195,7 +195,9 @@ Chat flow: `POST /console/message {text, session_id, attachments?}`
 returns `{ok, chat: "web:console", entry_id, seq, media?,
 attachments?}` once the runtime has the turn. The composer attaches
 up to ten photos/files/voice notes per message (Attach button,
-multi-pick with per-file remove; audio can be flagged as a voice
+clipboard paste, or drag-and-drop onto the composer — all three
+feed the same picks, every file attached or refused in words
+naming it, text paste untouched; multi-pick with per-file remove; audio can be flagged as a voice
 note per file; Record voice captures one in-browser with
 MediaRecorder -- preview/cancel/re-record before send, 5:00 and the
 20 MB cap enforced while recording, unsupported browser / denied

@@ -134,7 +134,7 @@ main{max-width:820px;margin:0 auto;padding:20px}
 .row{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
 .you{align-self:flex-end;background:#2456a6}.devon{align-self:flex-start;background:#1d2630}
 form{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
-#attachname{color:#9fb0c0;font-size:.9em}label.voice{color:#9fb0c0;font-size:.9em}
+#attachname{color:#9fb0c0;font-size:.9em}form.dragover{outline:2px dashed #6ea8fe;outline-offset:4px;border-radius:10px}label.voice{color:#9fb0c0;font-size:.9em}
 #recstate{color:#9fb0c0;font-size:.9em}#recpreview{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
 #recpreview[hidden]{display:none}#recaudio{height:36px;max-width:260px}
 #record[aria-pressed="true"]{color:#e06c5c}
@@ -154,7 +154,7 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
-<form id="f"><textarea id="text" placeholder="Say something to Devon… (attach photos, files or voice notes too)" aria-label="Message to Devon"></textarea>
+<form id="f"><textarea id="text" placeholder="Say something to Devon… (attach, paste or drop photos, files or voice notes too)" aria-label="Message to Devon"></textarea>
 <label id="attachlabel">Attach<input id="attach" type="file" multiple hidden></label>
 <span id="attachname"></span><span id="attachlist"></span>
 <label class="voice" id="voicelabel" hidden><input id="voice" type="checkbox"> voice note</label>
@@ -404,7 +404,7 @@ var pickedFiles=[],MAX_ATTACHMENTS=10,MAX_TOTAL_BYTES=50000000;
 function renderPicked(){var box=document.getElementById("attachlist");
 if(!box)return;box.innerHTML="";
 pickedFiles.forEach(function(item,i){var row=document.createElement("span");
-row.textContent=item.file.name+" ("+Math.max(1,Math.round(item.file.size/1024))+" KB) ";
+row.textContent=(item.name||item.file.name)+" ("+Math.max(1,Math.round(item.file.size/1024))+" KB) ";
 if(item.file.type.indexOf("audio/")===0){var lab=document.createElement("label");
 var cb=document.createElement("input");cb.type="checkbox";cb.checked=!!item.voice;
 cb.onchange=function(){item.voice=cb.checked;};
@@ -414,10 +414,110 @@ var rm=document.createElement("button");rm.type="button";rm.textContent="Remove"
 rm.onclick=function(){pickedFiles.splice(i,1);renderPicked();};
 row.appendChild(rm);box.appendChild(row);});
 attachName.textContent=pickedFiles.length?pickedFiles.length+" file(s) attached":"";}
+/* paste-drop:start — pure planning, node-tested by extraction.
+ * Paste/drop/pick all feed the same picks; every file is either
+ * accepted or refused in words naming it — never silently
+ * dropped. Caps mirror the server batch (10 / 20 MB / 50 MB). */
+function pickedDisplayName(file, source) {
+  var name = (file && file.name ? String(file.name) : "").trim();
+  if (name && name !== "blob") return name;
+  var ext = { "image/png": "png", "image/jpeg": "jpg",
+    "image/gif": "gif", "image/webp": "webp",
+    "audio/ogg": "ogg", "audio/mpeg": "mp3",
+    "audio/mp4": "m4a", "audio/webm": "webm",
+    "video/mp4": "mp4", "video/webm": "webm",
+    "application/pdf": "pdf" }[file && file.type] || "bin";
+  return (source === "paste" ? "pasted" : "dropped") +
+    "-file." + ext;
+}
+function planPickedAdd(count, totalBytes, files, source, caps) {
+  var accept = [], refused = [];
+  Array.prototype.forEach.call(files || [], function (file) {
+    var name = pickedDisplayName(file, source);
+    var size = file && typeof file.size === "number"
+      ? file.size : -1;
+    if (size < 0) {
+      refused.push(name + " could not be read as a file — " +
+        "it was not attached.");
+    } else if (size === 0) {
+      refused.push(name + " is empty (0 bytes) — " +
+        "it was not attached.");
+    } else if (size > caps.maxEach) {
+      refused.push(name + " is over the 20 MB upload limit — " +
+        "it was not attached.");
+    } else if (count + accept.length >= caps.maxCount) {
+      refused.push(name + " was not attached — at most " +
+        caps.maxCount + " attachments per message; remove a " +
+        "file first.");
+    } else if (totalBytes + size > caps.maxTotal) {
+      refused.push(name + " was not attached — attachments " +
+        "together would pass the 50 MB total limit; remove a " +
+        "file first.");
+    } else {
+      totalBytes += size;
+      accept.push({ file: file, name: name });
+    }
+  });
+  return { accept: accept, refused: refused };
+}
+/* paste-drop:end */
+
+function addPickedFiles(files,source){
+var list=Array.prototype.slice.call(files||[]);
+if(!list.length){meta.textContent="No file in that "+source+
+" — nothing was attached. Copy or drag a file, or use Attach.";return;}
+var count=pickedFiles.length+(recordedFile?1:0);
+var total=recordedFile?recordedFile.size:0;
+pickedFiles.forEach(function(it){total+=it.file.size;});
+var plan=planPickedAdd(count,total,list,source,{maxCount:MAX_ATTACHMENTS,
+maxEach:MAX_UPLOAD_BYTES,maxTotal:MAX_TOTAL_BYTES});
+plan.accept.forEach(function(a){
+pickedFiles.push({file:a.file,name:a.name,voice:false});});
+if(plan.accept.length){renderPicked();
+meta.textContent="Attached "+plan.accept.length+" file(s) from "+
+source+" — review below, then Send.";}
+if(plan.refused.length)meta.textContent=plan.refused.join(" ");}
+function transferFiles(dt){if(!dt)return null;
+if(dt.files&&dt.files.length)return Array.prototype.slice.call(dt.files);
+var out=[];if(dt.items)Array.prototype.forEach.call(dt.items,function(item){
+if(item&&item.kind==="file"&&item.getAsFile){var f=item.getAsFile();
+if(f)out.push(f);}});return out;}
 if(attachInput)attachInput.onchange=function(){
-Array.prototype.forEach.call(attachInput.files||[],function(f){
-pickedFiles.push({file:f,voice:false});});
-attachInput.value="";renderPicked();};
+addPickedFiles(attachInput.files,"selection");attachInput.value="";};
+/* Paste a screenshot/file anywhere except another field (text
+   paste stays untouched); drag files onto the composer; a file
+   dropped elsewhere must not navigate the browser away to it. */
+document.addEventListener("paste",function(ev){
+var composer=document.getElementById("text"),t=ev.target;
+if(t&&t!==composer&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||
+t.isContentEditable))return;
+var files=transferFiles(ev.clipboardData);
+if(!files||!files.length)return;
+ev.preventDefault();addPickedFiles(files,"paste");
+if(composer)composer.focus();});
+var composerForm=document.getElementById("f");
+if(composerForm){
+composerForm.addEventListener("dragover",function(ev){
+ev.preventDefault();if(ev.dataTransfer)ev.dataTransfer.dropEffect="copy";
+composerForm.classList.add("dragover");});
+composerForm.addEventListener("dragleave",function(ev){
+if(!composerForm.contains(ev.relatedTarget))
+composerForm.classList.remove("dragover");});
+composerForm.addEventListener("drop",function(ev){
+composerForm.classList.remove("dragover");
+var files=transferFiles(ev.dataTransfer);
+if(files&&files.length){ev.preventDefault();
+addPickedFiles(files,"drop");}
+else if(ev.target!==document.getElementById("text")){
+ev.preventDefault();
+meta.textContent="No file in that drop — nothing was attached. "+
+"Drag a file onto the message box, or use Attach.";}});}
+window.addEventListener("dragover",function(ev){ev.preventDefault();});
+window.addEventListener("drop",function(ev){
+if(composerForm&&composerForm.contains(ev.target))return;
+ev.preventDefault();var files=transferFiles(ev.dataTransfer);
+if(files&&files.length)meta.textContent=
+"Drop files on the message box to attach them — nothing was attached.";});
 function fileB64(file){return file.arrayBuffer().then(function(buf){
 var bytes=new Uint8Array(buf),out="",CH=32768;
 for(var i=0;i<bytes.length;i+=CH)
@@ -550,18 +650,18 @@ if(items.length>MAX_ATTACHMENTS){meta.textContent=
 (items.length-MAX_ATTACHMENTS)+" file(s); nothing was sent.";return;}
 var total=0,bad=null;
 items.forEach(function(it){total+=it.file.size;
-if(it.file.size>MAX_UPLOAD_BYTES&&!bad)bad=it.file.name;});
+if(it.file.size>MAX_UPLOAD_BYTES&&!bad)bad=it.name||it.file.name;});
 if(bad){meta.textContent=bad+" is over the 20 MB upload limit — "+
 "remove it; nothing was sent.";return;}
 if(total>MAX_TOTAL_BYTES){meta.textContent=
 "Attachments together are over the 50 MB total limit — remove a "+
 "file; nothing was sent.";return;}
 var label=text||items.map(function(it){return "["+
-(it.file.type.split("/")[0]||"file")+": "+it.file.name+"]";}).join(" ");
+(it.file.type.split("/")[0]||"file")+": "+(it.name||it.file.name)+"]";}).join(" ");
 var mine=add("you",label);box.value="";
 meta.textContent=items.length?"Uploading to Devon…":"Sending to Devon…";
 var prepare=Promise.all(items.map(function(it){
-return fileB64(it.file).then(function(b64){return{name:it.file.name,
+return fileB64(it.file).then(function(b64){return{name:it.name||it.file.name,
 mime:it.file.type||"application/octet-stream",data_b64:b64,
 voice:!!it.voice};});})).then(function(attachments){
 var payload={text:text,session_id:sid};

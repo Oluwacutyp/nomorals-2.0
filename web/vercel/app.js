@@ -12,7 +12,10 @@
  *        {name, mime, data_b64, voice?}, 20 MB each / 50 MB total,
  *        text is the caption and may be empty; the batch is atomic
  *        — one bad file refuses the whole message naming it, picks
- *        stay for removal; voice notes can be recorded in-browser
+ *        stay for removal; files can be picked, pasted from the
+ *        clipboard or dragged onto the composer, all feeding the
+ *        same picks with named refusals; voice notes can be
+ *        recorded in-browser
  *        (MediaRecorder, preview before send) and ride alongside
  *        picked files flagged voice)
  *   GET  /console/parts?session_id=... -> {ok, parts:[...], dropped}
@@ -784,7 +787,7 @@
     box.innerHTML = "";
     pickedFiles.forEach(function (item, i) {
       var row = el("span", "field-hint",
-        item.file.name + " (" +
+        (item.name || item.file.name) + " (" +
         Math.max(1, Math.round(item.file.size / 1024)) + " KB) ");
       if (item.file.type.indexOf("audio/") === 0) {
         var lab = el("label", "field-hint");
@@ -814,12 +817,102 @@
     }
   }
 
+
+  /* paste-drop:start — pure planning, node-tested by extraction.
+   * Paste/drop/pick all feed the same picks; every file is either
+   * accepted or refused in words naming it — never silently
+   * dropped. Caps mirror the server batch (10 / 20 MB / 50 MB). */
+  function pickedDisplayName(file, source) {
+    var name = (file && file.name ? String(file.name) : "").trim();
+    if (name && name !== "blob") return name;
+    var ext = { "image/png": "png", "image/jpeg": "jpg",
+      "image/gif": "gif", "image/webp": "webp",
+      "audio/ogg": "ogg", "audio/mpeg": "mp3",
+      "audio/mp4": "m4a", "audio/webm": "webm",
+      "video/mp4": "mp4", "video/webm": "webm",
+      "application/pdf": "pdf" }[file && file.type] || "bin";
+    return (source === "paste" ? "pasted" : "dropped") +
+      "-file." + ext;
+  }
+  function planPickedAdd(count, totalBytes, files, source, caps) {
+    var accept = [], refused = [];
+    Array.prototype.forEach.call(files || [], function (file) {
+      var name = pickedDisplayName(file, source);
+      var size = file && typeof file.size === "number"
+        ? file.size : -1;
+      if (size < 0) {
+        refused.push(name + " could not be read as a file — " +
+          "it was not attached.");
+      } else if (size === 0) {
+        refused.push(name + " is empty (0 bytes) — " +
+          "it was not attached.");
+      } else if (size > caps.maxEach) {
+        refused.push(name + " is over the 20 MB upload limit — " +
+          "it was not attached.");
+      } else if (count + accept.length >= caps.maxCount) {
+        refused.push(name + " was not attached — at most " +
+          caps.maxCount + " attachments per message; remove a " +
+          "file first.");
+      } else if (totalBytes + size > caps.maxTotal) {
+        refused.push(name + " was not attached — attachments " +
+          "together would pass the 50 MB total limit; remove a " +
+          "file first.");
+      } else {
+        totalBytes += size;
+        accept.push({ file: file, name: name });
+      }
+    });
+    return { accept: accept, refused: refused };
+  }
+  /* paste-drop:end */
+
+  function addPickedFiles(files, source) {
+    var list = Array.prototype.slice.call(files || []);
+    if (!list.length) {
+      toast("No file in that " + source + " — nothing was " +
+        "attached. Copy or drag a file, or use Attach.", "err");
+      return;
+    }
+    var count = pickedFiles.length + (recordedFile ? 1 : 0);
+    var total = recordedFile ? recordedFile.size : 0;
+    pickedFiles.forEach(function (it) { total += it.file.size; });
+    var plan = planPickedAdd(count, total, list, source, {
+      maxCount: MAX_ATTACHMENTS, maxEach: MAX_UPLOAD_BYTES,
+      maxTotal: MAX_TOTAL_BYTES });
+    plan.accept.forEach(function (a) {
+      pickedFiles.push({ file: a.file, name: a.name, voice: false });
+    });
+    if (plan.accept.length) {
+      renderPicked();
+      $("chat-meta").textContent = "Attached " +
+        plan.accept.length + " file(s) from " + source +
+        " — review below, then Send.";
+    }
+    if (plan.refused.length) toast(plan.refused.join(" "), "err");
+  }
+  function transferFiles(dt) {
+    if (!dt) return null;
+    if (dt.files && dt.files.length) {
+      return Array.prototype.slice.call(dt.files);
+    }
+    var out = [];
+    if (dt.items) {
+      Array.prototype.forEach.call(dt.items, function (item) {
+        if (item && item.kind === "file" && item.getAsFile) {
+          var f = item.getAsFile();
+          if (f) out.push(f);
+        }
+      });
+    }
+    return out;
+  }
+
   function sendChat(text, items) {
     var input = $("chat-input");
     var sendBtn = $("chat-send");
     var label = text || items.map(function (it) {
       return "[" + ((it.file.type.split("/")[0]) || "file") +
-        ": " + it.file.name + "]";
+        ": " + (it.name || it.file.name) + "]";
     }).join(" ");
     var mine = chatAdd("user", label);
     input.value = "";
@@ -829,7 +922,7 @@
       items.length ? "Uploading to Devon…" : "Sending to Devon…";
     var prepare = Promise.all(items.map(function (it) {
       return fileToB64(it.file).then(function (b64) {
-        return { name: it.file.name,
+        return { name: it.name || it.file.name,
           mime: it.file.type || "application/octet-stream",
           data_b64: b64, voice: !!it.voice };
       });
@@ -1563,7 +1656,9 @@
     var total = 0, bad = null;
     items.forEach(function (it) {
       total += it.file.size;
-      if (it.file.size > MAX_UPLOAD_BYTES && !bad) bad = it.file.name;
+      if (it.file.size > MAX_UPLOAD_BYTES && !bad) {
+        bad = it.name || it.file.name;
+      }
     });
     if (bad) {
       toast(bad + " is over the 20 MB upload limit — remove it; " +
@@ -1584,12 +1679,61 @@
   });
   var chatAttach = $("chat-attach");
   if (chatAttach) chatAttach.addEventListener("change", function () {
-    Array.prototype.forEach.call(chatAttach.files || [],
-      function (f) {
-        pickedFiles.push({ file: f, voice: false });
-      });
+    addPickedFiles(chatAttach.files, "selection");
     chatAttach.value = "";
-    renderPicked();
+  });
+  /* Paste a screenshot/file anywhere except another field (text
+   * paste stays untouched — only a clipboard carrying files is
+   * intercepted), and drag files onto the composer. Dropping a
+   * file elsewhere must not navigate the browser away to it. */
+  document.addEventListener("paste", function (ev) {
+    var composer = $("chat-input");
+    var t = ev.target;
+    if (t && t !== composer && (t.tagName === "INPUT" ||
+        t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+    var files = transferFiles(ev.clipboardData);
+    if (!files || !files.length) return;
+    ev.preventDefault();
+    addPickedFiles(files, "paste");
+    if (composer) composer.focus();
+  });
+  var chatForm = $("chat-form");
+  if (chatForm) {
+    chatForm.addEventListener("dragover", function (ev) {
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+      chatForm.classList.add("drag-over");
+    });
+    chatForm.addEventListener("dragleave", function (ev) {
+      if (!chatForm.contains(ev.relatedTarget)) {
+        chatForm.classList.remove("drag-over");
+      }
+    });
+    chatForm.addEventListener("drop", function (ev) {
+      chatForm.classList.remove("drag-over");
+      var files = transferFiles(ev.dataTransfer);
+      if (files && files.length) {
+        ev.preventDefault();
+        addPickedFiles(files, "drop");
+      } else if (ev.target !== $("chat-input")) {
+        ev.preventDefault();
+        toast("No file in that drop — nothing was attached. " +
+          "Drag a file onto the message box, or use Attach.",
+          "err");
+      }
+    });
+  }
+  window.addEventListener("dragover", function (ev) {
+    ev.preventDefault();
+  });
+  window.addEventListener("drop", function (ev) {
+    if (chatForm && chatForm.contains(ev.target)) return;
+    ev.preventDefault();
+    var files = transferFiles(ev.dataTransfer);
+    if (files && files.length) {
+      toast("Drop files on the message box to attach them — " +
+        "nothing was attached.", "err");
+    }
   });
   var chatRecord = $("chat-record");
   if (chatRecord) chatRecord.addEventListener("click",
