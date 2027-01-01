@@ -10608,6 +10608,36 @@ function panelRowRefreshPlan(oldRows,newRows){
       voice:n.voice===true,mime:str(n.mime)});}
   return out;}
 /* panelrow:end */
+/* labelage:start — pure logic, identical in both UIs.
+ * Reminder/scheduled rows carry countdown labels
+ * ("in 2 minutes", "due") computed from Date.now() at
+ * render time, but renders only happen on list or
+ * transcript change (scheduled also on a 30s api refresh
+ * that can fail). In an idle or offline chat the labels
+ * froze at birth and never flipped to due. A tick
+ * recomputes the labels and re-renders locally only when
+ * one actually changed, so rows are never rebuilt (and
+ * clicks/focus never eaten) when nothing aged. Junk
+ * never renders. */
+function timeLabelSignature(labels) {
+  if (!Array.isArray(labels)) return "";
+  return labels.filter(function (label) {
+    return typeof label === "string" && label;
+  }).join("\n");
+}
+function timeLabelAgePlan(prevSignature, labels) {
+  if (!Array.isArray(labels)) {
+    return { render: false,
+      signature: typeof prevSignature === "string"
+        ? prevSignature : "" };
+  }
+  var signature = timeLabelSignature(labels);
+  return { render: signature !==
+      (typeof prevSignature === "string"
+        ? prevSignature : null),
+    signature: signature };
+}
+/* labelage:end */
 /* documents-panel:start — pure documents panel logic,
  * identical in both UIs, node-tested by extraction. The
  * panel lists retained-window document attachments in
@@ -19962,6 +19992,25 @@ function pickRemoveConfirmText(item) {
     });
   refreshScheduled();
   setInterval(refreshScheduled, 30000);
+  var timeLabelAgeSignature = null;
+  function timeLabelAgeTick() {
+    var now = Date.now();
+    var labels = visibleReminders(chatReminders,
+      chatSyncFloor).map(function (item) {
+        return reminderLabel(item, now, presenceSynced);
+      }).concat(scheduledCleanList(schedItems)
+        .map(function (item) {
+          return scheduledLabel(item, now,
+            presenceSynced);
+        }));
+    var plan = timeLabelAgePlan(
+      timeLabelAgeSignature, labels);
+    timeLabelAgeSignature = plan.signature;
+    if (!plan.render) return;
+    renderReminders();
+    renderScheduled();
+  }
+  setInterval(timeLabelAgeTick, 30000);
 
   /* ── status ───────────────────────────────────────────────── */
 
