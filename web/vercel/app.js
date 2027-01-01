@@ -17065,6 +17065,30 @@ function panelCacheLive(id,entries,floor){
    * recording rides alongside picks. The server batch is atomic:
    * one bad file refuses the whole message naming it and picks
    * stay here so it can be removed and resent. */
+/* pickremove:start — pure pasted-pick removal logic,
+ * node-tested by extraction; identical in both UIs.
+ * A pasted file's only copy lives in this browser: the
+ * clipboard may no longer hold it, so Remove must ask
+ * first and name that fate. Files chosen from disk or
+ * dropped exist on disk and can be attached again, so
+ * they stay one-click; junk source never asks. */
+function pickRemoveConfirmText(item) {
+  if (!item || typeof item !== "object" ||
+      item.source !== "paste") return "";
+  var name = typeof item.name === "string" && item.name.trim()
+    ? item.name.trim()
+    : (item.file && typeof item.file.name === "string" &&
+       item.file.name.trim() && item.file.name !== "blob"
+       ? item.file.name.trim() : "pasted file");
+  var size = item.file && typeof item.file.size === "number" &&
+    isFinite(item.file.size) && item.file.size > 0
+    ? " (" + Math.max(1,
+        Math.round(item.file.size / 1024)) + " KB)" : "";
+  return "Remove " + name + size + "? It was pasted, so " +
+    "the only copy is in this browser and the clipboard " +
+    "may no longer hold it. This cannot be undone.";
+}
+/* pickremove:end */
   var pickedFiles = [];
   var MAX_ATTACHMENTS = 10;
   var MAX_TOTAL_BYTES = 50000000;
@@ -17091,6 +17115,8 @@ function panelCacheLive(id,entries,floor){
       var rm = el("button", "btn btn-ghost", "Remove");
       rm.type = "button";
       rm.addEventListener("click", function () {
+        var ask = pickRemoveConfirmText(item);
+        if (ask && !confirm(ask)) return;
         pickedFiles.splice(i, 1);
         renderPicked();
       });
@@ -17168,7 +17194,8 @@ function panelCacheLive(id,entries,floor){
       maxCount: MAX_ATTACHMENTS, maxEach: MAX_UPLOAD_BYTES,
       maxTotal: MAX_TOTAL_BYTES });
     plan.accept.forEach(function (a) {
-      pickedFiles.push({ file: a.file, name: a.name, voice: false });
+      pickedFiles.push({ file: a.file, name: a.name, voice: false,
+        source: source });
     });
     if (plan.accept.length) {
       renderPicked();
