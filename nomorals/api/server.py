@@ -1208,6 +1208,22 @@ class APIServer:
                     "error": outcome.message,
                     "kind": type(exc).__name__,
                 }
+            except (ValueError, TypeError) as exc:
+                # Input-shape errors: handlers parse body/query
+                # fields (float(body["temperature"]), int(limit),
+                # message shapes) and garbage input raises here.
+                # That is the client's mistake, not a server bug —
+                # answer 400 naming the bad value instead of a
+                # bare 500 {"error": "ValueError"} no client can
+                # act on. Logged so a genuine internal ValueError
+                # still leaves a trail; every other exception
+                # keeps the honest 500 below.
+                _log.warning(
+                    "api bad input on %s %s: %s", method, path, exc)
+                return 400, {
+                    "error": str(exc)[:300] or "bad input",
+                    "kind": "bad_input",
+                }
             except Exception as exc:  # noqa: BLE001 - never leak a traceback to a client
                 _log.exception("api error on %s %s", method, path)
                 return 500, {"error": type(exc).__name__}
