@@ -7286,7 +7286,7 @@ function buildThread(entries, focusId, presenceRaw) {
   if (!Array.isArray(entries) ||
       typeof focusId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(focusId)) return null;
-  var byId = {}, order = [];
+  var byId = Object.create(null), order = [];
   entries.slice(0, 500).forEach(function (entry) {
     var id = threadEntryId(entry);
     if (id && !byId[id] && entry.undelivered !== true &&
@@ -7296,7 +7296,7 @@ function buildThread(entries, focusId, presenceRaw) {
     }
   });
   if (!byId[focusId]) return null;
-  var ancestors = [], seen = {}, missing = null;
+  var ancestors = [], seen = Object.create(null), missing = null;
   seen[focusId] = true;
   var cur = byId[focusId];
   while (true) {
@@ -7316,7 +7316,7 @@ function buildThread(entries, focusId, presenceRaw) {
     ancestors.unshift(byId[q.id]);
     cur = byId[q.id];
   }
-  var children = {};
+  var children = Object.create(null);
   order.forEach(function (id) {
     var p = threadParent(byId[id]);
     if (p && byId[p.id]) {
@@ -7338,7 +7338,7 @@ function buildThread(entries, focusId, presenceRaw) {
   items.push(threadSnapshot(byId[focusId], "focus",
     focusDepth, presenceRaw));
   var queue = [{ id: focusId, depth: focusDepth }];
-  var visited = {};
+  var visited = Object.create(null);
   visited[focusId] = true;
   ancestors.forEach(function (e) { visited[e.id] = true; });
   while (queue.length) {
@@ -7462,7 +7462,7 @@ function buildThreadsPanel(entries, floor, query, tz,
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
-  var byId = {}, order = [];
+  var byId = Object.create(null), order = [];
   (Array.isArray(entries) ? entries : [])
     .slice(0, 500).forEach(function (e, idx) {
       if (!e || typeof e !== "object") return;
@@ -7477,7 +7477,9 @@ function buildThreadsPanel(entries, floor, query, tz,
       byId[id] = { entry: e, role: role, seq: seq, idx: idx };
       order.push(id);
     });
-  var parent = {}, missing = {}, children = {};
+  var parent = Object.create(null),
+      missing = Object.create(null),
+      children = Object.create(null);
   order.forEach(function (id) {
     var p = threadParent(byId[id].entry);
     if (!p) return;
@@ -7490,7 +7492,7 @@ function buildThreadsPanel(entries, floor, query, tz,
         : p.unresolved ? "unresolved" : "aged-out";
     }
   });
-  var seen = {}, threads = [];
+  var seen = Object.create(null), threads = [];
   order.forEach(function (id) {
     if (seen[id]) return;
     var members = [], stack = [id];
