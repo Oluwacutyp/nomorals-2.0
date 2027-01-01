@@ -12,9 +12,16 @@ The console server runs in the bot process, inside :meth:`WebAdapter.run`
 cannot host the console — the same reason the webhook adapter serves
 its own HTTP in-process). Endpoints, all JSON:
 
-* ``POST /console/message {"text": ...}`` — one owner message into the
-  runtime; replies are captured, not returned inline (the browser poll
-  loop drains them — see :meth:`WebAdapter.take_parts`).
+* ``POST /console/message {"text": ..., "attachment": {...}}`` — one
+  owner message into the runtime, optionally carrying one attachment
+  (photo/file/voice note: ``{name, mime, data_b64, voice?}``, bounded
+  and type-validated, stored under an opaque id in the media registry
+  so the synced transcript re-fetches it on other devices, delivered
+  as the same ``ChatMessage`` + ``MediaRef`` shape Telegram/WhatsApp
+  inbound media takes); replies are captured, not returned inline
+  (the browser poll loop drains them — see
+  :meth:`WebAdapter.take_parts`). Text may be empty when an
+  attachment rides (it is the caption).
 * ``GET /console/parts?session_id=...`` — reply parts for that browser
   session (oldest first). Capture is a bounded per-chat log and every
   session drains from its own cursor, so two tabs polling at once each
@@ -87,12 +94,15 @@ the API server's no-token warning.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
 import mimetypes
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -115,7 +125,8 @@ main{max-width:820px;margin:0 auto;padding:20px}
 #log{display:flex;flex-direction:column;gap:10px;min-height:50vh}
 .row{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
 .you{align-self:flex-end;background:#2456a6}.devon{align-self:flex-start;background:#1d2630}
-form{display:flex;gap:8px;margin-top:14px}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
+form{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
+#attachname{color:#9fb0c0;font-size:.9em}label.voice{color:#9fb0c0;font-size:.9em}
 button{border-radius:10px;padding:0 18px;cursor:pointer}#meta{color:#9fb0c0;min-height:1.4em;margin-top:8px}
 input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row img,.row video{max-width:100%;border-radius:10px;display:block}
@@ -132,7 +143,10 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
-<form id="f"><textarea id="text" placeholder="Say something to Devon…" aria-label="Message to Devon"></textarea>
+<form id="f"><textarea id="text" placeholder="Say something to Devon… (attach a photo, file or voice note too)" aria-label="Message to Devon"></textarea>
+<label id="attachlabel">Attach<input id="attach" type="file" hidden></label>
+<span id="attachname"></span>
+<label class="voice" id="voicelabel" hidden><input id="voice" type="checkbox"> voice note</label>
 <button id="send" type="submit">Send</button></form>
 </main><script>
 "use strict";
@@ -182,7 +196,7 @@ if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
 Object.defineProperty(e,"_node",{value:renderText(e)});
 if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}
 return e;}
-function renderEntry(e){if(e.media)renderMedia(e.media);else renderText(e);}
+function renderEntry(e){if(e.media)renderMedia(e.media,e.role,e.undelivered);else renderText(e);}
 function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);}
 function maxSeq(){var m=syncFloor;transcript.forEach(function(e){
 if(e.seq&&e.seq>m)m=e.seq;});return m;}
@@ -247,14 +261,16 @@ label.textContent=m.caption||"";d.appendChild(node);
 window.scrollTo(0,document.body.scrollHeight);})
 .catch(function(e){if(e.message!=="locked")label.textContent=
 (m.caption?m.caption+"\\n":"")+"Media unavailable: "+e.message;});}
-function renderMedia(m){var d=document.createElement("div");d.className="row devon";
+function renderMedia(m,role,undelivered){var d=document.createElement("div");
+d.className="row "+(role==="you"?"you":"devon")+(undelivered?" undelivered":"");
 var label=document.createElement("div");d.appendChild(label);log.appendChild(d);
 fetchMedia(d,label,m);return d;}
-function addMedia(raw,entryId,seq){var m=cleanMedia(raw);
-if(!m){add("devon","Media unavailable: no valid media id was supplied.",
+function addMedia(raw,entryId,seq,role){var m=cleanMedia(raw);
+role=role==="you"?"you":"devon";
+if(!m){add(role,"Media unavailable: no valid media id was supplied.",
 {id:entryId,seq:seq});return;}
-renderMedia(m);
-var e={role:"devon",text:(m.caption?m.caption+" ":"")+
+renderMedia(m,role);
+var e={role:role,text:(m.caption?m.caption+" ":"")+
 "["+m.kind+": "+m.name+"]",media:m};
 if(entryId)e.id=entryId;if(seq)e.seq=seq;
 transcript.push(e);saveTranscript();}
@@ -351,12 +367,45 @@ postMediaToken();
 document.getElementById("token").value="";document.getElementById("tokenbox").hidden=true;
 var retry=lockedMedia;lockedMedia=[];retry.forEach(function(f){f();});
 syncTranscript();poll();};
+var attachInput=document.getElementById("attach"),
+attachName=document.getElementById("attachname"),
+voiceLabel=document.getElementById("voicelabel"),
+voiceBox=document.getElementById("voice");
+if(attachInput)attachInput.onchange=function(){var f=attachInput.files[0];
+attachName.textContent=f?f.name+" ("+Math.max(1,Math.round(f.size/1024))+" KB)":"";
+voiceLabel.hidden=!(f&&f.type.indexOf("audio/")===0);
+if(f&&voiceLabel.hidden)voiceBox.checked=false;};
+function fileB64(file){return file.arrayBuffer().then(function(buf){
+var bytes=new Uint8Array(buf),out="",CH=32768;
+for(var i=0;i<bytes.length;i+=CH)
+out+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));
+return btoa(out);});}
 document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
-var box=document.getElementById("text"),text=box.value.trim();if(!text)return;
-var mine=add("you",text);box.value="";meta.textContent="Sending to Devon…";
-call("/console/message",{method:"POST",body:JSON.stringify({text:text,session_id:sid})})
-.then(function(d){if(d.entry_id)mine.id=d.entry_id;
-if(d.seq)mine.seq=d.seq;saveTranscript();
+var box=document.getElementById("text"),text=box.value.trim();
+var file=(attachInput&&attachInput.files&&attachInput.files[0])||null;
+if(!text&&!file)return;
+if(file&&file.size>20000000){meta.textContent=
+"That file is over the 20 MB upload limit — nothing was sent.";return;}
+var label=text||("["+(file.type.split("/")[0]||"file")+": "+file.name+"]");
+var mine=add("you",label);box.value="";
+meta.textContent=file?"Uploading to Devon…":"Sending to Devon…";
+var prepare=file?fileB64(file).then(function(b64){return{text:text,
+session_id:sid,attachment:{name:file.name,
+mime:file.type||"application/octet-stream",data_b64:b64,
+voice:!!(voiceBox&&voiceBox.checked)}};}):Promise.resolve({text:text,session_id:sid});
+prepare.then(function(payload){
+return call("/console/message",{method:"POST",body:JSON.stringify(payload)});})
+.then(function(d){
+if(attachInput)attachInput.value="";
+if(attachName)attachName.textContent="";
+if(voiceLabel)voiceLabel.hidden=true;
+if(voiceBox)voiceBox.checked=false;
+if(d.media){var at=transcript.indexOf(mine);
+if(at>=0)transcript.splice(at,1);
+if(mine._node)mine._node.remove();
+addMedia(d.media,d.entry_id,d.seq,"you");}
+else{if(d.entry_id)mine.id=d.entry_id;
+if(d.seq)mine.seq=d.seq;saveTranscript();}
 meta.textContent="Devon is working…";poll();})
 .catch(function(e){fail(e);mine.undelivered=true;saveTranscript();
 if(mine._node){mine._node.className+=" undelivered";
@@ -503,6 +552,19 @@ _TRANSCRIPT_MAX_BYTES = register_cap(
     protective=True,
 )
 
+#: Owner attachment upload bound (decoded bytes). Matches the
+#: chat media download cap default (chat.media_max_mb = 20) so a
+#: photo/file/voice note the owner could send on Telegram fits
+#: here too; the base64 JSON body bound derives from it.
+_MAX_UPLOAD_BYTES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_UPLOAD_BYTES",
+    20_000_000,
+    area="social",
+    what="largest owner attachment upload accepted by the web "
+         "console, decoded bytes",
+    protective=True,
+)
+
 _TRANSCRIPT_MAX_TEXT = 20_000
 _TRANSCRIPT_IMPORT_MAX = 100
 _ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -624,6 +686,75 @@ def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
     return entry
 
 
+def _upload_body_bound() -> int:
+    """Largest ``POST /console/message`` body: base64 of the upload
+    cap plus JSON overhead (caption, name, session id)."""
+    if not _MAX_UPLOAD_BYTES:
+        return _MAX_BODY_BYTES
+    return 4 * ((_MAX_UPLOAD_BYTES + 2) // 3) + 131_072
+
+
+def _decode_attachment(raw: Any) -> tuple[Any, ...]:
+    """Validate one owner attachment payload.
+
+    Returns ``(body, name, mime, kind, voice)`` on success or
+    ``(status, error_payload)`` on refusal. The asserted mime is
+    only honoured inside the serve allowlist (an ``image/svg+xml``
+    or ``text/html`` upload downgrades to an opaque document,
+    never inline script); kind follows the honoured mime, so a
+    mislabelled file cannot render as the wrong element. Voice
+    notes are audio only — a voice flag on anything else is a
+    client bug refused in words, not silently reinterpreted.
+    """
+    if not isinstance(raw, dict):
+        return 400, {"ok": False, "code": "invalid_attachment",
+                     "error": "attachment must be an object with "
+                              "name, mime and data_b64"}
+    data_b64 = raw.get("data_b64")
+    if not isinstance(data_b64, str) or not data_b64:
+        return 400, {"ok": False, "code": "invalid_attachment",
+                     "error": "attachment.data_b64 is required"}
+    if _MAX_UPLOAD_BYTES and len(data_b64) > \
+            4 * ((_MAX_UPLOAD_BYTES + 2) // 3) + 4:
+        return 413, {"ok": False, "code": "attachment_too_large",
+                     "error": "attachment exceeds the "
+                              f"{_MAX_UPLOAD_BYTES} byte upload limit"}
+    try:
+        body = base64.b64decode(data_b64, validate=True)
+    except (binascii.Error, ValueError):
+        return 400, {"ok": False, "code": "invalid_attachment",
+                     "error": "attachment.data_b64 is not valid "
+                              "base64"}
+    if not body:
+        return 400, {"ok": False, "code": "invalid_attachment",
+                     "error": "attachment is empty"}
+    if _MAX_UPLOAD_BYTES and len(body) > _MAX_UPLOAD_BYTES:
+        return 413, {"ok": False, "code": "attachment_too_large",
+                     "error": "attachment exceeds the "
+                              f"{_MAX_UPLOAD_BYTES} byte upload limit"}
+    asserted = str(raw.get("mime") or "").split(";", 1)[0] \
+        .strip().lower()
+    raw_name = str(raw.get("name") or "file")
+    if asserted in _MEDIA_MIME_ALLOW:
+        mime = asserted
+    else:
+        guessed, _enc = mimetypes.guess_type(raw_name)
+        guessed = (guessed or "").lower()
+        mime = guessed if guessed in _MEDIA_MIME_ALLOW \
+            else "application/octet-stream"
+    kind = "document"
+    for prefix, by_mime in _MEDIA_KIND_BY_MIME:
+        if mime.startswith(prefix):
+            kind = by_mime
+            break
+    voice = raw.get("voice") is True
+    if voice and kind != "audio":
+        return 400, {"ok": False, "code": "invalid_attachment",
+                     "error": "a voice note must be audio"}
+    name = _media_name(MediaRef(path="", name=raw_name), mime)
+    return body, name, mime, kind, voice
+
+
 class _ConsoleHandler(BaseHTTPRequestHandler):
     adapter: WebAdapter  # set per server instance
 
@@ -710,8 +841,18 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
             length = 0
-        if length <= 0 or (_MAX_BODY_BYTES and length > _MAX_BODY_BYTES):
+        bound = _MAX_BODY_BYTES
+        if path == "/console/message":
+            bound = max(bound, _upload_body_bound())
+        if length <= 0:
             self._send_json(400, {"ok": False, "error": "empty or oversized body"})
+            return
+        if bound and length > bound:
+            self._send_json(413, {
+                "ok": False, "code": "body_too_large",
+                "error": "request body exceeds the console limit "
+                         f"({bound} bytes); attachments are capped "
+                         f"at {_MAX_UPLOAD_BYTES} decoded bytes"})
             return
         try:
             payload = json.loads(self.rfile.read(length))
@@ -746,8 +887,17 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False,
                                   "error": "invalid session_id"})
             return
-        if not text.strip():
-            self._send_json(400, {"ok": False, "error": "text is required"})
+        attachment = payload.get("attachment")
+        decoded = None
+        if attachment is not None:
+            decoded = _decode_attachment(attachment)
+            if len(decoded) == 2:
+                self._send_json(decoded[0], decoded[1])
+                return
+        if not text.strip() and decoded is None:
+            self._send_json(400, {"ok": False,
+                                  "code": "text_required",
+                                  "error": "text is required"})
             return
         # Meta is built here, never taken from the client: a browser
         # cannot assert a person_id or any other identity claim. The
@@ -756,11 +906,36 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         meta: dict[str, Any] = {"surface": "web-console"}
         if session_id:
             meta["web_session_id"] = session_id
+        media_refs: list[MediaRef] = []
+        descriptor: dict[str, Any] | None = None
+        if decoded is not None:
+            body, name, mime, kind, voice = decoded
+            try:
+                descriptor, stored_path = adapter.register_upload(
+                    body, name=name, mime=mime, kind=kind,
+                    caption=text)
+            except OSError:
+                self._send_json(503, {
+                    "ok": False, "code": "upload_store_unavailable",
+                    "error": "Devon could not store that "
+                             "attachment; nothing was sent"})
+                return
+            # Same inbound shape Telegram/WhatsApp media takes:
+            # caption in text, bytes on local disk behind a
+            # MediaRef, voice notes flagged for STT. The stored
+            # path stays server-side; the browser only ever sees
+            # the opaque descriptor id.
+            media_refs = [MediaRef(
+                path=stored_path, mime=mime,
+                kind="voice" if voice else kind, name=name,
+                is_voice=voice, voice_note=voice)]
+            meta["web_attachment_id"] = descriptor["id"]
         message = ChatMessage(
             chat=adapter.chat,
             incoming=True,
             text=text,
             sender="you",
+            media=media_refs,
             message_id=f"web-{int(time.time() * 1000)}",
             meta=meta,
         )
@@ -772,11 +947,20 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         # Record before delivery so the owner entry's seq precedes
         # every reply part it earns; the id/seq let the sending
         # browser tag its local copy for sync dedupe.
-        entry = adapter.record_transcript("you", text)
+        entry_text = text
+        if descriptor is not None and not entry_text.strip():
+            entry_text = (f"[{descriptor['kind']}: "
+                          f"{descriptor['name']}]")
+        entry = adapter.record_transcript(
+            "you", entry_text, media=descriptor)
         adapter._deliver(adapter._handler, message)
-        self._send_json(200, {"ok": True, "chat": message.chat.key,
-                              "entry_id": entry["id"],
-                              "seq": entry["seq"]})
+        reply: dict[str, Any] = {"ok": True,
+                                 "chat": message.chat.key,
+                                 "entry_id": entry["id"],
+                                 "seq": entry["seq"]}
+        if descriptor is not None:
+            reply["media"] = descriptor
+        self._send_json(200, reply)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         parsed = urllib.parse.urlparse(self.path)
@@ -1538,14 +1722,25 @@ class WebAdapter(ChatAdapter):
         knows the on-disk index needs rewriting.
         """
         entry = self._media.pop(media_id, None)
-        if entry is None or not entry.get("stored"):
+        if entry is None:
             return False
-        _index, bin_path = self._media_store_paths(media_id)
-        try:
-            os.unlink(bin_path)
-        except OSError:
-            pass
-        return True
+        if entry.get("stored"):
+            _index, bin_path = self._media_store_paths(media_id)
+            try:
+                os.unlink(bin_path)
+            except OSError:
+                pass
+            return True
+        if entry.get("owned"):
+            # An upload temp file this adapter created (no media
+            # store configured): ours to remove on expiry/evict.
+            # A send_media source path is never owned and never
+            # unlinked here.
+            try:
+                os.unlink(str(entry.get("path") or ""))
+            except OSError:
+                pass
+        return False
 
     def _sweep_media_locked(self, now: float,
                             keep_id: str = "") -> bool:
@@ -1694,6 +1889,74 @@ class WebAdapter(ChatAdapter):
         if changed:
             self._persist_media_index_locked()
 
+    def register_upload(self, body: bytes, *, name: str, mime: str,
+                        kind: str, caption: str = "",
+                        ) -> tuple[dict[str, Any], str]:
+        """Store one owner upload; return (descriptor, local path).
+
+        The bytes join the same bounded media registry as media
+        replies, so the synced transcript descriptor re-fetches on
+        other devices inside the TTL and expiry/eviction honesty
+        is shared. With a media store configured the copy persists
+        across a bot restart under the opaque id; without one (or
+        when the store write fails) the bytes land in an owned
+        temp file the registry unlinks on expiry. The path is
+        server-side only — the descriptor carries no path and no
+        credential. Raises OSError only when no storage at all
+        could be written, so the caller can refuse honestly
+        instead of delivering a message whose media vanished.
+        """
+        media_id = secrets.token_urlsafe(24)
+        now = time.time()
+        stored_path = ""
+        if self.media_dir:
+            _index, bin_path = self._media_store_paths(media_id)
+            try:
+                self._ensure_media_dir()
+                self._atomic_write(bin_path, body)
+                stored_path = bin_path
+            except OSError as exc:
+                self._media_store_error = type(exc).__name__
+                _log.warning(
+                    "web media store write failed (%s); upload "
+                    "stays fetchable in-process only",
+                    type(exc).__name__)
+        path = stored_path
+        if not path:
+            ext = os.path.splitext(name)[1].lower()
+            if not re.match(r"^\.[a-z0-9]{1,10}$", ext):
+                ext = mimetypes.guess_extension(mime) or ".bin"
+            fd, path = tempfile.mkstemp(
+                prefix="devon-upload-", suffix=ext)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(body)
+                os.chmod(path, 0o600)
+            except BaseException:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                raise
+        with self._lock:
+            self._media[media_id] = {
+                "path": path, "mime": mime, "kind": kind,
+                "name": name, "size": len(body),
+                "expires": now + (_MEDIA_TTL_SECONDS or 3600),
+                "seen": now, "stored": bool(stored_path),
+                "owned": not stored_path,
+            }
+            swept = self._sweep_media_locked(now, keep_id=media_id)
+            if stored_path or swept:
+                self._persist_media_index_locked()
+        descriptor = {
+            "id": media_id, "media_kind": kind, "kind": kind,
+            "mime": mime, "name": name, "size": len(body),
+            "caption": caption,
+            "expires_in": int(_MEDIA_TTL_SECONDS or 3600),
+        }
+        return descriptor, path
+
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
                    parse_mode: str = "", reply_to: str = "") -> SendResult:
         """Capture a media reply the browser can actually render.
@@ -1813,8 +2076,6 @@ class WebAdapter(ChatAdapter):
             if now > entry["expires"]:
                 if self._drop_media_locked(media_id):
                     self._persist_media_index_locked()
-                else:
-                    self._media.pop(media_id, None)
                 return None
             return dict(entry)
 

@@ -6,7 +6,10 @@
  *   GET  /live         tokenless liveness probe -> {"ok": true}
  *   GET  /health       version, schema, uptime, providers, runtime beacon
  *   GET  /ready        {"ok": true} when the database answers, else 503
- *   POST /console/message {text, session_id} -> {ok, chat} (owner only)
+ *   POST /console/message {text, session_id, attachment?} -> {ok, chat,
+ *        entry_id, seq, media?} (owner only; attachment is one
+ *        photo/file/voice note as {name, mime, data_b64, voice?},
+ *        text is its caption and may be empty)
  *   GET  /console/parts?session_id=... -> {ok, parts:[...], dropped}
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
@@ -447,7 +450,7 @@
     return m;
   }
   function renderChatEntry(e) {
-    if (e.media) chatAddMedia(e.media, false);
+    if (e.media) chatAddMedia(e.media, false, { role: e.role });
     else chatAdd(e.role,
       (e.undelivered ? "Undelivered — " : "") + e.text, false);
   }
@@ -496,8 +499,10 @@
     var name = String(media.name || "file");
     var caption = String(media.caption || "");
     var log = $("chat-log");
-    var row = el("div", "chat-row devon");
-    row.appendChild(el("div", "chat-who", "Devon"));
+    var role = opts && opts.role === "user" ? "user" : "devon";
+    var row = el("div", "chat-row " + role);
+    row.appendChild(el("div", "chat-who",
+      role === "user" ? "You" : "Devon"));
     var bubble = el("div", "chat-bubble chat-media");
     var label = el("div", "chat-media-label",
       (caption ? caption + "\n" : "") + "Loading " + name + "…");
@@ -507,7 +512,7 @@
     log.scrollTop = log.scrollHeight;
     if (persist !== false) {
       var mediaEntry = {
-        role: "devon",
+        role: role,
         text: (caption ? caption + " " : "") +
           "[" + kind + ": " + name + "]",
         media: { id: String(media.id || ""), kind: kind, name: name,
@@ -719,21 +724,66 @@
     }, 1500);
   }
 
-  function sendChat(text) {
+  function fileToB64(file) {
+    return file.arrayBuffer().then(function (buf) {
+      var bytes = new Uint8Array(buf), out = "", CH = 32768;
+      for (var i = 0; i < bytes.length; i += CH) {
+        out += String.fromCharCode.apply(
+          null, bytes.subarray(i, i + CH));
+      }
+      return btoa(out);
+    });
+  }
+
+  function sendChat(text, file, voice) {
     var input = $("chat-input");
     var sendBtn = $("chat-send");
-    var mine = chatAdd("user", text);
+    var label = text || ("[" +
+      ((file && file.type.split("/")[0]) || "file") + ": " +
+      (file ? file.name : "") + "]");
+    var mine = chatAdd("user", label);
     input.value = "";
     input.disabled = true;
     sendBtn.disabled = true;
-    $("chat-meta").textContent = "Sending to Devon…";
-    return api("/console/message", {
-      method: "POST",
-      body: { text: text, session_id: chatSessionId },
+    $("chat-meta").textContent =
+      file ? "Uploading to Devon…" : "Sending to Devon…";
+    var prepare = file ? fileToB64(file).then(function (b64) {
+      return { text: text, session_id: chatSessionId,
+        attachment: { name: file.name,
+          mime: file.type || "application/octet-stream",
+          data_b64: b64, voice: !!voice } };
+    }) : Promise.resolve(
+      { text: text, session_id: chatSessionId });
+    return prepare.then(function (payload) {
+      return api("/console/message",
+        { method: "POST", body: payload });
     }).then(function (resp) {
-      if (resp && resp.entry_id) mine.id = resp.entry_id;
-      if (resp && resp.seq) mine.seq = resp.seq;
-      saveChatState();
+      var attach = $("chat-attach");
+      if (attach) attach.value = "";
+      var attachName = $("chat-attach-name");
+      if (attachName) attachName.textContent = "";
+      var voiceLabel = $("chat-voice-label");
+      if (voiceLabel) voiceLabel.hidden = true;
+      var voiceBox = $("chat-voice");
+      if (voiceBox) voiceBox.checked = false;
+      if (resp && resp.media) {
+        /* Swap the optimistic text bubble for the real media
+         * entry (descriptor only) so this device and synced
+         * devices render the same attachment. */
+        var at = chatTranscript.indexOf(mine);
+        if (at >= 0) chatTranscript.splice(at, 1);
+        if (mine._bubble && mine._bubble.parentNode &&
+            mine._bubble.parentNode.parentNode) {
+          mine._bubble.parentNode.parentNode.removeChild(
+            mine._bubble.parentNode);
+        }
+        chatAddMedia(resp.media, true,
+          { id: resp.entry_id, seq: resp.seq, role: "user" });
+      } else {
+        if (resp && resp.entry_id) mine.id = resp.entry_id;
+        if (resp && resp.seq) mine.seq = resp.seq;
+        saveChatState();
+      }
       chatWaitingSince = Date.now();
       $("chat-meta").textContent = "Devon is working…";
       scheduleConsolePoll();
@@ -1191,13 +1241,31 @@
     ev.preventDefault();
     var input = $("chat-input");
     var text = input.value.trim();
-    if (!text) return;
+    var attach = $("chat-attach");
+    var file = attach && attach.files[0] ? attach.files[0] : null;
+    if (!text && !file) return;
+    if (file && file.size > 20000000) {
+      toast("That file is over the 20 MB upload limit — " +
+        "nothing was sent.", "err");
+      return;
+    }
     if (settings.mode === "direct" && !settings.apiBase) {
       toast("No API address saved — open Settings first.", "err");
       openSettings();
       return;
     }
-    sendChat(text);
+    var voiceBox = $("chat-voice");
+    sendChat(text, file, !!(voiceBox && voiceBox.checked));
+  });
+  var chatAttach = $("chat-attach");
+  if (chatAttach) chatAttach.addEventListener("change", function () {
+    var f = chatAttach.files[0];
+    $("chat-attach-name").textContent = f
+      ? f.name + " (" + Math.max(1, Math.round(f.size / 1024)) +
+        " KB)" : "";
+    var isAudio = !!(f && f.type.indexOf("audio/") === 0);
+    $("chat-voice-label").hidden = !isAudio;
+    if (!isAudio) $("chat-voice").checked = false;
   });
   $("chat-clear").addEventListener("click", function () {
     chatSyncFloor = chatMaxSeq();

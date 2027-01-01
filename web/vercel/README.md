@@ -191,8 +191,17 @@ Pairing actions (`nomorals/social/pairing_web.py:238`): `pair_whatsapp`
 `tgpass` `{id, password}`, `start` / `stop` / `restart` / `remove` / `use`
 `{id}`, `toggle` `{id, name, on}`. Every action returns the fresh state.
 
-Chat flow: `POST /console/message {text, session_id}` returns
-`{ok, chat: "web:console", entry_id, seq}` once the runtime has the turn; replies are
+Chat flow: `POST /console/message {text, session_id, attachment?}`
+returns `{ok, chat: "web:console", entry_id, seq, media?}` once the
+runtime has the turn. The composer attaches one photo/file/voice
+note (Attach button; audio can be flagged as a voice note) as
+`attachment: {name, mime, data_b64, voice?}` with `text` as its
+caption — text may be empty. Uploads are capped at 20 MB decoded,
+type-validated server-side (HTML/SVG downgrade to opaque
+documents), stored under an opaque id in the same media registry
+as media replies, and recorded in the synced transcript so other
+devices render the same attachment; a refused upload stays
+labelled undelivered here and records nothing server-side; replies are
 captured parts drained by polling
 `GET /console/parts?session_id=...` — capture is a bounded log and each
 browser session drains from its own cursor, so concurrent tabs each

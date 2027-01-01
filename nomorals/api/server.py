@@ -254,6 +254,12 @@ _CONSOLE_MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 #: upstream body is an honest 502, never a truncated "success".
 _CONSOLE_MEDIA_MAX_BYTES = 25_000_000
 
+#: Largest owner attachment the bridge will forward (decoded
+#: bytes; matches the adapter's
+#: NM_SOCIAL_CHAT_WEB_MAX_UPLOAD_BYTES default). The base64 form
+#: is bounded before anything crosses to the bot process.
+_CONSOLE_UPLOAD_MAX_BYTES = 20_000_000
+
 #: Content types relayed under their own name; anything else from
 #: upstream is downgraded to an opaque download.
 _CONSOLE_MEDIA_MIME_ALLOW = frozenset({
@@ -881,6 +887,20 @@ class APIServer:
                                       "server-side console credential; "
                                       "check chat.web_console_token "
                                       "matches in both processes"}
+            if exc.code in (400, 413):
+                # The adapter's own validation verdict (bad
+                # attachment, oversized upload, bad cursor) is
+                # the honest answer for the browser, relayed
+                # redacted — collapsing it into a generic 502
+                # would hide exactly what the owner must fix.
+                try:
+                    payload = json.loads(
+                        exc.read(100_001) or b"{}")
+                except (ValueError, OSError):
+                    payload = None
+                if isinstance(payload, dict) and payload.get("error"):
+                    return exc.code, _redact_secret(
+                        payload, self._console_token)
             return 502, {"ok": False, "code": "console_upstream_error",
                          "error": f"Devon's console answered "
                                   f"{exc.code} for {method} "
@@ -1810,16 +1830,50 @@ class APIServer:
                 return refusal
             server._require_owner()
             text = str(body.get("text", "") or "")
-            if not text.strip():
-                return 400, {"ok": False, "code": "text_required",
-                             "error": "text is required"}
             session_id = str(body.get("session_id", "") or "")
             if session_id and not _CONSOLE_SESSION_RE.match(session_id):
                 return 400, {"ok": False, "code": "invalid_session_id",
                              "error": "invalid session_id"}
+            attachment = body.get("attachment")
+            forwarded_attachment: dict[str, Any] | None = None
+            if attachment is not None:
+                if not isinstance(attachment, dict):
+                    return 400, {"ok": False,
+                                 "code": "invalid_attachment",
+                                 "error": "attachment must be an "
+                                          "object with name, mime "
+                                          "and data_b64"}
+                data_b64 = attachment.get("data_b64")
+                if not isinstance(data_b64, str) or not data_b64:
+                    return 400, {"ok": False,
+                                 "code": "invalid_attachment",
+                                 "error": "attachment.data_b64 "
+                                          "is required"}
+                if len(data_b64) > 4 * (
+                        (_CONSOLE_UPLOAD_MAX_BYTES + 2) // 3) + 4:
+                    return 413, {
+                        "ok": False, "code": "attachment_too_large",
+                        "error": "attachment exceeds the "
+                                 f"{_CONSOLE_UPLOAD_MAX_BYTES} byte "
+                                 "upload limit"}
+                # Only known fields cross the bridge; the adapter
+                # re-validates type/size and rebuilds the stored
+                # descriptor, so smuggled path/identity fields
+                # cannot ride along.
+                forwarded_attachment = {
+                    "name": str(attachment.get("name") or "file"),
+                    "mime": str(attachment.get("mime") or ""),
+                    "data_b64": data_b64,
+                    "voice": attachment.get("voice") is True,
+                }
+            if not text.strip() and forwarded_attachment is None:
+                return 400, {"ok": False, "code": "text_required",
+                             "error": "text is required"}
             forwarded: dict[str, Any] = {"text": text}
             if session_id:
                 forwarded["session_id"] = session_id
+            if forwarded_attachment is not None:
+                forwarded["attachment"] = forwarded_attachment
             return server._console_call(
                 "POST", "/console/message", forwarded)
 
