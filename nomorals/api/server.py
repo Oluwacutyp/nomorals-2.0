@@ -2399,6 +2399,42 @@ class APIServer:
                 {"device": device, "ui": ui,
                  "typing": typing})
 
+        @self.route("POST", "/console/owner-recording",
+                    description="Record synced Devon "
+                                "web-console owner "
+                                "voice-recording "
+                                "activity "
+                                "(owner only)")
+        def console_owner_recording(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            device = body.get("device")
+            ui = body.get("ui")
+            recording = body.get("recording")
+            if not isinstance(device, str) or \
+                    not (8 <= len(device) <= 64) or \
+                    ui not in ("web", "console") or \
+                    not isinstance(recording, bool):
+                return 400, {
+                    "ok": False,
+                    "code":
+                        "invalid_owner_recording",
+                    "error": "device must be a "
+                             "browser tag, ui web or "
+                             "console and recording a "
+                             "boolean; nothing was "
+                             "changed"}
+            # Only tag + UI kind + boolean cross;
+            # audio cannot ride along.
+            return server._console_call(
+                "POST", "/console/owner-recording",
+                {"device": device, "ui": ui,
+                 "recording": recording})
+
         @self.route("POST", "/console/emoji-recents",
                     description="Record one synced "
                                 "Devon web-console "

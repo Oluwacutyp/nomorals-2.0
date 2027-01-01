@@ -3853,6 +3853,82 @@ function ownerTypingNoteText() {
     "and it expires in seconds.";
 }
 /* ownertyping:end */
+/* ownerrecording:start — pure multi-device
+ * owner-recording logic, node-tested by
+ * extraction, identical in both UIs.
+ * Typing said the composer on another
+ * device is active; nothing said the
+ * owner is recording a voice note there
+ * right now, so a second device could
+ * start its own recording blind and the
+ * two notes would collide on send.
+ * Recording activity is only the random
+ * per-browser tag, a whitelisted UI kind
+ * and a short server expiry — never
+ * audio, duration, size or transcript.
+ * It expires in seconds and is never
+ * persisted, so a closed tab can never
+ * read as recording for long. */
+var OWNER_RECORDING_CAP = 12;
+function cleanOwnerRecording(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (entry) {
+    if (!entry || typeof entry !== "object") return;
+    var device = cleanPlaceDevice(entry.device);
+    if (!device) return;
+    if (entry.ui !== "web" &&
+        entry.ui !== "console") return;
+    var until = typeof entry.until === "number" &&
+      isFinite(entry.until) ? entry.until : 0;
+    if (until <= 0) return;
+    var kept = null;
+    out.forEach(function (row) {
+      if (row.device === device) kept = row;
+    });
+    if (kept) {
+      if (until > kept.until) {
+        kept.until = until;
+        kept.ui = entry.ui;
+      }
+      return;
+    }
+    out.push({device: device, ui: entry.ui,
+      until: until});
+  });
+  out.sort(function (a, b) {
+    return b.until - a.until;
+  });
+  return out.slice(0, OWNER_RECORDING_CAP);
+}
+function ownerRecordingRows(raw, ownDevice, now) {
+  var own = cleanPlaceDevice(ownDevice);
+  return cleanOwnerRecording(raw).filter(
+    function (row) {
+      return row.until > now &&
+        row.until - now <= 30 &&
+        (!own || row.device !== own);
+    });
+}
+function ownerRecordingSummaryText(raw, ownDevice,
+    now) {
+  var rows = ownerRecordingRows(raw, ownDevice,
+    now);
+  if (!rows.length) return "";
+  var names = rows.map(function (row) {
+    return row.ui === "web" ? "Web" : "Console";
+  });
+  return "Recording a voice note on " +
+    names.join(" and ") + " now";
+}
+function ownerRecordingNoteText() {
+  return "Recording shows only that a voice " +
+    "note is being recorded on another " +
+    "device right now. No audio, duration, " +
+    "size or transcript ever ride, and it " +
+    "expires in seconds.";
+}
+/* ownerrecording:end */
 /* favourites:start — pure pinned-places
  * coherence logic, node-tested by extraction,
  * identical in both UIs. Recents list where
@@ -4664,6 +4740,81 @@ function ownerTypingNoteSync(raw) {
   if (raw === undefined) return;
   ownerTypingSynced = raw;
   ownerTypingRender();
+}
+var ownerRecordingPost = null;
+var ownerRecordingSynced = undefined;
+var ownerRecordingLocal = false;
+var ownerRecordingTimer = null;
+function ownerRecordingRender() {
+  if (typeof document === "undefined") return;
+  var nav = document.getElementById(
+    "owner-recording");
+  if (!nav) return;
+  var text = ownerRecordingSynced === undefined
+    ? "" : ownerRecordingSummaryText(
+        ownerRecordingSynced, placeDevice(),
+        Date.now() / 1000);
+  nav.textContent = "";
+  if (!text) {
+    nav.hidden = true;
+    return;
+  }
+  var title = document.createElement("span");
+  title.className = "recent-title";
+  title.textContent = "Activity";
+  title.title = ownerRecordingNoteText();
+  nav.appendChild(title);
+  var span = document.createElement("span");
+  span.textContent = text;
+  span.title = ownerRecordingNoteText();
+  nav.appendChild(span);
+  nav.hidden = false;
+}
+function ownerRecordingBeat(active) {
+  ownerRecordingPost({device: placeDevice(),
+    recording: active}).then(function (d) {
+    if (d && d.owner_recording !== undefined) {
+      ownerRecordingSynced = d.owner_recording;
+    }
+    ownerRecordingRender();
+  }).catch(function () {});
+}
+function ownerRecordingActivity(active) {
+  /* Recording beats at once on start and
+   * every 4s while the microphone is live
+   * (a note can run five minutes), and
+   * stops at once on stop, discard or
+   * error. Only after a sync reporting
+   * owner_recording (an older Devon keeps
+   * us honestly unseen). No queue: a
+   * missed beat just expires, never a
+   * fake recording. */
+  if (!ownerRecordingPost ||
+      ownerRecordingSynced === undefined) return;
+  if (!active) {
+    if (ownerRecordingTimer) {
+      clearInterval(ownerRecordingTimer);
+      ownerRecordingTimer = null;
+    }
+    if (!ownerRecordingLocal) return;
+    ownerRecordingLocal = false;
+    ownerRecordingBeat(false);
+    return;
+  }
+  if (ownerRecordingLocal) return;
+  ownerRecordingLocal = true;
+  ownerRecordingBeat(true);
+  ownerRecordingTimer = setInterval(
+    function () {
+      if (ownerRecordingLocal) {
+        ownerRecordingBeat(true);
+      }
+    }, 4000);
+}
+function ownerRecordingNoteSync(raw) {
+  if (raw === undefined) return;
+  ownerRecordingSynced = raw;
+  ownerRecordingRender();
 }
 var EMOJI_RECENTS_KEY =
   "devon.web.emoji.recents.v1";
@@ -12714,6 +12865,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
         typing: op.typing },
     });
   };
+  ownerRecordingPost = function (op) {
+    return api("/console/owner-recording", {
+      method: "POST",
+      body: { device: op.device, ui: "web",
+        recording: op.recording },
+    });
+  };
   emojiRecentsPost = function (op) {
     return api("/console/emoji-recents", {
       method: "POST",
@@ -13944,7 +14102,8 @@ function lightboxDownloadName(m){
                                  undeliveredResolvedRaw,
                                  currentPlaceRaw,
                                  presenceRaw,
-                                 ownerTypingRaw) {
+                                 ownerTypingRaw,
+                                 ownerRecordingRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -13959,6 +14118,7 @@ function lightboxDownloadName(m){
     placeNoteSync(currentPlaceRaw);
     presenceNoteSync(presenceRaw);
     ownerTypingNoteSync(ownerTypingRaw);
+    ownerRecordingNoteSync(ownerRecordingRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -14104,7 +14264,8 @@ function lightboxDownloadName(m){
             d2 ? d2.undelivered_resolved : undefined,
             d2 ? d2.current_place : undefined,
             d2 ? d2.presence : undefined,
-            d2 ? d2.owner_typing : undefined);
+            d2 ? d2.owner_typing : undefined,
+            d2 ? d2.owner_recording : undefined);
             noteChatCursor(d2);
           });
       }
@@ -14123,7 +14284,8 @@ function lightboxDownloadName(m){
           d ? d.undelivered_resolved : undefined,
           d ? d.current_place : undefined,
           d ? d.presence : undefined,
-          d ? d.owner_typing : undefined);
+          d ? d.owner_typing : undefined,
+          d ? d.owner_recording : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -14739,6 +14901,7 @@ function lightboxDownloadName(m){
     saveDraft();
   }
   function stopRecordTracks() {
+    ownerRecordingActivity(false);
     if (recordStream) {
       recordStream.getTracks().forEach(function (t) { t.stop(); });
       recordStream = null;
@@ -14844,6 +15007,7 @@ function lightboxDownloadName(m){
         };
         recordStarted = Date.now();
         recorder.start(1000);
+        ownerRecordingActivity(true);
         var btn = $("chat-record");
         if (btn) {
           btn.textContent = "Stop recording";
