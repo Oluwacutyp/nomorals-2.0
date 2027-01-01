@@ -477,7 +477,7 @@ aria-label="Search transcript" autocomplete="off">
 <input id="schedwhen" type="datetime-local"></label>
 <button id="schedbtn" type="button">Schedule</button>
 <span id="schedstate" role="status"></span>
-<div id="schedlist" aria-label="Scheduled messages"></div></div></form>
+<div id="schedfilters" hidden><input id="schedsearch" type="search" placeholder="Search pending scheduled messages" aria-label="Search pending scheduled messages"><label>When <select id="schedwhenfilter" aria-label="Filter scheduled messages by time"><option value="all">Any time</option><option value="overdue">Overdue</option><option value="today">Today</option><option value="tomorrow">Tomorrow</option><option value="week">This week</option><option value="later">Later</option></select></label><span id="schedstatus" role="status"></span></div><div id="schedlist" aria-label="Scheduled messages"></div></div></form>
 <div id="shortcutsmodal" hidden>
 <div class="shortcutscard" role="dialog" aria-modal="true" aria-labelledby="shortcutstitle">
 <h2 id="shortcutstitle">Keyboard shortcuts</h2>
@@ -1456,9 +1456,15 @@ function scheduledCleanList(raw) {
     if (typeof item.send_at !== "number" ||
         !isFinite(item.send_at)) continue;
     seen[item.id] = true;
-    out.push({ id: item.id,
+    var clean = { id: item.id,
       text: item.text.slice(0, 20000),
-      send_at: item.send_at });
+      send_at: item.send_at };
+    if (item.quote && typeof item.quote === "object" &&
+        typeof item.quote.text === "string" &&
+        item.quote.text.trim()) {
+      clean.quote_text = item.quote.text.slice(0, 2000);
+    }
+    out.push(clean);
   }
   out.sort(function (a, b) { return a.send_at - b.send_at; });
   return out;
@@ -1468,6 +1474,96 @@ function scheduledLabel(item, nowMs) {
   if (words.length > 80) words = words.slice(0, 80) + "...";
   return scheduledWhenText(item.send_at * 1000, nowMs) +
     " - " + words;
+}
+function scheduledDayStartMs(ms) {
+  var d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+function scheduledWhenBucket(sendAtMs, nowMs) {
+  if (typeof sendAtMs !== "number" || !isFinite(sendAtMs) ||
+      typeof nowMs !== "number" || !isFinite(nowMs)) {
+    return "unknown";
+  }
+  if (sendAtMs <= nowMs) return "overdue";
+  var today = scheduledDayStartMs(nowMs);
+  var tomorrow = scheduledDayStartMs(today + 86400000);
+  var dayAfter = scheduledDayStartMs(tomorrow + 86400000);
+  if (sendAtMs < tomorrow) return "today";
+  if (sendAtMs < dayAfter) return "tomorrow";
+  if (sendAtMs < today + 7 * 86400000) return "week";
+  return "later";
+}
+function filterScheduled(items, query, when, nowMs) {
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var want = when;
+  if (want !== "overdue" && want !== "today" &&
+      want !== "tomorrow" && want !== "week" &&
+      want !== "later") {
+    want = "all";
+  }
+  var shown = scheduledCleanList(items);
+  var matched = shown.filter(function (item) {
+    var bucket = scheduledWhenBucket(
+      item.send_at * 1000, nowMs);
+    if (want !== "all" && bucket !== want) return false;
+    if (q) {
+      var hay = [item.text, item.quote_text || "",
+        bucket, scheduledWhenText(item.send_at * 1000,
+          nowMs)].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+  return { items: matched, total: shown.length,
+    matching: matched.length, query: q, when: want };
+}
+function scheduledSearchHeader(panel) {
+  var p = panel || {};
+  var head = "Pending scheduled messages held by Devon: " +
+    (p.total || 0) + " pending — search covers their " +
+    "words (and any quoted words), not Devon's memory " +
+    "or full history. Reschedule +1h pushes the send " +
+    "time an hour later; reschedule tomorrow 9am sets " +
+    "that time.";
+  if (!p.total) {
+    return head + " Nothing scheduled yet — write a " +
+      "message, pick a date and time, and Schedule.";
+  }
+  var filters = [];
+  if (p.query) {
+    filters.push('matching "' + p.query + '"');
+  }
+  if (p.when && p.when !== "all") {
+    filters.push(p.when === "week" ? "this week"
+      : p.when);
+  }
+  if (filters.length) {
+    head += " Showing " + (p.matching || 0) + " " +
+      filters.join(", ") + ".";
+    if (!p.matching) {
+      head += " No pending scheduled message matches " +
+        "those filters.";
+    }
+  }
+  return head;
+}
+function rescheduleScheduledAt(kind, item, nowMs) {
+  var clean = scheduledCleanList([item]);
+  if (!clean.length || typeof nowMs !== "number" ||
+      !isFinite(nowMs)) return NaN;
+  if (kind === "1h") {
+    return Math.max(clean[0].send_at * 1000, nowMs) +
+      3600000;
+  }
+  if (kind === "tomorrow") {
+    var d = new Date(nowMs);
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+  return NaN;
 }
 /* scheduled:end */
 /* theme:start — pure theme logic, node-tested by extraction,
@@ -6899,14 +6995,35 @@ stopDictation();});
 function setSchedState(note){
 var e=document.getElementById("schedstate");
 if(e)e.textContent=note||"";}
+var schedItems=[];
 function renderScheduled(items){
+if(items!==undefined)schedItems=items;
 var box=document.getElementById("schedlist");if(!box)return;
+var search=document.getElementById("schedsearch");
+var whenF=document.getElementById("schedwhenfilter");
+var filters=document.getElementById("schedfilters");
+var panel=filterScheduled(schedItems,
+search?search.value:"",whenF?whenF.value:"all",Date.now());
+if(filters)filters.hidden=!panel.total;
+var status=document.getElementById("schedstatus");
+if(status)status.textContent=scheduledSearchHeader(panel);
 box.textContent="";
-scheduledCleanList(items).forEach(function(item){
+if(panel.total&&!panel.items.length){
+var empty=document.createElement("div");
+empty.textContent="No pending scheduled message matches "+
+"those filters.";box.appendChild(empty);return;}
+panel.items.forEach(function(item){
 var row=document.createElement("div");
 var label=document.createElement("span");
 label.textContent="Scheduled: "+
 scheduledLabel(item,Date.now())+" ";
+row.appendChild(label);
+[["1h","Reschedule +1h"],
+["tomorrow","Reschedule tomorrow 9am"]].forEach(function(pair){
+var sn=document.createElement("button");
+sn.type="button";sn.textContent=pair[1];
+sn.onclick=function(){rescheduleScheduled(item,pair[0]);};
+row.appendChild(sn);});
 var btn=document.createElement("button");
 btn.type="button";btn.textContent="Cancel";
 btn.onclick=function(){
@@ -6916,8 +7033,25 @@ setSchedState("Scheduled message cancelled - it "+
 "will not be sent.");refreshScheduled();
 }).catch(function(e){setSchedState(
 "Could not cancel: "+e.message);});};
-row.appendChild(label);row.appendChild(btn);
+row.appendChild(btn);
 box.appendChild(row);});}
+function rescheduleScheduled(item,kind){
+var atMs=rescheduleScheduledAt(kind,item,Date.now());
+var check=scheduledValidate(item.text,atMs,Date.now(),0);
+if(!check.ok){setSchedState(check.error);return;}
+call("/console/scheduled/reschedule",{method:"POST",
+body:JSON.stringify({id:item.id,send_at:atMs/1000})})
+.then(function(d){
+renderScheduled(d.scheduled||[]);
+setSchedState("Rescheduled - Devon will get it "+
+scheduledWhenText(atMs,Date.now())+
+". Cancel it below any time before then.");
+}).catch(function(e){setSchedState(
+"Could not reschedule: "+e.message);});}
+["schedsearch","schedwhenfilter"].forEach(function(id){
+var control=document.getElementById(id);
+if(control){control.oninput=function(){renderScheduled();};
+control.onchange=function(){renderScheduled();};}});
 function refreshScheduled(){
 return call("/console/scheduled",{method:"GET"})
 .then(function(d){renderScheduled(d.scheduled||[]);})
@@ -8103,6 +8237,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/react",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
+                        "/console/scheduled/reschedule",
                         "/console/reminders",
                         "/console/reminders/cancel",
                         "/console/reminders/snooze"):
@@ -8225,6 +8360,34 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              "id; nothing was changed"})
                 return
             status, result = adapter.cancel_scheduled(sched_id)
+            self._send_json(status, result)
+            return
+        if path == "/console/scheduled/reschedule":
+            # Only the scheduled id + new send time cross
+            # into the adapter; claimed words are ignored -
+            # the held message itself never changes here.
+            sched_id = payload.get("id")
+            if not isinstance(sched_id, str) or \
+                    not _ENTRY_ID_RE.match(sched_id):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_scheduled_id",
+                    "error": "id must be a scheduled "
+                             "message id; nothing was "
+                             "changed"})
+                return
+            send_at = payload.get("send_at")
+            if isinstance(send_at, bool) or \
+                    not isinstance(send_at, (int, float)):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_send_at",
+                    "error": "send_at must be a unix "
+                             "timestamp; nothing was "
+                             "changed"})
+                return
+            status, result = adapter.reschedule_scheduled(
+                sched_id, float(send_at))
             self._send_json(status, result)
             return
         if path == "/console/scheduled":
@@ -9654,6 +9817,80 @@ class WebAdapter(ChatAdapter):
             self._persist_scheduled_locked()
             return 200, {"ok": True,
                          "scheduled": [dict(i) for i in kept]}
+
+    def reschedule_scheduled(
+            self, sched_id: str, send_at: float, *,
+            now: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Move one pending scheduled send to a new time.
+
+        The scheduled id (and so the exactly-once dedupe
+        identity) and the held words/quote are unchanged;
+        only the send time moves. Past/too-far times, a
+        forged id, and a message firing right now refuse
+        in words with nothing changed. Rescheduling to
+        the time it already has answers the existing
+        item. The cap is untouched: reschedule never
+        creates a scheduled message.
+        """
+        now = time.time() if now is None else now
+        if send_at != send_at or \
+                send_at in (float("inf"), float("-inf")):
+            return 400, {"ok": False,
+                         "code": "invalid_send_at",
+                         "error": "that is not a real time; "
+                                  "nothing was changed"}
+        if send_at <= now + _SCHEDULED_MIN_LEAD_SECONDS:
+            return 400, {
+                "ok": False, "code": "send_at_in_past",
+                "error": "that time is in the past "
+                         "(or too close to now) - "
+                         "pick a future time; "
+                         "nothing was changed"}
+        if send_at > now + _SCHEDULED_MAX_AHEAD_SECONDS:
+            return 400, {
+                "ok": False, "code": "send_at_too_far",
+                "error": "that is more than a year "
+                         "ahead - pick a time "
+                         "within the next year; "
+                         "nothing was changed"}
+        with self._lock:
+            record = None
+            for item in self._scheduled:
+                if item["id"] == sched_id:
+                    record = item
+                    break
+            if record is None:
+                return 404, {
+                    "ok": False,
+                    "code": "scheduled_unknown",
+                    "error": "that scheduled message is "
+                             "not pending (it may already "
+                             "have been sent or cancelled); "
+                             "nothing was changed"}
+            if sched_id in self._scheduled_firing:
+                return 409, {
+                    "ok": False,
+                    "code": "scheduled_firing",
+                    "error": "that scheduled message is "
+                             "sending right now; nothing "
+                             "was changed"}
+            if float(record.get("send_at") or 0) == \
+                    float(send_at):
+                return 200, {
+                    "ok": True, "already_set": True,
+                    "scheduled_item": dict(record),
+                    "scheduled": [dict(i) for i in
+                                  self._scheduled]}
+            record["send_at"] = float(send_at)
+            self._scheduled.sort(
+                key=lambda i: i["send_at"])
+            self._persist_scheduled_locked()
+            return 200, {
+                "ok": True,
+                "scheduled_item": dict(record),
+                "scheduled": [dict(i) for i in
+                              self._scheduled]}
 
     def fire_due_scheduled(
             self, now: float | None = None) -> int:

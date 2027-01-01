@@ -1392,9 +1392,15 @@ function scheduledCleanList(raw) {
     if (typeof item.send_at !== "number" ||
         !isFinite(item.send_at)) continue;
     seen[item.id] = true;
-    out.push({ id: item.id,
+    var clean = { id: item.id,
       text: item.text.slice(0, 20000),
-      send_at: item.send_at });
+      send_at: item.send_at };
+    if (item.quote && typeof item.quote === "object" &&
+        typeof item.quote.text === "string" &&
+        item.quote.text.trim()) {
+      clean.quote_text = item.quote.text.slice(0, 2000);
+    }
+    out.push(clean);
   }
   out.sort(function (a, b) { return a.send_at - b.send_at; });
   return out;
@@ -1404,6 +1410,96 @@ function scheduledLabel(item, nowMs) {
   if (words.length > 80) words = words.slice(0, 80) + "...";
   return scheduledWhenText(item.send_at * 1000, nowMs) +
     " - " + words;
+}
+function scheduledDayStartMs(ms) {
+  var d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+function scheduledWhenBucket(sendAtMs, nowMs) {
+  if (typeof sendAtMs !== "number" || !isFinite(sendAtMs) ||
+      typeof nowMs !== "number" || !isFinite(nowMs)) {
+    return "unknown";
+  }
+  if (sendAtMs <= nowMs) return "overdue";
+  var today = scheduledDayStartMs(nowMs);
+  var tomorrow = scheduledDayStartMs(today + 86400000);
+  var dayAfter = scheduledDayStartMs(tomorrow + 86400000);
+  if (sendAtMs < tomorrow) return "today";
+  if (sendAtMs < dayAfter) return "tomorrow";
+  if (sendAtMs < today + 7 * 86400000) return "week";
+  return "later";
+}
+function filterScheduled(items, query, when, nowMs) {
+  var q = String(query === undefined || query === null
+    ? "" : query).trim().toLowerCase().slice(0, 200);
+  var want = when;
+  if (want !== "overdue" && want !== "today" &&
+      want !== "tomorrow" && want !== "week" &&
+      want !== "later") {
+    want = "all";
+  }
+  var shown = scheduledCleanList(items);
+  var matched = shown.filter(function (item) {
+    var bucket = scheduledWhenBucket(
+      item.send_at * 1000, nowMs);
+    if (want !== "all" && bucket !== want) return false;
+    if (q) {
+      var hay = [item.text, item.quote_text || "",
+        bucket, scheduledWhenText(item.send_at * 1000,
+          nowMs)].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+  return { items: matched, total: shown.length,
+    matching: matched.length, query: q, when: want };
+}
+function scheduledSearchHeader(panel) {
+  var p = panel || {};
+  var head = "Pending scheduled messages held by Devon: " +
+    (p.total || 0) + " pending — search covers their " +
+    "words (and any quoted words), not Devon's memory " +
+    "or full history. Reschedule +1h pushes the send " +
+    "time an hour later; reschedule tomorrow 9am sets " +
+    "that time.";
+  if (!p.total) {
+    return head + " Nothing scheduled yet — write a " +
+      "message, pick a date and time, and Schedule.";
+  }
+  var filters = [];
+  if (p.query) {
+    filters.push('matching "' + p.query + '"');
+  }
+  if (p.when && p.when !== "all") {
+    filters.push(p.when === "week" ? "this week"
+      : p.when);
+  }
+  if (filters.length) {
+    head += " Showing " + (p.matching || 0) + " " +
+      filters.join(", ") + ".";
+    if (!p.matching) {
+      head += " No pending scheduled message matches " +
+        "those filters.";
+    }
+  }
+  return head;
+}
+function rescheduleScheduledAt(kind, item, nowMs) {
+  var clean = scheduledCleanList([item]);
+  if (!clean.length || typeof nowMs !== "number" ||
+      !isFinite(nowMs)) return NaN;
+  if (kind === "1h") {
+    return Math.max(clean[0].send_at * 1000, nowMs) +
+      3600000;
+  }
+  if (kind === "tomorrow") {
+    var d = new Date(nowMs);
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+  return NaN;
 }
 /* scheduled:end */
 /* theme:start — pure theme logic, node-tested by extraction,
@@ -7507,15 +7603,48 @@ function lightboxDownloadName(m){
     var elx = $("chat-sched-state");
     if (elx) elx.textContent = note || "";
   }
+  var schedItems = [];
   function renderScheduled(items) {
+    if (items !== undefined) schedItems = items;
     var box = $("chat-sched-list");
     if (!box) return;
+    var search = $("chat-sched-search");
+    var whenF = $("chat-sched-whenfilter");
+    var filters = $("chat-sched-filters");
+    var panel = filterScheduled(schedItems,
+      search ? search.value : "",
+      whenF ? whenF.value : "all", Date.now());
+    if (filters) filters.hidden = !panel.total;
+    var status = $("chat-sched-status");
+    if (status) {
+      status.textContent = scheduledSearchHeader(panel);
+    }
     box.textContent = "";
-    scheduledCleanList(items).forEach(function (item) {
+    if (panel.total && !panel.items.length) {
+      var empty = document.createElement("div");
+      empty.textContent = "No pending scheduled " +
+        "message matches those filters.";
+      box.appendChild(empty);
+      return;
+    }
+    panel.items.forEach(function (item) {
       var row = document.createElement("div");
       var label = document.createElement("span");
       label.textContent = "Scheduled: " +
         scheduledLabel(item, Date.now()) + " ";
+      row.appendChild(label);
+      [["1h", "Reschedule +1h"],
+       ["tomorrow", "Reschedule tomorrow 9am"]]
+        .forEach(function (pair) {
+          var sn = document.createElement("button");
+          sn.type = "button";
+          sn.className = "btn btn-ghost";
+          sn.textContent = pair[1];
+          sn.addEventListener("click", function () {
+            rescheduleScheduled(item, pair[0]);
+          });
+          row.appendChild(sn);
+        });
       var btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-ghost";
@@ -7530,11 +7659,40 @@ function lightboxDownloadName(m){
           setSchedState("Could not cancel: " + e.message);
         });
       });
-      row.appendChild(label);
       row.appendChild(btn);
       box.appendChild(row);
     });
   }
+  function rescheduleScheduled(item, kind) {
+    var atMs = rescheduleScheduledAt(kind, item,
+      Date.now());
+    var check = scheduledValidate(item.text, atMs,
+      Date.now(), 0);
+    if (!check.ok) { setSchedState(check.error); return; }
+    api("/console/scheduled/reschedule", { method: "POST",
+      body: { id: item.id, send_at: atMs / 1000 } })
+      .then(function (d) {
+        renderScheduled((d && d.scheduled) || []);
+        setSchedState("Rescheduled - Devon will get it " +
+          scheduledWhenText(atMs, Date.now()) +
+          ". Cancel it below any time before then.");
+      }).catch(function (e) {
+        setSchedState("Could not reschedule: " +
+          e.message);
+      });
+  }
+  ["chat-sched-search", "chat-sched-whenfilter"]
+    .forEach(function (id) {
+      var control = $(id);
+      if (control) {
+        control.addEventListener("input", function () {
+          renderScheduled();
+        });
+        control.addEventListener("change", function () {
+          renderScheduled();
+        });
+      }
+    });
   function refreshScheduled() {
     return api("/console/scheduled", { method: "GET" })
       .then(function (d) {

@@ -2446,6 +2446,45 @@ class APIServer:
                 "POST", "/console/scheduled/cancel",
                 {"id": sched_id})
 
+        @self.route("POST", "/console/scheduled/reschedule",
+                    description="Reschedule one pending "
+                                "scheduled Devon "
+                                "web-console message to "
+                                "a new send time "
+                                "(owner only)")
+        def console_scheduled_reschedule(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            sched_id = body.get("id")
+            if not isinstance(sched_id, str) or \
+                    not _CONSOLE_ENTRY_RE.match(sched_id):
+                return 400, {"ok": False,
+                             "code":
+                                 "invalid_scheduled_id",
+                             "error": "id must be a "
+                                      "scheduled message "
+                                      "id; nothing was "
+                                      "changed"}
+            send_at = body.get("send_at")
+            if isinstance(send_at, bool) or \
+                    not isinstance(send_at, (int, float)):
+                return 400, {"ok": False,
+                             "code": "invalid_send_at",
+                             "error": "send_at must be a "
+                                      "unix timestamp; "
+                                      "nothing was "
+                                      "changed"}
+            # Only the scheduled id + new send time cross
+            # the bridge; the held words never change.
+            return server._console_call(
+                "POST", "/console/scheduled/reschedule",
+                {"id": sched_id,
+                 "send_at": float(send_at)})
+
         @self.route("POST", "/console/transcript/clear",
                     description="Clear the synced web-console "
                                 "transcript everywhere (owner only)")

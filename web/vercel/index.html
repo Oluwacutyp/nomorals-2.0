@@ -126,6 +126,11 @@
             <input id="chat-sched-when" type="datetime-local"></label>
           <button id="chat-sched-btn" class="btn btn-ghost" type="button">Schedule</button>
           <span id="chat-sched-state" class="field-hint" role="status"></span>
+          <div id="chat-sched-filters" hidden>
+            <input id="chat-sched-search" type="search" placeholder="Search pending scheduled messages" aria-label="Search pending scheduled messages">
+            <label>When <select id="chat-sched-whenfilter" aria-label="Filter scheduled messages by time"><option value="all">Any time</option><option value="overdue">Overdue</option><option value="today">Today</option><option value="tomorrow">Tomorrow</option><option value="week">This week</option><option value="later">Later</option></select></label>
+            <span id="chat-sched-status" role="status"></span>
+          </div>
           <div id="chat-sched-list" aria-label="Scheduled messages"></div>
         </div>
       </form>
