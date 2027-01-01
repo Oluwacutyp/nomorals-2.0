@@ -189,9 +189,10 @@ class MsgDeepLinkWiringTests(unittest.TestCase):
             self.assertIn("That message was deleted.",
                           source)
             self.assertIn("scrollIntoView", source)
-            # sync composes panels + message, query dropped
-            self.assertIn("msgDeepLinkHash(panelNavStack,",
-                          source)
+            # sync composes panels + message + thread,
+            # query dropped
+            self.assertIn(
+                "threadDeepLinkHash(panelNavStack,", source)
             self.assertIn("location.pathname + want",
                           source)
             self.assertNotIn("location.search", source)
@@ -201,8 +202,12 @@ class MsgDeepLinkWiringTests(unittest.TestCase):
         self.assertIn("msgcurrent", CONSOLE)
         self.assertIn(".row.msgcurrent", CONSOLE)
         # pending jump repaints after transcript render
-        self.assertIn("msgDeepLinkPaint();\n  }", JS)
-        self.assertIn("msgDeepLinkPaint();}", CONSOLE)
+        self.assertIn(
+            "msgDeepLinkPaint();\n"
+            "    threadDeepLinkPaint();\n  }", JS)
+        self.assertIn(
+            "msgDeepLinkPaint();threadDeepLinkPaint();}",
+            CONSOLE)
 
 
 if __name__ == "__main__":

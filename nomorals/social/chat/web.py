@@ -1759,7 +1759,8 @@ function panelDeepLinkParse(hash) {
       i++;
       continue;
     }
-    if (parts[i] === "msg") { i++; continue; }
+    if (parts[i] === "msg" ||
+        parts[i] === "thread") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1811,7 +1812,8 @@ function msgDeepLinkParse(hash) {
   var dropped = 0;
   var msgDropped = false;
   for (var i = 1; i < parts.length; i++) {
-    if (parts[i] === "panel") { i++; continue; }
+    if (parts[i] === "panel" ||
+        parts[i] === "thread") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1851,6 +1853,87 @@ function msgDeepLinkInvalidText() {
     "was dropped from the address.";
 }
 /* msg-deeplink:end */
+/* thread-deeplink:start — pure thread deep-link
+ * logic, node-tested by extraction, identical in
+ * both UIs. An open reply thread lives in the hash
+ * as #/chat/thread/<focus-id>, composed after any
+ * open panels and message
+ * (#/chat/panel/home/msg/<id>/thread/<id>) so panel,
+ * message and thread links never clobber each other.
+ * Only a clean focus id (the same shape the
+ * transcript cleaner keeps) ever enters or leaves
+ * the hash — no message words, descriptors or
+ * credentials — and junk, duplicate or
+ * credential-shaped segments are dropped and
+ * counted, never echoed. The link only opens within
+ * the retained transcript window; an older or
+ * cleared focus is named as missing, not invented. */
+function threadDeepLinkCleanId(id) {
+  return msgDeepLinkCleanId(id);
+}
+function threadDeepLinkEntryId(entry) {
+  if (!entry || entry.queued === true ||
+      entry.undelivered === true) return "";
+  return threadDeepLinkCleanId(entry.id);
+}
+function threadDeepLinkHash(stack, msgId, threadId) {
+  var base = msgDeepLinkHash(stack, msgId);
+  var clean = threadDeepLinkCleanId(threadId);
+  return clean ? base + "/thread/" + clean : base;
+}
+function threadDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = parts[0] || "chat";
+  var thread = "";
+  var dropped = 0;
+  var threadDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg") {
+      i++;
+      continue;
+    }
+    if (parts[i] === "thread") {
+      var clean = threadDeepLinkCleanId(parts[i + 1]);
+      if (view === "chat" && clean && !thread) {
+        thread = clean;
+      } else {
+        dropped++;
+        threadDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, thread: thread,
+    dropped: dropped, threadDropped: threadDropped};
+}
+function threadDeepLinkUrl(origin, pathname, stack,
+    msgId, threadId) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path +
+    threadDeepLinkHash(stack, msgId, threadId);
+}
+function threadDeepLinkFeedback(ok) {
+  return ok ? "Thread link copied" :
+    "Copy failed — copy the address bar link";
+}
+function threadDeepLinkMissingText() {
+  return "That thread's message is not in this " +
+    "browser's retained transcript window yet — if " +
+    "it syncs here, this link will open its thread; " +
+    "older or cleared messages will not appear.";
+}
+function threadDeepLinkInvalidText() {
+  return "That thread link was not valid, so it " +
+    "was dropped from the address.";
+}
+/* thread-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -8306,10 +8389,17 @@ if(e._node.scrollIntoView)
 e._node.scrollIntoView({block:"center",behavior:"smooth"});}
 function closeThread(){
 var bar=document.getElementById("threadbar");
-if(bar){bar.innerHTML="";bar.hidden=true;}}
+if(bar){bar.innerHTML="";bar.hidden=true;}
+if(typeof threadDeepLinkId==="string"&&threadDeepLinkId){
+threadDeepLinkId="";threadDeepLinkPending="";
+panelDeepLinkSync();}}
 function openThread(entry){
 var bar=document.getElementById("threadbar");
 if(!bar||!entry)return;
+threadDeepLinkId=threadDeepLinkEntryId(entry)||
+threadDeepLinkCleanId(entry.id);
+if(threadDeepLinkPending!==threadDeepLinkId)
+threadDeepLinkPending="";
 var thread=buildThread(transcript,entry.id);
 bar.innerHTML="";
 if(!thread){bar.hidden=false;
@@ -8317,7 +8407,7 @@ var empty=document.createElement("div");
 empty.className="threadempty";
 empty.textContent="That message is not in this browser's "+
 "retained window, so its thread cannot be shown.";
-bar.appendChild(empty);return;}
+bar.appendChild(empty);panelDeepLinkSync();return;}
 var head=document.createElement("div");
 head.className="threadhead";
 var title=document.createElement("span");
@@ -8327,7 +8417,20 @@ head.appendChild(title);
 var close=document.createElement("button");close.type="button";
 close.className="threadclose";close.textContent="Close thread";
 close.onclick=function(){closeThread();};
-head.appendChild(close);bar.appendChild(head);
+head.appendChild(close);
+var threadLink=document.createElement("button");
+threadLink.type="button";
+threadLink.className="threadcopylink";
+threadLink.textContent="Copy thread link";
+if(threadLink.setAttribute)threadLink.setAttribute(
+"aria-label","Copy link to this thread");
+threadLink.onclick=function(){
+var url=threadDeepLinkUrl(location.origin,
+location.pathname,panelNavStack,msgDeepLinkId,
+threadDeepLinkId);
+copyTextToClipboard(url,threadLink,
+threadDeepLinkFeedback,"Copy thread link");};
+head.appendChild(threadLink);bar.appendChild(head);
 thread.items.forEach(function(item){
 var row=document.createElement("div");
 row.className="threaditem"+
@@ -8345,7 +8448,8 @@ jump.onclick=function(){jumpToThreadItem(item);};
 row.appendChild(jump);}
 bar.appendChild(row);});
 bar.hidden=false;
-if(bar.scrollIntoView)bar.scrollIntoView({block:"center"});}
+if(bar.scrollIntoView)bar.scrollIntoView({block:"center"});
+panelDeepLinkSync();}
 function threadButton(e){
 if(!hasThread(transcript,e))return null;
 var b=document.createElement("button");b.type="button";
@@ -8475,7 +8579,7 @@ searchFiltersActive(currentSearchFilters())))
 applyTranscriptSearch(false);
 if(!wasNearAll)window.scrollTo(0,prevY);
 else window.scrollTo(0,document.body.scrollHeight);
-refreshUnread(true);msgDeepLinkPaint();}
+refreshUnread(true);msgDeepLinkPaint();threadDeepLinkPaint();}
 /* Offline outbox DOM: queued sends persist in localStorage
  * (payload included, bounds in the pure block above), render
  * as queued transcript entries with a Cancel button, and
@@ -11377,6 +11481,20 @@ PANEL_NAV.forEach(function (e) {
 var panelDeepLinkApplying = false;
 var msgDeepLinkId = "";
 var msgDeepLinkPending = "";
+var threadDeepLinkId = "";
+var threadDeepLinkPending = "";
+function threadDeepLinkPaint() {
+  if (typeof threadDeepLinkPending !== "string" ||
+      !threadDeepLinkPending) return false;
+  var found = null;
+  transcript.forEach(function (e) {
+    if (e.id === threadDeepLinkPending) found = e;
+  });
+  if (!found) return false;
+  threadDeepLinkPending = "";
+  openThread(found);
+  return found;
+}
 function msgDeepLinkPaint() {
   if (typeof msgDeepLinkId !== "string" ||
       !msgDeepLinkId) return false;
@@ -11406,8 +11524,8 @@ function panelDeepLinkSync() {
   if (panelDeepLinkApplying) return;
   if (typeof location === "undefined" ||
       typeof history === "undefined") return;
-  var want = msgDeepLinkHash(panelNavStack,
-    msgDeepLinkId);
+  var want = threadDeepLinkHash(panelNavStack,
+    msgDeepLinkId, threadDeepLinkId);
   if (location.hash !== want) {
     try {
       history.replaceState(null, "",
@@ -11420,6 +11538,8 @@ function panelDeepLinkApply() {
   var parsed = panelDeepLinkParse(location.hash);
   if (parsed.view !== "chat") return;
   var msgParsed = msgDeepLinkParse(location.hash);
+  var threadParsed =
+    threadDeepLinkParse(location.hash);
   var target = parsed.panels;
   if (!(panelDeepLinkSame(target, panelNavOpenKeys()) &&
       panelDeepLinkSame(target, panelNavStack))) {
@@ -11459,6 +11579,21 @@ function panelDeepLinkApply() {
     meta.textContent = msgDeepLinkMissingText();
   } else if (msgFound && msgFound.deleted) {
     meta.textContent = "That message was deleted.";
+  }
+  if (threadParsed.thread) {
+    threadDeepLinkId = threadParsed.thread;
+    threadDeepLinkPending = threadParsed.thread;
+    if (!threadDeepLinkPaint()) {
+      openThread({ id: threadParsed.thread });
+      meta.textContent = threadDeepLinkMissingText();
+    }
+  } else {
+    if (threadDeepLinkId) closeThread();
+    threadDeepLinkId = "";
+    threadDeepLinkPending = "";
+    if (threadParsed.threadDropped) {
+      meta.textContent = threadDeepLinkInvalidText();
+    }
   }
   panelDeepLinkSync();
 }
