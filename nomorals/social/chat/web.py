@@ -20547,6 +20547,86 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             meta["web_attachment_id"] = descriptors[0]["id"]
             meta["web_attachment_ids"] = [
                 d["id"] for d in descriptors]
+        # Claim the send atomically before recording. The
+        # intake dedupe/cancel checks ran before quote
+        # resolution and attachment decode/store, so a
+        # concurrent duplicate, a cancel from another
+        # device, or a quote-parent delete landing in that
+        # window must be re-checked here - otherwise the
+        # duplicate delivers twice, the cancelled send
+        # delivers after a 200, and deleted words ride as
+        # the quote. A duplicate/cancel/refusal drops this
+        # attempt's stored attachment copies.
+        claimed = False
+        if client_id:
+            claim_kind, duplicate = adapter.claim_send(
+                client_id)
+            if claim_kind != "claimed":
+                for stored in descriptors:
+                    adapter._drop_media_entry(stored["id"])
+                if claim_kind == "duplicate":
+                    assert duplicate is not None
+                    if session_id:
+                        adapter.note_session(
+                            adapter.chat.key, session_id)
+                    self._send_json(200, duplicate)
+                else:
+                    self._send_json(409, {
+                        "ok": False,
+                        "code": "outbox_cancelled",
+                        "error": "that queued message "
+                                 "was cancelled on "
+                                 "another device \u2014 it "
+                                 "was not sent"})
+                return
+            claimed = True
+        if quote is not None:
+            fresh_quote = adapter.resolve_quote(quote["id"])
+            if fresh_quote is None or \
+                    fresh_quote.get("deleted") is True:
+                for stored in descriptors:
+                    adapter._drop_media_entry(stored["id"])
+                if claimed:
+                    adapter.release_send_claim(client_id)
+                deleted = fresh_quote is not None
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "reply_target_deleted"
+                            if deleted else
+                            "reply_target_unknown",
+                    "error": "the message you are "
+                             "replying to was deleted "
+                             "\u2014 cancel the reply "
+                             "and resend; nothing was "
+                             "sent" if deleted else
+                             "the message you are "
+                             "replying to is not in the "
+                             "synced transcript (it may "
+                             "have been cleared or aged "
+                             "out) \u2014 cancel the "
+                             "reply and resend; nothing "
+                             "was sent"})
+                return
+            if fresh_quote != quote:
+                # Parent edited mid-send: Devon and the
+                # record get the current words, not the
+                # superseded snapshot from intake.
+                quote = fresh_quote
+                from .notification_ledger import \
+                    redact_phones as _redact
+                quoted_text = _redact(quote["text"])
+                meta.pop("quoted_text_truncated", None)
+                if quote.get("text_truncated") is True:
+                    quoted_text += "\u2026"
+                    meta["quoted_text_truncated"] = True
+                meta["quoted_text"] = quoted_text
+                meta["reply_to_text"] = quoted_text
+                meta["reply_to_sender"] = {
+                    "id": quote["role"],
+                    "name": "Devon"
+                            if quote["role"] == "devon"
+                            else "you",
+                }
         message = ChatMessage(
             chat=adapter.chat,
             incoming=True,
@@ -20569,14 +20649,20 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         if descriptors and not entry_text.strip():
             entry_text = " ".join(
                 f"[{d['kind']}: {d['name']}]" for d in descriptors)
-        entry = adapter.record_transcript(
-            "you", entry_text, media=descriptors or None,
-            quote=quote, device=payload.get("device"))
-        # Remember before delivery: the recorded entry is the
-        # delivery claim a retry dedupes against, and _deliver
-        # isolates handler errors rather than raising here.
-        adapter.remember_delivered(
-            client_id, entry, descriptors, quote)
+        try:
+            entry = adapter.record_transcript(
+                "you", entry_text,
+                media=descriptors or None,
+                quote=quote, device=payload.get("device"))
+            # Remember before delivery: the recorded entry
+            # is the delivery claim a retry dedupes
+            # against, and _deliver isolates handler
+            # errors rather than raising here.
+            adapter.remember_delivered(
+                client_id, entry, descriptors, quote)
+        finally:
+            if claimed:
+                adapter.release_send_claim(client_id)
         adapter._deliver(adapter._handler, message)
         reply: dict[str, Any] = {"ok": True,
                                  "chat": message.chat.key,
@@ -20955,6 +21041,15 @@ class WebAdapter(ChatAdapter):
         #: offline-outbox retries; bounded, persisted with the
         #: transcript, descriptors only (never bytes/paths).
         self._delivered: list[dict[str, Any]] = []
+        #: In-flight send claims {client_id: Event}: a send
+        #: that passed intake (quote resolved, attachments
+        #: stored) claims its client_id atomically just
+        #: before recording, re-checking dedupe/cancel at
+        #: claim time. A concurrent duplicate waits for the
+        #: claim, then answers the original entry; a cancel
+        #: landing after the claim refuses in words instead
+        #: of answering 200 and delivering anyway.
+        self._send_claims: dict[str, threading.Event] = {}
         #: Pending scheduled sends [{id, text, send_at,
         #: created_ts, quote?}] held server-side until due,
         #: persisted beside the transcript so a restart
@@ -21827,25 +21922,65 @@ class WebAdapter(ChatAdapter):
         never delivered (or aged out of the bounded window).
         """
         with self._lock:
-            if self._rebuild_delivered_locked():
-                self._persist_transcript_locked()
-            for rec in self._delivered:
-                if rec["client_id"] == client_id:
-                    reply: dict[str, Any] = {
-                        "ok": True, "duplicate": True,
-                        "chat": self.chat.key,
-                        "entry_id": rec["entry_id"],
-                        "seq": rec["seq"],
-                        "ts": rec.get("ts", 0)}
-                    atts = rec.get("attachments") or []
-                    if atts:
-                        reply["media"] = atts[0]
-                        reply["attachments"] = atts
-                    if rec.get("quote") is not None:
-                        reply["reply_to"] = rec["quote"]["id"]
-                        reply["quote"] = rec["quote"]
-                    return reply
+            return self._delivered_reply_locked(client_id)
+
+    def _delivered_reply_locked(
+            self, client_id: str) -> dict[str, Any] | None:
+        if self._rebuild_delivered_locked():
+            self._persist_transcript_locked()
+        for rec in self._delivered:
+            if rec["client_id"] == client_id:
+                reply: dict[str, Any] = {
+                    "ok": True, "duplicate": True,
+                    "chat": self.chat.key,
+                    "entry_id": rec["entry_id"],
+                    "seq": rec["seq"],
+                    "ts": rec.get("ts", 0)}
+                atts = rec.get("attachments") or []
+                if atts:
+                    reply["media"] = atts[0]
+                    reply["attachments"] = atts
+                if rec.get("quote") is not None:
+                    reply["reply_to"] = rec["quote"]["id"]
+                    reply["quote"] = rec["quote"]
+                return reply
         return None
+
+    def claim_send(
+            self, client_id: str
+            ) -> tuple[str, dict[str, Any] | None]:
+        """Atomically claim one send for recording.
+
+        ("claimed", None): this caller records + remembers,
+        then release_send_claim. ("duplicate", reply): the
+        send already delivered - answer the original, deliver
+        nothing. ("cancelled", None): a cancel tombstone
+        landed before the claim - it wins, send nothing.
+        A concurrent send holding the claim is waited out
+        (the claim covers only record + remember, never the
+        runtime delivery), then dedupe/cancel re-check, so
+        two tabs flushing the same client_id deliver once.
+        """
+        while True:
+            with self._lock:
+                if client_id in self._outbox_cancelled:
+                    return "cancelled", None
+                duplicate = self._delivered_reply_locked(
+                    client_id)
+                if duplicate is not None:
+                    return "duplicate", duplicate
+                event = self._send_claims.get(client_id)
+                if event is None:
+                    self._send_claims[client_id] = \
+                        threading.Event()
+                    return "claimed", None
+            event.wait(5)
+
+    def release_send_claim(self, client_id: str) -> None:
+        with self._lock:
+            event = self._send_claims.pop(client_id, None)
+        if event is not None:
+            event.set()
 
     def remember_delivered(
             self, client_id: str, entry: dict[str, Any],
@@ -24228,6 +24363,19 @@ class WebAdapter(ChatAdapter):
                     "error": "that queued message "
                              "already reached Devon "
                              "— it cannot be "
+                             "cancelled or queued "
+                             "again",
+                    **self._outbox_snapshot_locked()}
+            if raw_action in ("register", "cancel") \
+                    and raw_client_id in \
+                    self._send_claims:
+                return 409, {
+                    "ok": False,
+                    "code":
+                        "outbox_already_delivered",
+                    "error": "that queued message "
+                             "is sending right now "
+                             "\u2014 it cannot be "
                              "cancelled or queued "
                              "again",
                     **self._outbox_snapshot_locked()}
