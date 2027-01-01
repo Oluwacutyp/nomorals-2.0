@@ -233,8 +233,9 @@ process.stdout.write(JSON.stringify(out));
                 "nav.hidden = list.length < 2", source)
             self.assertIn("recentsClear", source)
             self.assertIn(
-                "localStorage.removeItem(RECENTS_KEY)",
-                source)
+                "recentsQueue({hash: entry.hash, "
+                "clear: true})", source)
+            self.assertIn("recentsNoteSync(", source)
             # Recorded wherever breadcrumbs render:
             # every hash write and route/panel apply.
             self.assertGreaterEqual(

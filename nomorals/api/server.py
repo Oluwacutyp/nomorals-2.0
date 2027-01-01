@@ -2246,6 +2246,46 @@ class APIServer:
                 "POST", "/console/favourites",
                 {"hash": fav_hash, "pinned": pinned})
 
+        @self.route("POST", "/console/recents",
+                    description="Record one synced "
+                                "Devon web-console "
+                                "recent place, or "
+                                "clear the others "
+                                "(owner only)")
+        def console_recents(body: dict[str, Any],
+                            query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            recent_hash = body.get("hash")
+            if not isinstance(recent_hash, str) or \
+                    not recent_hash or \
+                    len(recent_hash) > 800:
+                return 400, {"ok": False,
+                             "code": "invalid_recent",
+                             "error": "hash must be a "
+                                      "canonical "
+                                      "recent-place "
+                                      "link; nothing "
+                                      "was changed"}
+            clear = body.get("clear")
+            if not isinstance(clear, bool):
+                return 400, {"ok": False,
+                             "code": "invalid_clear",
+                             "error": "clear must be "
+                                      "true or false; "
+                                      "nothing was "
+                                      "changed"}
+            # Only hash + clear cross the bridge; the
+            # adapter re-validates the canonical
+            # grammar, so claimed labels, search
+            # words or credential-shaped segments
+            # cannot ride along.
+            return server._console_call(
+                "POST", "/console/recents",
+                {"hash": recent_hash, "clear": clear})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "

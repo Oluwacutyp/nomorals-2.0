@@ -156,6 +156,17 @@ its own HTTP in-process). Endpoints, all JSON:
   pinned list on every device. Clear-everywhere
   keeps favourites: they are places, not
   messages.
+* ``POST /console/recents {"hash", "clear"}``
+  records one recent-place visit (most recent
+  first, bounded at eight, oldest evicted) or,
+  with ``clear``, forgets every other recent
+  place everywhere. Held server-side as
+  canonical hashes only under the same
+  re-validated grammar and ride every
+  ``GET /console/transcript`` as ``recents``
+  hashes, labels rebuilt per device — the same
+  recent list on every device. Clear-everywhere
+  keeps recents: they are places, not messages.
 * ``POST /console/reminders {"id", "remind_at"}`` sets a
   remind-me on any synced entry (either role; bounded count
   with an honest cap refusal, forged ids refuse, a deleted
@@ -3013,7 +3024,12 @@ function breadcrumbNoteText() {
  * same rebuild; anything forged, stale-shaped
  * or search-carrying is dropped, never echoed.
  * Most recent first, duplicates move to the
- * front, capped. */
+ * front, capped. The list syncs through Devon
+ * as hashes only (labels rebuilt per device);
+ * visits and Clear made offline queue in this
+ * browser and flush when Devon answers, and a
+ * first-sync seed never evicts another
+ * device's recents. */
 var RECENTS_CAP = 8;
 function recentEntry(hash) {
   var raw = typeof hash === "string" ? hash : "";
@@ -3065,11 +3081,81 @@ function nextRecents(recents, hash) {
     });
   return [entry].concat(rest).slice(0, RECENTS_CAP);
 }
+function cleanRecentHashes(raw) {
+  /* The synced list crosses devices as hashes
+   * only; labels are rebuilt here from the
+   * breadcrumb trail, so a claimed label, search
+   * words or junk can never ride along. A hash
+   * whose rebuild differs is dropped. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (hash) {
+    if (typeof hash !== "string") return;
+    var entry = recentEntry(hash);
+    if (entry.hash !== hash) return;
+    if (out.some(function (kept) {
+      return kept.hash === hash;
+    })) return;
+    out.push(entry);
+  });
+  return out.slice(0, RECENTS_CAP);
+}
+function cleanRecentOps(raw) {
+  /* Pending visit/clear ops queued while Devon
+   * is unreachable; revalidated like stored
+   * entries. A clear forgets every earlier op;
+   * a repeat visit keeps only its last place in
+   * the queue. */
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  raw.forEach(function (op) {
+    if (!op || typeof op !== "object" ||
+        typeof op.hash !== "string" ||
+        typeof op.clear !== "boolean") return;
+    if (recentEntry(op.hash).hash !== op.hash) {
+      return;
+    }
+    if (op.clear) {
+      out = [{hash: op.hash, clear: true}];
+      return;
+    }
+    out = out.filter(function (kept) {
+      return kept.clear || kept.hash !== op.hash;
+    });
+    out.push({hash: op.hash, clear: false});
+  });
+  return out.slice(-RECENTS_CAP * 2);
+}
+function applyRecentOps(list, ops) {
+  var out = cleanRecents(list);
+  cleanRecentOps(ops).forEach(function (op) {
+    out = op.clear ? [recentEntry(op.hash)]
+      : nextRecents(out, op.hash);
+  });
+  return out;
+}
+function recentSeedPlan(synced, local) {
+  /* First sync on a browser that visited places
+   * locally: seed an empty synced list oldest
+   * first (so the most recent visit ends
+   * first). A synced list that already has
+   * places is adopted as-is — a stale browser
+   * never evicts another device's recents;
+   * where you are now is recorded either way. */
+  if (cleanRecents(synced).length) return [];
+  return cleanRecents(local).slice().reverse()
+    .map(function (entry) {
+      return {hash: entry.hash, clear: false};
+    });
+}
 function recentsNoteText() {
-  return "Recent places in this browser — " +
-    "search words are never stored. Clear " +
-    "forgets the others; where you are now " +
-    "starts the list again.";
+  return "Recent places synced through Devon " +
+    "— the same list on every device, search " +
+    "words are never stored. Clear forgets " +
+    "the others everywhere; where you are " +
+    "now starts the list again. Visits made " +
+    "while Devon is unreachable stay in this " +
+    "browser and sync when it answers.";
 }
 /* recents:end */
 /* favourites:start — pure pinned-places
@@ -3462,22 +3548,109 @@ function favouritesEntry(nav, entry, current,
   nav.appendChild(drop);
 }
 var RECENTS_KEY = "devon.web.recents.v1";
+var RECENTS_OPS_KEY = "devon.web.recents.ops.v1";
+var RECENTS_MERGED_KEY =
+  "devon.web.recents.merged.v1";
+var recentsBase = null;
+var recentsPost = null;
+var recentsFlushing = false;
+var recentsSyncError = "";
+var recentsRecorded = "";
+function recentsStored() {
+  return cleanRecents(
+    favouritesRead(RECENTS_KEY, []));
+}
+function recentsOps() {
+  return cleanRecentOps(
+    favouritesRead(RECENTS_OPS_KEY, []));
+}
+function recentsList() {
+  var base = recentsBase === null
+    ? recentsStored() : recentsBase;
+  return applyRecentOps(base, recentsOps());
+}
+function recentsQueue(op) {
+  var ops = op.clear ? [op]
+    : recentsOps().filter(function (kept) {
+        return kept.clear ||
+          kept.hash !== op.hash;
+      }).concat([op]);
+  favouritesWrite(RECENTS_OPS_KEY, ops);
+}
+function recentsRecord(hash) {
+  /* Record a visit only when the place changed
+   * in this tab, so adopting another device's
+   * list on sync never starts a flip-flop of
+   * recordings between idle devices. */
+  var entry = recentEntry(hash);
+  if (recentsRecorded === entry.hash) return;
+  recentsRecorded = entry.hash;
+  var list = recentsList();
+  if (list.length &&
+      list[0].hash === entry.hash) return;
+  recentsQueue({hash: entry.hash, clear: false});
+  recentsSyncError = "";
+  recentsFlush();
+}
+function recentsFlush() {
+  if (recentsFlushing || !recentsPost) return;
+  var ops = recentsOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  recentsFlushing = true;
+  var ok = false;
+  recentsPost(op).then(function (d) {
+    ok = true;
+    favouritesWrite(RECENTS_OPS_KEY,
+      recentsOps().filter(function (kept) {
+        return kept.hash !== op.hash ||
+          kept.clear !== op.clear;
+      }));
+    if (d && Array.isArray(d.recents)) {
+      recentsBase = cleanRecentHashes(d.recents);
+      favouritesWrite(RECENTS_KEY, recentsBase);
+    }
+    recentsSyncError = "";
+  }).catch(function () {
+    recentsSyncError = "Not synced yet " +
+      "— kept in this browser until Devon " +
+      "is reachable.";
+  }).then(function () {
+    recentsFlushing = false;
+    recentsRender();
+    if (ok) recentsFlush();
+  });
+}
+function recentsNoteSync(rawHashes) {
+  if (!Array.isArray(rawHashes)) return;
+  var synced = cleanRecentHashes(rawHashes);
+  var merged = false;
+  try {
+    merged = localStorage.getItem(
+      RECENTS_MERGED_KEY) === "1";
+  } catch (e) { /* treat as unmerged */ }
+  if (!merged) {
+    recentSeedPlan(synced, recentsStored())
+      .forEach(recentsQueue);
+    try {
+      localStorage.setItem(
+        RECENTS_MERGED_KEY, "1");
+    } catch (e) { /* seed may re-queue; ops dedupe */ }
+  }
+  recentsBase = synced;
+  favouritesWrite(RECENTS_KEY, synced);
+  recentsRender();
+  recentsFlush();
+}
 function recentsRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
   var nav = document.getElementById("recents");
   if (!nav) return;
-  var stored = [];
-  try {
-    stored = JSON.parse(
-      localStorage.getItem(RECENTS_KEY) || "[]");
-  } catch (e) { stored = []; }
+  recentsRecord(location.hash || "");
   var current = recentEntry(location.hash || "");
-  var list = nextRecents(stored, location.hash || "");
-  try {
-    localStorage.setItem(RECENTS_KEY,
-      JSON.stringify(list));
-  } catch (e) { /* recents are best-effort */ }
+  var list = recentsList();
+  favouritesWrite(RECENTS_KEY, list);
   nav.textContent = "";
   var title = document.createElement("span");
   title.className = "recent-title";
@@ -3507,13 +3680,23 @@ function recentsRender() {
   clear.title = recentsNoteText();
   clear.addEventListener("click", recentsClear);
   nav.appendChild(clear);
-  nav.hidden = list.length < 2;
+  if (recentsSyncError) {
+    var err = document.createElement("span");
+    err.className = "recent-clear";
+    err.textContent = recentsSyncError;
+    nav.appendChild(err);
+  }
+  nav.hidden = list.length < 2 && !recentsSyncError;
 }
 function recentsClear() {
-  try {
-    localStorage.removeItem(RECENTS_KEY);
-  } catch (e) { /* nothing stored to forget */ }
+  var entry = recentEntry(
+    typeof location === "undefined" ? ""
+      : location.hash || "");
+  recentsRecorded = entry.hash;
+  recentsQueue({hash: entry.hash, clear: true});
+  recentsSyncError = "";
   recentsRender();
+  recentsFlush();
 }
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
@@ -12259,7 +12442,8 @@ else meta.textContent="That did not reach Devon: "+e.message;}
    (clear everywhere) drops this browser's synced copy; the local
    floor keeps a this-browser clear from being resurrected. */
 favouritesPost=function(op){return call("/console/favourites",{method:"POST",body:JSON.stringify({hash:op.hash,pinned:op.pinned})});};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw){favouritesNoteSync(favouritesRaw);var known={},changed=false;
+recentsPost=function(op){return call("/console/recents",{method:"POST",body:JSON.stringify({hash:op.hash,clear:op.clear})});};
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -12318,10 +12502,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -13739,6 +13923,17 @@ _MAX_FAVOURITES = register_cap(
     protective=True,
 )
 
+#: Recent-place bound: visited places synced
+#: through Devon as canonical hashes only.
+_MAX_RECENTS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_RECENTS",
+    8,
+    area="social",
+    what="recent places synced through the web "
+         "console",
+    protective=True,
+)
+
 _FAVOURITE_PANELS = frozenset({
     "saved", "remind", "gallery", "links", "code",
     "reactions", "threads", "outbox", "undelivered",
@@ -14445,6 +14640,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/transcript/save",
                         "/console/transcript/react",
                         "/console/favourites",
+                        "/console/recents",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/scheduled/reschedule",
@@ -14739,6 +14935,34 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # device, so forged words cannot ride.
             status, result = adapter.set_favourite(
                 fav_hash, pinned)
+            self._send_json(status, result)
+            return
+        if path == "/console/recents":
+            recent_hash = payload.get("hash")
+            if not _clean_favourite_hash(recent_hash):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_recent",
+                    "error": "hash must be a "
+                             "canonical recent-place "
+                             "link; nothing was "
+                             "changed"})
+                return
+            clear = payload.get("clear")
+            if not isinstance(clear, bool):
+                self._send_json(400, {
+                    "ok": False,
+                    "code": "invalid_clear",
+                    "error": "clear must be true or "
+                             "false; nothing was "
+                             "changed"})
+                return
+            # Only hash + clear cross into the
+            # adapter; a claimed label is ignored —
+            # labels rebuild from the hash per
+            # device, so forged words cannot ride.
+            status, result = adapter.set_recent(
+                recent_hash, clear)
             self._send_json(status, result)
             return
         if path == "/console/transcript/react":
@@ -15254,6 +15478,12 @@ class WebAdapter(ChatAdapter):
         #: canonical hashes only — labels rebuild
         #: per device, so no claimed words sync.
         self._favourites: list[dict[str, Any]] = []
+        #: Recent-place records [{hash,
+        #: visited_ts}], most recently visited
+        #: first, canonical hashes only — labels
+        #: rebuild per device, so no claimed
+        #: words sync.
+        self._recents: list[dict[str, Any]] = []
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -15612,6 +15842,7 @@ class WebAdapter(ChatAdapter):
             "pins": self._pins,
             "saved": self._saved,
             "favourites": self._favourites,
+            "recents": self._recents,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -15778,6 +16009,28 @@ class WebAdapter(ChatAdapter):
                     "pinned_ts": pinned_ts})
         self._favourites = favourites[
             :_MAX_FAVOURITES or 12]
+        recents: list[dict[str, Any]] = []
+        raw_recents = parsed.get("recents")
+        if isinstance(raw_recents, list):
+            seen_recents: set[str] = set()
+            for raw_item in raw_recents:
+                if not isinstance(raw_item, dict):
+                    continue
+                recent_hash = _clean_favourite_hash(
+                    raw_item.get("hash"))
+                if not recent_hash or \
+                        recent_hash in seen_recents:
+                    continue
+                try:
+                    visited_ts = float(
+                        raw_item.get("visited_ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+                seen_recents.add(recent_hash)
+                recents.append({
+                    "hash": recent_hash,
+                    "visited_ts": visited_ts})
+        self._recents = recents[:_MAX_RECENTS or 8]
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -16757,6 +17010,8 @@ class WebAdapter(ChatAdapter):
                 "saved": self._saved_snapshots_locked(),
                 "favourites":
                     self._favourite_hashes_locked(),
+                "recents":
+                    self._recent_hashes_locked(),
                 "reminders":
                     self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
@@ -17118,6 +17373,72 @@ class WebAdapter(ChatAdapter):
                    {"already_unpinned": True}),
                 "favourites":
                     self._favourite_hashes_locked(),
+                **base}
+
+    def _recent_hashes_locked(self) -> list[str]:
+        """Synced recent hashes, most recently
+        visited first. Lock held."""
+        return [str(r.get("hash") or "")
+                for r in self._recents
+                if _clean_favourite_hash(
+                    r.get("hash"))]
+
+    def set_recent(
+            self, recent_hash: str,
+            clear: bool) -> tuple[int, dict[str, Any]]:
+        """Record one recent-place visit, or clear.
+
+        Hashes only, re-validated against the
+        canonical deep-link grammar. A visit
+        moves the place to the front and evicts
+        past the bound (recents are ephemeral by
+        design); re-recording the current head
+        is idempotent. Clear forgets every other
+        place everywhere, keeping where the
+        owner is now. The list rides every
+        transcript sync, so every device shows
+        the same recent places."""
+        clean = _clean_favourite_hash(recent_hash)
+        if not clean:
+            return 400, {
+                "ok": False,
+                "code": "invalid_recent",
+                "error": "hash must be a canonical "
+                         "recent-place link; nothing "
+                         "was changed"}
+        with self._lock:
+            base = {"latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+            if clear:
+                self._recents = [{
+                    "hash": clean,
+                    "visited_ts": time.time()}]
+                self._persist_transcript_locked()
+                return 200, {
+                    "ok": True, "cleared": True,
+                    "recents":
+                        self._recent_hashes_locked(),
+                    **base}
+            if self._recents and \
+                    self._recents[0].get("hash") == clean:
+                return 200, {
+                    "ok": True,
+                    "already_recent": True,
+                    "recents":
+                        self._recent_hashes_locked(),
+                    **base}
+            cap = _MAX_RECENTS or 8
+            self._recents = [{
+                "hash": clean,
+                "visited_ts": time.time()}] + [
+                r for r in self._recents
+                if r.get("hash") != clean]
+            self._recents = self._recents[:cap]
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                "recents":
+                    self._recent_hashes_locked(),
                 **base}
 
     def _reaction_snapshots_locked(
