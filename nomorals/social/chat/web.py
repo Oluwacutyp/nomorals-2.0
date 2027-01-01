@@ -16598,6 +16598,8 @@ renderPins();renderSaved();renderReminders();refreshReactions();
 renderStats();prunePanelCaches();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();renderMarksOverview();renderConversationOverview();renderContentOverview();renderHomeOverview();
 refreshOpenThread();refreshReplyBar();
 refreshRemindChooser();
+if(typeof refreshLightboxCaption==="function")
+refreshLightboxCaption();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -17284,7 +17286,7 @@ if(plan.action==="move"){
 lightboxShow(plan.index);
 document.getElementById("lightboxstatus").textContent=
 "That image is no longer in the transcript "+
-"(deleted or cleared on another device).";
+"(deleted, cleared, or trimmed).";
 return;}
 lightboxState.index=plan.index;
 var m=list[plan.index];
@@ -17298,7 +17300,9 @@ document.getElementById("lightboxnext").disabled=list.length<2;}
 function closeLightbox(){var box=document.getElementById("lightbox");
 if(!box||box.hidden)return;box.hidden=true;lightboxState.seq+=1;
 var back=lightboxState.returnFocus;lightboxState.returnFocus=null;
-if(back&&back.focus)back.focus();}
+if(back&&back.focus&&back.isConnected!==false)back.focus();
+else{var composer=document.getElementById("text");
+if(composer&&composer.focus)composer.focus();}}
 var inlinePlayerStash={};
 function stopInlinePlayer(saved){var node=saved&&saved.player;
 if(!node)return;

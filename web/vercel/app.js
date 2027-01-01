@@ -17284,6 +17284,8 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     refreshOpenThread();
     refreshReplyBar();
     refreshRemindChooser();
+    if (typeof refreshLightboxCaption === "function")
+      refreshLightboxCaption();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -17927,7 +17929,7 @@ function panelCacheLive(id,entries,floor){
       lightboxShow(plan.index);
       $("chat-lightbox-status").textContent =
         "That image is no longer in the transcript " +
-        "(deleted or cleared on another device).";
+        "(deleted, cleared, or trimmed).";
       return;
     }
     lightboxState.index = plan.index;
@@ -17947,7 +17949,12 @@ function panelCacheLive(id,entries,floor){
     lightboxState.seq += 1;
     var back = lightboxState.returnFocus;
     lightboxState.returnFocus = null;
-    if (back && back.focus) back.focus();
+    if (back && back.focus && back.isConnected !== false)
+      back.focus();
+    else {
+      var composer = $("chat-input");
+      if (composer && composer.focus) composer.focus();
+    }
   }
 
   /* A media reply part: fetch the bytes with the owner header and
