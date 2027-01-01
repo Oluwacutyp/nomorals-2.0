@@ -3287,16 +3287,31 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
  * node-tested by extraction; identical in both UIs.
  * Filters compose with the text query (AND): role
  * (all / mine / Devon's), has-media, saved only,
- * pinned only. With no query, active filters alone
- * browse the retained window; with neither, there is
- * no search. Saved/pinned match by entry id against
- * the ids the UI passes in (the visible saved/pin
- * lists) — an entry with no id can never be saved or
- * pinned, and junk filter shapes read as no filter.
- * Counts stay honest: only the retained window. */
+ * pinned only, and a date range (today / yesterday /
+ * last 7 days / custom from-to). With no query,
+ * active filters alone browse the retained window;
+ * with neither, there is no search. Saved/pinned
+ * match by entry id against the ids the UI passes in
+ * (the visible saved/pin lists) — an entry with no id
+ * can never be saved or pinned. Dates are calendar
+ * days in the chat timezone the server reports, else
+ * this browser's timezone; an entry with no recorded
+ * time or no sequence number never matches a date
+ * filter, and the status line says so. Junk filter
+ * shapes read as no filter. Counts stay honest: only
+ * the retained window. */
+function cleanSearchDay(raw) {
+  if (typeof raw !== "string") return "";
+  var day = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "";
+  var d = new Date(day + "T00:00:00Z");
+  if (isNaN(d.getTime()) ||
+      d.toISOString().slice(0, 10) !== day) return "";
+  return day;
+}
 function cleanSearchFilters(raw) {
   var f = { role: "all", media: false, saved: false,
-    pinned: false };
+    pinned: false, date: "all", from: "", to: "" };
   if (!raw || typeof raw !== "object") return f;
   if (raw.role === "you" || raw.role === "devon") {
     f.role = raw.role;
@@ -3304,12 +3319,38 @@ function cleanSearchFilters(raw) {
   f.media = raw.media === true;
   f.saved = raw.saved === true;
   f.pinned = raw.pinned === true;
+  if (raw.date === "today" || raw.date === "yesterday" ||
+      raw.date === "week" || raw.date === "custom") {
+    f.date = raw.date;
+  }
+  f.from = cleanSearchDay(raw.from);
+  f.to = cleanSearchDay(raw.to);
+  if (f.from && f.to && f.from > f.to) {
+    var swap = f.from; f.from = f.to; f.to = swap;
+  }
   return f;
+}
+function searchDateActive(raw) {
+  var f = cleanSearchFilters(raw);
+  if (f.date === "custom") return !!(f.from || f.to);
+  return f.date !== "all";
 }
 function searchFiltersActive(raw) {
   var f = cleanSearchFilters(raw);
   return f.role !== "all" || f.media || f.saved ||
-    f.pinned;
+    f.pinned || searchDateActive(f);
+}
+function searchDateLabel(raw) {
+  var f = cleanSearchFilters(raw);
+  if (f.date === "today") return "today";
+  if (f.date === "yesterday") return "yesterday";
+  if (f.date === "week") return "last 7 days";
+  if (f.date === "custom") {
+    if (f.from && f.to) return f.from + " to " + f.to;
+    if (f.from) return "from " + f.from;
+    if (f.to) return "until " + f.to;
+  }
+  return "";
 }
 function searchFilterLabel(raw) {
   var f = cleanSearchFilters(raw), parts = [];
@@ -3318,7 +3359,82 @@ function searchFilterLabel(raw) {
   if (f.media) parts.push("with media");
   if (f.saved) parts.push("saved only");
   if (f.pinned) parts.push("pinned only");
+  var when = searchDateLabel(f);
+  if (when) parts.push(when);
   return parts.join(", ");
+}
+function searchDayOf(ts, tz) {
+  if (typeof ts !== "number" || !isFinite(ts) ||
+      ts <= 0 || ts >= 4102444800) return "";
+  var opts = { year: "numeric", month: "2-digit",
+    day: "2-digit" };
+  if (typeof tz === "string" && tz.trim() &&
+      tz.trim().length <= 80) {
+    try {
+      new Intl.DateTimeFormat("en",
+        { timeZone: tz.trim() });
+      opts.timeZone = tz.trim();
+    } catch (e) { /* fall back to browser timezone */ }
+  }
+  var parts = {};
+  try {
+    new Intl.DateTimeFormat("en-GB", opts)
+      .formatToParts(new Date(ts * 1000))
+      .forEach(function (p) { parts[p.type] = p.value; });
+  } catch (e) { return ""; }
+  if (!parts.year || !parts.month || !parts.day) return "";
+  return parts.year + "-" + parts.month + "-" + parts.day;
+}
+function searchDayShift(day, delta) {
+  var d = new Date(day + "T00:00:00Z");
+  if (isNaN(d.getTime())) return "";
+  return new Date(d.getTime() + delta * 86400000)
+    .toISOString().slice(0, 10);
+}
+function searchDateRange(raw, nowTs, tz) {
+  var f = cleanSearchFilters(raw);
+  if (!searchDateActive(f)) return null;
+  if (f.date === "custom") {
+    return { from: f.from, to: f.to };
+  }
+  var today = searchDayOf(
+    (typeof nowTs === "number" && nowTs > 0)
+      ? nowTs : Date.now() / 1000, tz);
+  if (!today) return null;
+  if (f.date === "today") return { from: today, to: today };
+  if (f.date === "yesterday") {
+    var y = searchDayShift(today, -1);
+    return { from: y, to: y };
+  }
+  return { from: searchDayShift(today, -6), to: today };
+}
+function entryMatchesSearchDate(entry, raw, nowTs, tz) {
+  var range = searchDateRange(raw, nowTs, tz);
+  if (!range) return true;
+  if (!entry || typeof entry.seq !== "number" ||
+      !(entry.seq > 0)) return false;
+  var day = searchDayOf(entry.ts, tz);
+  if (!day) return false;
+  if (range.from && day < range.from) return false;
+  if (range.to && day > range.to) return false;
+  return true;
+}
+function searchDateZoneNote(raw, tz) {
+  if (!searchDateActive(raw)) return "";
+  var zone = "";
+  if (typeof tz === "string" && tz.trim() &&
+      tz.trim().length <= 80) {
+    try {
+      new Intl.DateTimeFormat("en",
+        { timeZone: tz.trim() });
+      zone = tz.trim();
+    } catch (e) { zone = ""; }
+  }
+  return " Dates are calendar days in " +
+    (zone ? "the chat timezone (" + zone + ")"
+      : "this browser's timezone") +
+    "; messages with no recorded time or no sequence " +
+    "number never match a date filter.";
 }
 function searchIdSet(list) {
   var set = {};
@@ -3334,7 +3450,7 @@ function searchIdSet(list) {
   return set;
 }
 function entryMatchesSearchFilters(entry, raw, savedIds,
-    pinnedIds) {
+    pinnedIds, nowTs, tz) {
   var f = cleanSearchFilters(raw);
   if (!entry) return false;
   var role = entry.role === "user" ? "you" : entry.role;
@@ -3348,10 +3464,13 @@ function entryMatchesSearchFilters(entry, raw, savedIds,
       searchIdSet(savedIds)[entry.id])) return false;
   if (f.pinned && !(entry.id &&
       searchIdSet(pinnedIds)[entry.id])) return false;
+  if (!entryMatchesSearchDate(entry, f, nowTs, tz)) {
+    return false;
+  }
   return true;
 }
 function findFilteredMatches(entries, rawQuery, rawFilters,
-    savedIds, pinnedIds) {
+    savedIds, pinnedIds, nowTs, tz) {
   var q = searchQuery(rawQuery);
   var f = cleanSearchFilters(rawFilters);
   if (!Array.isArray(entries) ||
@@ -3359,7 +3478,7 @@ function findFilteredMatches(entries, rawQuery, rawFilters,
   var needle = q.toLowerCase(), out = [];
   entries.forEach(function (entry, index) {
     if (!entryMatchesSearchFilters(entry, f, savedIds,
-        pinnedIds)) return;
+        pinnedIds, nowTs, tz)) return;
     if (!q) {
       out.push({ index: index,
         id: entry && entry.id ? entry.id : null,
@@ -3383,7 +3502,7 @@ function findFilteredMatches(entries, rawQuery, rawFilters,
   return out;
 }
 function searchFilterStatusText(rawQuery, rawFilters,
-    matchCount, total) {
+    matchCount, total, tz) {
   var q = searchQuery(rawQuery);
   var label = searchFilterLabel(rawFilters);
   if (!label) {
@@ -3392,7 +3511,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
   var note = " Search covers only the " + total +
     " message(s) kept in this browser's retained " +
     "transcript window (synced entries included) — " +
-    "older or cleared messages are not searched.";
+    "older or cleared messages are not searched." +
+    searchDateZoneNote(rawFilters, tz);
   var what = q ? "\"" + q + "\" (" + label + ")"
     : label;
   if (!matchCount) {
@@ -3451,11 +3571,21 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var media = $("chat-search-media");
     var saved = $("chat-search-saved");
     var pinned = $("chat-search-pinned");
+    var when = $("chat-search-date");
+    var from = $("chat-search-from");
+    var to = $("chat-search-to");
+    var custom = !!(when && when.value === "custom");
+    [from, to].forEach(function (input) {
+      if (input) input.hidden = !custom;
+    });
     return cleanSearchFilters({
       role: role ? role.value : "all",
       media: !!(media && media.checked),
       saved: !!(saved && saved.checked),
-      pinned: !!(pinned && pinned.checked) });
+      pinned: !!(pinned && pinned.checked),
+      date: when ? when.value : "all",
+      from: from ? from.value : "",
+      to: to ? to.value : "" });
   }
   function searchStatusLine(q) {
     var status = $("chat-search-status");
@@ -3465,7 +3595,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
         searchMatches.length + ". " : "";
     status.textContent = prefix +
       searchFilterStatusText(q, currentSearchFilters(),
-        searchMatches.length, chatTranscript.length);
+        searchMatches.length, chatTranscript.length,
+        chatTimezone);
   }
   function applyTranscriptSearch(jumpFirst) {
     var input = $("chat-search");
@@ -3474,7 +3605,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var filters = currentSearchFilters();
     searchMatches = findFilteredMatches(chatTranscript, q,
       filters, visibleSaved(chatSaved, chatSyncFloor),
-      visiblePins(chatPins, chatSyncFloor));
+      visiblePins(chatPins, chatSyncFloor),
+      Date.now() / 1000, chatTimezone);
     if (!q && !searchFiltersActive(filters)) {
       searchPos = -1; searchStatusLine(q); return;
     }
@@ -3548,6 +3680,13 @@ function searchFilterStatusText(rawQuery, rawFilters,
       var box = $(id);
       if (box) box.checked = false;
     });
+    var when = $("chat-search-date");
+    if (when) when.value = "all";
+    ["chat-search-from", "chat-search-to"]
+      .forEach(function (id) {
+        var input = $(id);
+        if (input) { input.value = ""; input.hidden = true; }
+      });
     searchPos = -1;
     applyTranscriptSearch(false);
   }
@@ -6558,7 +6697,9 @@ function lightboxDownloadName(m){
     chatSearchClear.addEventListener("click", clearTranscriptSearch);
   }
   ["chat-search-role", "chat-search-media",
-   "chat-search-saved", "chat-search-pinned"]
+   "chat-search-saved", "chat-search-pinned",
+   "chat-search-date", "chat-search-from",
+   "chat-search-to"]
     .forEach(function (id) {
       var control = $(id);
       if (control) {

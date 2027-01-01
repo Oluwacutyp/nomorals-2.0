@@ -95,10 +95,12 @@ assert.strictEqual(entryMatchesSearchFilters(
   E[5], {saved:true}, saved, pinned), false);
 // Junk shapes read as no filter, never throw.
 assert.deepStrictEqual(cleanSearchFilters("junk"),
-  {role:"all", media:false, saved:false, pinned:false});
+  {role:"all", media:false, saved:false, pinned:false,
+   date:"all", from:"", to:""});
 assert.deepStrictEqual(
   cleanSearchFilters({role:"admin", media:"yes"}),
-  {role:"all", media:false, saved:false, pinned:false});
+  {role:"all", media:false, saved:false, pinned:false,
+   date:"all", from:"", to:""});
 assert.strictEqual(searchFiltersActive({}), false);
 assert.strictEqual(
   searchFiltersActive({role:"you"}), true);

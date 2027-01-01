@@ -57,6 +57,9 @@
         <label><input id="chat-search-media" type="checkbox"> With media</label>
         <label><input id="chat-search-saved" type="checkbox"> Saved only</label>
         <label><input id="chat-search-pinned" type="checkbox"> Pinned only</label>
+        <label>When <select id="chat-search-date" aria-label="Filter search by date"><option value="all">Any time</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">Last 7 days</option><option value="custom">Custom range</option></select></label>
+        <label><input id="chat-search-from" type="date" aria-label="Search from date" hidden></label>
+        <label><input id="chat-search-to" type="date" aria-label="Search to date" hidden></label>
         <span id="chat-search-status" class="field-hint" role="status"></span>
       </div>
       <div id="chat-pin-bar" class="chat-pin-bar" hidden aria-label="Pinned messages"></div>
