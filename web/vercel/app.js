@@ -13591,6 +13591,88 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
   return Math.min(pos,next.length-1);}
 /* searchcurrent:end */
 
+/* entryfocus:start — pure logic, identical in both UIs.
+ * The focused entry action button keeps its identity
+ * (entry id + action) across a transcript rebuild, so a
+ * sync change never drops keyboard focus to the page
+ * body. If that exact action is gone but the entry
+ * remains, focus lands on the same entry's first
+ * remaining action — never another entry's button. */
+var ENTRY_FOCUS_ACTIONS = ["reply", "copy", "copy-link",
+  "listen", "cancel-queued", "edit", "edit-save",
+  "edit-cancel", "delete", "pin", "save", "remind",
+  "thread", "media-open", "audio-speed"];
+function entryFocusAction(className, text, emoji) {
+  var tokens = typeof className === "string"
+    ? className.split(/\s+/) : [];
+  function has(t) { return tokens.indexOf(t) >= 0; }
+  var label = typeof text === "string" ? text.trim() : "";
+  if (has("chat-reply-btn") || has("reply")) return "reply";
+  if (has("chat-copy-link-btn") || has("copylinkbtn"))
+    return "copy-link";
+  if (has("chat-copy-btn") || has("copybtn")) return "copy";
+  if (has("chat-listen-btn") || has("listenbtn"))
+    return "listen";
+  if (has("chat-cancel-queued") || has("cancelqueued"))
+    return "cancel-queued";
+  if (has("chat-edit-btn") || has("editbtn")) {
+    if (label === "Save edit") return "edit-save";
+    if (label === "Cancel") return "edit-cancel";
+    return "edit";
+  }
+  if (has("chat-delete-btn") || has("deletebtn"))
+    return "delete";
+  if (has("chat-pin-btn") || has("pinbtn")) return "pin";
+  if (has("chat-save-btn") || has("savebtn")) return "save";
+  if (has("chat-remind-btn") || has("remindbtn"))
+    return "remind";
+  if (has("chat-thread-btn") || has("threadbtn"))
+    return "thread";
+  if (has("chat-media-open") || has("mediaopen"))
+    return "media-open";
+  if (has("audiospeedbtn")) return "audio-speed";
+  if (has("chat-react-btn") || has("reactbtn")) {
+    return typeof emoji === "string" && emoji &&
+      emoji.length <= 16 ? "react:" + emoji : null;
+  }
+  return null;
+}
+function entryFocusKey(id, action) {
+  if (typeof id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
+  if (ENTRY_FOCUS_ACTIONS.indexOf(action) >= 0)
+    return id + "|" + action;
+  if (typeof action === "string" &&
+      action.indexOf("react:") === 0 &&
+      action.length > 6 && action.length <= 22)
+    return id + "|" + action;
+  return null;
+}
+function entryFocusPlan(savedKey, entries, availableKeys) {
+  if (typeof savedKey !== "string" ||
+      !Array.isArray(entries) ||
+      !Array.isArray(availableKeys)) return null;
+  var cut = savedKey.indexOf("|");
+  if (cut <= 0) return null;
+  var id = savedKey.slice(0, cut);
+  var action = savedKey.slice(cut + 1);
+  if (entryFocusKey(id, action) !== savedKey) return null;
+  var alive = entries.some(function (e) {
+    return e && e.id === id && !e.deleted;
+  });
+  if (!alive) return null;
+  if (availableKeys.indexOf(savedKey) >= 0) return savedKey;
+  for (var i = 0; i < availableKeys.length; i++) {
+    var k = availableKeys[i];
+    if (typeof k === "string" &&
+        k.indexOf(id + "|") === 0 &&
+        entryFocusKey(id, k.slice(id.length + 1)) === k)
+      return k;
+  }
+  return null;
+}
+/* entryfocus:end */
+
 
   /* Transcript search DOM: highlights are <mark> elements built
    * from textContent/text nodes only — message text and the
@@ -14080,6 +14162,7 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
     });
     bubble.appendChild(save);
     bubble.appendChild(cancel);
+    tagEntryFocus(bubble, entry.id);
   }
 
   /* An open edit box must survive a transcript rebuild:
@@ -14087,6 +14170,59 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
    * destroy the unsaved words being typed. Stash every
    * open box before the clear, reopen the survivors
    * after with focus/caret, and name any discard. */
+  /* The focused entry action button must survive a
+   * transcript rebuild: any sync change used to clear
+   * the log, destroy the button and drop keyboard focus
+   * to the page body. Tag every action button with its
+   * entry id + action, stash the focused key before
+   * the clear, refocus it after. */
+  var entryFocusStash = null;
+  function tagEntryFocus(container, entryId) {
+    if (!container || !container.querySelectorAll ||
+        !entryId) return;
+    Array.prototype.forEach.call(
+      container.querySelectorAll("button"),
+      function (b) {
+        var key = entryFocusKey(entryId,
+          entryFocusAction(b.className, b.textContent,
+            b.getAttribute &&
+              b.getAttribute("data-emoji")));
+        if (key) b.setAttribute("data-entry-focus", key);
+      });
+  }
+  function stashEntryFocus() {
+    entryFocusStash = null;
+    var log = $("chat-log");
+    var a = document.activeElement;
+    if (!log || !a || !a.getAttribute ||
+        (log.contains && !log.contains(a))) return;
+    entryFocusStash = a.getAttribute("data-entry-focus");
+  }
+  function restoreEntryFocus() {
+    var log = $("chat-log");
+    if (!entryFocusStash || !log ||
+        !log.querySelectorAll) {
+      entryFocusStash = null;
+      return;
+    }
+    var buttons = log.querySelectorAll(
+      "[data-entry-focus]");
+    var keys = [];
+    Array.prototype.forEach.call(buttons, function (b) {
+      keys.push(b.getAttribute("data-entry-focus"));
+    });
+    var plan = entryFocusPlan(entryFocusStash,
+      chatTranscript, keys);
+    entryFocusStash = null;
+    if (!plan) return;
+    Array.prototype.forEach.call(buttons, function (b) {
+      if (b.getAttribute("data-entry-focus") === plan &&
+          b.focus) {
+        try { b.focus({ preventScroll: true }); }
+        catch (e) { b.focus(); }
+      }
+    });
+  }
   function stashEditBoxes() {
     editBoxStash = [];
     var log = $("chat-log");
@@ -15187,12 +15323,14 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
     var prevTop = log ? log.scrollTop : 0;
     stashInlinePlayers();
     stashEditBoxes();
+    stashEntryFocus();
     log.innerHTML = "";
     lastStampDay = "";
     readAloudState.adopted = false;
     chatTranscript.forEach(renderChatEntry);
     dropInlinePlayers();
     restoreEditBoxes();
+    restoreEntryFocus();
     if (readAloudState.btn && !readAloudState.adopted) {
       stopReadAloud();
     }
@@ -15294,6 +15432,9 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
       if (thb) bubble.appendChild(thb);
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
+    }
+    if (opts && opts.entry && opts.entry.id) {
+      tagEntryFocus(bubble, opts.entry.id);
     }
     row.appendChild(who);
     row.appendChild(bubble);
@@ -15822,6 +15963,9 @@ function editBoxPlan(saved,entries){
       var xb = reactionBar(opts.entry);
       if (xb) bubble.appendChild(xb);
     }
+    if (opts && opts.entry && opts.entry.id) {
+      tagEntryFocus(bubble, opts.entry.id);
+    }
     row.appendChild(bubble);
     var wasNearMedia = unreadNear();
     appendStampDivider(log, mediaLike);
@@ -15886,6 +16030,9 @@ function editBoxPlan(saved,entries){
       bubble.appendChild(adoptedPlayer.node);
       if (adoptedPlayer.speed) {
         bubble.appendChild(adoptedPlayer.speed);
+      }
+      if (opts && opts.entry && opts.entry.id) {
+        tagEntryFocus(bubble, opts.entry.id);
       }
       if (adoptedPlayer.playing &&
           adoptedPlayer.node.paused &&
@@ -15969,6 +16116,9 @@ function editBoxPlan(saved,entries){
           "data-inline-speed",
           inlinePlayerKey(String(media.id), kind));
         if (speedBtn) bubble.appendChild(speedBtn);
+        if (opts && opts.entry && opts.entry.id) {
+          tagEntryFocus(bubble, opts.entry.id);
+        }
         if (unreadNear()) log.scrollTop = log.scrollHeight;
       })
       .catch(function (err) {

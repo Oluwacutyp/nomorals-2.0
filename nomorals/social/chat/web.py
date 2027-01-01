@@ -13810,6 +13810,88 @@ function searchCurrentPlan(oldMatches,oldPos,newMatches){
     hit=lookup(prev[i]);if(hit>=0)return hit;}
   return Math.min(pos,next.length-1);}
 /* searchcurrent:end */
+
+/* entryfocus:start — pure logic, identical in both UIs.
+ * The focused entry action button keeps its identity
+ * (entry id + action) across a transcript rebuild, so a
+ * sync change never drops keyboard focus to the page
+ * body. If that exact action is gone but the entry
+ * remains, focus lands on the same entry's first
+ * remaining action — never another entry's button. */
+var ENTRY_FOCUS_ACTIONS = ["reply", "copy", "copy-link",
+  "listen", "cancel-queued", "edit", "edit-save",
+  "edit-cancel", "delete", "pin", "save", "remind",
+  "thread", "media-open", "audio-speed"];
+function entryFocusAction(className, text, emoji) {
+  var tokens = typeof className === "string"
+    ? className.split(/\\s+/) : [];
+  function has(t) { return tokens.indexOf(t) >= 0; }
+  var label = typeof text === "string" ? text.trim() : "";
+  if (has("chat-reply-btn") || has("reply")) return "reply";
+  if (has("chat-copy-link-btn") || has("copylinkbtn"))
+    return "copy-link";
+  if (has("chat-copy-btn") || has("copybtn")) return "copy";
+  if (has("chat-listen-btn") || has("listenbtn"))
+    return "listen";
+  if (has("chat-cancel-queued") || has("cancelqueued"))
+    return "cancel-queued";
+  if (has("chat-edit-btn") || has("editbtn")) {
+    if (label === "Save edit") return "edit-save";
+    if (label === "Cancel") return "edit-cancel";
+    return "edit";
+  }
+  if (has("chat-delete-btn") || has("deletebtn"))
+    return "delete";
+  if (has("chat-pin-btn") || has("pinbtn")) return "pin";
+  if (has("chat-save-btn") || has("savebtn")) return "save";
+  if (has("chat-remind-btn") || has("remindbtn"))
+    return "remind";
+  if (has("chat-thread-btn") || has("threadbtn"))
+    return "thread";
+  if (has("chat-media-open") || has("mediaopen"))
+    return "media-open";
+  if (has("audiospeedbtn")) return "audio-speed";
+  if (has("chat-react-btn") || has("reactbtn")) {
+    return typeof emoji === "string" && emoji &&
+      emoji.length <= 16 ? "react:" + emoji : null;
+  }
+  return null;
+}
+function entryFocusKey(id, action) {
+  if (typeof id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
+  if (ENTRY_FOCUS_ACTIONS.indexOf(action) >= 0)
+    return id + "|" + action;
+  if (typeof action === "string" &&
+      action.indexOf("react:") === 0 &&
+      action.length > 6 && action.length <= 22)
+    return id + "|" + action;
+  return null;
+}
+function entryFocusPlan(savedKey, entries, availableKeys) {
+  if (typeof savedKey !== "string" ||
+      !Array.isArray(entries) ||
+      !Array.isArray(availableKeys)) return null;
+  var cut = savedKey.indexOf("|");
+  if (cut <= 0) return null;
+  var id = savedKey.slice(0, cut);
+  var action = savedKey.slice(cut + 1);
+  if (entryFocusKey(id, action) !== savedKey) return null;
+  var alive = entries.some(function (e) {
+    return e && e.id === id && !e.deleted;
+  });
+  if (!alive) return null;
+  if (availableKeys.indexOf(savedKey) >= 0) return savedKey;
+  for (var i = 0; i < availableKeys.length; i++) {
+    var k = availableKeys[i];
+    if (typeof k === "string" &&
+        k.indexOf(id + "|") === 0 &&
+        entryFocusKey(id, k.slice(id.length + 1)) === k)
+      return k;
+  }
+  return null;
+}
+/* entryfocus:end */
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
@@ -14162,12 +14244,40 @@ done();applyLocalUpdate(d.entry);meta.textContent=
 "Message edited; other devices pick it up on next sync.";
 }).catch(function(err){meta.textContent=
 "Could not edit: "+err.message;});};
-row.appendChild(save);row.appendChild(cancel);}
+row.appendChild(save);row.appendChild(cancel);
+tagEntryFocus(row,e.id);}
 /* An open edit box must survive a transcript rebuild:
  * any sync change used to clear the log and silently
  * destroy the unsaved words being typed. Stash every
  * open box before the clear, reopen the survivors
  * after with focus/caret, and name any discard. */
+/* Focused entry action survives rebuild (see web UI). */
+var entryFocusStash=null;
+function tagEntryFocus(container,entryId){
+if(!container||!container.querySelectorAll||!entryId)return;
+Array.prototype.forEach.call(
+container.querySelectorAll("button"),function(b){
+var key=entryFocusKey(entryId,
+entryFocusAction(b.className,b.textContent,
+b.getAttribute&&b.getAttribute("data-emoji")));
+if(key)b.setAttribute("data-entry-focus",key);});}
+function stashEntryFocus(){entryFocusStash=null;
+var a=document.activeElement;
+if(!log||!a||!a.getAttribute||
+(log.contains&&!log.contains(a)))return;
+entryFocusStash=a.getAttribute("data-entry-focus");}
+function restoreEntryFocus(){
+if(!entryFocusStash||!log||!log.querySelectorAll){
+entryFocusStash=null;return;}
+var buttons=log.querySelectorAll("[data-entry-focus]");
+var keys=[];Array.prototype.forEach.call(buttons,
+function(b){keys.push(b.getAttribute("data-entry-focus"));});
+var plan=entryFocusPlan(entryFocusStash,transcript,keys);
+entryFocusStash=null;if(!plan)return;
+Array.prototype.forEach.call(buttons,function(b){
+if(b.getAttribute("data-entry-focus")===plan&&b.focus){
+try{b.focus({preventScroll:true});}
+catch(e){b.focus();}}});}
 function stashEditBoxes(){
 editBoxStash=[];
 if(!log||!log.querySelectorAll)return;
@@ -14694,6 +14804,7 @@ Object.defineProperty(e,"_displayText",
 {value:displayText,configurable:true});
 Object.defineProperty(e,"_node",{value:d,configurable:true});
 Object.defineProperty(e,"_replyBtn",{value:rb,configurable:true});
+tagEntryFocus(d,e.id);
 var wasNearText=unreadNear();appendStampDivider(e);
 log.appendChild(d);
 if(wasNearText||e.role==="you")window.scrollTo(0,document.body.scrollHeight);return d;}
@@ -14722,12 +14833,12 @@ renderMedia(m,e.role,e.undelivered,i===0?e:null,e.ts,e);
 });else renderText(e);}
 function renderAll(){var wasNearAll=unreadNear();
 var prevY=window.scrollY;stashInlinePlayers();
-stashEditBoxes();
+stashEditBoxes();stashEntryFocus();
 log.innerHTML="";
 lastStampDay="";
 readAloudState.adopted=false;
 transcript.forEach(renderEntry);dropInlinePlayers();
-restoreEditBoxes();
+restoreEditBoxes();restoreEntryFocus();
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
@@ -15312,6 +15423,7 @@ adoptedPlayer.player.setAttribute("aria-label",
 mediaNodeLabel(m,entry,presenceSynced));
 label.textContent=m.caption||"";
 d.appendChild(adoptedPlayer.node);
+if(entry&&entry.id)tagEntryFocus(d,entry.id);
 if(adoptedPlayer.playing&&adoptedPlayer.player.paused&&
 adoptedPlayer.player.play){
 var resumed=adoptedPlayer.player.play();
@@ -15319,7 +15431,8 @@ if(resumed&&resumed.catch)resumed.catch(function(){});}
 return;}
 var cached=mediaCache[m.id];
 if(cached){if(cached.url){label.textContent=m.caption||"";
-d.appendChild(mediaNode(m,cached.url,entry));}else{
+d.appendChild(mediaNode(m,cached.url,entry));
+if(entry&&entry.id)tagEntryFocus(d,entry.id);}else{
 label.textContent=(m.caption?m.caption+"\\n":"")+
 "Media unavailable: "+cached.error;}return;}
 label.textContent=(m.caption?m.caption+"\\n":"")+
@@ -15348,6 +15461,7 @@ var url=(b&&b.streamUrl)?b.streamUrl:URL.createObjectURL(b);
 mediaCache[m.id]={url:url};
 var node=mediaNode(m,url,entry);
 label.textContent=m.caption||"";d.appendChild(node);
+if(entry&&entry.id)tagEntryFocus(d,entry.id);
 if(unreadNear())window.scrollTo(0,document.body.scrollHeight);})
 .catch(function(e){if(e.message!=="locked"){
 mediaCache[m.id]={error:e.message};
@@ -15370,7 +15484,8 @@ var svb2=saveButton(entry);if(svb2)d.appendChild(svb2);
 var rmb2=remindButton(entry);if(rmb2)d.appendChild(rmb2);
 var thb2=threadButton(entry);if(thb2)d.appendChild(thb2);
 var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
-Object.defineProperty(entry,"_node",{value:d,configurable:true});}
+Object.defineProperty(entry,"_node",{value:d,configurable:true});
+tagEntryFocus(d,entry.id);}
 appendStampDivider(entry||{ts:ts});
 log.appendChild(d);
 fetchMedia(d,label,m,originEntry||entry||{role:role});return d;}
