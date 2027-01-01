@@ -18951,6 +18951,52 @@ _EMOJI_CATALOG = frozenset({
 })
 
 
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _scrub_surrogates(raw: Any) -> Any:
+    """Lone surrogates -> U+FFFD, in place.
+
+    JSON can carry a lone surrogate ("\\ud800")
+    that no UTF-8 encoder downstream can carry;
+    it was delivered, stored and re-emitted
+    verbatim. Scrubbed once at the JSON
+    boundary (request body + persisted loads)
+    so no field can ride one; a valid
+    surrogate-pair emoji already decoded to
+    its real character and is untouched.
+    Iterative, so deep nesting cannot recurse.
+    """
+    stack = [raw]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, value in list(node.items()):
+                if isinstance(key, str) and \
+                        _SURROGATE_RE.search(key):
+                    del node[key]
+                    key = _SURROGATE_RE.sub(
+                        "\ufffd", key)
+                    node[key] = value
+                if isinstance(value, str):
+                    if _SURROGATE_RE.search(value):
+                        node[key] = \
+                            _SURROGATE_RE.sub(
+                                "\ufffd", value)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                if isinstance(value, str):
+                    if _SURROGATE_RE.search(value):
+                        node[index] = \
+                            _SURROGATE_RE.sub(
+                                "\ufffd", value)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+    return raw
+
+
 def _clean_str(raw: Any, default: str = "") -> str:
     """A string field, or default: non-strings (incl.
     huge ints whose str() crashes past the int->str
@@ -20474,8 +20520,14 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                          f"each, {_MAX_UPLOAD_TOTAL_BYTES} total"})
             return
         try:
-            payload = json.loads(self.rfile.read(length))
-        except (ValueError, OSError):
+            # RecursionError: a 10000-deep nested
+            # body (well under the byte bound)
+            # killed the handler thread and
+            # dropped the connection, no JSON.
+            payload = _scrub_surrogates(
+                json.loads(self.rfile.read(length)))
+        except (ValueError, OSError,
+                RecursionError):
             self._send_json(400, {"ok": False, "error": "invalid JSON"})
             return
         if not isinstance(payload, dict):
@@ -22258,7 +22310,8 @@ class WebAdapter(ChatAdapter):
                          "empty", type(exc).__name__)
             return
         try:
-            parsed = json.loads(raw)
+            parsed = _scrub_surrogates(
+                json.loads(raw))
             if (not isinstance(parsed, dict)
                     or parsed.get("version") != 1
                     or not isinstance(parsed.get("entries"), list)):
@@ -22269,7 +22322,8 @@ class WebAdapter(ChatAdapter):
                 parsed.get("epoch", 0))
             if seq is None or epoch is None:
                 raise ValueError("bad seq/epoch")
-        except (ValueError, TypeError, OverflowError):
+        except (ValueError, TypeError, OverflowError,
+                RecursionError):
             self._transcript_error = "corrupt_transcript"
             _log.warning("web transcript corrupt; quarantining it "
                          "and starting empty")
@@ -22774,13 +22828,15 @@ class WebAdapter(ChatAdapter):
                          "starting empty", type(exc).__name__)
             return
         try:
-            parsed = json.loads(raw)
+            parsed = _scrub_surrogates(
+                json.loads(raw))
             if (not isinstance(parsed, dict)
                     or parsed.get("version") != 1
                     or not isinstance(
                         parsed.get("scheduled"), list)):
                 raise ValueError("bad scheduled shape")
-        except (ValueError, TypeError):
+        except (ValueError, TypeError,
+                RecursionError):
             self._scheduled_error = "corrupt_scheduled"
             _log.warning("web scheduled corrupt; quarantining "
                          "it and starting empty")
@@ -23200,13 +23256,15 @@ class WebAdapter(ChatAdapter):
                          "starting empty", type(exc).__name__)
             return
         try:
-            parsed = json.loads(raw)
+            parsed = _scrub_surrogates(
+                json.loads(raw))
             if (not isinstance(parsed, dict)
                     or parsed.get("version") != 1
                     or not isinstance(
                         parsed.get("reminders"), list)):
                 raise ValueError("bad reminders shape")
-        except (ValueError, TypeError):
+        except (ValueError, TypeError,
+                RecursionError):
             self._reminders_error = "corrupt_reminders"
             _log.warning("web reminders corrupt; quarantining "
                          "it and starting empty")
@@ -25744,13 +25802,14 @@ class WebAdapter(ChatAdapter):
         items: dict[str, Any] = {}
         if raw:
             try:
-                parsed = json.loads(raw)
+                parsed = _scrub_surrogates(
+                    json.loads(raw))
                 if (not isinstance(parsed, dict)
                         or parsed.get("version") != 1
                         or not isinstance(parsed.get("items"), dict)):
                     raise ValueError("bad index shape")
                 items = parsed["items"]
-            except ValueError:
+            except (ValueError, RecursionError):
                 self._media_store_error = "corrupt_index"
                 _log.warning("web media store index corrupt; "
                              "quarantining it and starting empty")
