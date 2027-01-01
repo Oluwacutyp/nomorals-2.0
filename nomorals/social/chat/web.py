@@ -405,6 +405,10 @@ aria-label="Search transcript" autocomplete="off">
 <button id="searchprev" type="button">Prev</button>
 <button id="searchnext" type="button">Next</button>
 <button id="searchclear" type="button">Clear search</button>
+<label>From <select id="searchrole" aria-label="Filter search by sender"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label>
+<label><input id="searchmedia" type="checkbox"> With media</label>
+<label><input id="searchsaved" type="checkbox"> Saved only</label>
+<label><input id="searchpinned" type="checkbox"> Pinned only</label>
 <span id="searchstatus" role="status"></span></div>
 <div id="pinbar" hidden aria-label="Pinned messages"></div>
 <button id="savedtoggle" type="button" aria-expanded="false" aria-controls="savedbar">Saved (0) — show</button>
@@ -3323,6 +3327,126 @@ function searchStatusText(rawQuery, matchCount, total) {
   return matchCount + " matching message(s) for \\"" + q + "\\"." + note;
 }
 /* transcript-search:end */
+
+/* search-filters:start — pure search-filter logic,
+ * node-tested by extraction; identical in both UIs.
+ * Filters compose with the text query (AND): role
+ * (all / mine / Devon's), has-media, saved only,
+ * pinned only. With no query, active filters alone
+ * browse the retained window; with neither, there is
+ * no search. Saved/pinned match by entry id against
+ * the ids the UI passes in (the visible saved/pin
+ * lists) — an entry with no id can never be saved or
+ * pinned, and junk filter shapes read as no filter.
+ * Counts stay honest: only the retained window. */
+function cleanSearchFilters(raw) {
+  var f = { role: "all", media: false, saved: false,
+    pinned: false };
+  if (!raw || typeof raw !== "object") return f;
+  if (raw.role === "you" || raw.role === "devon") {
+    f.role = raw.role;
+  }
+  f.media = raw.media === true;
+  f.saved = raw.saved === true;
+  f.pinned = raw.pinned === true;
+  return f;
+}
+function searchFiltersActive(raw) {
+  var f = cleanSearchFilters(raw);
+  return f.role !== "all" || f.media || f.saved ||
+    f.pinned;
+}
+function searchFilterLabel(raw) {
+  var f = cleanSearchFilters(raw), parts = [];
+  if (f.role === "you") parts.push("from you");
+  if (f.role === "devon") parts.push("from Devon");
+  if (f.media) parts.push("with media");
+  if (f.saved) parts.push("saved only");
+  if (f.pinned) parts.push("pinned only");
+  return parts.join(", ");
+}
+function searchIdSet(list) {
+  var set = {};
+  (Array.isArray(list) ? list : []).slice(0, 1000)
+    .forEach(function (item) {
+      var id = typeof item === "string" ? item
+        : (item && typeof item.id === "string"
+          ? item.id : null);
+      if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        set[id] = true;
+      }
+    });
+  return set;
+}
+function entryMatchesSearchFilters(entry, raw, savedIds,
+    pinnedIds) {
+  var f = cleanSearchFilters(raw);
+  if (!entry) return false;
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (f.role !== "all" && role !== f.role) return false;
+  if (f.media) {
+    var has = (Array.isArray(entry.attachments) &&
+      entry.attachments.length > 0) || !!entry.media;
+    if (!has) return false;
+  }
+  if (f.saved && !(entry.id &&
+      searchIdSet(savedIds)[entry.id])) return false;
+  if (f.pinned && !(entry.id &&
+      searchIdSet(pinnedIds)[entry.id])) return false;
+  return true;
+}
+function findFilteredMatches(entries, rawQuery, rawFilters,
+    savedIds, pinnedIds) {
+  var q = searchQuery(rawQuery);
+  var f = cleanSearchFilters(rawFilters);
+  if (!Array.isArray(entries) ||
+      (!q && !searchFiltersActive(f))) return [];
+  var needle = q.toLowerCase(), out = [];
+  entries.forEach(function (entry, index) {
+    if (!entryMatchesSearchFilters(entry, f, savedIds,
+        pinnedIds)) return;
+    if (!q) {
+      out.push({ index: index,
+        id: entry && entry.id ? entry.id : null,
+        field: "filter" });
+      return;
+    }
+    var fields = entrySearchFields(entry), hit = null;
+    for (var i = 0; i < fields.length; i++) {
+      if (fields[i].text.toLowerCase()
+          .indexOf(needle) >= 0) {
+        hit = fields[i].field;
+        break;
+      }
+    }
+    if (hit) {
+      out.push({ index: index,
+        id: entry && entry.id ? entry.id : null,
+        field: hit });
+    }
+  });
+  return out;
+}
+function searchFilterStatusText(rawQuery, rawFilters,
+    matchCount, total) {
+  var q = searchQuery(rawQuery);
+  var label = searchFilterLabel(rawFilters);
+  if (!label) {
+    return searchStatusText(q, matchCount, total);
+  }
+  var note = " Search covers only the " + total +
+    " message(s) kept in this browser's retained " +
+    "transcript window (synced entries included) — " +
+    "older or cleared messages are not searched.";
+  var what = q ? "\\\"" + q + "\\\" (" + label + ")"
+    : label;
+  if (!matchCount) {
+    return "No matches for " + what + "." + note;
+  }
+  return matchCount + " matching message(s) for " +
+    what + "." + note;
+}
+/* search-filters:end */
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
@@ -3370,12 +3494,23 @@ transcript.forEach(function(e){
 if(e._body&&typeof e._displayText==="string")
 renderRichText(e._body,e._displayText);
 if(e._node&&e._node.classList)e._node.classList.remove("searchcurrent");});}
+function currentSearchFilters(){
+var role=document.getElementById("searchrole");
+var media=document.getElementById("searchmedia");
+var saved=document.getElementById("searchsaved");
+var pinned=document.getElementById("searchpinned");
+return cleanSearchFilters({
+role:role?role.value:"all",
+media:!!(media&&media.checked),
+saved:!!(saved&&saved.checked),
+pinned:!!(pinned&&pinned.checked)});}
 function searchStatusLine(q){
 var status=document.getElementById("searchstatus");if(!status)return;
 var prefix=searchMatches.length&&searchPos>=0?
 "Match "+(searchPos+1)+" of "+searchMatches.length+". ":"";
 status.textContent=prefix+
-searchStatusText(q,searchMatches.length,transcript.length);}
+searchFilterStatusText(q,currentSearchFilters(),
+searchMatches.length,transcript.length);}
 function markSearchCurrent(scroll){
 transcript.forEach(function(e){
 if(e._node&&e._node.classList)e._node.classList.remove("searchcurrent");});
@@ -3388,8 +3523,12 @@ function applyTranscriptSearch(jumpFirst){
 var input=document.getElementById("search");
 var q=searchQuery(input?input.value:"");
 clearSearchPaint();
-searchMatches=findTranscriptMatches(transcript,q);
-if(!q){searchPos=-1;searchStatusLine(q);return;}
+var filters=currentSearchFilters();
+searchMatches=findFilteredMatches(transcript,q,filters,
+visibleSaved(savedList,syncFloor),
+visiblePins(pins,syncFloor));
+if(!q&&!searchFiltersActive(filters)){
+searchPos=-1;searchStatusLine(q);return;}
 if(searchPos>=searchMatches.length)
 searchPos=searchMatches.length-1;
 searchMatches.forEach(function(m){
@@ -3397,6 +3536,7 @@ var e=transcript[m.index];if(!e)return;
 if(e._body&&typeof e._displayText==="string"&&
 highlightParts(e._displayText,q).some(function(p){return p.match;}))
 paintHighlighted(e._body,e._displayText,q);
+if(!q)return;
 var needle=q.toLowerCase();
 var fields=entrySearchFields(e).filter(function(f){
 return f.field!=="text"&&
@@ -3424,6 +3564,12 @@ searchStatusLine(searchQuery(input?input.value:""));}
 function clearTranscriptSearch(){
 var input=document.getElementById("search");
 if(input)input.value="";
+var role=document.getElementById("searchrole");
+if(role)role.value="all";
+["searchmedia","searchsaved","searchpinned"]
+.forEach(function(id){
+var box=document.getElementById(id);
+if(box)box.checked=false;});
 searchPos=-1;applyTranscriptSearch(false);}
 var pendingReply=null,pins=[],reactions=[],savedList=[],savedOpen=false;
 var reminderList=[],remindersOpen=false,remindTarget=null;
@@ -3896,7 +4042,9 @@ if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
 var si=document.getElementById("search");
-if(si&&searchQuery(si.value))applyTranscriptSearch(false);
+if(si&&(searchQuery(si.value)||
+searchFiltersActive(currentSearchFilters())))
+applyTranscriptSearch(false);
 if(!wasNearAll)window.scrollTo(0,prevY);
 else window.scrollTo(0,document.body.scrollHeight);
 refreshUnread(true);}
@@ -4265,6 +4413,11 @@ jumpTranscriptSearch(1);};
 var searchClearBtn=document.getElementById("searchclear");
 if(searchClearBtn)searchClearBtn.onclick=function(){
 clearTranscriptSearch();};
+["searchrole","searchmedia","searchsaved","searchpinned"]
+.forEach(function(id){
+var control=document.getElementById(id);
+if(control)control.addEventListener("change",function(){
+applyTranscriptSearch(true);});});
 function downloadTranscriptExport(ext){
 var at=new Date().toISOString();
 var exp=buildTranscriptExport(transcript,pins,reactions,syncFloor,at);

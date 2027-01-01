@@ -3283,6 +3283,126 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
   }
   /* transcript-search:end */
 
+/* search-filters:start — pure search-filter logic,
+ * node-tested by extraction; identical in both UIs.
+ * Filters compose with the text query (AND): role
+ * (all / mine / Devon's), has-media, saved only,
+ * pinned only. With no query, active filters alone
+ * browse the retained window; with neither, there is
+ * no search. Saved/pinned match by entry id against
+ * the ids the UI passes in (the visible saved/pin
+ * lists) — an entry with no id can never be saved or
+ * pinned, and junk filter shapes read as no filter.
+ * Counts stay honest: only the retained window. */
+function cleanSearchFilters(raw) {
+  var f = { role: "all", media: false, saved: false,
+    pinned: false };
+  if (!raw || typeof raw !== "object") return f;
+  if (raw.role === "you" || raw.role === "devon") {
+    f.role = raw.role;
+  }
+  f.media = raw.media === true;
+  f.saved = raw.saved === true;
+  f.pinned = raw.pinned === true;
+  return f;
+}
+function searchFiltersActive(raw) {
+  var f = cleanSearchFilters(raw);
+  return f.role !== "all" || f.media || f.saved ||
+    f.pinned;
+}
+function searchFilterLabel(raw) {
+  var f = cleanSearchFilters(raw), parts = [];
+  if (f.role === "you") parts.push("from you");
+  if (f.role === "devon") parts.push("from Devon");
+  if (f.media) parts.push("with media");
+  if (f.saved) parts.push("saved only");
+  if (f.pinned) parts.push("pinned only");
+  return parts.join(", ");
+}
+function searchIdSet(list) {
+  var set = {};
+  (Array.isArray(list) ? list : []).slice(0, 1000)
+    .forEach(function (item) {
+      var id = typeof item === "string" ? item
+        : (item && typeof item.id === "string"
+          ? item.id : null);
+      if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        set[id] = true;
+      }
+    });
+  return set;
+}
+function entryMatchesSearchFilters(entry, raw, savedIds,
+    pinnedIds) {
+  var f = cleanSearchFilters(raw);
+  if (!entry) return false;
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (f.role !== "all" && role !== f.role) return false;
+  if (f.media) {
+    var has = (Array.isArray(entry.attachments) &&
+      entry.attachments.length > 0) || !!entry.media;
+    if (!has) return false;
+  }
+  if (f.saved && !(entry.id &&
+      searchIdSet(savedIds)[entry.id])) return false;
+  if (f.pinned && !(entry.id &&
+      searchIdSet(pinnedIds)[entry.id])) return false;
+  return true;
+}
+function findFilteredMatches(entries, rawQuery, rawFilters,
+    savedIds, pinnedIds) {
+  var q = searchQuery(rawQuery);
+  var f = cleanSearchFilters(rawFilters);
+  if (!Array.isArray(entries) ||
+      (!q && !searchFiltersActive(f))) return [];
+  var needle = q.toLowerCase(), out = [];
+  entries.forEach(function (entry, index) {
+    if (!entryMatchesSearchFilters(entry, f, savedIds,
+        pinnedIds)) return;
+    if (!q) {
+      out.push({ index: index,
+        id: entry && entry.id ? entry.id : null,
+        field: "filter" });
+      return;
+    }
+    var fields = entrySearchFields(entry), hit = null;
+    for (var i = 0; i < fields.length; i++) {
+      if (fields[i].text.toLowerCase()
+          .indexOf(needle) >= 0) {
+        hit = fields[i].field;
+        break;
+      }
+    }
+    if (hit) {
+      out.push({ index: index,
+        id: entry && entry.id ? entry.id : null,
+        field: hit });
+    }
+  });
+  return out;
+}
+function searchFilterStatusText(rawQuery, rawFilters,
+    matchCount, total) {
+  var q = searchQuery(rawQuery);
+  var label = searchFilterLabel(rawFilters);
+  if (!label) {
+    return searchStatusText(q, matchCount, total);
+  }
+  var note = " Search covers only the " + total +
+    " message(s) kept in this browser's retained " +
+    "transcript window (synced entries included) — " +
+    "older or cleared messages are not searched.";
+  var what = q ? "\"" + q + "\" (" + label + ")"
+    : label;
+  if (!matchCount) {
+    return "No matches for " + what + "." + note;
+  }
+  return matchCount + " matching message(s) for " +
+    what + "." + note;
+}
+/* search-filters:end */
+
 
   /* Transcript search DOM: highlights are <mark> elements built
    * from textContent/text nodes only — message text and the
@@ -3326,6 +3446,17 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       if (e._node) e._node.classList.remove("chat-search-current");
     });
   }
+  function currentSearchFilters() {
+    var role = $("chat-search-role");
+    var media = $("chat-search-media");
+    var saved = $("chat-search-saved");
+    var pinned = $("chat-search-pinned");
+    return cleanSearchFilters({
+      role: role ? role.value : "all",
+      media: !!(media && media.checked),
+      saved: !!(saved && saved.checked),
+      pinned: !!(pinned && pinned.checked) });
+  }
   function searchStatusLine(q) {
     var status = $("chat-search-status");
     if (!status) return;
@@ -3333,15 +3464,20 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       ? "Match " + (searchPos + 1) + " of " +
         searchMatches.length + ". " : "";
     status.textContent = prefix +
-      searchStatusText(q, searchMatches.length,
-        chatTranscript.length);
+      searchFilterStatusText(q, currentSearchFilters(),
+        searchMatches.length, chatTranscript.length);
   }
   function applyTranscriptSearch(jumpFirst) {
     var input = $("chat-search");
     var q = searchQuery(input ? input.value : "");
     clearSearchPaint();
-    searchMatches = findTranscriptMatches(chatTranscript, q);
-    if (!q) { searchPos = -1; searchStatusLine(q); return; }
+    var filters = currentSearchFilters();
+    searchMatches = findFilteredMatches(chatTranscript, q,
+      filters, visibleSaved(chatSaved, chatSyncFloor),
+      visiblePins(chatPins, chatSyncFloor));
+    if (!q && !searchFiltersActive(filters)) {
+      searchPos = -1; searchStatusLine(q); return;
+    }
     if (searchPos >= searchMatches.length) {
       searchPos = searchMatches.length - 1;
     }
@@ -3354,6 +3490,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
           })) {
         paintHighlighted(e._body, e._displayText, q);
       }
+      if (!q) return;
       var needle = q.toLowerCase();
       var fields = entrySearchFields(e).filter(function (f) {
         return f.field !== "text" &&
@@ -3404,6 +3541,13 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
   function clearTranscriptSearch() {
     var input = $("chat-search");
     if (input) input.value = "";
+    var role = $("chat-search-role");
+    if (role) role.value = "all";
+    ["chat-search-media", "chat-search-saved",
+     "chat-search-pinned"].forEach(function (id) {
+      var box = $(id);
+      if (box) box.checked = false;
+    });
     searchPos = -1;
     applyTranscriptSearch(false);
   }
@@ -4218,7 +4362,8 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     renderReminders();
     refreshReactions();
     var input = $("chat-search");
-    if (input && searchQuery(input.value)) {
+    if (input && (searchQuery(input.value) ||
+        searchFiltersActive(currentSearchFilters()))) {
       applyTranscriptSearch(false);
     }
     if (log && !wasNear) log.scrollTop = prevTop;
@@ -6412,6 +6557,16 @@ function lightboxDownloadName(m){
   if (chatSearchClear) {
     chatSearchClear.addEventListener("click", clearTranscriptSearch);
   }
+  ["chat-search-role", "chat-search-media",
+   "chat-search-saved", "chat-search-pinned"]
+    .forEach(function (id) {
+      var control = $(id);
+      if (control) {
+        control.addEventListener("change", function () {
+          applyTranscriptSearch(true);
+        });
+      }
+    });
   var chatClearAll = $("chat-clear-all");
   if (chatClearAll) chatClearAll.addEventListener("click", function () {
     api("/console/transcript/clear", { method: "POST", body: {} })
