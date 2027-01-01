@@ -2343,6 +2343,48 @@ function scheduledComposerPlan(currentText, scheduledText,
     saveDraft: !same };
 }
 /* schedcomposer:end */
+/* sendcomposer:start — pure send-composer race logic,
+ * node-tested by extraction; identical in both UIs.
+ * Sending captures the composer, but reply buttons,
+ * paste/drop/attach, voice recording and (console) the
+ * text box stay live while the request is in flight, so
+ * success or queueing may clear only what was actually
+ * sent, matched by identity: a quote picked, a file
+ * pasted, a voice note finished or words typed in flight
+ * were never part of the sent message and must survive
+ * for the next one, saved as the draft. Junk sent-state
+ * never destroys what is here now. */
+function sendCapturedPlan(sent, current) {
+  function obj(v) {
+    return v && typeof v === "object" ? v : {};
+  }
+  function arr(v) { return Array.isArray(v) ? v : []; }
+  var s = obj(sent), c = obj(current);
+  var sentPicks = arr(s.picks);
+  var keepPicks = arr(c.picks).filter(function (it) {
+    return sentPicks.indexOf(it) === -1;
+  });
+  var clearReply = !!c.reply && c.reply === s.reply;
+  var keepReply = !!c.reply && c.reply !== s.reply;
+  var clearRecorded = !!c.recorded &&
+    c.recorded === s.recorded;
+  var keepRecorded = !!c.recorded &&
+    c.recorded !== s.recorded;
+  var keepText = typeof c.text === "string" && c.text !== "";
+  var kept = keepReply || keepPicks.length > 0 ||
+    keepRecorded || keepText;
+  return { clearReply: clearReply, keepPicks: keepPicks,
+    clearRecorded: clearRecorded, saveDraft: kept,
+    kept: kept };
+}
+function sendCapturedKeptNote(plan) {
+  return plan && plan.kept
+    ? " Anything you added while it was sending is " +
+      "still in the box for your next message, saved " +
+      "as your draft."
+    : "";
+}
+/* sendcomposer:end */
 /* recorddiscard:start — pure recording-discard
  * confirmation logic, node-tested by extraction;
  * identical in both UIs. A finished voice note lives
@@ -18461,6 +18503,8 @@ if(total>MAX_TOTAL_BYTES){meta.textContent=
 var label=text||items.map(function(it){return "["+
 (it.file.type.split("/")[0]||"file")+": "+(it.name||it.file.name)+"]";}).join(" ");
 var replyTarget=pendingReply;
+var sentPicks=pickedFiles.slice();
+var sentRecorded=recordedFile;
 var clientId=mintClientId();
 var mine=add("you",label,{ts:Date.now()/1000,sending:true,
 client_id:clientId,
@@ -18478,11 +18522,21 @@ var payload={text:text,session_id:sid,client_id:clientId,
 device:placeDevice()};
 if(replyTarget)payload.reply_to=replyTarget.id;
 if(attachments.length)payload.attachments=attachments;return payload;});
-function captured(){clearReply();
-pickedFiles=[];renderPicked();
+function captured(){
+/* Clear only what was sent: box/reply/paste/record doors
+ * stayed live in flight, so anything added since is for
+ * the next message and survives as the draft. */
+var plan=sendCapturedPlan(
+{reply:replyTarget,picks:sentPicks,recorded:sentRecorded},
+{reply:pendingReply,picks:pickedFiles,
+recorded:recordedFile,text:box.value});
+if(plan.clearReply)clearReply();
+pickedFiles=plan.keepPicks;renderPicked();
 if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
-clearRecording();clearDraft();}
+if(plan.clearRecorded)clearRecording();
+if(plan.saveDraft)saveDraft();else clearDraft();
+return plan;}
 function undelivered(e,note){fail(e);
 delete mine.sending;mine.undelivered=true;
 mine.client_id=clientId;
@@ -18500,10 +18554,10 @@ var item={client_id:clientId,label:label,attempts:attempts,
 queued_ts:Date.now(),payload:stored};
 if(replyTarget)item.quote=replyTarget;
 var plan=queueSend(item,mine);
-if(plan.ok){captured();
+if(plan.ok){var keptPlan=captured();
 meta.textContent="Queued — Devon unreachable; this will "+
 "send automatically when the connection returns ("+
-outbox.length+" queued).";}
+outbox.length+" queued)."+sendCapturedKeptNote(keptPlan);}
 else undelivered(cause,"That did not reach Devon: "+
 cause.message+" — and "+plan.error+".");}
 prepare.then(function(payload){
@@ -18511,8 +18565,10 @@ if(outbox.length){tryQueue(payload,0,
 new Error("earlier messages are still queued"));return null;}
 return call("/console/message",{method:"POST",
 body:JSON.stringify(payload)}).then(function(d){
-captured();applySendSuccess(mine,d,text,replyTarget);
-meta.textContent="Devon is working…";poll();
+var keptPlan=captured();
+applySendSuccess(mine,d,text,replyTarget);
+meta.textContent="Devon is working…"+
+sendCapturedKeptNote(keptPlan);poll();
 }).catch(function(e){
 if(isRetryableSendError(e))tryQueue(payload,1,e);
 else undelivered(e);});})
