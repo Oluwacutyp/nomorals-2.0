@@ -2313,7 +2313,10 @@ function recordDiscardConfirmText(action, ms, bytes) {
  * drop toast after confirming. A box on a queued or
  * still-sending entry survives with its entry, and
  * an untyped box restores nothing, so neither is
- * counted. */
+ * counted. An open remind chooser closes with the
+ * clear and no reminder is set -- that fate, and a
+ * typed custom time being lost, is named first too,
+ * not learned from the chooser silently vanishing. */
 function clearConfirmCount(n) {
   if (typeof n !== "number" || !isFinite(n) || n <= 0)
     return 0;
@@ -2343,6 +2346,16 @@ function clearUnsavedEditCount(boxes, entries) {
     });
   return n;
 }
+function clearRemindChooserLine(chooser) {
+  if (!chooser || typeof chooser !== "object" ||
+      chooser.open !== true) return "";
+  var line = "The open reminder chooser will close " +
+    "and no reminder will be set for that message.";
+  if (typeof chooser.custom === "string" &&
+      chooser.custom.trim())
+    line += " The custom time you entered will be lost.";
+  return line;
+}
 function clearEditRestoreLine(editCount) {
   var n = clearConfirmCount(editCount);
   if (!n) return "";
@@ -2352,7 +2365,7 @@ function clearEditRestoreLine(editCount) {
     "unsent, after anything already written there.";
 }
 function clearEverywhereConfirmText(scheduledCount,
-    reminderCount, editCount) {
+    reminderCount, editCount, chooser) {
   var s = clearConfirmCount(scheduledCount);
   var r = clearConfirmCount(reminderCount);
   var lines = [
@@ -2375,10 +2388,12 @@ function clearEverywhereConfirmText(scheduledCount,
   ];
   var editLine = clearEditRestoreLine(editCount);
   if (editLine) lines.splice(3, 0, editLine);
+  var chooserLine = clearRemindChooserLine(chooser);
+  if (chooserLine) lines.splice(3, 0, chooserLine);
   return lines.join("\n\n");
 }
 function clearLocalConfirmText(messageCount,
-    editCount) {
+    editCount, chooser) {
   var m = clearConfirmCount(messageCount);
   var lines = [
     "Clear " + (m ? m + " message(s) " : "the history ") +
@@ -2396,6 +2411,8 @@ function clearLocalConfirmText(messageCount,
   ];
   var editLine = clearEditRestoreLine(editCount);
   if (editLine) lines.splice(3, 0, editLine);
+  var chooserLine = clearRemindChooserLine(chooser);
+  if (chooserLine) lines.splice(3, 0, chooserLine);
   return lines.join("\n\n");
 }
 function clearEverywhereDoneText(scheduledCount) {
@@ -8416,7 +8433,12 @@ function syncSnapBump(kind) {
  * the reply quote and search unconditionally, destroying
  * a quote picked or search typed in flight. One clear in
  * flight, post-clear entries stay, and only the captured
- * reply/search clear. Junk never blocks or clears. */
+ * reply/search clear. The remind chooser is captured
+ * the same way: only the chooser open at confirm time
+ * closes on settle, one opened in flight survives, and
+ * setting a reminder during the flight is refused by
+ * name instead of racing the clear. Junk never blocks
+ * or clears. */
 function clearFlightBeginPlan(inFlight) {
   if (inFlight === true)
     return { send: false,
@@ -8442,6 +8464,21 @@ function clearFlightDonePlan(capturedReplyId,
   var searchOk = typeof capturedSearch === "string" &&
     capturedSearch === currentSearch;
   return { clearReply: replyOk, clearSearch: searchOk };
+}
+function clearFlightChooserPlan(capturedChooserId,
+    currentChooserId) {
+  var ok = typeof capturedChooserId === "string" &&
+    capturedChooserId.length > 0 &&
+    capturedChooserId === currentChooserId;
+  return { closeChooser: ok };
+}
+function clearFlightRemindSetPlan(clearInFlight) {
+  if (clearInFlight === true)
+    return { send: false,
+      note: "Already clearing everywhere — that " +
+        "reminder was not set. Wait for the clear to " +
+        "land, then set it on a message that stays." };
+  return { send: true, note: "" };
 }
 /* clearflight:end */
 /* thread:start — pure reply-thread logic, node-tested by
@@ -16376,6 +16413,12 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
   }
   function setReminder(atMs) {
     if (!remindTarget) return;
+    var clearPlan =
+      clearFlightRemindSetPlan(clearFlightInFlight);
+    if (!clearPlan.send) {
+      toast(clearPlan.note, "err");
+      return;
+    }
     var begin = remindSetBeginPlan(remindSetInFlight);
     if (!begin.send) {
       toast(begin.note, "err");
@@ -23192,11 +23235,18 @@ function pickRemoveConfirmText(item) {
         });
     return clearUnsavedEditCount(boxes, chatTranscript);
   }
+  function clearRemindChooserState() {
+    if (!remindTarget) return null;
+    var input = $("chat-remind-custom");
+    return { open: true,
+      custom: input ? input.value : "" };
+  }
   $("chat-clear").addEventListener("click", function () {
     if (!confirm(clearLocalConfirmText(
         chatTranscript.filter(function (e) {
           return !clearLocalKeep(e);
-        }).length, clearUnsavedEditBoxes()))) return;
+        }).length, clearUnsavedEditBoxes(),
+        clearRemindChooserState()))) return;
     chatSyncFloor = chatMaxSeq();
     unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
     saveUnreadRead();
@@ -23295,8 +23345,11 @@ function pickRemoveConfirmText(item) {
     if (!begin.send) { toast(begin.note, "err"); return; }
     if (!confirm(clearEverywhereConfirmText(
         schedItems.length, chatReminders.length,
-        clearUnsavedEditBoxes()))) return;
+        clearUnsavedEditBoxes(),
+        clearRemindChooserState()))) return;
     var capturedReplyId = pendingReply ? pendingReply.id : null;
+    var capturedChooserId =
+      remindTarget ? remindTarget.id : null;
     var capturedSearch = clearFlightSearchSnapshot();
     clearFlightInFlight = true;
     chatClearAll.disabled = true;
@@ -23324,7 +23377,10 @@ function pickRemoveConfirmText(item) {
         chatSaved = [];
         chatReactions = [];
         chatReminders = [];
-        closeRemindChooser();
+        if (clearFlightChooserPlan(capturedChooserId,
+            remindTarget ? remindTarget.id : null)
+            .closeChooser)
+          closeRemindChooser();
         saveChatState();
         renderChatAll();
         var donePlan = clearFlightDonePlan(capturedReplyId,
