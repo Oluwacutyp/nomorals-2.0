@@ -23426,6 +23426,14 @@ class WebAdapter(ChatAdapter):
         #: conversation and are dropped, never
         #: resurrecting cleared words.
         self._delivery_local = threading.local()
+        #: Serialises reaction commit + runtime delivery
+        #: against clear-everywhere, delete, and other
+        #: reactions: delivery order matches stored
+        #: order, and a clear/delete landing mid-delivery
+        #: waits for it and then wins instead of the
+        #: handler reply resurrecting cleared words.
+        #: Re-entrant: a handler may itself react/clear.
+        self._reaction_delivery_lock = threading.RLock()
         #: Pending scheduled sends [{id, text, send_at,
         #: created_ts, quote?}] held server-side until due,
         #: persisted beside the transcript so a restart
@@ -25780,8 +25788,12 @@ class WebAdapter(ChatAdapter):
     def delete_transcript_entry(
             self, entry_id: str,
             device: Any = None) -> tuple[int, dict[str, Any]]:
-        return self._mutate_transcript_entry(
-            entry_id, "delete", device=device)
+        # Wait out an in-flight reaction delivery: the
+        # runtime is told about a reaction that still
+        # exists, then the delete removes it.
+        with self._reaction_delivery_lock:
+            return self._mutate_transcript_entry(
+                entry_id, "delete", device=device)
 
     def _pin_snapshots_locked(self) -> list[dict[str, Any]]:
         """Current pin snapshots, oldest pin first. Lock held."""
@@ -27091,6 +27103,14 @@ class WebAdapter(ChatAdapter):
             self, entry_id: str,
             emoji: str,
             device: Any = None) -> tuple[int, dict[str, Any]]:
+        with self._reaction_delivery_lock:
+            return self._set_reaction_serialised(
+                entry_id, emoji, device=device)
+
+    def _set_reaction_serialised(
+            self, entry_id: str,
+            emoji: str,
+            device: Any = None) -> tuple[int, dict[str, Any]]:
         """Place/clear the owner seat's reaction; (status, payload).
 
         One reaction per entry: the same emoji again (or an
@@ -27227,7 +27247,12 @@ class WebAdapter(ChatAdapter):
                               str(target.get("role") or "")
                               if target is not None else ""})
         if delivery is not None and self._handler is not None:
-            self.deliver_in_epoch(self._handler, delivery)
+            # Epoch captured at commit (base), like the
+            # main send and pending-fire doors: a reply
+            # earned by this reaction belongs to the
+            # conversation the reaction was placed in.
+            self.deliver_in_epoch(
+                self._handler, delivery, base["epoch"])
         return 200, result
 
     def import_transcript(
@@ -27297,7 +27322,10 @@ class WebAdapter(ChatAdapter):
         entry; synced browsers see the epoch change and drop their
         synced copy. Devon's memory and session are untouched.
         """
-        with self._lock:
+        # Wait out an in-flight reaction delivery first:
+        # its handler reply must land (and be wiped here)
+        # rather than record into the cleared transcript.
+        with self._reaction_delivery_lock, self._lock:
             cleared_media: list[str] = []
             cleared_ids: list[str] = []
             for entry in self._transcript:
