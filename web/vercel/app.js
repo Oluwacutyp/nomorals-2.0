@@ -1675,7 +1675,12 @@ function readAloudButtonLabel(speaking, supported) {
  * captured when dictation started: interim words show live
  * and final words replace them in place, so nothing is ever
  * duplicated or auto-sent. Unsupported browsers and denied
- * microphone permission are said in words. */
+ * microphone permission are said in words. Words appended
+ * to the box after dictation started (a clear restoring an
+ * unsaved edit, a cancelled pending message put back) are
+ * rebased under the anchor so the next spoken result keeps
+ * them; a box changed some other way stops dictation by
+ * name instead of being overwritten. Junk never stops. */
 function dictationCtor(win) {
   if (!win) return null;
   var ctor = win.SpeechRecognition ||
@@ -1742,6 +1747,27 @@ function dictationCompose(base, start, end, finalText,
   return { text: composed,
     caret: before.length + lead.length + spoken.length,
     spoken: spoken };
+}
+function dictationRebasePlan(base, start, end, written,
+    current) {
+  var b = typeof base === "string" ? base : "";
+  var s = typeof start === "number" && isFinite(start)
+    ? Math.floor(start) : b.length;
+  var e = typeof end === "number" && isFinite(end)
+    ? Math.floor(end) : s;
+  if (typeof written !== "string" ||
+      typeof current !== "string" || current === written)
+    return { base: b, start: s, end: e, stop: false,
+      note: "" };
+  if (current.length > written.length &&
+      current.slice(0, written.length) === written)
+    return { base: b + current.slice(written.length),
+      start: s, end: e, stop: false, note: "" };
+  return { base: b, start: s, end: e, stop: true,
+    note: "Dictation stopped - the message box " +
+      "changed while you were dictating, so your " +
+      "words there are kept as they are. Tap " +
+      "Dictate to add more." };
 }
 function dictationErrorNote(error) {
   var code = String(error || "");
@@ -2316,7 +2342,14 @@ function recordDiscardConfirmText(action, ms, bytes) {
  * counted. An open remind chooser closes with the
  * clear and no reminder is set -- that fate, and a
  * typed custom time being lost, is named first too,
- * not learned from the chooser silently vanishing. */
+ * not learned from the chooser silently vanishing.
+ * Live composer capture survives a clear the same
+ * way queued/undelivered/scheduled work does: a
+ * recording in progress, a finished voice note,
+ * listening dictation, and words with a chosen
+ * schedule time (not scheduled yet) all stay -- that
+ * survival is named first too, not left to guess
+ * beside a confirmation about scheduled messages. */
 function clearConfirmCount(n) {
   if (typeof n !== "number" || !isFinite(n) || n <= 0)
     return 0;
@@ -2356,6 +2389,32 @@ function clearRemindChooserLine(chooser) {
     line += " The custom time you entered will be lost.";
   return line;
 }
+function clearLiveComposerLine(capture) {
+  if (!capture || typeof capture !== "object")
+    return "";
+  var parts = [];
+  if (capture.recording === true)
+    parts.push("A voice recording is in progress — " +
+      "clearing does not stop or discard it; it will " +
+      "still be ready to preview and send afterwards.");
+  else if (capture.recorded === true)
+    parts.push("A finished voice note is ready in " +
+      "this browser — clearing does not discard it; " +
+      "it will still be there to preview and send " +
+      "afterwards.");
+  if (capture.dictating === true)
+    parts.push("Dictation is listening — clearing " +
+      "does not stop it; words you speak will still " +
+      "land in the message box afterwards.");
+  if (capture.scheduleWords === true)
+    parts.push("Words in the message box with a " +
+      "chosen time are not scheduled yet — clearing " +
+      "keeps them in the box with the chosen time " +
+      "and does not schedule or cancel them; " +
+      "schedule them afterwards if you still want " +
+      "them to send.");
+  return parts.join(" ");
+}
 function clearEditRestoreLine(editCount) {
   var n = clearConfirmCount(editCount);
   if (!n) return "";
@@ -2365,7 +2424,7 @@ function clearEditRestoreLine(editCount) {
     "unsent, after anything already written there.";
 }
 function clearEverywhereConfirmText(scheduledCount,
-    reminderCount, editCount, chooser) {
+    reminderCount, editCount, chooser, capture) {
   var s = clearConfirmCount(scheduledCount);
   var r = clearConfirmCount(reminderCount);
   var lines = [
@@ -2390,10 +2449,12 @@ function clearEverywhereConfirmText(scheduledCount,
   if (editLine) lines.splice(3, 0, editLine);
   var chooserLine = clearRemindChooserLine(chooser);
   if (chooserLine) lines.splice(3, 0, chooserLine);
+  var liveLine = clearLiveComposerLine(capture);
+  if (liveLine) lines.splice(3, 0, liveLine);
   return lines.join("\n\n");
 }
 function clearLocalConfirmText(messageCount,
-    editCount, chooser) {
+    editCount, chooser, capture) {
   var m = clearConfirmCount(messageCount);
   var lines = [
     "Clear " + (m ? m + " message(s) " : "the history ") +
@@ -2413,6 +2474,8 @@ function clearLocalConfirmText(messageCount,
   if (editLine) lines.splice(3, 0, editLine);
   var chooserLine = clearRemindChooserLine(chooser);
   if (chooserLine) lines.splice(3, 0, chooserLine);
+  var liveLine = clearLiveComposerLine(capture);
+  if (liveLine) lines.splice(3, 0, liveLine);
   return lines.join("\n\n");
 }
 function clearEverywhereDoneText(scheduledCount) {
@@ -19468,6 +19531,7 @@ function pickRemoveConfirmText(item) {
       return;
     }
     dictationState.base = input.value;
+    dictationState.written = input.value;
     dictationState.start = typeof input.selectionStart ===
       "number" ? input.selectionStart : input.value.length;
     dictationState.end = typeof input.selectionEnd ===
@@ -19480,6 +19544,16 @@ function pickRemoveConfirmText(item) {
     if (navigator.language) rec.lang = navigator.language;
     rec.onresult = function (ev) {
       if (dictationState.rec !== rec) return;
+      var rebase = dictationRebasePlan(dictationState.base,
+        dictationState.start, dictationState.end,
+        dictationState.written, input.value);
+      if (rebase.stop) {
+        stopDictation(rebase.note);
+        setDictateState(rebase.note);
+        saveDraft();
+        return;
+      }
+      dictationState.base = rebase.base;
       var parts = dictationResultText(ev && ev.results);
       var done = dictationCompose(dictationState.base,
         dictationState.start, dictationState.end,
@@ -19487,6 +19561,7 @@ function pickRemoveConfirmText(item) {
       if (!done.spoken) return;
       dictationState.heard = true;
       input.value = done.text;
+      dictationState.written = done.text;
       try { input.setSelectionRange(done.caret, done.caret); }
       catch (e) { /* caret is best-effort */ }
       saveDraft();
@@ -23241,12 +23316,26 @@ function pickRemoveConfirmText(item) {
     return { open: true,
       custom: input ? input.value : "" };
   }
+  function clearLiveComposerState() {
+    var box = $("chat-input");
+    var when = $("chat-sched-when");
+    return {
+      recording: !!(typeof recorder !== "undefined" &&
+        recorder && recorder.state === "recording"),
+      recorded: !!(typeof recordedFile !== "undefined" &&
+        recordedFile),
+      dictating: !!(typeof dictationState !== "undefined" &&
+        dictationState && dictationState.listening),
+      scheduleWords: !!(box && box.value &&
+        box.value.trim() && when && when.value) };
+  }
   $("chat-clear").addEventListener("click", function () {
     if (!confirm(clearLocalConfirmText(
         chatTranscript.filter(function (e) {
           return !clearLocalKeep(e);
         }).length, clearUnsavedEditBoxes(),
-        clearRemindChooserState()))) return;
+        clearRemindChooserState(),
+        clearLiveComposerState()))) return;
     chatSyncFloor = chatMaxSeq();
     unreadReadSeq = Math.max(unreadReadSeq, chatSyncFloor);
     saveUnreadRead();
@@ -23346,7 +23435,8 @@ function pickRemoveConfirmText(item) {
     if (!confirm(clearEverywhereConfirmText(
         schedItems.length, chatReminders.length,
         clearUnsavedEditBoxes(),
-        clearRemindChooserState()))) return;
+        clearRemindChooserState(),
+        clearLiveComposerState()))) return;
     var capturedReplyId = pendingReply ? pendingReply.id : null;
     var capturedChooserId =
       remindTarget ? remindTarget.id : null;
