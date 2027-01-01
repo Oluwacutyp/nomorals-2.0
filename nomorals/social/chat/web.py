@@ -338,7 +338,7 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .reactbar{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
 button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
 button.reactbtn.on{border-color:var(--warn);background:var(--warn-soft);color:var(--text)}
-#clear,#clearall,#exportmd,#exportjson{margin-top:10px;background:none;color:var(--muted);border:1px solid var(--line);padding:6px 12px}
+#clear,#clearall,#exportmd,#exportjson,#importlabel{margin-top:10px;background:none;color:var(--muted);border:1px solid var(--line);padding:6px 12px}
 #jumpnew{position:sticky;bottom:12px;margin-top:10px;background:var(--you);color:var(--text);border:none;padding:8px 16px}
 #jumpnew[hidden]{display:none}
 #notifystatus{color:var(--muted);font-size:.9em}
@@ -427,6 +427,8 @@ aria-label="Search transcript" autocomplete="off">
 <button id="clearall" type="button">Clear everywhere</button>
 <button id="exportmd" type="button">Export Markdown</button>
 <button id="exportjson" type="button">Export JSON</button>
+<label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
+<div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
 <div id="replybar" hidden><span id="replytext"></span>
@@ -2529,6 +2531,218 @@ function transcriptExportFilename(ext, exportedAt) {
     (ext === "json" ? "json" : "md");
 }
 /* transcript-export:end */
+/* import-preview:start — pure import-preview logic, node-tested
+ * by extraction, identical in both UIs. An exported transcript
+ * JSON (version 1 or 2) opens as a READ-ONLY preview: it never
+ * merges into the live transcript, never sends, and never
+ * touches Devon. Every entry is rebuilt from safe fields only
+ * (smuggled tokens/paths/bytes dropped, deleted wordless,
+ * forged roles refused); counts, date range and
+ * saved/pinned/reminder marks are computed from the cleaned
+ * copy, and search runs over that copy only. */
+function importId(raw) {
+  return (typeof raw === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(raw)) ? raw : "";
+}
+function cleanImportEntry(raw, pinnedIds, savedIds) {
+  if (!raw || typeof raw !== "object") return null;
+  var role = raw.role === "user" ? "you" : raw.role;
+  if (role !== "you" && role !== "devon") return null;
+  var item = { role: role };
+  var id = importId(raw.id);
+  if (id) item.id = id;
+  if (typeof raw.seq === "number" && raw.seq > 0) {
+    item.seq = Math.floor(raw.seq);
+  }
+  var ts = exportTs(raw.ts);
+  if (ts) {
+    item.ts = ts;
+    item.timestamp = new Date(ts * 1000).toISOString();
+  }
+  var replyTo = importId(raw.reply_to);
+  if (replyTo && replyTo !== id) item.reply_to = replyTo;
+  if (raw.deleted === true) {
+    item.deleted = true;
+    item.text = "";
+  } else {
+    item.text = typeof raw.text === "string"
+      ? raw.text.slice(0, 20000) : "";
+    if (raw.edited === true) item.edited = true;
+    if (raw.undelivered === true) item.undelivered = true;
+    if (raw.queued === true) item.queued = true;
+    var quote = cleanQuote(raw.quote);
+    if (quote && quote.id !== id) {
+      item.quote = quote;
+      if (!item.reply_to) item.reply_to = quote.id;
+    }
+    var list = [], seen = {};
+    (Array.isArray(raw.attachments)
+      ? raw.attachments.slice(0, 10) : [])
+      .forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
+      });
+    if (list.length) item.attachments = list;
+    if (typeof raw.reaction === "string" &&
+        raw.reaction.length <= 8 &&
+        !/[<>&]/.test(raw.reaction)) {
+      item.reaction = raw.reaction;
+    }
+    var rems = [];
+    (Array.isArray(raw.reminders)
+      ? raw.reminders.slice(0, 10) : [])
+      .forEach(function (r) {
+        if (!r || typeof r !== "object") return;
+        var rid = importId(r.reminder_id);
+        var at = exportTs(r.remind_at);
+        if (rid && at) {
+          rems.push({ reminder_id: rid, remind_at: at,
+            remind_at_iso: new Date(at * 1000).toISOString() });
+        }
+      });
+    if (rems.length) item.reminders = rems;
+  }
+  if (raw.pinned === true || (id && pinnedIds[id])) {
+    item.pinned = true;
+  }
+  if (raw.saved === true || (id && savedIds[id])) {
+    item.saved = true;
+  }
+  return item;
+}
+function parseTranscriptImport(rawText) {
+  function fail(error) {
+    return { ok: false, error: error, preview: null };
+  }
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return fail("That file is empty — choose a Devon " +
+      "transcript export JSON file.");
+  }
+  if (rawText.length > 10000000) {
+    return fail("That file is over 10 MB — too large " +
+      "for a transcript export preview.");
+  }
+  var data;
+  try { data = JSON.parse(rawText); } catch (e) {
+    return fail("That file is not valid JSON — export " +
+      "JSON from Devon first, then preview that file.");
+  }
+  if (!data || typeof data !== "object" ||
+      data.kind !== "devon-transcript-export") {
+    return fail("That JSON is not a Devon transcript " +
+      "export (its kind is not devon-transcript-export).");
+  }
+  if (data.version !== 1 && data.version !== 2) {
+    return fail("Unsupported export version " +
+      String(data.version).slice(0, 20) +
+      " — this preview reads version 1 and 2 exports.");
+  }
+  if (!Array.isArray(data.entries)) {
+    return fail("That export has no entries list — " +
+      "nothing to preview.");
+  }
+  var pins = cleanPins(data.pins);
+  var saved = cleanSaved(data.saved);
+  var reminders = cleanReminders(data.reminders);
+  var pinnedIds = {}, savedIds = {};
+  pins.forEach(function (p) { pinnedIds[p.id] = true; });
+  saved.forEach(function (p) { savedIds[p.id] = true; });
+  var entries = [], dropped = 0;
+  data.entries.slice(0, 5000).forEach(function (raw) {
+    var item = cleanImportEntry(raw, pinnedIds, savedIds);
+    if (item) entries.push(item); else dropped++;
+  });
+  if (data.entries.length > 5000) {
+    dropped += data.entries.length - 5000;
+  }
+  var summary = { total: entries.length, you: 0, devon: 0,
+    deleted: 0, edited: 0, attachments: 0, pinned: 0,
+    saved: 0, reminders: reminders.length, dropped: dropped,
+    from: "", to: "" };
+  var minTs = 0, maxTs = 0;
+  entries.forEach(function (e) {
+    summary[e.role]++;
+    if (e.deleted) summary.deleted++;
+    if (e.edited) summary.edited++;
+    summary.attachments += (e.attachments || []).length;
+    if (e.pinned) summary.pinned++;
+    if (e.saved) summary.saved++;
+    if (e.ts && (!minTs || e.ts < minTs)) minTs = e.ts;
+    if (e.ts && e.ts > maxTs) maxTs = e.ts;
+  });
+  if (minTs) {
+    summary.from = new Date(minTs * 1000).toISOString();
+    summary.to = new Date(maxTs * 1000).toISOString();
+  }
+  var exportedAt = (typeof data.exported_at === "string" &&
+    /^\d{4}-\d{2}-\d{2}T/.test(data.exported_at))
+    ? data.exported_at.slice(0, 40) : "";
+  return { ok: true, error: "", preview: {
+    version: data.version, exported_at: exportedAt,
+    entries: entries, pins: pins, saved: saved,
+    reminders: reminders, summary: summary } };
+}
+function searchImportPreview(preview, query) {
+  var entries = (preview && Array.isArray(preview.entries))
+    ? preview.entries : [];
+  var q = String(query || "").trim().toLowerCase();
+  var out = [];
+  entries.forEach(function (e, i) {
+    if (!q) { out.push(i); return; }
+    var hay = [e.text || ""];
+    (e.attachments || []).forEach(function (a) {
+      hay.push(a.name || "", a.caption || "");
+    });
+    if (hay.join("\\n").toLowerCase().indexOf(q) >= 0) {
+      out.push(i);
+    }
+  });
+  return out;
+}
+function importPreviewSummaryLine(preview) {
+  var s = preview.summary;
+  var parts = [s.total + " message(s): " + s.you +
+    " from you, " + s.devon + " from Devon"];
+  if (s.from) {
+    parts.push(s.from.slice(0, 10) + " to " + s.to.slice(0, 10));
+  } else { parts.push("no recorded times"); }
+  if (s.pinned) parts.push(s.pinned + " pinned");
+  if (s.saved) parts.push(s.saved + " saved");
+  if (s.reminders) parts.push(s.reminders + " reminder(s)");
+  if (s.attachments) {
+    parts.push(s.attachments + " attachment descriptor(s)");
+  }
+  if (s.deleted) parts.push(s.deleted + " deleted");
+  if (s.dropped) {
+    parts.push(s.dropped + " entr(ies) refused as " +
+      "forged or over the preview cap");
+  }
+  return "Read-only preview of export version " +
+    preview.version + " — " + parts.join(" · ") +
+    ". Nothing was merged into this chat or sent.";
+}
+function importPreviewLabel(entry) {
+  var who = entry.role === "devon" ? "Devon" : "You";
+  var head = who;
+  if (entry.timestamp) head += " — " + entry.timestamp;
+  var marks = [];
+  if (entry.pinned) marks.push("pinned");
+  if (entry.saved) marks.push("saved");
+  (entry.reminders || []).forEach(function (r) {
+    marks.push("reminder " + r.remind_at_iso);
+  });
+  if (entry.reaction) marks.push("reaction " + entry.reaction);
+  if (entry.edited) marks.push("edited");
+  if (marks.length) head += " (" + marks.join(", ") + ")";
+  if (entry.deleted) return head + ": (deleted message)";
+  var body = String(entry.text || "").slice(0, 500);
+  var names = (entry.attachments || []).map(function (a) {
+    return "[" + a.kind + ": " + a.name + "]";
+  }).join(" ");
+  var tail = [body, names].filter(Boolean).join(" ");
+  return head + ": " + (tail || "(no text)");
+}
+/* import-preview:end */
 /* unread-awareness:start — pure unread logic, node-tested by
  * extraction, identical in both UIs. Read state is a per-browser
  * last-read seq: Devon entries past it (and past any clear floor)
@@ -4642,6 +4856,52 @@ downloadTranscriptExport("md");};
 var exportJsonBtn=document.getElementById("exportjson");
 if(exportJsonBtn)exportJsonBtn.onclick=function(){
 downloadTranscriptExport("json");};
+
+var importPreview=null;
+function renderImportPreview(){
+var bar=document.getElementById("importbar");if(!bar)return;
+if(!importPreview){bar.hidden=true;return;}
+bar.hidden=false;
+document.getElementById("importstatus").textContent=
+importPreviewSummaryLine(importPreview);
+var q=document.getElementById("importsearch").value;
+var hits=searchImportPreview(importPreview,q);
+var list=document.getElementById("importlist");
+list.textContent="";
+hits.slice(0,200).forEach(function(i){
+var row=document.createElement("div");
+row.textContent=importPreviewLabel(importPreview.entries[i]);
+list.appendChild(row);});
+var note=document.createElement("div");
+note.textContent=hits.length+" matching message(s)"+
+(hits.length>200?" — showing first 200":"")+
+" in this read-only preview.";
+list.appendChild(note);}
+var importFile=document.getElementById("importfile");
+if(importFile)importFile.onchange=function(){
+var file=importFile.files&&importFile.files[0];
+importFile.value="";if(!file)return;
+if(file.size>10000000){meta.textContent=
+"That file is over 10 MB — too large for a transcript "+
+"export preview.";return;}
+file.text().then(function(text){
+var parsed=parseTranscriptImport(text);
+if(!parsed.ok){meta.textContent=parsed.error;return;}
+importPreview=parsed.preview;
+document.getElementById("importsearch").value="";
+renderImportPreview();
+meta.textContent="Previewing that export read-only — "+
+"nothing merged into this chat, nothing sent.";
+}).catch(function(){meta.textContent=
+"Could not read that file — choose the exported JSON "+
+"again.";});};
+var importSearch=document.getElementById("importsearch");
+if(importSearch)importSearch.oninput=renderImportPreview;
+var importClose=document.getElementById("importclose");
+if(importClose)importClose.onclick=function(){
+importPreview=null;renderImportPreview();
+meta.textContent="Import preview closed — this chat was "+
+"never changed.";};
 document.getElementById("clear").onclick=function(){
 syncFloor=maxSeq();syncCursor=syncFloor;
 unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();

@@ -121,8 +121,15 @@
         <button id="chat-clear-all" class="btn btn-ghost" type="button">Clear everywhere</button>
         <button id="chat-export-md" class="btn btn-ghost" type="button">Export Markdown</button>
         <button id="chat-export-json" class="btn btn-ghost" type="button">Export JSON</button>
+        <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
         <span id="chat-notify-status" class="field-hint" role="status"></span>
+      </div>
+      <div id="chat-import-bar" hidden aria-label="Imported transcript preview">
+        <div id="chat-import-status" role="status"></div>
+        <input id="chat-import-search" type="search" placeholder="Search within this preview" aria-label="Search within imported preview">
+        <button id="chat-import-close" class="btn btn-ghost" type="button">Close preview</button>
+        <div id="chat-import-list"></div>
       </div>
     </div>
   </section>
