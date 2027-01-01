@@ -356,12 +356,17 @@
     if (typeof stopReadAloud === "function") stopReadAloud();
     if (typeof stopDictation === "function") stopDictation();
     var parsed = viewDeepLinkParse(location.hash || "");
+    var settingsParsed =
+      settingsDeepLinkParse(location.hash || "");
     var hash = parsed.view;
     currentView = hash;
+    settingsDeepLinkSection = settingsParsed.section;
     if (!parsed.canonical && hash !== "chat") {
       try {
         history.replaceState(null, "",
-          location.pathname + viewDeepLinkHash(hash));
+          location.pathname + viewDeepLinkHash(hash) +
+            settingsDeepLinkSegment(
+              settingsDeepLinkSection));
       } catch (e) { /* file:// etc: link just lags */ }
     }
     if (parsed.viewDropped) {
@@ -397,6 +402,15 @@
         panelDeepLinkApply();
       }
     }
+    if (settingsParsed.settingsDropped) {
+      toast(settingsDeepLinkInvalidText(), "err");
+      settingsDeepLinkSync();
+    }
+    if (settingsDeepLinkSection) {
+      openSettings(settingsDeepLinkSection);
+    } else if (!$("settings-modal").hidden) {
+      closeSettings();
+    }
   }
 
   /* Copy view link: origin + pathname + hash only, the
@@ -406,13 +420,14 @@
   var viewLinkBtn = $("view-link");
   if (viewLinkBtn) {
     viewLinkBtn.addEventListener("click", function () {
-      var url = currentView === "chat"
-        ? searchDeepLinkUrl(location.origin,
-            location.pathname, panelNavStack,
-            msgDeepLinkId, threadDeepLinkId,
-            searchDeepLinkQuery, searchDeepLinkFilters)
-        : viewDeepLinkUrl(location.origin,
-            location.pathname, currentView);
+      var url = settingsDeepLinkUrl(location.origin,
+        location.pathname,
+        currentView === "chat"
+          ? searchDeepLinkHash(panelNavStack,
+              msgDeepLinkId, threadDeepLinkId,
+              searchDeepLinkQuery, searchDeepLinkFilters)
+          : viewDeepLinkHash(currentView),
+        settingsDeepLinkSection);
       copyTextToClipboard(url, viewLinkBtn,
         viewDeepLinkFeedback, "Copy view link");
     });
@@ -1744,7 +1759,8 @@ function panelDeepLinkParse(hash) {
     }
     if (parts[i] === "msg" ||
         parts[i] === "thread" ||
-        parts[i] === "search") { i++; continue; }
+        parts[i] === "search" ||
+        parts[i] === "settings") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1798,7 +1814,8 @@ function msgDeepLinkParse(hash) {
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" ||
         parts[i] === "thread" ||
-        parts[i] === "search") { i++; continue; }
+        parts[i] === "search" ||
+        parts[i] === "settings") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1875,7 +1892,8 @@ function threadDeepLinkParse(hash) {
   var threadDropped = false;
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
-        parts[i] === "search") {
+        parts[i] === "search" ||
+        parts[i] === "settings") {
       i++;
       continue;
     }
@@ -2033,7 +2051,8 @@ function searchDeepLinkParse(hash) {
   var searchDropped = false;
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
-        parts[i] === "thread") { i++; continue; }
+        parts[i] === "thread" ||
+        parts[i] === "settings") { i++; continue; }
     if (parts[i] === "search") {
       var seg = typeof parts[i + 1] === "string"
         ? parts[i + 1] : "";
@@ -2174,6 +2193,7 @@ function viewDeepLinkParse(hash) {
   var extra = 0;
   for (var i = 1; i < parts.length; i++) {
     if (!parts[i]) continue;
+    if (parts[i] === "settings") { i++; continue; }
     if (view === "chat" && !viewDropped &&
         (parts[i] === "panel" || parts[i] === "msg" ||
          parts[i] === "thread" ||
@@ -2219,6 +2239,99 @@ function viewDeepLinkConsoleText() {
     "from the address.";
 }
 /* view-deeplink:end */
+/* settings-deeplink:start — pure settings deep-link
+ * logic, node-tested by extraction, identical in
+ * both UIs. The open Settings section lives in the
+ * hash as #/<view>/settings/<section>, composed
+ * after any panel/message/thread/search segments
+ * in chat, so a copied or bookmarked link reopens
+ * Settings on the same section (connection, token
+ * or mode). Only those three section names ever
+ * enter or leave the hash — never the API address,
+ * never the token value, never any field content —
+ * and a junk, duplicate or credential-shaped
+ * section is dropped and named, never echoed. The
+ * console UI has no Settings modal, so a settings
+ * link there is named and dropped, preserving the
+ * chat state. */
+var SETTINGS_DEEP_LINK_SECTIONS =
+  ["connection", "token", "mode"];
+var SETTINGS_DEEP_LINK_FOCUS = {
+  connection: "set-api-base", token: "set-token",
+  mode: "set-mode"};
+function settingsDeepLinkClean(raw) {
+  if (typeof raw !== "string") return "";
+  var section = raw.trim().toLowerCase();
+  return SETTINGS_DEEP_LINK_SECTIONS
+    .indexOf(section) >= 0 ? section : "";
+}
+function settingsDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = (parts[0] || "chat").toLowerCase();
+  var section = "";
+  var dropped = 0;
+  var settingsDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "thread" ||
+        parts[i] === "search") { i++; continue; }
+    if (parts[i] === "settings") {
+      var clean = settingsDeepLinkClean(parts[i + 1]);
+      if (clean && !section) {
+        section = clean;
+      } else {
+        dropped++;
+        settingsDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, section: section,
+    dropped: dropped,
+    settingsDropped: settingsDropped};
+}
+function settingsDeepLinkSegment(section) {
+  var clean = settingsDeepLinkClean(section);
+  return clean ? "/settings/" + clean : "";
+}
+function settingsDeepLinkHash(baseHash, section) {
+  var base = typeof baseHash === "string" &&
+    /^#\/(chat|status|browser|pair)(\/[A-Za-z0-9_,~.%/-]*)?$/
+      .test(baseHash) ? baseHash : "#/chat";
+  base = base.replace(/\/settings\/[^/]*/g, "");
+  return base + settingsDeepLinkSegment(section);
+}
+function settingsDeepLinkUrl(origin, pathname,
+    baseHash, section) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path +
+    settingsDeepLinkHash(baseHash, section);
+}
+function settingsDeepLinkFocusId(section) {
+  var clean = settingsDeepLinkClean(section);
+  return clean ? SETTINGS_DEEP_LINK_FOCUS[clean] : "";
+}
+function settingsDeepLinkFeedback(ok) {
+  return ok ? "Settings link copied" :
+    "Copy failed — copy the address bar link";
+}
+function settingsDeepLinkInvalidText() {
+  return "That settings link was not valid, so it " +
+    "was dropped from the address.";
+}
+function settingsDeepLinkConsoleText() {
+  return "Settings is not in this console — it " +
+    "only has Chat, so the settings link was " +
+    "dropped from the address. Try /settings.";
+}
+/* settings-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -11333,17 +11446,69 @@ function lightboxDownloadName(m){
     return proxy ? "proxy" : "direct";
   }
 
-  function openSettings() {
+  var settingsDeepLinkSection = "";
+  function settingsDeepLinkBaseHash() {
+    return currentView === "chat"
+      ? searchDeepLinkHash(panelNavStack,
+          msgDeepLinkId, threadDeepLinkId,
+          searchDeepLinkQuery, searchDeepLinkFilters)
+      : viewDeepLinkHash(currentView);
+  }
+  function settingsDeepLinkSync() {
+    if (typeof location === "undefined" ||
+        typeof history === "undefined") return;
+    var want = settingsDeepLinkHash(
+      settingsDeepLinkBaseHash(),
+      settingsDeepLinkSection);
+    if (location.hash !== want) {
+      try {
+        history.replaceState(null, "",
+          location.pathname + want);
+      } catch (e) { /* file:// etc: link just lags */ }
+    }
+  }
+  function settingsDeepLinkFocus(section) {
+    var id = settingsDeepLinkFocusId(section);
+    var el = null;
+    if (id === "set-mode") {
+      el = document.querySelector(
+        'input[name="set-mode"]:checked') ||
+        document.querySelector(
+          'input[name="set-mode"]');
+    } else if (id) {
+      el = $(id);
+    }
+    if (el) {
+      if (el.scrollIntoView) {
+        el.scrollIntoView({ block: "center" });
+      }
+      el.focus();
+    }
+  }
+  function openSettings(section) {
+    var wasHidden = $("settings-modal").hidden;
+    if (wasHidden) {
     $("set-api-base").value = settings.apiBase;
     $("set-token").value = settings.token;
     var radios = document.querySelectorAll('input[name="set-mode"]');
     radios.forEach(function (r) { r.checked = (r.value === settings.mode); });
+    }
     var mode = syncSettingsMode();
-    $("settings-result").textContent = "";
+    if (wasHidden) $("settings-result").textContent = "";
     $("settings-modal").hidden = false;
-    $(mode === "proxy" ? "set-token" : "set-api-base").focus();
+    settingsDeepLinkSection =
+      settingsDeepLinkClean(section) ||
+      (mode === "proxy" ? "token" : "connection");
+    settingsDeepLinkSync();
+    settingsDeepLinkFocus(settingsDeepLinkSection);
   }
-  function closeSettings() { $("settings-modal").hidden = true; }
+  function closeSettings() {
+    $("settings-modal").hidden = true;
+    if (settingsDeepLinkSection) {
+      settingsDeepLinkSection = "";
+      settingsDeepLinkSync();
+    }
+  }
 
   /* ── wire up ──────────────────────────────────────────────── */
 
@@ -14341,6 +14506,34 @@ function lightboxDownloadName(m){
     r.addEventListener("change", syncSettingsMode);
   });
   $("settings-btn").addEventListener("click", openSettings);
+  [["set-api-base", "connection"],
+   ["set-token", "token"]].forEach(function (pair) {
+    $(pair[0]).addEventListener("focus", function () {
+      if ($("settings-modal").hidden) return;
+      settingsDeepLinkSection = pair[1];
+      settingsDeepLinkSync();
+    });
+  });
+  document.querySelectorAll('input[name="set-mode"]')
+    .forEach(function (r) {
+      r.addEventListener("focus", function () {
+        if ($("settings-modal").hidden) return;
+        settingsDeepLinkSection = "mode";
+        settingsDeepLinkSync();
+      });
+    });
+  var settingsLinkBtn = $("settings-link");
+  if (settingsLinkBtn) {
+    settingsLinkBtn.addEventListener("click",
+      function () {
+        var url = settingsDeepLinkUrl(location.origin,
+          location.pathname, settingsDeepLinkBaseHash(),
+          settingsDeepLinkSection);
+        copyTextToClipboard(url, settingsLinkBtn,
+          settingsDeepLinkFeedback,
+          "Copy settings link");
+      });
+  }
   $("settings-close").addEventListener("click", closeSettings);
   $("settings-modal").addEventListener("click", function (ev) {
     if (ev.target === $("settings-modal")) closeSettings();
@@ -14778,9 +14971,11 @@ function lightboxDownloadName(m){
     if (typeof location === "undefined" ||
         typeof history === "undefined") return;
     if (currentView !== "chat") return;
-    var want = searchDeepLinkHash(panelNavStack,
-      msgDeepLinkId, threadDeepLinkId,
-      searchDeepLinkQuery, searchDeepLinkFilters);
+    var want = settingsDeepLinkHash(
+      searchDeepLinkHash(panelNavStack,
+        msgDeepLinkId, threadDeepLinkId,
+        searchDeepLinkQuery, searchDeepLinkFilters),
+      settingsDeepLinkSection);
     var chatLink = document.querySelector(
       '.nav-link[data-view="chat"]');
     if (chatLink) chatLink.setAttribute("href", want);

@@ -1762,7 +1762,8 @@ function panelDeepLinkParse(hash) {
     }
     if (parts[i] === "msg" ||
         parts[i] === "thread" ||
-        parts[i] === "search") { i++; continue; }
+        parts[i] === "search" ||
+        parts[i] === "settings") { i++; continue; }
     if (parts[i]) dropped++;
   }
   return {view: view, panels: panels, dropped: dropped};
@@ -1816,7 +1817,8 @@ function msgDeepLinkParse(hash) {
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" ||
         parts[i] === "thread" ||
-        parts[i] === "search") { i++; continue; }
+        parts[i] === "search" ||
+        parts[i] === "settings") { i++; continue; }
     if (parts[i] === "msg") {
       var clean = msgDeepLinkCleanId(parts[i + 1]);
       if (view === "chat" && clean && !msg) {
@@ -1893,7 +1895,8 @@ function threadDeepLinkParse(hash) {
   var threadDropped = false;
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
-        parts[i] === "search") {
+        parts[i] === "search" ||
+        parts[i] === "settings") {
       i++;
       continue;
     }
@@ -2051,7 +2054,8 @@ function searchDeepLinkParse(hash) {
   var searchDropped = false;
   for (var i = 1; i < parts.length; i++) {
     if (parts[i] === "panel" || parts[i] === "msg" ||
-        parts[i] === "thread") { i++; continue; }
+        parts[i] === "thread" ||
+        parts[i] === "settings") { i++; continue; }
     if (parts[i] === "search") {
       var seg = typeof parts[i + 1] === "string"
         ? parts[i + 1] : "";
@@ -2192,6 +2196,7 @@ function viewDeepLinkParse(hash) {
   var extra = 0;
   for (var i = 1; i < parts.length; i++) {
     if (!parts[i]) continue;
+    if (parts[i] === "settings") { i++; continue; }
     if (view === "chat" && !viewDropped &&
         (parts[i] === "panel" || parts[i] === "msg" ||
          parts[i] === "thread" ||
@@ -2237,6 +2242,99 @@ function viewDeepLinkConsoleText() {
     "from the address.";
 }
 /* view-deeplink:end */
+/* settings-deeplink:start — pure settings deep-link
+ * logic, node-tested by extraction, identical in
+ * both UIs. The open Settings section lives in the
+ * hash as #/<view>/settings/<section>, composed
+ * after any panel/message/thread/search segments
+ * in chat, so a copied or bookmarked link reopens
+ * Settings on the same section (connection, token
+ * or mode). Only those three section names ever
+ * enter or leave the hash — never the API address,
+ * never the token value, never any field content —
+ * and a junk, duplicate or credential-shaped
+ * section is dropped and named, never echoed. The
+ * console UI has no Settings modal, so a settings
+ * link there is named and dropped, preserving the
+ * chat state. */
+var SETTINGS_DEEP_LINK_SECTIONS =
+  ["connection", "token", "mode"];
+var SETTINGS_DEEP_LINK_FOCUS = {
+  connection: "set-api-base", token: "set-token",
+  mode: "set-mode"};
+function settingsDeepLinkClean(raw) {
+  if (typeof raw !== "string") return "";
+  var section = raw.trim().toLowerCase();
+  return SETTINGS_DEEP_LINK_SECTIONS
+    .indexOf(section) >= 0 ? section : "";
+}
+function settingsDeepLinkParse(hash) {
+  var raw = typeof hash === "string" ? hash : "";
+  var parts = raw.replace(/^#\/?/, "").split("/");
+  var view = (parts[0] || "chat").toLowerCase();
+  var section = "";
+  var dropped = 0;
+  var settingsDropped = false;
+  for (var i = 1; i < parts.length; i++) {
+    if (parts[i] === "panel" || parts[i] === "msg" ||
+        parts[i] === "thread" ||
+        parts[i] === "search") { i++; continue; }
+    if (parts[i] === "settings") {
+      var clean = settingsDeepLinkClean(parts[i + 1]);
+      if (clean && !section) {
+        section = clean;
+      } else {
+        dropped++;
+        settingsDropped = true;
+      }
+      i++;
+      continue;
+    }
+    if (parts[i]) dropped++;
+  }
+  return {view: view, section: section,
+    dropped: dropped,
+    settingsDropped: settingsDropped};
+}
+function settingsDeepLinkSegment(section) {
+  var clean = settingsDeepLinkClean(section);
+  return clean ? "/settings/" + clean : "";
+}
+function settingsDeepLinkHash(baseHash, section) {
+  var base = typeof baseHash === "string" &&
+    /^#\/(chat|status|browser|pair)(\/[A-Za-z0-9_,~.%/-]*)?$/
+      .test(baseHash) ? baseHash : "#/chat";
+  base = base.replace(/\/settings\/[^/]*/g, "");
+  return base + settingsDeepLinkSegment(section);
+}
+function settingsDeepLinkUrl(origin, pathname,
+    baseHash, section) {
+  var path = typeof pathname === "string" &&
+    pathname.charAt(0) === "/" ? pathname : "/";
+  path = path.split("?")[0].split("#")[0] || "/";
+  var prefix = typeof origin === "string" &&
+    /^https?:\/\/[^\/?#]+$/.test(origin) ? origin : "";
+  return prefix + path +
+    settingsDeepLinkHash(baseHash, section);
+}
+function settingsDeepLinkFocusId(section) {
+  var clean = settingsDeepLinkClean(section);
+  return clean ? SETTINGS_DEEP_LINK_FOCUS[clean] : "";
+}
+function settingsDeepLinkFeedback(ok) {
+  return ok ? "Settings link copied" :
+    "Copy failed — copy the address bar link";
+}
+function settingsDeepLinkInvalidText() {
+  return "That settings link was not valid, so it " +
+    "was dropped from the address.";
+}
+function settingsDeepLinkConsoleText() {
+  return "Settings is not in this console — it " +
+    "only has Chat, so the settings link was " +
+    "dropped from the address. Try /settings.";
+}
+/* settings-deeplink:end */
 /* textsize:start — pure text-size logic, node-tested by
  * extraction, identical in both UIs. Four stepped sizes scale
  * the transcript and composer via one CSS variable; anything
@@ -11969,6 +12067,12 @@ function panelDeepLinkApply() {
   }
   if (searchParsed.searchDropped) {
     meta.textContent = searchDeepLinkInvalidText();
+  }
+  var settingsParsed =
+    settingsDeepLinkParse(location.hash);
+  if (settingsParsed.section ||
+      settingsParsed.settingsDropped) {
+    meta.textContent = settingsDeepLinkConsoleText();
   }
   panelDeepLinkSync();
 }

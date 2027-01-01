@@ -183,8 +183,12 @@ console.log(JSON.stringify(out));
             JS)
         self.assertIn('id="view-link"', INDEX)
         self.assertIn('"Copy view link"', JS)
+        # Copy view composes through the settings
+        # deep link so an open section rides too.
         self.assertIn(
-            "viewDeepLinkUrl(location.origin", JS)
+            "settingsDeepLinkUrl(location.origin", JS)
+        self.assertIn(
+            "viewDeepLinkHash(currentView)", JS)
         self.assertIn(
             'chatLink.setAttribute("href", want)', JS)
         self.assertNotIn(
