@@ -371,7 +371,8 @@ its own HTTP in-process). Endpoints, all JSON:
   once across restart. Clear-everywhere wipes pending
   reminders with the entries; a this-browser clear hides
   reminders at/under its local floor in that browser only.
-* ``POST /console/transcript/react {"id", "emoji"}`` places the
+* ``POST /console/transcript/react {"id", "emoji", "device"}``
+  places the
   owner seat's one reaction on any synced entry from a bounded
   emoji set (empty emoji, or the same emoji again, clears it;
   another emoji replaces it). Reactions are held server-side
@@ -5172,6 +5173,9 @@ function presenceNoteSync(raw) {
   if (typeof pinNameRender === "function" &&
       pinNameRender)
     pinNameRender();
+  if (typeof reactionNameRender === "function" &&
+      reactionNameRender)
+    reactionNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6213,6 +6217,7 @@ var scheduledNameRender = null;
 var reminderNameRender = null;
 var savedNameRender = null;
 var pinNameRender = null;
+var reactionNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -7694,7 +7699,9 @@ function threadItemLabel(item) {
  * bounded emoji set; tapping the same emoji toggles it off,
  * tapping another replaces it. Reactions are server-held and
  * ride every transcript sync, so they show on every device;
- * the client only ever sends the entry id + chosen emoji. */
+ * the client only ever sends the entry id, chosen emoji and
+ * the random origin-device tag — claimed names never ride,
+ * rows compose the owner-chosen presence label. */
 var REACTION_EMOJIS = ["👍", "❤️", "😂", "🎉", "🤔", "😢", "🔥", "👀"];
 function cleanReaction(raw) {
   if (!raw || typeof raw !== "object" ||
@@ -7704,6 +7711,10 @@ function cleanReaction(raw) {
   var out = { id: raw.id, emoji: raw.emoji };
   if (typeof raw.seq === "number" && raw.seq > 0) {
     out.seq = Math.floor(raw.seq);
+  }
+  if (typeof raw.device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
+    out.device = raw.device;
   }
   return out;
 }
@@ -7772,7 +7783,7 @@ function reactionPreview(entry) {
   return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
 }
 function buildReactionsPanel(entries, reactions, floor,
-    query, tz) {
+    query, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
@@ -7797,11 +7808,16 @@ function buildReactionsPanel(entries, reactions, floor,
     if (!hit) { outside += 1; return; }
     total += 1;
     var p = stampParts(hit.entry.ts, tz);
+    var deviceName = (typeof deviceLabelFor ===
+        "function")
+      ? deviceLabelFor(r.device, presenceRaw) : "";
     var item = { emoji: r.emoji, entryId: r.id,
       role: hit.role, preview: reactionPreview(hit.entry),
+      deviceName: deviceName,
       when: p ? p.day + " " + p.time + " (" + p.zone + ")"
         : "Time not recorded" };
     if (q && (r.emoji + " " + item.preview + " " +
+        deviceName + " " +
         (hit.role === "you" ? "you" : "devon"))
         .toLowerCase().indexOf(q) === -1) return;
     matching += 1;
@@ -7848,6 +7864,7 @@ function reactionItemLabel(item) {
   var who = c.role === "you" ? "You" : "Devon";
   return (c.emoji || "") + " · from " + who + " · " +
     (c.when || "Time not recorded") +
+    (c.deviceName ? " · reacted on " + c.deviceName : "") +
     (c.preview ? " · " + c.preview : "");
 }
 /* reactions-panel:end */
@@ -10211,11 +10228,12 @@ function buildMarksOverview(entries, saved, pins,
         item.unavailable === true });
   });
   var panel = buildReactionsPanel(list, reactions, fl,
-    "", tz);
+    "", tz, presenceRaw);
   panel.groups.forEach(function (group) {
     group.items.forEach(function (item) {
       rows.push({ kind: "reaction",
         entryId: item.entryId, emoji: item.emoji,
+        deviceName: item.deviceName || "",
         preview: marksPreview(
           (item.role === "devon" ? "Devon: "
             : "you: ") + item.preview),
@@ -10326,7 +10344,8 @@ function marksRowLabel(row) {
   parts.push(row.preview);
   if (row.deviceName) {
     parts.push((row.kind === "pinned"
-      ? "pinned on " : "saved on ") +
+      ? "pinned on " : row.kind === "reaction"
+      ? "reacted on " : "saved on ") +
       row.deviceName);
   }
   if (row.when) parts.push(row.when);
@@ -13648,7 +13667,7 @@ b.className="reactbtn"+(on?" on":"");
 b.setAttribute("aria-pressed",on?"true":"false");});});renderReactionsPanel();}
 function setReaction(id,emoji){
 return call("/console/transcript/react",{method:"POST",
-body:JSON.stringify({id:id,emoji:emoji})}).then(function(d){
+body:JSON.stringify({id:id,emoji:emoji,device:placeDevice()})}).then(function(d){
 reactions=cleanReactions(d.reactions);refreshReactions();
 meta.textContent=d.emoji?
 "Reacted "+d.emoji+" — it now shows on every synced device.":
@@ -14347,7 +14366,7 @@ reactionsOpen?"true":"false");
 if(!reactionsOpen)return;
 var search=document.getElementById("reactionssearch");
 var panel=buildReactionsPanel(transcript,reactions,syncFloor,
-search?search.value:"",tzName);
+search?search.value:"",tzName,presenceSynced);
 document.getElementById("reactionshead").textContent=
 reactionsHeader(panel);
 var list=document.getElementById("reactionslist");
@@ -15859,6 +15878,7 @@ scheduledNameRender=function(){renderScheduled();};
 reminderNameRender=function(){renderReminders();};
 savedNameRender=function(){renderSaved();};
 pinNameRender=function(){renderPins();};
+reactionNameRender=function(){renderReactionsPanel();};
 outboxSyncDrop=function(ids){var before=outbox.length;outbox=outbox.filter(function(q){return ids.indexOf(q.client_id)<0;});saveOutbox();transcript=transcript.filter(function(e){return !e.client_id||ids.indexOf(e.client_id)<0;});saveTranscript();renderAll();if(outbox.length!==before)meta.textContent="Queued message cancelled on your other device — it was not sent.";scheduleOutbox(0);};
 undeliveredSyncPost=function(op){return call("/console/undelivered",{method:"POST",body:JSON.stringify(op)});};
 undeliveredSyncLocal=function(){var changed=false;
@@ -19213,10 +19233,13 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                              " (or empty to clear); nothing "
                              "was changed"})
                 return
-            # Only id + emoji cross into the adapter; claimed
-            # words/role/person are ignored — the reaction is
-            # resolved against the server transcript.
-            status, result = adapter.set_reaction(entry_id, emoji)
+            # Only id + emoji + the random device tag cross
+            # into the adapter; claimed words/role/person/label
+            # are ignored — the reaction is resolved against
+            # the server transcript.
+            status, result = adapter.set_reaction(
+                entry_id, emoji,
+                device=payload.get("device"))
             self._send_json(status, result)
             return
         if path in ("/console/transcript/edit",
@@ -20443,9 +20466,14 @@ class WebAdapter(ChatAdapter):
                 except (TypeError, ValueError):
                     continue
                 seen_reactions.add(react_id)
-                reactions.append({
+                reaction_record: dict[str, Any] = {
                     "id": react_id, "seq": max(0, react_seq),
-                    "emoji": emoji, "reacted_ts": reacted_ts})
+                    "emoji": emoji, "reacted_ts": reacted_ts}
+                react_device = raw_reaction.get("device")
+                if isinstance(react_device, str) and \
+                        _PLACE_DEVICE_RE.match(react_device):
+                    reaction_record["device"] = react_device
+                reactions.append(reaction_record)
         self._reactions = reactions[:_MAX_REACTIONS or 500]
         delivered: list[dict[str, Any]] = []
         raw_delivered = parsed.get("delivered")
@@ -22800,14 +22828,23 @@ class WebAdapter(ChatAdapter):
         can hide it — it carries no words, so nothing stale
         can leak.
         """
-        return [{"id": str(r.get("id") or ""),
-                 "seq": int(r.get("seq") or 0),
-                 "emoji": str(r.get("emoji") or "")}
-                for r in self._reactions]
+        out = []
+        for r in self._reactions:
+            snap: dict[str, Any] = {
+                "id": str(r.get("id") or ""),
+                "seq": int(r.get("seq") or 0),
+                "emoji": str(r.get("emoji") or "")}
+            device = r.get("device")
+            if isinstance(device, str) and \
+                    _PLACE_DEVICE_RE.match(device):
+                snap["device"] = device
+            out.append(snap)
+        return out
 
     def set_reaction(
             self, entry_id: str,
-            emoji: str) -> tuple[int, dict[str, Any]]:
+            emoji: str,
+            device: Any = None) -> tuple[int, dict[str, Any]]:
         """Place/clear the owner seat's reaction; (status, payload).
 
         One reaction per entry: the same emoji again (or an
@@ -22906,6 +22943,13 @@ class WebAdapter(ChatAdapter):
                     int(existing.get("seq") or 0),
                     "emoji": want,
                     "reacted_ts": time.time()}
+                # Origin is the device that placed the
+                # current emoji: a replace re-origins, a
+                # junk/missing tag leaves it honestly
+                # unnamed rather than claiming the old one.
+                if isinstance(device, str) and \
+                        _PLACE_DEVICE_RE.match(device):
+                    record["device"] = device
                 if existing is not None:
                     self._reactions = [
                         record if r.get("id") == entry_id

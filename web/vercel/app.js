@@ -4960,6 +4960,9 @@ function presenceNoteSync(raw) {
   if (typeof pinNameRender === "function" &&
       pinNameRender)
     pinNameRender();
+  if (typeof reactionNameRender === "function" &&
+      reactionNameRender)
+    reactionNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6001,6 +6004,7 @@ var scheduledNameRender = null;
 var reminderNameRender = null;
 var savedNameRender = null;
 var pinNameRender = null;
+var reactionNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -7482,7 +7486,9 @@ function threadItemLabel(item) {
  * bounded emoji set; tapping the same emoji toggles it off,
  * tapping another replaces it. Reactions are server-held and
  * ride every transcript sync, so they show on every device;
- * the client only ever sends the entry id + chosen emoji. */
+ * the client only ever sends the entry id, chosen emoji and
+ * the random origin-device tag — claimed names never ride,
+ * rows compose the owner-chosen presence label. */
 var REACTION_EMOJIS = ["👍", "❤️", "😂", "🎉", "🤔", "😢", "🔥", "👀"];
 function cleanReaction(raw) {
   if (!raw || typeof raw !== "object" ||
@@ -7492,6 +7498,10 @@ function cleanReaction(raw) {
   var out = { id: raw.id, emoji: raw.emoji };
   if (typeof raw.seq === "number" && raw.seq > 0) {
     out.seq = Math.floor(raw.seq);
+  }
+  if (typeof raw.device === "string" &&
+      /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
+    out.device = raw.device;
   }
   return out;
 }
@@ -7560,7 +7570,7 @@ function reactionPreview(entry) {
   return flat.length > 140 ? flat.slice(0, 140) + "…" : flat;
 }
 function buildReactionsPanel(entries, reactions, floor,
-    query, tz) {
+    query, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
@@ -7585,11 +7595,16 @@ function buildReactionsPanel(entries, reactions, floor,
     if (!hit) { outside += 1; return; }
     total += 1;
     var p = stampParts(hit.entry.ts, tz);
+    var deviceName = (typeof deviceLabelFor ===
+        "function")
+      ? deviceLabelFor(r.device, presenceRaw) : "";
     var item = { emoji: r.emoji, entryId: r.id,
       role: hit.role, preview: reactionPreview(hit.entry),
+      deviceName: deviceName,
       when: p ? p.day + " " + p.time + " (" + p.zone + ")"
         : "Time not recorded" };
     if (q && (r.emoji + " " + item.preview + " " +
+        deviceName + " " +
         (hit.role === "you" ? "you" : "devon"))
         .toLowerCase().indexOf(q) === -1) return;
     matching += 1;
@@ -7636,6 +7651,7 @@ function reactionItemLabel(item) {
   var who = c.role === "you" ? "You" : "Devon";
   return (c.emoji || "") + " · from " + who + " · " +
     (c.when || "Time not recorded") +
+    (c.deviceName ? " · reacted on " + c.deviceName : "") +
     (c.preview ? " · " + c.preview : "");
 }
 /* reactions-panel:end */
@@ -9999,11 +10015,12 @@ function buildMarksOverview(entries, saved, pins,
         item.unavailable === true });
   });
   var panel = buildReactionsPanel(list, reactions, fl,
-    "", tz);
+    "", tz, presenceRaw);
   panel.groups.forEach(function (group) {
     group.items.forEach(function (item) {
       rows.push({ kind: "reaction",
         entryId: item.entryId, emoji: item.emoji,
+        deviceName: item.deviceName || "",
         preview: marksPreview(
           (item.role === "devon" ? "Devon: "
             : "you: ") + item.preview),
@@ -10114,7 +10131,8 @@ function marksRowLabel(row) {
   parts.push(row.preview);
   if (row.deviceName) {
     parts.push((row.kind === "pinned"
-      ? "pinned on " : "saved on ") +
+      ? "pinned on " : row.kind === "reaction"
+      ? "reacted on " : "saved on ") +
       row.deviceName);
   }
   if (row.when) parts.push(row.when);
@@ -13419,6 +13437,9 @@ function searchFilterStatusText(rawQuery, rawFilters,
   pinNameRender = function () {
     renderPins();
   };
+  reactionNameRender = function () {
+    renderReactionsPanel();
+  };
   outboxSyncDrop = function (ids) {
     var before = outbox.length;
     outbox = outbox.filter(function (q) {
@@ -13950,7 +13971,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
   }
   function setReaction(id, emoji) {
     return api("/console/transcript/react", {
-      method: "POST", body: { id: id, emoji: emoji },
+      method: "POST", body: { id: id, emoji: emoji,
+        device: placeDevice() },
     }).then(function (d) {
       chatReactions = cleanReactions(d && d.reactions);
       refreshReactions();
@@ -16969,7 +16991,8 @@ function lightboxDownloadName(m){
     var search = $("chat-reactions-search");
     var panel = buildReactionsPanel(chatTranscript,
       chatReactions, chatSyncFloor,
-      search ? search.value : "", chatTimezone);
+      search ? search.value : "", chatTimezone,
+      presenceSynced);
     $("chat-reactions-head").textContent =
       reactionsHeader(panel);
     var list = $("chat-reactions-list");
