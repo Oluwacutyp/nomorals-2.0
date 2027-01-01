@@ -51,7 +51,8 @@ const assert = require("assert");
 let mut = { preferences: 0, notify: 0, place: 0 };
 let snap = syncSnapSnapshotPlan(mut);
 assert.deepStrictEqual(snap,
-  { preferences: 0, notify: 0, place: 0 });
+  { preferences: 0, notify: 0, place: 0,
+    favourites: 0, recents: 0, emoji: 0 });
 for (const kind of syncSnapKinds()) {
   assert.deepStrictEqual(
     syncSnapSyncApplyPlan(mut, snap, kind),
@@ -95,9 +96,11 @@ assert.deepStrictEqual(
 assert.deepStrictEqual(
   syncSnapSnapshotPlan(
     { preferences: -1, notify: 1.5, place: "x" }),
-  { preferences: 0, notify: 0, place: 0 });
+  { preferences: 0, notify: 0, place: 0,
+    favourites: 0, recents: 0, emoji: 0 });
 assert.deepStrictEqual(syncSnapSnapshotPlan(null),
-  { preferences: 0, notify: 0, place: 0 });
+  { preferences: 0, notify: 0, place: 0,
+    favourites: 0, recents: 0, emoji: 0 });
 console.log("ok");
 """
         out = subprocess.run(

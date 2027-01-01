@@ -5032,6 +5032,7 @@ function favouritesToggle(hash) {
       list.all.length >= FAVOURITES_CAP) return;
   favouritesQueue(
     {hash: entry.hash, pinned: !pinned});
+  syncSnapBump("favourites");
   favouritesSyncError = "";
   favouritesRender();
   favouritesFlush();
@@ -5057,6 +5058,7 @@ function favouritesFlush() {
         cleanFavouriteHashes(d.favourites);
       favouritesWrite(FAVOURITES_KEY,
         favouritesBase);
+      syncSnapBump("favourites");
     }
     favouritesSyncError = "";
   }).catch(function (err) {
@@ -5086,8 +5088,14 @@ function favouritesFlush() {
     if (ok) favouritesFlush();
   });
 }
-function favouritesNoteSync(rawHashes) {
+function favouritesNoteSync(rawHashes, snap) {
   if (!Array.isArray(rawHashes)) return;
+  if (snap && !syncSnapSyncApplyPlan(
+      syncSnapMutations, snap, "favourites").apply) {
+    favouritesRender();
+    favouritesFlush();
+    return;
+  }
   var synced = cleanFavouriteHashes(rawHashes);
   var merged = false;
   try {
@@ -5234,6 +5242,7 @@ function recentsRecord(hash) {
   if (list.length &&
       list[0].hash === entry.hash) return;
   recentsQueue({hash: entry.hash, clear: false});
+  syncSnapBump("recents");
   recentsSyncError = "";
   recentsFlush();
 }
@@ -5254,6 +5263,7 @@ function recentsFlush() {
     if (d && Array.isArray(d.recents)) {
       recentsBase = cleanRecentHashes(d.recents);
       favouritesWrite(RECENTS_KEY, recentsBase);
+      syncSnapBump("recents");
     }
     recentsSyncError = "";
   }).catch(function () {
@@ -5266,8 +5276,14 @@ function recentsFlush() {
     if (ok) recentsFlush();
   });
 }
-function recentsNoteSync(rawHashes) {
+function recentsNoteSync(rawHashes, snap) {
   if (!Array.isArray(rawHashes)) return;
+  if (snap && !syncSnapSyncApplyPlan(
+      syncSnapMutations, snap, "recents").apply) {
+    recentsRender();
+    recentsFlush();
+    return;
+  }
   var synced = cleanRecentHashes(rawHashes);
   var merged = false;
   try {
@@ -5342,6 +5358,7 @@ function recentsClear() {
       : location.hash || "");
   recentsRecorded = entry.hash;
   recentsQueue({hash: entry.hash, clear: true});
+  syncSnapBump("recents");
   recentsSyncError = "";
   recentsRender();
   recentsFlush();
@@ -5948,6 +5965,7 @@ function emojiRecentsRecord(e) {
   if (emojiRecentsList()[0] === e &&
       !emojiRecentsOps().length) return;
   emojiRecentsQueue({emoji: e});
+  syncSnapBump("emoji");
   emojiRecentsSyncError = "";
   emojiRecentsRender();
   emojiRecentsFlush();
@@ -5971,6 +5989,7 @@ function emojiRecentsFlush() {
         cleanEmojiRecents(d.emoji_recents);
       favouritesWrite(EMOJI_RECENTS_KEY,
         emojiRecentsBase);
+      syncSnapBump("emoji");
     }
     emojiRecentsSyncError = "";
   }).catch(function () {
@@ -5983,8 +6002,14 @@ function emojiRecentsFlush() {
     if (ok) emojiRecentsFlush();
   });
 }
-function emojiRecentsNoteSync(raw) {
+function emojiRecentsNoteSync(raw, snap) {
   if (!Array.isArray(raw)) return;
+  if (snap && !syncSnapSyncApplyPlan(
+      syncSnapMutations, snap, "emoji").apply) {
+    emojiRecentsRender();
+    emojiRecentsFlush();
+    return;
+  }
   var synced = cleanEmojiRecents(raw);
   var merged = false;
   try {
@@ -8293,16 +8318,21 @@ function draftRevPlan(baseRev, syncedRev) {
 /* draftrev:end */
 /* syncsnap:start — pure stale sync snapshot race
  * logic, identical in both UIs. Preferences, the
- * notification want and the current place arrived in
- * the transcript-sync snapshot with no server revision
+ * notification want, the current place, favourites,
+ * recents and emoji recents arrived in the
+ * transcript-sync snapshot with no server revision
  * and were applied unconditionally, so a slow sync
  * begun before the user changed theme (or the notify
- * want, or moved place) could settle after that change
- * had flushed and landed: the base regressed to the
- * older snapshot, the queued op was already gone, and
- * theme/text-size/audio-speed (or the notify want, or
- * the elsewhere place) visibly reverted, with the
- * legacy keys rewritten to match. Every local record
+ * want, or moved place, or pinned/unpinned a place,
+ * or cleared recents, or picked an emoji) could
+ * settle after that change had flushed and landed:
+ * the base regressed to the older snapshot, the
+ * queued op was already gone, and the choice visibly
+ * reverted (theme/text-size/audio-speed, the notify
+ * want, the elsewhere place, a vanished pin, a
+ * resurrected unpin/clear, emoji order), with the
+ * stored/legacy keys rewritten to match. Every local
+ * record
  * and every flush settle bumps its kind's counter;
  * sync captures the counters when it begins (epoch
  * refetch captures fresh) and a kind's snapshot
@@ -8315,10 +8345,12 @@ function syncSnapCleanGen(gen) {
     ? gen : 0;
 }
 function syncSnapKinds() {
-  return ["preferences", "notify", "place"];
+  return ["preferences", "notify", "place",
+    "favourites", "recents", "emoji"];
 }
 function syncSnapSnapshotPlan(mutations) {
-  var out = { preferences: 0, notify: 0, place: 0 };
+  var out = { preferences: 0, notify: 0, place: 0,
+    favourites: 0, recents: 0, emoji: 0 };
   if (!mutations || typeof mutations !== "object")
     return out;
   syncSnapKinds().forEach(function (kind) {
@@ -8345,7 +8377,7 @@ function syncSnapSyncApplyPlan(mutations, snapshot,
 }
 /* syncsnap:end */
 var syncSnapMutations = { preferences: 0, notify: 0,
-  place: 0 };
+  place: 0, favourites: 0, recents: 0, emoji: 0 };
 function syncSnapBump(kind) {
   syncSnapMutations =
     syncSnapBumpPlan(syncSnapMutations, kind);
@@ -18538,7 +18570,7 @@ return !dropIdx[i];});
 saveTranscript();renderAll();
 meta.textContent="Undelivered message dismissed "+
 "or resent on your other device.";};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw,currentPlaceRaw,presenceRaw,ownerTypingRaw,ownerRecordingRaw,ownerDictatingRaw,markSnap,syncSnap){favouritesNoteSync(favouritesRaw,syncSnap);recentsNoteSync(recentsRaw,syncSnap);emojiRecentsNoteSync(emojiRecentsRaw,syncSnap);preferencesNoteSync(preferencesRaw,syncSnap);notifyWantNoteSync(notifyRaw,syncSnap);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);placeNoteSync(currentPlaceRaw,syncSnap);presenceNoteSync(presenceRaw);ownerTypingNoteSync(ownerTypingRaw);ownerRecordingNoteSync(ownerRecordingRaw);ownerDictatingNoteSync(ownerDictatingRaw);var known={},changed=false;
 if(Array.isArray(pinList)&&markListSyncApplyPlan(markListMutations,markSnap,"pin").apply){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
