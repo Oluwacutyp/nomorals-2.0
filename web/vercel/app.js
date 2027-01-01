@@ -4963,6 +4963,9 @@ function presenceNoteSync(raw) {
   if (typeof reactionNameRender === "function" &&
       reactionNameRender)
     reactionNameRender();
+  if (typeof editedNameRender === "function" &&
+      editedNameRender)
+    editedNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6005,6 +6008,7 @@ var reminderNameRender = null;
 var savedNameRender = null;
 var pinNameRender = null;
 var reactionNameRender = null;
+var editedNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -8450,7 +8454,11 @@ function undeliveredDismissIndexes(entries, index) {
  * invented. A deleted row is wordless whatever text a
  * forged entry smuggles in. The recorded time is the
  * original send time — edit and deletion times are not
- * recorded. Queued and undelivered sends never list. */
+ * recorded. Queued and undelivered sends never list.
+ * An edited row names its origin device from the
+ * owner-chosen presence label, matched by the random
+ * per-browser tag only — claimed names never ride,
+ * and a deleted row never names a device. */
 function editedPanelKind(entry) {
   if (!entry || entry.undelivered === true ||
       entry.queued === true) return "";
@@ -8461,7 +8469,8 @@ function editedPanelKind(entry) {
       typeof entry.text === "string") return "edited";
   return "";
 }
-function buildEditedPanel(rawEntries, query, filter) {
+function buildEditedPanel(rawEntries, query, filter,
+    presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var q = String(query || "").trim().toLowerCase();
   var f = (filter === "edited" || filter === "deleted")
@@ -8489,10 +8498,16 @@ function buildEditedPanel(rawEntries, query, filter) {
     if (preview.length > 140) {
       preview = preview.slice(0, 139) + "…";
     }
+    var deviceName = (kind === "edited" &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(entry.edited_device,
+          presenceRaw) : "";
     var hay = (kind + " " + sender + " " + preview +
-      " " + names.join(" ")).toLowerCase();
+      " " + names.join(" ") + " " +
+      deviceName).toLowerCase();
     if (q && hay.indexOf(q) < 0) return;
     rows.push({ index: idx, kind: kind, sender: sender,
+      deviceName: deviceName,
       preview: preview || "[attachment]",
       attachments: names,
       ts: (typeof entry.ts === "number" &&
@@ -8533,6 +8548,9 @@ function editedItemLabel(row) {
     parts.push(row.attachments.map(function (n) {
       return "[" + n + "]";
     }).join(" "));
+  }
+  if (row.kind === "edited" && row.deviceName) {
+    parts.push("edited on " + row.deviceName);
   }
   parts.push(row.ts
     ? "sent " +
@@ -10158,8 +10176,9 @@ function marksRowLabel(row) {
  * this-browser clear floor stay hidden here too,
  * including a quoted parent under the floor, whose
  * snapshot words are not shown. Deleted rows stay
- * wordless; edited rows show current words only.
- * No server change; the full thread, quoted and
+ * wordless; edited rows show current words only and
+ * name their origin device from the presence label.
+ * The full thread, quoted and
  * edited views stay in each kind's own panel. */
 function conversationKindFilter(raw) {
   return ["thread", "quoted", "edited", "deleted"]
@@ -10182,7 +10201,7 @@ function conversationEntryId(entry) {
     ? entry.id : "";
 }
 function buildConversationOverview(entries, floor,
-    query, kind, tz) {
+    query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
@@ -10232,7 +10251,8 @@ function buildConversationOverview(entries, floor,
         parentState: shown.parentState,
         preview: quotedItemLabel(shown) });
     });
-  buildEditedPanel(list, "", "all").items
+  buildEditedPanel(list, "", "all",
+      presenceRaw).items
     .forEach(function (row) {
       var entry = list[row.index];
       if (!conversationVisible(entry, fl)) return;
@@ -13189,7 +13209,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
       }
       api("/console/transcript/edit", {
         method: "POST",
-        body: { id: entry.id, text: box.value },
+        body: { id: entry.id, text: box.value,
+          device: placeDevice() },
       }).then(function (d) {
         done();
         applyLocalUpdate(d && d.entry);
@@ -13439,6 +13460,10 @@ function searchFilterStatusText(rawQuery, rawFilters,
   };
   reactionNameRender = function () {
     renderReactionsPanel();
+  };
+  editedNameRender = function () {
+    renderEditedPanel();
+    renderConversationOverview();
   };
   outboxSyncDrop = function (ids) {
     var before = outbox.length;
@@ -14022,7 +14047,14 @@ function searchFilterStatusText(rawQuery, rawFilters,
       return t.id ? t : null;
     }
     var e = { role: role, text: r.text.slice(0, 20000) };
-    if (r.edited === true) e.edited = true;
+    if (r.edited === true) {
+      e.edited = true;
+      if (typeof r.edited_device === "string" &&
+          /^[A-Za-z0-9_-]{8,64}$/.test(
+            r.edited_device)) {
+        e.edited_device = r.edited_device;
+      }
+    }
     var cleanMedia = function (m) {
       if (!m || typeof m !== "object" ||
           typeof m.id !== "string" ||
@@ -17426,7 +17458,8 @@ function lightboxDownloadName(m){
   }
   function renderEditedPanel() {
     var total = buildEditedPanel(
-      chatTranscript, "", "all").total;
+      chatTranscript, "", "all",
+      presenceSynced).total;
     var toggle = $("chat-edited-toggle");
     if (toggle) {
       toggle.textContent = total
@@ -17443,7 +17476,8 @@ function lightboxDownloadName(m){
     var filter = $("chat-edited-filter");
     var panel = buildEditedPanel(chatTranscript,
       search ? search.value : "",
-      filter ? filter.value : "all");
+      filter ? filter.value : "all",
+      presenceSynced);
     $("chat-edited-head").textContent =
       editedPanelHeader(panel);
     var list = $("chat-edited-list");
@@ -18835,7 +18869,8 @@ function lightboxDownloadName(m){
   }
   function renderConversationOverview() {
     var ov0 = buildConversationOverview(chatTranscript,
-      chatSyncFloor, "", "all", chatTimezone);
+      chatSyncFloor, "", "all", chatTimezone,
+      presenceSynced);
     var toggle = $("chat-conversation-toggle");
     if (toggle) {
       toggle.textContent = ov0.total
@@ -18852,7 +18887,8 @@ function lightboxDownloadName(m){
     var kind = $("chat-conversation-kind");
     var ov = buildConversationOverview(chatTranscript,
       chatSyncFloor, search ? search.value : "",
-      kind ? kind.value : "all", chatTimezone);
+      kind ? kind.value : "all", chatTimezone,
+      presenceSynced);
     var head = $("chat-conversation-head");
     head.textContent = "";
     conversationOverviewLines(ov).forEach(function (line) {
@@ -19004,7 +19040,7 @@ function lightboxDownloadName(m){
         "all"),
       conversation: buildConversationOverview(
         chatTranscript, chatSyncFloor, "", "all",
-        chatTimezone),
+        chatTimezone, presenceSynced),
       content: buildContentOverview(chatTranscript,
         chatSyncFloor, "", "all", chatTimezone)
     };

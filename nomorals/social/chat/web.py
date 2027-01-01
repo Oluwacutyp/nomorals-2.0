@@ -103,12 +103,16 @@ its own HTTP in-process). Endpoints, all JSON:
   — instead of fabricating a quote from a client claim.
   whole message in words — nothing stored, recorded or delivered
   — instead of fabricating a quote from a client claim.
-  ``POST /console/transcript/edit {"id", "text"}`` and
+  ``POST /console/transcript/edit {"id", "text",
+  "device"}`` and
   ``POST /console/transcript/delete {"id"}`` edit/delete your own
   synced entries (role ``you`` only — Devon's entries, forged ids
   and already-deleted edits refuse in words). A delete leaves a
   tombstone (id/seq/role only, text and media descriptors gone);
-  an edit marks the entry ``edited``. Both allocate a fresh
+  an edit marks the entry ``edited`` and keeps only the
+  random origin-device tag (claimed names never ride;
+  rows compose the owner-chosen presence label, a
+  re-edit re-origins, junk strips). Both allocate a fresh
   update seq and ride ``GET /console/transcript`` as ``updates``
   past the client's cursor, so a device that already synced the
   original still honours the change; quote snapshots pointing at
@@ -5176,6 +5180,9 @@ function presenceNoteSync(raw) {
   if (typeof reactionNameRender === "function" &&
       reactionNameRender)
     reactionNameRender();
+  if (typeof editedNameRender === "function" &&
+      editedNameRender)
+    editedNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6218,6 +6225,7 @@ var reminderNameRender = null;
 var savedNameRender = null;
 var pinNameRender = null;
 var reactionNameRender = null;
+var editedNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -8663,7 +8671,11 @@ function undeliveredDismissIndexes(entries, index) {
  * invented. A deleted row is wordless whatever text a
  * forged entry smuggles in. The recorded time is the
  * original send time — edit and deletion times are not
- * recorded. Queued and undelivered sends never list. */
+ * recorded. Queued and undelivered sends never list.
+ * An edited row names its origin device from the
+ * owner-chosen presence label, matched by the random
+ * per-browser tag only — claimed names never ride,
+ * and a deleted row never names a device. */
 function editedPanelKind(entry) {
   if (!entry || entry.undelivered === true ||
       entry.queued === true) return "";
@@ -8674,7 +8686,8 @@ function editedPanelKind(entry) {
       typeof entry.text === "string") return "edited";
   return "";
 }
-function buildEditedPanel(rawEntries, query, filter) {
+function buildEditedPanel(rawEntries, query, filter,
+    presenceRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var q = String(query || "").trim().toLowerCase();
   var f = (filter === "edited" || filter === "deleted")
@@ -8702,10 +8715,16 @@ function buildEditedPanel(rawEntries, query, filter) {
     if (preview.length > 140) {
       preview = preview.slice(0, 139) + "…";
     }
+    var deviceName = (kind === "edited" &&
+        typeof deviceLabelFor === "function")
+      ? deviceLabelFor(entry.edited_device,
+          presenceRaw) : "";
     var hay = (kind + " " + sender + " " + preview +
-      " " + names.join(" ")).toLowerCase();
+      " " + names.join(" ") + " " +
+      deviceName).toLowerCase();
     if (q && hay.indexOf(q) < 0) return;
     rows.push({ index: idx, kind: kind, sender: sender,
+      deviceName: deviceName,
       preview: preview || "[attachment]",
       attachments: names,
       ts: (typeof entry.ts === "number" &&
@@ -8746,6 +8765,9 @@ function editedItemLabel(row) {
     parts.push(row.attachments.map(function (n) {
       return "[" + n + "]";
     }).join(" "));
+  }
+  if (row.kind === "edited" && row.deviceName) {
+    parts.push("edited on " + row.deviceName);
   }
   parts.push(row.ts
     ? "sent " +
@@ -10371,8 +10393,9 @@ function marksRowLabel(row) {
  * this-browser clear floor stay hidden here too,
  * including a quoted parent under the floor, whose
  * snapshot words are not shown. Deleted rows stay
- * wordless; edited rows show current words only.
- * No server change; the full thread, quoted and
+ * wordless; edited rows show current words only and
+ * name their origin device from the presence label.
+ * The full thread, quoted and
  * edited views stay in each kind's own panel. */
 function conversationKindFilter(raw) {
   return ["thread", "quoted", "edited", "deleted"]
@@ -10395,7 +10418,7 @@ function conversationEntryId(entry) {
     ? entry.id : "";
 }
 function buildConversationOverview(entries, floor,
-    query, kind, tz) {
+    query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
@@ -10445,7 +10468,8 @@ function buildConversationOverview(entries, floor,
         parentState: shown.parentState,
         preview: quotedItemLabel(shown) });
     });
-  buildEditedPanel(list, "", "all").items
+  buildEditedPanel(list, "", "all",
+      presenceRaw).items
     .forEach(function (row) {
       var entry = list[row.index];
       if (!conversationVisible(entry, fl)) return;
@@ -13017,7 +13041,10 @@ if(typeof r.seq==="number"&&r.seq>0)t.seq=Math.floor(r.seq);
 if(exportTs(r.ts))t.ts=exportTs(r.ts);
 return t.id?t:null;}
 var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
-if(r.edited===true)e.edited=true;
+if(r.edited===true){e.edited=true;
+if(typeof r.edited_device==="string"&&
+/^[A-Za-z0-9_-]{8,64}$/.test(r.edited_device))
+e.edited_device=r.edited_device;}
 if(!list.length){var m=cleanMedia(r.media);if(m)list=[m];}
 if(list.length){e.media=list[0];e.attachments=list;}
 if(r.undelivered===true)e.undelivered=true;
@@ -13290,7 +13317,8 @@ if(!text.trim()){meta.textContent=
 "Edited text cannot be empty — delete the message instead.";
 return;}
 call("/console/transcript/edit",{method:"POST",
-body:JSON.stringify({id:e.id,text:text})}).then(function(d){
+body:JSON.stringify({id:e.id,text:text,
+device:placeDevice()})}).then(function(d){
 done();applyLocalUpdate(d.entry);meta.textContent=
 "Message edited; other devices pick it up on next sync.";
 }).catch(function(err){meta.textContent=
@@ -14632,7 +14660,8 @@ if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
 behavior:"smooth"});}
 function renderEditedPanel(){
-var total=buildEditedPanel(transcript,"","all").total;
+var total=buildEditedPanel(transcript,"","all",
+presenceSynced).total;
 var toggle=document.getElementById("editedtoggle");
 if(toggle){toggle.textContent=total?
 "Edited & deleted ("+total+")":"Edited & deleted";
@@ -14644,7 +14673,8 @@ bar.hidden=!editedOpen;if(!editedOpen)return;
 var search=document.getElementById("editedsearch");
 var filter=document.getElementById("editedfilter");
 var panel=buildEditedPanel(transcript,
-search?search.value:"",filter?filter.value:"all");
+search?search.value:"",filter?filter.value:"all",
+presenceSynced);
 document.getElementById("editedhead").textContent=
 editedPanelHeader(panel);
 var list=document.getElementById("editedlist");
@@ -15558,7 +15588,7 @@ if(row.kind==="quoted")return "Jump to reply";
 return "Jump to message";}
 function renderConversationOverview(){
 var ov0=buildConversationOverview(transcript,
-syncFloor,"","all",tzName);
+syncFloor,"","all",tzName,presenceSynced);
 var toggle=document.getElementById("conversationtoggle");
 if(toggle){toggle.textContent=ov0.total?
 "Conversation ("+ov0.total+")":"Conversation";
@@ -15572,7 +15602,7 @@ var search=document.getElementById("conversationsearch");
 var kind=document.getElementById("conversationkind");
 var ov=buildConversationOverview(transcript,
 syncFloor,search?search.value:"",
-kind?kind.value:"all",tzName);
+kind?kind.value:"all",tzName,presenceSynced);
 var head=document.getElementById("conversationhead");
 head.textContent="";
 conversationOverviewLines(ov).forEach(function(line){
@@ -15680,7 +15710,7 @@ tzName,Date.now()/1000,"","all","all"),
 attachments:buildAttachmentsOverview(transcript,
 syncFloor,"","all","all"),
 conversation:buildConversationOverview(transcript,
-syncFloor,"","all",tzName),
+syncFloor,"","all",tzName,presenceSynced),
 content:buildContentOverview(transcript,syncFloor,
 "","all",tzName)};}
 function homeCardAction(card){
@@ -15879,6 +15909,8 @@ reminderNameRender=function(){renderReminders();};
 savedNameRender=function(){renderSaved();};
 pinNameRender=function(){renderPins();};
 reactionNameRender=function(){renderReactionsPanel();};
+editedNameRender=function(){renderEditedPanel();
+renderConversationOverview();};
 outboxSyncDrop=function(ids){var before=outbox.length;outbox=outbox.filter(function(q){return ids.indexOf(q.client_id)<0;});saveOutbox();transcript=transcript.filter(function(e){return !e.client_id||ids.indexOf(e.client_id)<0;});saveTranscript();renderAll();if(outbox.length!==before)meta.textContent="Queued message cancelled on your other device — it was not sent.";scheduleOutbox(0);};
 undeliveredSyncPost=function(op){return call("/console/undelivered",{method:"POST",body:JSON.stringify(op)});};
 undeliveredSyncLocal=function(){var changed=false;
@@ -18496,6 +18528,15 @@ def _clean_transcript_entry(
         "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
     if raw.get("edited") is True:
         entry["edited"] = True
+        # The origin-device tag only ever comes from this
+        # adapter's own persisted store (allow_deleted);
+        # an import claiming one is stripped, so a browser
+        # cannot attribute an edit to another device.
+        edited_device = raw.get("edited_device")
+        if allow_deleted and \
+                isinstance(edited_device, str) and \
+                _PLACE_DEVICE_RE.match(edited_device):
+            entry["edited_device"] = edited_device
     attachments = _clean_media_list(raw.get("attachments"))
     if not attachments:
         media = _clean_media_descriptor(raw.get("media"))
@@ -19264,8 +19305,12 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                  "delete the message instead; "
                                  "nothing was changed"})
                     return
+                # Only id + text + the random device tag
+                # cross into the adapter; claimed
+                # names/labels are ignored.
                 status, result = adapter.edit_transcript_entry(
-                    entry_id, text)
+                    entry_id, text,
+                    device=payload.get("device"))
             self._send_json(status, result)
             return
         if path == "/console/transcript/import":
@@ -21496,7 +21541,8 @@ class WebAdapter(ChatAdapter):
 
     def _mutate_transcript_entry(
             self, entry_id: str, kind: str,
-            text: str = "") -> tuple[int, dict[str, Any]]:
+            text: str = "",
+            device: Any = None) -> tuple[int, dict[str, Any]]:
         """Edit/delete one own entry; (status, payload).
 
         Ownership is the role: this adapter is the owner seat,
@@ -21542,9 +21588,21 @@ class WebAdapter(ChatAdapter):
                 target["text"] = text[:_TRANSCRIPT_MAX_TEXT]
                 target["edited"] = True
                 target["edited_ts"] = time.time()
+                # Only the random origin-device tag is
+                # kept (re-validated; claimed labels
+                # never ride). A re-edit re-origins to
+                # the editing device; a junk/missing tag
+                # leaves it honestly unnamed rather than
+                # claiming the previous device.
+                if isinstance(device, str) and \
+                        _PLACE_DEVICE_RE.match(device):
+                    target["edited_device"] = device
+                else:
+                    target.pop("edited_device", None)
             else:
                 for field in ("text", "media", "attachments",
-                              "quote", "edited", "edited_ts"):
+                              "quote", "edited", "edited_ts",
+                              "edited_device"):
                     target.pop(field, None)
                 target["text"] = ""
                 target["deleted"] = True
@@ -21574,9 +21632,10 @@ class WebAdapter(ChatAdapter):
 
     def edit_transcript_entry(
             self, entry_id: str,
-            text: str) -> tuple[int, dict[str, Any]]:
+            text: str,
+            device: Any = None) -> tuple[int, dict[str, Any]]:
         return self._mutate_transcript_entry(
-            entry_id, "edit", text)
+            entry_id, "edit", text, device=device)
 
     def delete_transcript_entry(
             self, entry_id: str) -> tuple[int, dict[str, Any]]:
