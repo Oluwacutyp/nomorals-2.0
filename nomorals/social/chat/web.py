@@ -271,6 +271,19 @@ its own HTTP in-process). Endpoints, all JSON:
   an already-delivered send refuses in words.
   Clear-everywhere keeps the registry: queued
   sends are not messages yet.
+* ``POST /console/undelivered {"action", "client_id",
+  "item"?}`` syncs a finally-failed send's words
+  (capped text + attachment descriptors only — bytes
+  were never kept), so another device can resend or
+  dismiss it. ``register`` upserts, ``resolve`` drops
+  it and leaves a tombstone so a stale device cannot
+  resurrect a dismissed/resent send, and ``ack``
+  clears a tombstone the origin device honoured.
+  The list rides every ``GET /console/transcript``
+  as ``undelivered_items`` + ``undelivered_resolved``.
+  Clear-everywhere keeps the registry: undelivered
+  sends never reached Devon, so they are not
+  transcript messages.
 * ``POST /console/reminders {"id", "remind_at"}`` sets a
   remind-me on any synced entry (either role; bounded count
   with an honest cap refusal, forged ids refuse, a deleted
@@ -603,7 +616,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="voicebar" hidden aria-label="Voice panel"><div id="voicehead" role="status"></div><input id="voicesearch" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio"><label>Show <select id="voicefilter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="voicelist"></div><button id="voiceclose" type="button">Close voice</button></div><div id="documentsbar" hidden aria-label="Documents panel"><div id="documentshead" role="status"></div><input id="documentssearch" type="search" placeholder="Search documents in this window" aria-label="Search documents"><label>Show <select id="documentsfilter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="documentslist"></div><button id="documentsclose" type="button">Close documents</button></div><div id="imagesbar" hidden aria-label="Images panel"><div id="imageshead" role="status"></div><input id="imagessearch" type="search" placeholder="Search images in this window" aria-label="Search images"><label>Show <select id="imagesfilter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="imageslist"></div><button id="imagesclose" type="button">Close images</button></div><div id="videobar" hidden aria-label="Video panel"><div id="videohead" role="status"></div><input id="videosearch" type="search" placeholder="Search videos in this window" aria-label="Search videos"><label>Show <select id="videofilter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="videolist"></div><button id="videoclose" type="button">Close video</button></div><div id="attachmentsbar" hidden aria-label="Attachments overview"><div id="attachmentshead" role="status"></div><div id="attachmentslatest"></div><input id="attachmentssearch" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments"><label>Kind <select id="attachmentskind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label><label>From <select id="attachmentssender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="attachmentslist"></div><button id="attachmentsclose" type="button">Close attachments</button></div><div id="activitybar" hidden aria-label="Activity overview"><div id="activityhead" role="status"></div><div id="activitylatest"></div><input id="activitysearch" type="search" placeholder="Search recent activity in this window" aria-label="Search activity"><label>Day <select id="activityday" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label><label>From <select id="activitysender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="activitylist"></div><button id="activityclose" type="button">Close activity</button></div><div id="pendingbar" hidden aria-label="Pending overview"><div id="pendinghead" role="status"></div><input id="pendingsearch" type="search" placeholder="Search everything pending" aria-label="Search pending"><label>Kind <select id="pendingkind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label><div id="pendinglist"></div><button id="pendingclose" type="button">Close pending</button></div><div id="marksbar" hidden aria-label="Marks overview"><div id="markshead" role="status"></div><input id="markssearch" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks"><label>Kind <select id="markskind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label><div id="markslist"></div><button id="marksclose" type="button">Close marks</button></div><div id="conversationbar" hidden aria-label="Conversation overview"><div id="conversationhead" role="status"></div><input id="conversationsearch" type="search" placeholder="Search threads, quoted replies and edited messages" aria-label="Search conversation"><label>Kind <select id="conversationkind" aria-label="Conversation kind filter"><option value="all">All conversation</option><option value="thread">Threads</option><option value="quoted">Quoted replies</option><option value="edited">Edited</option><option value="deleted">Deleted</option></select></label><div id="conversationlist"></div><button id="conversationclose" type="button">Close conversation</button></div><div id="contentbar" hidden aria-label="Content overview"><div id="contenthead" role="status"></div><input id="contentsearch" type="search" placeholder="Search links, code and media" aria-label="Search content"><label>Kind <select id="contentkind" aria-label="Content kind filter"><option value="all">All content</option><option value="link">Links</option><option value="code">Code</option><option value="media">Media</option></select></label><div id="contentlist"></div><button id="contentclose" type="button">Close content</button></div><div id="homebar" hidden aria-label="Home overview"><div id="homehead" role="status"></div><input id="homesearch" type="search" placeholder="Search home cards" aria-label="Search home"><label>Scope <select id="homescope" aria-label="Home scope filter"><option value="all">All cards</option><option value="attention">Needs attention</option><option value="synced">Synced</option><option value="retained">Retained window</option><option value="browser">This browser</option></select></label><div id="homelist"></div><button id="homeclose" type="button">Close home</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="voicebar" hidden aria-label="Voice panel"><div id="voicehead" role="status"></div><input id="voicesearch" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio"><label>Show <select id="voicefilter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="voicelist"></div><button id="voiceclose" type="button">Close voice</button></div><div id="documentsbar" hidden aria-label="Documents panel"><div id="documentshead" role="status"></div><input id="documentssearch" type="search" placeholder="Search documents in this window" aria-label="Search documents"><label>Show <select id="documentsfilter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="documentslist"></div><button id="documentsclose" type="button">Close documents</button></div><div id="imagesbar" hidden aria-label="Images panel"><div id="imageshead" role="status"></div><input id="imagessearch" type="search" placeholder="Search images in this window" aria-label="Search images"><label>Show <select id="imagesfilter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="imageslist"></div><button id="imagesclose" type="button">Close images</button></div><div id="videobar" hidden aria-label="Video panel"><div id="videohead" role="status"></div><input id="videosearch" type="search" placeholder="Search videos in this window" aria-label="Search videos"><label>Show <select id="videofilter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="videolist"></div><button id="videoclose" type="button">Close video</button></div><div id="attachmentsbar" hidden aria-label="Attachments overview"><div id="attachmentshead" role="status"></div><div id="attachmentslatest"></div><input id="attachmentssearch" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments"><label>Kind <select id="attachmentskind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label><label>From <select id="attachmentssender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="attachmentslist"></div><button id="attachmentsclose" type="button">Close attachments</button></div><div id="activitybar" hidden aria-label="Activity overview"><div id="activityhead" role="status"></div><div id="activitylatest"></div><input id="activitysearch" type="search" placeholder="Search recent activity in this window" aria-label="Search activity"><label>Day <select id="activityday" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label><label>From <select id="activitysender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="activitylist"></div><button id="activityclose" type="button">Close activity</button></div><div id="pendingbar" hidden aria-label="Pending overview"><div id="pendinghead" role="status"></div><input id="pendingsearch" type="search" placeholder="Search everything pending" aria-label="Search pending"><label>Kind <select id="pendingkind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label><div id="pendinglist"></div><button id="pendingclose" type="button">Close pending</button></div><div id="marksbar" hidden aria-label="Marks overview"><div id="markshead" role="status"></div><input id="markssearch" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks"><label>Kind <select id="markskind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label><div id="markslist"></div><button id="marksclose" type="button">Close marks</button></div><div id="conversationbar" hidden aria-label="Conversation overview"><div id="conversationhead" role="status"></div><input id="conversationsearch" type="search" placeholder="Search threads, quoted replies and edited messages" aria-label="Search conversation"><label>Kind <select id="conversationkind" aria-label="Conversation kind filter"><option value="all">All conversation</option><option value="thread">Threads</option><option value="quoted">Quoted replies</option><option value="edited">Edited</option><option value="deleted">Deleted</option></select></label><div id="conversationlist"></div><button id="conversationclose" type="button">Close conversation</button></div><div id="contentbar" hidden aria-label="Content overview"><div id="contenthead" role="status"></div><input id="contentsearch" type="search" placeholder="Search links, code and media" aria-label="Search content"><label>Kind <select id="contentkind" aria-label="Content kind filter"><option value="all">All content</option><option value="link">Links</option><option value="code">Code</option><option value="media">Media</option></select></label><div id="contentlist"></div><button id="contentclose" type="button">Close content</button></div><div id="homebar" hidden aria-label="Home overview"><div id="homehead" role="status"></div><input id="homesearch" type="search" placeholder="Search home cards" aria-label="Search home"><label>Scope <select id="homescope" aria-label="Home scope filter"><option value="all">All cards</option><option value="attention">Needs attention</option><option value="synced">Synced</option><option value="retained">Retained window</option><option value="browser">This browser</option></select></label><div id="homelist"></div><button id="homeclose" type="button">Close home</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -5185,6 +5198,125 @@ function outboxSyncNoteSync(itemsRaw,
   if (outboxSyncRender) outboxSyncRender();
   outboxSyncFlush();
 }
+var UNDELIVERED_SYNC_OPS_KEY =
+  "devon.undelivered.sync.ops.v1";
+var undeliveredSyncBase = undefined;
+var undeliveredSyncPost = null;
+var undeliveredSyncFlushing = false;
+var undeliveredSyncError = "";
+var undeliveredSyncLocal = null;
+var undeliveredSyncDrop = null;
+var undeliveredSyncRender = null;
+function undeliveredSyncOps() {
+  return cleanUndeliveredOps(favouritesRead(
+    UNDELIVERED_SYNC_OPS_KEY, []));
+}
+function undeliveredSyncQueue(op) {
+  favouritesWrite(UNDELIVERED_SYNC_OPS_KEY,
+    undeliveredOpsQueue(undeliveredSyncOps(), op));
+}
+function undeliveredSyncRecord(action, entryOrId) {
+  var op = action === "register"
+    ? { action: action,
+        client_id: entryOrId && entryOrId.client_id,
+        item: undeliveredMetadata(entryOrId) }
+    : { action: action, client_id: entryOrId };
+  if (!cleanUndeliveredOp(op)) return;
+  undeliveredSyncQueue(op);
+  undeliveredSyncError = "";
+  undeliveredSyncFlush();
+}
+function undeliveredSyncItems() {
+  return undeliveredSyncBase
+    ? undeliveredSyncBase.items : undefined;
+}
+function undeliveredSyncFlush() {
+  if (undeliveredSyncFlushing ||
+      !undeliveredSyncPost ||
+      undeliveredSyncBase === undefined) return;
+  var ops = undeliveredSyncOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  undeliveredSyncFlushing = true;
+  var ok = false;
+  undeliveredSyncPost(op).then(function (d) {
+    ok = true;
+    if (d && Array.isArray(d.undelivered_items)) {
+      undeliveredSyncBase = {
+        items: cleanSyncedUndelivered(
+          d.undelivered_items),
+        resolved: cleanUndeliveredResolved(
+          d.undelivered_resolved) };
+    }
+    favouritesWrite(UNDELIVERED_SYNC_OPS_KEY,
+      undeliveredSyncOps().filter(function (o) {
+        return JSON.stringify(o) !==
+          JSON.stringify(op);
+      }));
+    undeliveredSyncError = "";
+  }).catch(function (err) {
+    var code = err && err.data && err.data.code;
+    if (err && err.status === 409 &&
+        (code === "undelivered_resolved" ||
+         code === "undelivered_already_delivered" ||
+         code === "undelivered_limit")) {
+      if (err.data &&
+          Array.isArray(err.data.undelivered_items)) {
+        undeliveredSyncBase = {
+          items: cleanSyncedUndelivered(
+            err.data.undelivered_items),
+          resolved: cleanUndeliveredResolved(
+            err.data.undelivered_resolved) };
+      }
+      favouritesWrite(UNDELIVERED_SYNC_OPS_KEY,
+        undeliveredSyncOps().filter(function (o) {
+          return JSON.stringify(o) !==
+            JSON.stringify(op);
+        }));
+      undeliveredSyncError = err.message || "";
+      ok = true;
+      return;
+    }
+    undeliveredSyncError = "Undelivered words " +
+      "not synced yet — kept in this browser " +
+      "until Devon is reachable.";
+  }).then(function () {
+    undeliveredSyncFlushing = false;
+    if (undeliveredSyncRender)
+      undeliveredSyncRender();
+    if (ok && undeliveredSyncOps().length)
+      undeliveredSyncFlush();
+  });
+}
+function undeliveredSyncNoteSync(itemsRaw, resolvedRaw) {
+  if (itemsRaw === undefined) {
+    if (undeliveredSyncOps().length)
+      undeliveredSyncError = "Undelivered words " +
+        "not synced yet — Devon did not report them.";
+    return;
+  }
+  undeliveredSyncBase = {
+    items: cleanSyncedUndelivered(itemsRaw),
+    resolved: cleanUndeliveredResolved(resolvedRaw) };
+  var local = undeliveredSyncLocal
+    ? undeliveredSyncLocal() : [];
+  var plan = undeliveredSyncPlan(local,
+    undeliveredSyncBase.items,
+    undeliveredSyncBase.resolved);
+  if (plan.drop.length && undeliveredSyncDrop)
+    undeliveredSyncDrop(plan.drop);
+  plan.register.forEach(function (meta) {
+    undeliveredSyncQueue({ action: "register",
+      client_id: meta.client_id, item: meta });
+  });
+  plan.ack.forEach(function (id) {
+    undeliveredSyncQueue({ action: "ack",
+      client_id: id });
+  });
+  if (undeliveredSyncRender)
+    undeliveredSyncRender();
+  undeliveredSyncFlush();
+}
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
@@ -6972,7 +7104,7 @@ function outboxSyncPlan(localItems, syncedRaw,
 /* undelivered-panel:start — pure undelivered-panel logic,
  * identical in both UIs, node-tested by extraction. The
  * panel lists this browser's own sends that finally failed
- * (labelled undelivered, local-only, never synced): preview,
+ * (labelled undelivered; words sync, bytes never): preview,
  * attempt time and reply mark. Plain text can be resent;
  * attachment bytes were never kept with an undelivered
  * entry, so an attachment send says so and must be attached
@@ -7003,10 +7135,16 @@ function undeliveredAttachmentOnly(text) {
         part.indexOf("]") < 0;
     });
 }
-function buildUndeliveredPanel(rawEntries, query) {
+function buildUndeliveredPanel(rawEntries, query,
+                                syncedRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var q = String(query || "").trim().toLowerCase();
   var rows = [], total = 0;
+  var synced = cleanSyncedUndelivered(syncedRaw);
+  var syncedById = {}, localIds = {};
+  synced.forEach(function (item) {
+    syncedById[item.client_id] = item;
+  });
   entries.forEach(function (entry, idx) {
     if (!isUndeliveredOwn(entry)) return;
     total += 1;
@@ -7027,7 +7165,13 @@ function buildUndeliveredPanel(rawEntries, query) {
     var resendable = !!entry.text.trim() &&
       !atts.length &&
       !undeliveredAttachmentOnly(entry.text);
-    rows.push({ index: idx,
+    var cid = (typeof entry.client_id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))
+      ? entry.client_id : "";
+    if (cid) localIds[cid] = true;
+    rows.push({ index: idx, client_id: cid,
+      mine: true, synced: !!(cid && syncedById[cid]),
+      text: entry.text,
       preview: preview || "[attachment]",
       ts: (typeof entry.ts === "number" &&
         isFinite(entry.ts) && entry.ts > 0)
@@ -7040,15 +7184,46 @@ function buildUndeliveredPanel(rawEntries, query) {
         : "attachment bytes were not kept — attach " +
           "the file again to resend" });
   });
+  synced.forEach(function (item) {
+    if (localIds[item.client_id]) return;
+    total += 1;
+    var names = (item.attachments || []).map(
+      function (m) { return m.name; });
+    var hay = (item.text + " " + names.join(" "))
+      .toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    var preview = item.text.replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var resendable = !!item.text.trim() &&
+      !(item.attachments || []).length &&
+      !item.truncated &&
+      !undeliveredAttachmentOnly(item.text);
+    rows.push({ index: -1, client_id: item.client_id,
+      mine: false, synced: true, text: item.text,
+      quote_id: item.quote_id || "",
+      preview: preview || "[attachment]",
+      ts: item.ts, reply: item.reply,
+      attachments: names, resendable: resendable,
+      reason: resendable ? ""
+        : item.truncated
+          ? "the full words stayed on the device " +
+            "that failed — resend from there"
+          : "attachment bytes were not kept — " +
+            "attach the file again to resend" });
+  });
   return { total: total, items: rows, query: q };
 }
 function undeliveredPanelHeader(panel) {
-  var scope = "These sends did not reach Devon. They " +
-    "live in this browser only, never synced to other " +
-    "devices, and Devon has not seen them. Resend sends " +
-    "the same words again (queued behind earlier queued " +
-    "messages, never leapfrogging them); Dismiss removes " +
-    "the entry and its error note from this browser.";
+  var scope = "These sends did not reach Devon, and " +
+    "Devon has not seen them. Their words sync through " +
+    "Devon so another device can resend or dismiss " +
+    "them; attachment bytes live in this browser only " +
+    "and were never kept. Resend sends the same words " +
+    "again (queued behind earlier queued messages, " +
+    "never leapfrogging them); Dismiss removes the " +
+    "entry everywhere.";
   if (!panel.total) {
     return "Undelivered — nothing failed. " + scope;
   }
@@ -7074,8 +7249,161 @@ function undeliveredItemLabel(row) {
       new Date(row.ts * 1000).toLocaleString()
     : "attempt time not recorded");
   if (row.reply) parts.push("reply");
+  if (row.mine === false) {
+    parts.push("failed on another device — " +
+      "resend or dismiss here");
+  }
   if (!row.resendable) parts.push(row.reason);
   return parts.join(" · ");
+}
+var UNDELIVERED_SYNC_MAX_ITEMS = 60;
+var UNDELIVERED_SYNC_MAX_TEXT = 4000;
+function cleanSyncedUndeliveredItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
+      typeof raw.text !== "string" ||
+      raw.text.length > UNDELIVERED_SYNC_MAX_TEXT)
+    return null;
+  var atts = [];
+  if (raw.attachments !== undefined) {
+    if (!Array.isArray(raw.attachments) ||
+        raw.attachments.length > 10) return null;
+    for (var i = 0; i < raw.attachments.length; i++) {
+      var a = raw.attachments[i];
+      if (!a || typeof a !== "object") return null;
+      atts.push({ name: String(a.name || "file").slice(0, 200),
+        mime: String(a.mime || "").slice(0, 100),
+        voice: a.voice === true });
+    }
+  }
+  if (!raw.text.trim() && !atts.length) return null;
+  var item = { client_id: raw.client_id, text: raw.text,
+    truncated: raw.truncated === true,
+    ts: typeof raw.ts === "number" && isFinite(raw.ts) &&
+      raw.ts > 0 ? raw.ts : 0,
+    reply: raw.reply === true };
+  if (typeof raw.quote_id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(raw.quote_id))
+    item.quote_id = raw.quote_id;
+  if (atts.length) item.attachments = atts;
+  return item;
+}
+function cleanSyncedUndelivered(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (entry) {
+    var item = cleanSyncedUndeliveredItem(entry);
+    if (item && !seen[item.client_id] &&
+        out.length < UNDELIVERED_SYNC_MAX_ITEMS) {
+      seen[item.client_id] = true; out.push(item);
+    }
+  });
+  return out;
+}
+function cleanUndeliveredResolved(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (id) {
+    if (typeof id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !seen[id] && out.length < 500) {
+      seen[id] = true; out.push(id);
+    }
+  });
+  return out;
+}
+function undeliveredMetadata(entry) {
+  if (!isUndeliveredOwn(entry) ||
+      typeof entry.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))
+    return null;
+  var atts = (Array.isArray(entry.attachments) &&
+      entry.attachments.length) ? entry.attachments
+    : (entry.media ? [entry.media] : []);
+  var meta = { client_id: entry.client_id,
+    text: entry.text.slice(0, UNDELIVERED_SYNC_MAX_TEXT),
+    truncated: entry.text.length > UNDELIVERED_SYNC_MAX_TEXT,
+    ts: (typeof entry.ts === "number" &&
+      isFinite(entry.ts) && entry.ts > 0) ? entry.ts : 0,
+    reply: !!(entry.quote &&
+      typeof entry.quote.id === "string") };
+  if (meta.reply &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(entry.quote.id))
+    meta.quote_id = entry.quote.id;
+  var desc = atts.slice(0, 10).map(function (m) {
+    return { name: String((m && m.name) || "file").slice(0, 200),
+      mime: String((m && m.mime) || "").slice(0, 100),
+      voice: !!(m && m.voice === true) };
+  });
+  if (desc.length) meta.attachments = desc;
+  return cleanSyncedUndeliveredItem(meta);
+}
+function cleanUndeliveredOp(raw) {
+  if (!raw || typeof raw !== "object" ||
+      ["register", "resolve", "ack"].indexOf(raw.action) < 0 ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id))
+    return null;
+  var op = { action: raw.action, client_id: raw.client_id };
+  if (raw.action === "register") {
+    var item = cleanSyncedUndeliveredItem(raw.item);
+    if (!item || item.client_id !== raw.client_id)
+      return null;
+    op.item = item;
+  }
+  return op;
+}
+function undeliveredOpsQueue(ops, rawOp) {
+  var op = cleanUndeliveredOp(rawOp);
+  var kept = (Array.isArray(ops) ? ops : [])
+    .map(cleanUndeliveredOp).filter(Boolean);
+  if (!op) return kept;
+  var prior = kept.filter(function (o) {
+    return o.client_id === op.client_id;
+  })[0];
+  if (prior && prior.action === "resolve" &&
+      op.action !== "ack") return kept;
+  return kept.filter(function (o) {
+    return o.client_id !== op.client_id;
+  }).concat([op]);
+}
+function cleanUndeliveredOps(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  raw.forEach(function (entry) {
+    var op = cleanUndeliveredOp(entry);
+    if (op) out = undeliveredOpsQueue(out, op);
+  });
+  return out;
+}
+function undeliveredSyncPlan(localEntries, syncedRaw,
+                             resolvedRaw) {
+  var synced = cleanSyncedUndelivered(syncedRaw);
+  var resolved = cleanUndeliveredResolved(resolvedRaw);
+  var syncedById = {}, resolvedIds = {};
+  synced.forEach(function (item) {
+    syncedById[item.client_id] = item;
+  });
+  resolved.forEach(function (id) {
+    resolvedIds[id] = true;
+  });
+  var drop = [], register = [], ack = [];
+  (Array.isArray(localEntries) ? localEntries : [])
+    .forEach(function (entry) {
+      var meta = undeliveredMetadata(entry);
+      if (!meta) return;
+      if (resolvedIds[meta.client_id]) {
+        drop.push(meta.client_id);
+        ack.push(meta.client_id);
+        return;
+      }
+      var held = syncedById[meta.client_id];
+      if (!held || JSON.stringify(held) !==
+            JSON.stringify(meta))
+        register.push(meta);
+    });
+  return { drop: drop, register: register, ack: ack };
 }
 function undeliveredDismissIndexes(entries, index) {
   var list = Array.isArray(entries) ? entries : [];
@@ -8321,7 +8649,7 @@ function pendingPreview(text) {
 }
 function buildPendingOverview(scheduled, reminders,
     floor, outboxItems, entries, nowMs, query, kind,
-    busy, syncedOutboxRaw) {
+    busy, syncedOutboxRaw, syncedUndeliveredRaw) {
   var now = (typeof nowMs === "number" &&
     isFinite(nowMs)) ? nowMs : Date.now();
   var q = String(query || "").trim().toLowerCase()
@@ -8404,10 +8732,14 @@ function buildPendingOverview(scheduled, reminders,
               "is reachable"
           : "waiting behind earlier queued messages" });
     });
-  buildUndeliveredPanel(list, "").items
+  buildUndeliveredPanel(list, "",
+      syncedUndeliveredRaw).items
     .forEach(function (row) {
-      rows.push({ kind: "undelivered", id: "",
-        index: row.index, due: 0, scope: "browser",
+      rows.push({ kind: "undelivered",
+        id: row.client_id || "",
+        index: row.index, due: 0,
+        scope: row.synced ? "synced" : "browser",
+        mine: row.mine,
         preview: row.preview, ts: row.ts,
         reply: row.reply,
         attachments: row.attachments,
@@ -8465,7 +8797,8 @@ function pendingOverviewLines(ov) {
     "a queued send's preview syncs too, but its " +
     "payload stays in the browser that queued it " +
     "and it has not reached Devon yet; undelivered " +
-    "sends live in this browser only. " +
+    "sends sync their words so another device can " +
+    "resend or dismiss them. " +
     "Cancel, reschedule, snooze, retry, resend and " +
     "dismiss stay in each kind's own panel.";
   if (!o.total) {
@@ -11422,9 +11755,11 @@ if(r.edited===true)e.edited=true;
 if(!list.length){var m=cleanMedia(r.media);if(m)list=[m];}
 if(list.length){e.media=list[0];e.attachments=list;}
 if(r.undelivered===true)e.undelivered=true;
-if(r.queued===true&&typeof r.client_id==="string"&&
+if((r.queued===true||r.undelivered===true)&&
+typeof r.client_id==="string"&&
 /^[A-Za-z0-9_-]{1,128}$/.test(r.client_id)){
-e.queued=true;e.client_id=r.client_id;}
+if(r.queued===true)e.queued=true;
+e.client_id=r.client_id;}
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);
 if(exportTs(r.ts))e.ts=exportTs(r.ts);
@@ -12286,10 +12621,11 @@ scheduleOutbox(outboxBackoffMs(item.attempts));
 outbox=removeOutboxItem(outbox,item.client_id);saveOutbox();
 outboxSyncRecord("remove",item.client_id);proceed=true;
 var mine=queuedEntry(item);
-if(mine){delete mine.queued;delete mine.client_id;
+if(mine){delete mine.queued;
 mine.undelivered=true;
 if(!mine.ts)mine.ts=Date.now()/1000;
-saveTranscript();renderAll();}
+saveTranscript();renderAll();
+undeliveredSyncRecord("register",mine);}
 add("devon","That queued message did not reach Devon: "+
 e.message,{undelivered:true,ts:Date.now()/1000});}
 }).then(function(){outboxBusy=false;renderOutboxPanel();
@@ -12851,7 +13187,7 @@ var bar=document.getElementById("outboxbar");if(!bar)return;
 bar.hidden=!outboxOpen;if(!outboxOpen)return;
 var search=document.getElementById("outboxsearch");
 var panel=buildOutboxPanel(outbox,
-search?search.value:"",outboxBusy,outboxSyncItems());
+search?search.value:"",outboxBusy,outboxSyncItems(),undeliveredSyncItems());
 document.getElementById("outboxhead").textContent=
 outboxPanelHeader(panel)+(outboxSyncError?" "+outboxSyncError:"");
 var retry=document.getElementById("outboxretry");
@@ -12894,6 +13230,9 @@ var undeliveredOpen=false;
 function dismissUndelivered(index){
 var drop=undeliveredDismissIndexes(transcript,index);
 if(!drop.length)return;
+var gone=transcript[index];
+if(gone&&gone.client_id)
+undeliveredSyncRecord("resolve",gone.client_id);
 transcript=transcript.filter(function(e,i){
 return drop.indexOf(i)<0;});
 saveTranscript();renderAll();
@@ -12908,12 +13247,15 @@ entry._resending=true;renderUndeliveredPanel();
 var clientId=mintClientId();
 var replyTarget=entry.quote||null;
 function queueIt(attempts,cause){
+var oldId=entry.client_id;
 var stored={text:entry.text};
 if(replyTarget)stored.reply_to=replyTarget.id;
 var item={client_id:clientId,label:entry.text,
 attempts:attempts,queued_ts:Date.now(),payload:stored};
 if(replyTarget)item.quote=replyTarget;
 var plan=queueSend(item,entry);
+if(plan.ok&&oldId)
+undeliveredSyncRecord("resolve",oldId);
 meta.textContent=plan.ok?
 "Queued — this will send automatically when the "+
 "connection returns ("+outbox.length+" queued).":
@@ -12928,7 +13270,9 @@ client_id:clientId};
 if(replyTarget)payload.reply_to=replyTarget.id;
 call("/console/message",{method:"POST",
 body:JSON.stringify(payload)}).then(function(d){
+var oldId=entry.client_id;
 delete entry.undelivered;
+if(oldId)undeliveredSyncRecord("resolve",oldId);
 applySendSuccess(entry,d,entry.text,replyTarget);
 meta.textContent="Devon is working…";poll();
 }).catch(function(e){
@@ -12938,7 +13282,8 @@ else{meta.textContent="Still undelivered — that did "+
 }).then(done);}
 function renderUndeliveredPanel(){
 renderPendingOverview();
-var total=buildUndeliveredPanel(transcript,"").total;
+var total=buildUndeliveredPanel(transcript,"",
+undeliveredSyncItems()).total;
 var toggle=document.getElementById("undeliveredtoggle");
 if(toggle){toggle.textContent=total?
 "Undelivered ("+total+")":"Undelivered";
@@ -12949,9 +13294,10 @@ if(!bar)return;
 bar.hidden=!undeliveredOpen;if(!undeliveredOpen)return;
 var search=document.getElementById("undeliveredsearch");
 var panel=buildUndeliveredPanel(transcript,
-search?search.value:"");
+search?search.value:"",undeliveredSyncItems());
 document.getElementById("undeliveredhead").textContent=
-undeliveredPanelHeader(panel);
+undeliveredPanelHeader(panel)+
+(undeliveredSyncError?" "+undeliveredSyncError:"");
 var list=document.getElementById("undeliveredlist");
 list.textContent="";
 panel.items.forEach(function(row){
@@ -12966,14 +13312,25 @@ rb.textContent=entry&&entry._resending?
 "Resending…":"Resend";
 rb.disabled=!row.resendable||!!(entry&&entry._resending);
 if(!row.resendable)rb.title=row.reason;
-(function(idx){rb.onclick=function(){
-resendUndelivered(idx);};})(row.index);
+(function(idx,r){rb.onclick=function(){
+if(r.mine===false){
+var e2=add("you",r.text,{undelivered:true,
+ts:r.ts||Date.now()/1000});
+e2.client_id=r.client_id;
+if(r.quote_id)e2.quote={id:r.quote_id,
+role:"devon",text:""};
+saveTranscript();renderAll();
+resendUndelivered(transcript.indexOf(e2));
+}else resendUndelivered(idx);};})(row.index,row);
 div.appendChild(rb);
 var db=document.createElement("button");
 db.type="button";db.textContent="Dismiss";
 db.disabled=!!(entry&&entry._resending);
-(function(idx){db.onclick=function(){
-dismissUndelivered(idx);};})(row.index);
+(function(idx,r){db.onclick=function(){
+if(r.mine===false){
+undeliveredSyncRecord("resolve",r.client_id);
+renderUndeliveredPanel();
+}else dismissUndelivered(idx);};})(row.index,row);
 div.appendChild(db);list.appendChild(div);});}
 var undeliveredToggle=
 document.getElementById("undeliveredtoggle");
@@ -13780,7 +14137,7 @@ function renderPendingOverview(){
 renderHomeOverview();
 var ov0=buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),"","all",
-outboxBusy,outboxSyncItems());
+outboxBusy,outboxSyncItems(),undeliveredSyncItems());
 var toggle=document.getElementById("pendingtoggle");
 if(toggle){toggle.textContent=ov0.total?
 "Pending ("+ov0.total+")":"Pending";
@@ -13795,7 +14152,7 @@ var kind=document.getElementById("pendingkind");
 var ov=buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),
 search?search.value:"",kind?kind.value:"all",
-outboxBusy,outboxSyncItems());
+outboxBusy,outboxSyncItems(),undeliveredSyncItems());
 var head=document.getElementById("pendinghead");
 head.textContent="";
 pendingOverviewLines(ov).forEach(function(line){
@@ -14043,7 +14400,7 @@ function homeParts(){
 return {
 pending:buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),"","all",
-outboxBusy,outboxSyncItems()),
+outboxBusy,outboxSyncItems(),undeliveredSyncItems()),
 marks:buildMarksOverview(transcript,savedList,pins,
 reactions,syncFloor,"","all",tzName),
 activity:buildActivityOverview(transcript,syncFloor,
@@ -14241,7 +14598,26 @@ outboxSyncPost=function(op){return call("/console/outbox",{method:"POST",body:JS
 outboxSyncLocal=function(){return outbox;};
 outboxSyncRender=function(){renderOutboxPanel();};
 outboxSyncDrop=function(ids){var before=outbox.length;outbox=outbox.filter(function(q){return ids.indexOf(q.client_id)<0;});saveOutbox();transcript=transcript.filter(function(e){return !e.client_id||ids.indexOf(e.client_id)<0;});saveTranscript();renderAll();if(outbox.length!==before)meta.textContent="Queued message cancelled on your other device — it was not sent.";scheduleOutbox(0);};
-function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);var known={},changed=false;
+undeliveredSyncPost=function(op){return call("/console/undelivered",{method:"POST",body:JSON.stringify(op)});};
+undeliveredSyncLocal=function(){var changed=false;
+transcript.forEach(function(e){
+if(isUndeliveredOwn(e)&&!e.client_id){
+e.client_id=mintClientId();changed=true;}});
+if(changed)saveTranscript();return transcript;};
+undeliveredSyncRender=function(){renderUndeliveredPanel();};
+undeliveredSyncDrop=function(ids){var dropIdx={};
+transcript.forEach(function(e,i){
+if(isUndeliveredOwn(e)&&e.client_id&&
+ids.indexOf(e.client_id)>=0){
+undeliveredDismissIndexes(transcript,i).forEach(
+function(j){dropIdx[j]=true;});}});
+if(!Object.keys(dropIdx).length)return;
+transcript=transcript.filter(function(e,i){
+return !dropIdx[i];});
+saveTranscript();renderAll();
+meta.textContent="Undelivered message dismissed "+
+"or resent on your other device.";};
+function mergeServer(entries,updates,pinList,reactionList,savedRaw,remindersRaw,favouritesRaw,recentsRaw,emojiRecentsRaw,preferencesRaw,notifyRaw,readRaw,draftRaw,outboxRaw,outboxCancelledRaw,undeliveredRaw,undeliveredResolvedRaw){favouritesNoteSync(favouritesRaw);recentsNoteSync(recentsRaw);emojiRecentsNoteSync(emojiRecentsRaw);preferencesNoteSync(preferencesRaw);notifyWantNoteSync(notifyRaw);readSeqNoteSync(readRaw);draftSyncNoteSync(draftRaw);outboxSyncNoteSync(outboxRaw,outboxCancelledRaw);undeliveredSyncNoteSync(undeliveredRaw,undeliveredResolvedRaw);var known={},changed=false;
 if(Array.isArray(pinList)){var cleanedPins=cleanPins(pinList);
 if(JSON.stringify(cleanedPins)!==JSON.stringify(pins)){
 pins=cleanedPins;renderPins();refreshPinButtons();}}
@@ -14300,10 +14676,10 @@ saveTranscript();renderAll();}
 syncCursor=0;
 return call("/console/transcript?after=0&limit=200")
 .then(function(d2){noteTimezone(d2);
-mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined);
+mergeServer(d2.entries,d2.updates,d2.pins,d2.reactions,d2.saved,d2.reminders,d2.favourites,d2.recents,d2.emoji_recents,d2?d2.preferences:undefined,d2?d2.notify_want:undefined,d2?d2.read_seq:undefined,d2?d2.composer_draft:undefined,d2?d2.outbox_items:undefined,d2?d2.outbox_cancelled:undefined,d2?d2.undelivered_items:undefined,d2?d2.undelivered_resolved:undefined);
 noteCursor(d2);});}
 noteTimezone(d);
-mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined);noteCursor(d);
+mergeServer(d.entries,d.updates,d.pins,d.reactions,d.saved,d.reminders,d.favourites,d.recents,d.emoji_recents,d?d.preferences:undefined,d?d.notify_want:undefined,d?d.read_seq:undefined,d?d.composer_draft:undefined,d?d.outbox_items:undefined,d?d.outbox_cancelled:undefined,d?d.undelivered_items:undefined,d?d.undelivered_resolved:undefined);noteCursor(d);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
@@ -14827,8 +15203,10 @@ if(voiceLabel)voiceLabel.hidden=true;
 if(voiceBox)voiceBox.checked=false;
 clearRecording();clearDraft();}
 function undelivered(e,note){fail(e);mine.undelivered=true;
+mine.client_id=clientId;
 if(!mine.ts)mine.ts=Date.now()/1000;
 saveTranscript();renderAll();
+undeliveredSyncRecord("register",mine);
 add("devon",note||("That did not reach Devon: "+e.message),
 {undelivered:true,ts:Date.now()/1000});}
 function tryQueue(payload,attempts,cause){
@@ -16010,6 +16388,79 @@ def _clean_outbox_cancelled(raw: Any) -> list[str]:
     return out
 
 
+_UNDELIVERED_SYNC_MAX_ITEMS = 60
+_UNDELIVERED_SYNC_MAX_TEXT = 4000
+
+
+def _clean_synced_undelivered_item(
+        raw: Any) -> dict[str, Any] | None:
+    """One failed-send record, or None.
+
+    Capped words + attachment descriptors
+    only — payload bytes, claimed labels
+    and device claims are stripped, never
+    stored. Mirrors the UIs'
+    ``cleanSyncedUndeliveredItem``."""
+    if not isinstance(raw, dict):
+        return None
+    client_id = raw.get("client_id")
+    text = raw.get("text")
+    if not isinstance(client_id, str) or \
+            not _ENTRY_ID_RE.match(client_id) or \
+            not isinstance(text, str) or \
+            len(text) > _UNDELIVERED_SYNC_MAX_TEXT:
+        return None
+    atts: list[dict[str, Any]] = []
+    raw_atts = raw.get("attachments")
+    if raw_atts is not None:
+        if not isinstance(raw_atts, list) or \
+                len(raw_atts) > 10:
+            return None
+        for att in raw_atts:
+            if not isinstance(att, dict):
+                return None
+            atts.append({
+                "name": str(
+                    att.get("name") or "file")[:200],
+                "mime": str(
+                    att.get("mime") or "")[:100],
+                "voice": att.get("voice") is True})
+    if not text.strip() and not atts:
+        return None
+    ts = raw.get("ts")
+    item: dict[str, Any] = {
+        "client_id": client_id,
+        "text": text,
+        "truncated": raw.get("truncated") is True,
+        "ts": float(ts) if isinstance(
+            ts, (int, float)) and not isinstance(
+            ts, bool) and ts > 0 else 0,
+        "reply": raw.get("reply") is True}
+    quote_id = raw.get("quote_id")
+    if isinstance(quote_id, str) and \
+            _ENTRY_ID_RE.match(quote_id):
+        item["quote_id"] = quote_id
+    if atts:
+        item["attachments"] = atts
+    return item
+
+
+def _clean_synced_undelivered(
+        raw: Any) -> list[dict[str, Any]]:
+    """Persisted failed sends, re-validated."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if isinstance(raw, list):
+        for entry in raw:
+            item = _clean_synced_undelivered_item(entry)
+            if item and item["client_id"] not in seen \
+                    and len(out) < \
+                    _UNDELIVERED_SYNC_MAX_ITEMS:
+                seen.add(item["client_id"])
+                out.append(item)
+    return out
+
+
 def _clean_preferences(
         raw: Any) -> dict[str, Any] | None:
     """A full synced choice, or None for unset
@@ -16733,6 +17184,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                         "/console/read-state",
                         "/console/draft",
                         "/console/outbox",
+                        "/console/undelivered",
                         "/console/scheduled",
                         "/console/scheduled/cancel",
                         "/console/scheduled/reschedule",
@@ -17130,6 +17582,17 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # stripped or ignored — the adapter
             # re-validates descriptors only.
             status, result = adapter.set_outbox(
+                payload.get("action"),
+                payload.get("client_id"),
+                payload.get("item"))
+            self._send_json(status, result)
+            return
+        if path == "/console/undelivered":
+            # Only action + client_id + capped
+            # words cross into the adapter;
+            # claimed labels/devices/payload
+            # bytes are stripped or ignored.
+            status, result = adapter.set_undelivered(
                 payload.get("action"),
                 payload.get("client_id"),
                 payload.get("item"))
@@ -17707,6 +18170,19 @@ class WebAdapter(ChatAdapter):
         #: is refused at message intake, so a
         #: late retry cannot deliver it.
         self._outbox_cancelled: list[str] = []
+        #: Synced failed-send records
+        #: [{client_id, text, truncated, ts,
+        #: reply, quote_id?, attachments?}] —
+        #: capped words + descriptors only,
+        #: so another device can resend or
+        #: dismiss a send that never reached
+        #: Devon.
+        self._undelivered_items: list[dict[str, Any]] = []
+        #: Resolve tombstones [client_id]: a
+        #: failed send dismissed/resent on
+        #: another device cannot be
+        #: resurrected by a stale browser.
+        self._undelivered_resolved: list[str] = []
         #: Owner-seat reaction records [{id, seq, emoji,
         #: reacted_ts}], at most one per entry — they ride
         #: every sync like pins, so no cursor can miss them.
@@ -18073,6 +18549,9 @@ class WebAdapter(ChatAdapter):
             "composer_draft": self._composer_draft,
             "outbox_items": self._outbox_items,
             "outbox_cancelled": self._outbox_cancelled,
+            "undelivered_items": self._undelivered_items,
+            "undelivered_resolved":
+                self._undelivered_resolved,
             "reactions": self._reactions,
             "delivered": self._delivered,
         }, sort_keys=True).encode()
@@ -18299,6 +18778,12 @@ class WebAdapter(ChatAdapter):
         self._outbox_cancelled = \
             _clean_outbox_cancelled(
                 parsed.get("outbox_cancelled"))
+        self._undelivered_items = \
+            _clean_synced_undelivered(
+                parsed.get("undelivered_items"))
+        self._undelivered_resolved = \
+            _clean_outbox_cancelled(
+                parsed.get("undelivered_resolved"))
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
@@ -19296,6 +19781,11 @@ class WebAdapter(ChatAdapter):
                     self._outbox_items],
                 "outbox_cancelled":
                     list(self._outbox_cancelled),
+                "undelivered_items": [
+                    dict(i) for i in
+                    self._undelivered_items],
+                "undelivered_resolved":
+                    list(self._undelivered_resolved),
                 "reminders":
                     self._reminder_snapshots_locked(),
                 "reactions": self._reaction_snapshots_locked(),
@@ -20170,6 +20660,153 @@ class WebAdapter(ChatAdapter):
             return 200, {
                 "ok": True,
                 **self._outbox_snapshot_locked()}
+
+
+    def _undelivered_snapshot_locked(
+            self) -> dict[str, Any]:
+        return {
+            "undelivered_items": [
+                dict(i)
+                for i in self._undelivered_items],
+            "undelivered_resolved":
+                list(self._undelivered_resolved),
+            "latest_seq": self._transcript_seq,
+            "epoch": self._transcript_epoch}
+
+    def set_undelivered(
+            self, raw_action: Any,
+            raw_client_id: Any,
+            raw_item: Any = None
+            ) -> tuple[int, dict[str, Any]]:
+        """Sync one finally-failed send.
+
+        ``register`` upserts capped words +
+        descriptors (re-validated; payload
+        bytes stripped, never stored),
+        ``resolve`` drops it and leaves a
+        tombstone so a stale device cannot
+        resurrect a dismissed/resent send,
+        and ``ack`` clears a tombstone the
+        origin device has honoured.
+        Registering a resolved or already-
+        delivered send refuses. Junk refuses
+        and is never stored or echoed."""
+        if raw_action not in (
+                "register", "resolve", "ack") or \
+                not isinstance(raw_client_id, str) or \
+                not _ENTRY_ID_RE.match(raw_client_id):
+            return 400, {
+                "ok": False,
+                "code": "invalid_undelivered",
+                "error": "action must be register, "
+                         "resolve or ack with a "
+                         "send id; nothing was "
+                         "changed"}
+        item = None
+        if raw_action == "register":
+            item = _clean_synced_undelivered_item(
+                raw_item)
+            if item is None or \
+                    item["client_id"] != raw_client_id:
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_undelivered",
+                    "error": "item must be a "
+                             "failed-send record "
+                             "(capped words, "
+                             "attachment descriptors "
+                             "only); nothing was "
+                             "changed"}
+        with self._lock:
+            if raw_action == "register":
+                if raw_client_id in \
+                        self._undelivered_resolved:
+                    return 409, {
+                        "ok": False,
+                        "code": "undelivered_resolved",
+                        "error": "that failed message "
+                                 "was already "
+                                 "dismissed or resent "
+                                 "on another device",
+                        **self.
+                        _undelivered_snapshot_locked()}
+                if any(r["client_id"] ==
+                       raw_client_id
+                       for r in self._delivered):
+                    return 409, {
+                        "ok": False,
+                        "code":
+                            "undelivered_already_"
+                            "delivered",
+                        "error": "that message "
+                                 "already reached "
+                                 "Devon",
+                        **self.
+                        _undelivered_snapshot_locked()}
+                assert item is not None
+                existing = [
+                    i for i in self._undelivered_items
+                    if i["client_id"] == raw_client_id]
+                if not existing and len(
+                        self._undelivered_items) >= \
+                        _UNDELIVERED_SYNC_MAX_ITEMS:
+                    return 409, {
+                        "ok": False,
+                        "code": "undelivered_limit",
+                        "error": "at most "
+                                 f"{_UNDELIVERED_SYNC_MAX_ITEMS} "
+                                 "failed sends can "
+                                 "sync at once — "
+                                 "nothing was changed",
+                        **self.
+                        _undelivered_snapshot_locked()}
+                if existing and existing[0] == item:
+                    return 200, {
+                        "ok": True,
+                        "already_set": True,
+                        **self.
+                        _undelivered_snapshot_locked()}
+                self._undelivered_items = [
+                    i for i in self._undelivered_items
+                    if i["client_id"] != raw_client_id
+                ] + [item]
+                self._undelivered_items.sort(
+                    key=lambda i: (
+                        i.get("ts") or 0,
+                        i["client_id"]))
+            elif raw_action == "resolve":
+                self._undelivered_items = [
+                    i for i in self._undelivered_items
+                    if i["client_id"] != raw_client_id]
+                if raw_client_id not in \
+                        self._undelivered_resolved:
+                    self._undelivered_resolved.append(
+                        raw_client_id)
+                    cap = _OUTBOX_CANCELLED_MAX
+                    if len(self._undelivered_resolved) \
+                            > cap:
+                        del self._undelivered_resolved[
+                            :len(
+                                self.
+                                _undelivered_resolved)
+                            - cap]
+            else:  # ack
+                kept_ids = [
+                    c for c in
+                    self._undelivered_resolved
+                    if c != raw_client_id]
+                if len(kept_ids) == len(
+                        self._undelivered_resolved):
+                    return 200, {
+                        "ok": True,
+                        "already_set": True,
+                        **self.
+                        _undelivered_snapshot_locked()}
+                self._undelivered_resolved = kept_ids
+            self._persist_transcript_locked()
+            return 200, {
+                "ok": True,
+                **self._undelivered_snapshot_locked()}
 
     def _reaction_snapshots_locked(
             self) -> list[dict[str, Any]]:

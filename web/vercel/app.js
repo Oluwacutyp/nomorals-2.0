@@ -5067,6 +5067,125 @@ function outboxSyncNoteSync(itemsRaw,
   if (outboxSyncRender) outboxSyncRender();
   outboxSyncFlush();
 }
+var UNDELIVERED_SYNC_OPS_KEY =
+  "devon.undelivered.sync.ops.v1";
+var undeliveredSyncBase = undefined;
+var undeliveredSyncPost = null;
+var undeliveredSyncFlushing = false;
+var undeliveredSyncError = "";
+var undeliveredSyncLocal = null;
+var undeliveredSyncDrop = null;
+var undeliveredSyncRender = null;
+function undeliveredSyncOps() {
+  return cleanUndeliveredOps(favouritesRead(
+    UNDELIVERED_SYNC_OPS_KEY, []));
+}
+function undeliveredSyncQueue(op) {
+  favouritesWrite(UNDELIVERED_SYNC_OPS_KEY,
+    undeliveredOpsQueue(undeliveredSyncOps(), op));
+}
+function undeliveredSyncRecord(action, entryOrId) {
+  var op = action === "register"
+    ? { action: action,
+        client_id: entryOrId && entryOrId.client_id,
+        item: undeliveredMetadata(entryOrId) }
+    : { action: action, client_id: entryOrId };
+  if (!cleanUndeliveredOp(op)) return;
+  undeliveredSyncQueue(op);
+  undeliveredSyncError = "";
+  undeliveredSyncFlush();
+}
+function undeliveredSyncItems() {
+  return undeliveredSyncBase
+    ? undeliveredSyncBase.items : undefined;
+}
+function undeliveredSyncFlush() {
+  if (undeliveredSyncFlushing ||
+      !undeliveredSyncPost ||
+      undeliveredSyncBase === undefined) return;
+  var ops = undeliveredSyncOps();
+  if (!ops.length) return;
+  var op = ops[0];
+  undeliveredSyncFlushing = true;
+  var ok = false;
+  undeliveredSyncPost(op).then(function (d) {
+    ok = true;
+    if (d && Array.isArray(d.undelivered_items)) {
+      undeliveredSyncBase = {
+        items: cleanSyncedUndelivered(
+          d.undelivered_items),
+        resolved: cleanUndeliveredResolved(
+          d.undelivered_resolved) };
+    }
+    favouritesWrite(UNDELIVERED_SYNC_OPS_KEY,
+      undeliveredSyncOps().filter(function (o) {
+        return JSON.stringify(o) !==
+          JSON.stringify(op);
+      }));
+    undeliveredSyncError = "";
+  }).catch(function (err) {
+    var code = err && err.data && err.data.code;
+    if (err && err.status === 409 &&
+        (code === "undelivered_resolved" ||
+         code === "undelivered_already_delivered" ||
+         code === "undelivered_limit")) {
+      if (err.data &&
+          Array.isArray(err.data.undelivered_items)) {
+        undeliveredSyncBase = {
+          items: cleanSyncedUndelivered(
+            err.data.undelivered_items),
+          resolved: cleanUndeliveredResolved(
+            err.data.undelivered_resolved) };
+      }
+      favouritesWrite(UNDELIVERED_SYNC_OPS_KEY,
+        undeliveredSyncOps().filter(function (o) {
+          return JSON.stringify(o) !==
+            JSON.stringify(op);
+        }));
+      undeliveredSyncError = err.message || "";
+      ok = true;
+      return;
+    }
+    undeliveredSyncError = "Undelivered words " +
+      "not synced yet — kept in this browser " +
+      "until Devon is reachable.";
+  }).then(function () {
+    undeliveredSyncFlushing = false;
+    if (undeliveredSyncRender)
+      undeliveredSyncRender();
+    if (ok && undeliveredSyncOps().length)
+      undeliveredSyncFlush();
+  });
+}
+function undeliveredSyncNoteSync(itemsRaw, resolvedRaw) {
+  if (itemsRaw === undefined) {
+    if (undeliveredSyncOps().length)
+      undeliveredSyncError = "Undelivered words " +
+        "not synced yet — Devon did not report them.";
+    return;
+  }
+  undeliveredSyncBase = {
+    items: cleanSyncedUndelivered(itemsRaw),
+    resolved: cleanUndeliveredResolved(resolvedRaw) };
+  var local = undeliveredSyncLocal
+    ? undeliveredSyncLocal() : [];
+  var plan = undeliveredSyncPlan(local,
+    undeliveredSyncBase.items,
+    undeliveredSyncBase.resolved);
+  if (plan.drop.length && undeliveredSyncDrop)
+    undeliveredSyncDrop(plan.drop);
+  plan.register.forEach(function (meta) {
+    undeliveredSyncQueue({ action: "register",
+      client_id: meta.client_id, item: meta });
+  });
+  plan.ack.forEach(function (id) {
+    undeliveredSyncQueue({ action: "ack",
+      client_id: id });
+  });
+  if (undeliveredSyncRender)
+    undeliveredSyncRender();
+  undeliveredSyncFlush();
+}
 function breadcrumbRender() {
   if (typeof document === "undefined" ||
       typeof location === "undefined") return;
@@ -6854,7 +6973,7 @@ function outboxSyncPlan(localItems, syncedRaw,
 /* undelivered-panel:start — pure undelivered-panel logic,
  * identical in both UIs, node-tested by extraction. The
  * panel lists this browser's own sends that finally failed
- * (labelled undelivered, local-only, never synced): preview,
+ * (labelled undelivered; words sync, bytes never): preview,
  * attempt time and reply mark. Plain text can be resent;
  * attachment bytes were never kept with an undelivered
  * entry, so an attachment send says so and must be attached
@@ -6885,10 +7004,16 @@ function undeliveredAttachmentOnly(text) {
         part.indexOf("]") < 0;
     });
 }
-function buildUndeliveredPanel(rawEntries, query) {
+function buildUndeliveredPanel(rawEntries, query,
+                                syncedRaw) {
   var entries = Array.isArray(rawEntries) ? rawEntries : [];
   var q = String(query || "").trim().toLowerCase();
   var rows = [], total = 0;
+  var synced = cleanSyncedUndelivered(syncedRaw);
+  var syncedById = {}, localIds = {};
+  synced.forEach(function (item) {
+    syncedById[item.client_id] = item;
+  });
   entries.forEach(function (entry, idx) {
     if (!isUndeliveredOwn(entry)) return;
     total += 1;
@@ -6909,7 +7034,13 @@ function buildUndeliveredPanel(rawEntries, query) {
     var resendable = !!entry.text.trim() &&
       !atts.length &&
       !undeliveredAttachmentOnly(entry.text);
-    rows.push({ index: idx,
+    var cid = (typeof entry.client_id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))
+      ? entry.client_id : "";
+    if (cid) localIds[cid] = true;
+    rows.push({ index: idx, client_id: cid,
+      mine: true, synced: !!(cid && syncedById[cid]),
+      text: entry.text,
       preview: preview || "[attachment]",
       ts: (typeof entry.ts === "number" &&
         isFinite(entry.ts) && entry.ts > 0)
@@ -6922,15 +7053,46 @@ function buildUndeliveredPanel(rawEntries, query) {
         : "attachment bytes were not kept — attach " +
           "the file again to resend" });
   });
+  synced.forEach(function (item) {
+    if (localIds[item.client_id]) return;
+    total += 1;
+    var names = (item.attachments || []).map(
+      function (m) { return m.name; });
+    var hay = (item.text + " " + names.join(" "))
+      .toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    var preview = item.text.replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var resendable = !!item.text.trim() &&
+      !(item.attachments || []).length &&
+      !item.truncated &&
+      !undeliveredAttachmentOnly(item.text);
+    rows.push({ index: -1, client_id: item.client_id,
+      mine: false, synced: true, text: item.text,
+      quote_id: item.quote_id || "",
+      preview: preview || "[attachment]",
+      ts: item.ts, reply: item.reply,
+      attachments: names, resendable: resendable,
+      reason: resendable ? ""
+        : item.truncated
+          ? "the full words stayed on the device " +
+            "that failed — resend from there"
+          : "attachment bytes were not kept — " +
+            "attach the file again to resend" });
+  });
   return { total: total, items: rows, query: q };
 }
 function undeliveredPanelHeader(panel) {
-  var scope = "These sends did not reach Devon. They " +
-    "live in this browser only, never synced to other " +
-    "devices, and Devon has not seen them. Resend sends " +
-    "the same words again (queued behind earlier queued " +
-    "messages, never leapfrogging them); Dismiss removes " +
-    "the entry and its error note from this browser.";
+  var scope = "These sends did not reach Devon, and " +
+    "Devon has not seen them. Their words sync through " +
+    "Devon so another device can resend or dismiss " +
+    "them; attachment bytes live in this browser only " +
+    "and were never kept. Resend sends the same words " +
+    "again (queued behind earlier queued messages, " +
+    "never leapfrogging them); Dismiss removes the " +
+    "entry everywhere.";
   if (!panel.total) {
     return "Undelivered — nothing failed. " + scope;
   }
@@ -6956,8 +7118,161 @@ function undeliveredItemLabel(row) {
       new Date(row.ts * 1000).toLocaleString()
     : "attempt time not recorded");
   if (row.reply) parts.push("reply");
+  if (row.mine === false) {
+    parts.push("failed on another device — " +
+      "resend or dismiss here");
+  }
   if (!row.resendable) parts.push(row.reason);
   return parts.join(" · ");
+}
+var UNDELIVERED_SYNC_MAX_ITEMS = 60;
+var UNDELIVERED_SYNC_MAX_TEXT = 4000;
+function cleanSyncedUndeliveredItem(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
+      typeof raw.text !== "string" ||
+      raw.text.length > UNDELIVERED_SYNC_MAX_TEXT)
+    return null;
+  var atts = [];
+  if (raw.attachments !== undefined) {
+    if (!Array.isArray(raw.attachments) ||
+        raw.attachments.length > 10) return null;
+    for (var i = 0; i < raw.attachments.length; i++) {
+      var a = raw.attachments[i];
+      if (!a || typeof a !== "object") return null;
+      atts.push({ name: String(a.name || "file").slice(0, 200),
+        mime: String(a.mime || "").slice(0, 100),
+        voice: a.voice === true });
+    }
+  }
+  if (!raw.text.trim() && !atts.length) return null;
+  var item = { client_id: raw.client_id, text: raw.text,
+    truncated: raw.truncated === true,
+    ts: typeof raw.ts === "number" && isFinite(raw.ts) &&
+      raw.ts > 0 ? raw.ts : 0,
+    reply: raw.reply === true };
+  if (typeof raw.quote_id === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(raw.quote_id))
+    item.quote_id = raw.quote_id;
+  if (atts.length) item.attachments = atts;
+  return item;
+}
+function cleanSyncedUndelivered(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (entry) {
+    var item = cleanSyncedUndeliveredItem(entry);
+    if (item && !seen[item.client_id] &&
+        out.length < UNDELIVERED_SYNC_MAX_ITEMS) {
+      seen[item.client_id] = true; out.push(item);
+    }
+  });
+  return out;
+}
+function cleanUndeliveredResolved(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [], seen = {};
+  raw.forEach(function (id) {
+    if (typeof id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !seen[id] && out.length < 500) {
+      seen[id] = true; out.push(id);
+    }
+  });
+  return out;
+}
+function undeliveredMetadata(entry) {
+  if (!isUndeliveredOwn(entry) ||
+      typeof entry.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(entry.client_id))
+    return null;
+  var atts = (Array.isArray(entry.attachments) &&
+      entry.attachments.length) ? entry.attachments
+    : (entry.media ? [entry.media] : []);
+  var meta = { client_id: entry.client_id,
+    text: entry.text.slice(0, UNDELIVERED_SYNC_MAX_TEXT),
+    truncated: entry.text.length > UNDELIVERED_SYNC_MAX_TEXT,
+    ts: (typeof entry.ts === "number" &&
+      isFinite(entry.ts) && entry.ts > 0) ? entry.ts : 0,
+    reply: !!(entry.quote &&
+      typeof entry.quote.id === "string") };
+  if (meta.reply &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(entry.quote.id))
+    meta.quote_id = entry.quote.id;
+  var desc = atts.slice(0, 10).map(function (m) {
+    return { name: String((m && m.name) || "file").slice(0, 200),
+      mime: String((m && m.mime) || "").slice(0, 100),
+      voice: !!(m && m.voice === true) };
+  });
+  if (desc.length) meta.attachments = desc;
+  return cleanSyncedUndeliveredItem(meta);
+}
+function cleanUndeliveredOp(raw) {
+  if (!raw || typeof raw !== "object" ||
+      ["register", "resolve", "ack"].indexOf(raw.action) < 0 ||
+      typeof raw.client_id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id))
+    return null;
+  var op = { action: raw.action, client_id: raw.client_id };
+  if (raw.action === "register") {
+    var item = cleanSyncedUndeliveredItem(raw.item);
+    if (!item || item.client_id !== raw.client_id)
+      return null;
+    op.item = item;
+  }
+  return op;
+}
+function undeliveredOpsQueue(ops, rawOp) {
+  var op = cleanUndeliveredOp(rawOp);
+  var kept = (Array.isArray(ops) ? ops : [])
+    .map(cleanUndeliveredOp).filter(Boolean);
+  if (!op) return kept;
+  var prior = kept.filter(function (o) {
+    return o.client_id === op.client_id;
+  })[0];
+  if (prior && prior.action === "resolve" &&
+      op.action !== "ack") return kept;
+  return kept.filter(function (o) {
+    return o.client_id !== op.client_id;
+  }).concat([op]);
+}
+function cleanUndeliveredOps(raw) {
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  raw.forEach(function (entry) {
+    var op = cleanUndeliveredOp(entry);
+    if (op) out = undeliveredOpsQueue(out, op);
+  });
+  return out;
+}
+function undeliveredSyncPlan(localEntries, syncedRaw,
+                             resolvedRaw) {
+  var synced = cleanSyncedUndelivered(syncedRaw);
+  var resolved = cleanUndeliveredResolved(resolvedRaw);
+  var syncedById = {}, resolvedIds = {};
+  synced.forEach(function (item) {
+    syncedById[item.client_id] = item;
+  });
+  resolved.forEach(function (id) {
+    resolvedIds[id] = true;
+  });
+  var drop = [], register = [], ack = [];
+  (Array.isArray(localEntries) ? localEntries : [])
+    .forEach(function (entry) {
+      var meta = undeliveredMetadata(entry);
+      if (!meta) return;
+      if (resolvedIds[meta.client_id]) {
+        drop.push(meta.client_id);
+        ack.push(meta.client_id);
+        return;
+      }
+      var held = syncedById[meta.client_id];
+      if (!held || JSON.stringify(held) !==
+            JSON.stringify(meta))
+        register.push(meta);
+    });
+  return { drop: drop, register: register, ack: ack };
 }
 function undeliveredDismissIndexes(entries, index) {
   var list = Array.isArray(entries) ? entries : [];
@@ -8203,7 +8518,7 @@ function pendingPreview(text) {
 }
 function buildPendingOverview(scheduled, reminders,
     floor, outboxItems, entries, nowMs, query, kind,
-    busy, syncedOutboxRaw) {
+    busy, syncedOutboxRaw, syncedUndeliveredRaw) {
   var now = (typeof nowMs === "number" &&
     isFinite(nowMs)) ? nowMs : Date.now();
   var q = String(query || "").trim().toLowerCase()
@@ -8286,10 +8601,14 @@ function buildPendingOverview(scheduled, reminders,
               "is reachable"
           : "waiting behind earlier queued messages" });
     });
-  buildUndeliveredPanel(list, "").items
+  buildUndeliveredPanel(list, "",
+      syncedUndeliveredRaw).items
     .forEach(function (row) {
-      rows.push({ kind: "undelivered", id: "",
-        index: row.index, due: 0, scope: "browser",
+      rows.push({ kind: "undelivered",
+        id: row.client_id || "",
+        index: row.index, due: 0,
+        scope: row.synced ? "synced" : "browser",
+        mine: row.mine,
         preview: row.preview, ts: row.ts,
         reply: row.reply,
         attachments: row.attachments,
@@ -8347,7 +8666,8 @@ function pendingOverviewLines(ov) {
     "a queued send's preview syncs too, but its " +
     "payload stays in the browser that queued it " +
     "and it has not reached Devon yet; undelivered " +
-    "sends live in this browser only. " +
+    "sends sync their words so another device can " +
+    "resend or dismiss them. " +
     "Cancel, reschedule, snooze, retry, resend and " +
     "dismiss stay in each kind's own panel.";
   if (!o.total) {
@@ -11902,6 +12222,44 @@ function searchFilterStatusText(rawQuery, rawFilters,
     }
     scheduleOutbox(0);
   };
+  undeliveredSyncPost = function (op) {
+    return api("/console/undelivered", {
+      method: "POST", body: op,
+    });
+  };
+  undeliveredSyncLocal = function () {
+    var changed = false;
+    chatTranscript.forEach(function (e) {
+      if (isUndeliveredOwn(e) && !e.client_id) {
+        e.client_id = mintClientId();
+        changed = true;
+      }
+    });
+    if (changed) saveChatState();
+    return chatTranscript;
+  };
+  undeliveredSyncRender = function () {
+    renderUndeliveredPanel();
+  };
+  undeliveredSyncDrop = function (ids) {
+    var dropIdx = {};
+    chatTranscript.forEach(function (e, i) {
+      if (isUndeliveredOwn(e) && e.client_id &&
+          ids.indexOf(e.client_id) >= 0) {
+        undeliveredDismissIndexes(
+          chatTranscript, i).forEach(
+          function (j) { dropIdx[j] = true; });
+      }
+    });
+    if (!Object.keys(dropIdx).length) return;
+    chatTranscript = chatTranscript.filter(
+      function (e, i) { return !dropIdx[i]; });
+    saveChatState();
+    renderChatAll();
+    $("chat-meta").textContent =
+      "Undelivered message dismissed or resent " +
+      "on your other device.";
+  };
   function setSaved(id, want) {
     return api("/console/transcript/save", {
       method: "POST", body: { id: id, saved: want },
@@ -12445,10 +12803,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
     }
     if (list.length) { e.media = list[0]; e.attachments = list; }
     if (r.undelivered === true) e.undelivered = true;
-    if (r.queued === true &&
+    if ((r.queued === true ||
+        r.undelivered === true) &&
         typeof r.client_id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(r.client_id)) {
-      e.queued = true; e.client_id = r.client_id;
+      if (r.queued === true) e.queued = true;
+      e.client_id = r.client_id;
     }
     if (typeof r.id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(r.id)) e.id = r.id;
@@ -13027,7 +13387,9 @@ function lightboxDownloadName(m){
                                  readRaw,
                                  draftRaw,
                                  outboxRaw,
-                                 outboxCancelledRaw) {
+                                 outboxCancelledRaw,
+                                 undeliveredRaw,
+                                 undeliveredResolvedRaw) {
     favouritesNoteSync(favouritesRaw);
     recentsNoteSync(recentsRaw);
     emojiRecentsNoteSync(emojiRecentsRaw);
@@ -13037,6 +13399,8 @@ function lightboxDownloadName(m){
     draftSyncNoteSync(draftRaw);
     outboxSyncNoteSync(outboxRaw,
       outboxCancelledRaw);
+    undeliveredSyncNoteSync(undeliveredRaw,
+      undeliveredResolvedRaw);
     if (Array.isArray(pinList)) {
       var cleanedPins = cleanPins(pinList);
       if (JSON.stringify(cleanedPins) !==
@@ -13177,7 +13541,9 @@ function lightboxDownloadName(m){
             d2 ? d2.read_seq : undefined,
             d2 ? d2.composer_draft : undefined,
             d2 ? d2.outbox_items : undefined,
-            d2 ? d2.outbox_cancelled : undefined);
+            d2 ? d2.outbox_cancelled : undefined,
+            d2 ? d2.undelivered_items : undefined,
+            d2 ? d2.undelivered_resolved : undefined);
             noteChatCursor(d2);
           });
       }
@@ -13191,7 +13557,9 @@ function lightboxDownloadName(m){
           d ? d.read_seq : undefined,
           d ? d.composer_draft : undefined,
           d ? d.outbox_items : undefined,
-          d ? d.outbox_cancelled : undefined);
+          d ? d.outbox_cancelled : undefined,
+          d ? d.undelivered_items : undefined,
+          d ? d.undelivered_resolved : undefined);
       noteChatCursor(d);
     }).catch(function () {
       /* Sync failure keeps local history; send/poll surface the
@@ -13610,11 +13978,11 @@ function lightboxDownloadName(m){
         var mine = queuedEntry(item);
         if (mine) {
           delete mine.queued;
-          delete mine.client_id;
           mine.undelivered = true;
           if (!mine.ts) mine.ts = Date.now() / 1000;
           saveChatState();
           renderChatAll();
+          undeliveredSyncRecord("register", mine);
         }
         chatAdd("devon",
           "That queued message did not reach Devon: " +
@@ -13675,12 +14043,15 @@ function lightboxDownloadName(m){
       clearDraft();
     }
     function undelivered(err, note) {
-      /* Honest final failure: visible, labelled undelivered,
-       * local-only, never imports. Picks stay for resend. */
+      /* Honest final failure: visible, labelled
+       * undelivered; words sync for resend/dismiss
+       * elsewhere, never imports as a message. */
       mine.undelivered = true;
+      mine.client_id = clientId;
       if (!mine.ts) mine.ts = Date.now() / 1000;
       saveChatState();
       renderChatAll();
+      undeliveredSyncRecord("register", mine);
       chatAdd("devon", note ||
         ("That did not reach Devon: " + err.message),
         true, { undelivered: true, ts: Date.now() / 1000 });
@@ -15571,6 +15942,11 @@ function lightboxDownloadName(m){
     var drop = undeliveredDismissIndexes(
       chatTranscript, index);
     if (!drop.length) return;
+    var gone = chatTranscript[index];
+    if (gone && gone.client_id) {
+      undeliveredSyncRecord("resolve",
+        gone.client_id);
+    }
     chatTranscript = chatTranscript.filter(
       function (e, i) { return drop.indexOf(i) < 0; });
     saveChatState();
@@ -15591,6 +15967,7 @@ function lightboxDownloadName(m){
     var clientId = mintClientId();
     var replyTarget = entry.quote || null;
     function queueIt(attempts, cause) {
+      var oldId = entry.client_id;
       var stored = { text: entry.text };
       if (replyTarget) stored.reply_to = replyTarget.id;
       var item = { client_id: clientId,
@@ -15598,6 +15975,9 @@ function lightboxDownloadName(m){
         queued_ts: Date.now(), payload: stored };
       if (replyTarget) item.quote = replyTarget;
       var plan = queueSend(item, entry);
+      if (plan.ok && oldId) {
+        undeliveredSyncRecord("resolve", oldId);
+      }
       $("chat-meta").textContent = plan.ok
         ? "Queued — this will send automatically when " +
           "the connection returns (" + outbox.length +
@@ -15621,7 +16001,11 @@ function lightboxDownloadName(m){
     api("/console/message",
       { method: "POST", body: payload }).then(
       function (resp) {
+        var oldId = entry.client_id;
         delete entry.undelivered;
+        if (oldId) {
+          undeliveredSyncRecord("resolve", oldId);
+        }
         applySendSuccess(entry, resp, entry.text,
           replyTarget);
         chatWaitingSince = Date.now();
@@ -15641,7 +16025,8 @@ function lightboxDownloadName(m){
   function renderUndeliveredPanel() {
     renderPendingOverview();
     var total = buildUndeliveredPanel(
-      chatTranscript, "").total;
+      chatTranscript, "",
+      undeliveredSyncItems()).total;
     var toggle = $("chat-undelivered-toggle");
     if (toggle) {
       toggle.textContent = total
@@ -15655,9 +16040,16 @@ function lightboxDownloadName(m){
     if (!chatUndeliveredOpen) return;
     var search = $("chat-undelivered-search");
     var panel = buildUndeliveredPanel(chatTranscript,
-      search ? search.value : "");
+      search ? search.value : "",
+      undeliveredSyncItems());
+    if (undeliveredSyncError) {
+      panel = { total: panel.total,
+        items: panel.items, query: panel.query };
+    }
     $("chat-undelivered-head").textContent =
-      undeliveredPanelHeader(panel);
+      undeliveredPanelHeader(panel) +
+      (undeliveredSyncError
+        ? " " + undeliveredSyncError : "");
     var list = $("chat-undelivered-list");
     list.textContent = "";
     panel.items.forEach(function (row) {
@@ -15673,21 +16065,42 @@ function lightboxDownloadName(m){
       rb.disabled = !row.resendable ||
         !!(entry && entry._resending);
       if (!row.resendable) rb.title = row.reason;
-      (function (idx) {
+      (function (idx, r) {
         rb.addEventListener("click", function () {
-          resendUndelivered(idx);
+          if (r.mine === false) {
+            var e2 = chatAdd("user", r.text, true,
+              { ts: r.ts || Date.now() / 1000 });
+            e2.undelivered = true;
+            e2.client_id = r.client_id;
+            if (r.quote_id) {
+              e2.quote = { id: r.quote_id,
+                role: "devon", text: "" };
+            }
+            saveChatState();
+            renderChatAll();
+            resendUndelivered(
+              chatTranscript.indexOf(e2));
+          } else {
+            resendUndelivered(idx);
+          }
         });
-      })(row.index);
+      })(row.index, row);
       div.appendChild(rb);
       var db = document.createElement("button");
       db.type = "button";
       db.textContent = "Dismiss";
       db.disabled = !!(entry && entry._resending);
-      (function (idx) {
+      (function (idx, r) {
         db.addEventListener("click", function () {
-          dismissUndelivered(idx);
+          if (r.mine === false) {
+            undeliveredSyncRecord("resolve",
+              r.client_id);
+            renderUndeliveredPanel();
+          } else {
+            dismissUndelivered(idx);
+          }
         });
-      })(row.index);
+      })(row.index, row);
       div.appendChild(db);
       list.appendChild(div);
     });
@@ -16924,7 +17337,8 @@ function lightboxDownloadName(m){
     var ov0 = buildPendingOverview(schedItems,
       chatReminders, chatSyncFloor, outbox,
       chatTranscript, Date.now(), "", "all",
-      outboxBusy, outboxSyncItems());
+      outboxBusy, outboxSyncItems(),
+      undeliveredSyncItems());
     var toggle = $("chat-pending-toggle");
     if (toggle) {
       toggle.textContent = ov0.total
@@ -16943,7 +17357,7 @@ function lightboxDownloadName(m){
       chatTranscript, Date.now(),
       search ? search.value : "",
       kind ? kind.value : "all", outboxBusy,
-      outboxSyncItems());
+      outboxSyncItems(), undeliveredSyncItems());
     var head = $("chat-pending-head");
     head.textContent = "";
     pendingOverviewLines(ov).forEach(function (line) {
@@ -17297,7 +17711,8 @@ function lightboxDownloadName(m){
       pending: buildPendingOverview(schedItems,
         chatReminders, chatSyncFloor, outbox,
         chatTranscript, Date.now(), "", "all",
-        outboxBusy, outboxSyncItems()),
+        outboxBusy, outboxSyncItems(),
+      undeliveredSyncItems()),
       marks: buildMarksOverview(chatTranscript,
         chatSaved, chatPins, chatReactions,
         chatSyncFloor, "", "all", chatTimezone),

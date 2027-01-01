@@ -2481,6 +2481,44 @@ class APIServer:
                  "client_id": client_id,
                  "item": item})
 
+        @self.route("POST", "/console/undelivered",
+                    description="Sync a failed "
+                                "send's words / "
+                                "resolve (owner "
+                                "only); payload "
+                                "bytes never cross")
+        def console_undelivered(
+                body: dict[str, Any],
+                query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            action = body.get("action")
+            client_id = body.get("client_id")
+            item = body.get("item")
+            if action not in ("register", "resolve",
+                              "ack") or \
+                    not isinstance(client_id, str) or \
+                    (item is not None and
+                     not isinstance(item, dict)):
+                return 400, {
+                    "ok": False,
+                    "code": "invalid_undelivered",
+                    "error": "action must be "
+                             "register, resolve or "
+                             "ack with a send id; "
+                             "nothing was changed"}
+            # Only action + id + capped words
+            # cross the bridge; the adapter
+            # strips payload bytes and
+            # re-validates.
+            return server._console_call(
+                "POST", "/console/undelivered",
+                {"action": action,
+                 "client_id": client_id,
+                 "item": item})
+
         @self.route("POST", "/console/transcript/react",
                     description="React to one synced Devon "
                                 "web-console transcript entry "
