@@ -439,7 +439,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
-<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
@@ -447,7 +447,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -3162,6 +3162,127 @@ function removeOutboxItem(items, clientId) {
   });
 }
 /* outbox-panel:end */
+/* undelivered-panel:start — pure undelivered-panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists this browser's own sends that finally failed
+ * (labelled undelivered, local-only, never synced): preview,
+ * attempt time and reply mark. Plain text can be resent;
+ * attachment bytes were never kept with an undelivered
+ * entry, so an attachment send says so and must be attached
+ * again — its label is never resent as if it were words.
+ * Dismiss removes the entry and its paired Devon error
+ * note, nothing else. Queued sends belong to the Outbox
+ * panel and never list here. */
+function isUndeliveredOwn(entry) {
+  return !!(entry && (entry.role === "user" ||
+      entry.role === "you") &&
+    entry.undelivered === true &&
+    entry.queued !== true && entry.deleted !== true &&
+    typeof entry.text === "string");
+}
+function undeliveredAttachmentOnly(text) {
+  var t = String(text || "").trim();
+  if (t.charAt(0) !== "[" ||
+      t.charAt(t.length - 1) !== "]") return false;
+  var kinds = ["image", "audio", "video", "document",
+    "voice", "file"];
+  return t.slice(1, -1).split("] [").every(
+    function (part) {
+      var at = part.indexOf(": ");
+      return at > 0 &&
+        kinds.indexOf(part.slice(0, at)) >= 0 &&
+        part.slice(at + 2).trim().length > 0 &&
+        part.indexOf("[") < 0 &&
+        part.indexOf("]") < 0;
+    });
+}
+function buildUndeliveredPanel(rawEntries, query) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var q = String(query || "").trim().toLowerCase();
+  var rows = [], total = 0;
+  entries.forEach(function (entry, idx) {
+    if (!isUndeliveredOwn(entry)) return;
+    total += 1;
+    var atts = (Array.isArray(entry.attachments) &&
+        entry.attachments.length)
+      ? entry.attachments
+      : (entry.media ? [entry.media] : []);
+    var names = atts.map(function (m) {
+      return String((m && m.name) || "file").slice(0, 200);
+    });
+    var hay = (entry.text + " " + names.join(" "))
+      .toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    var preview = entry.text.replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var resendable = !!entry.text.trim() &&
+      !atts.length &&
+      !undeliveredAttachmentOnly(entry.text);
+    rows.push({ index: idx,
+      preview: preview || "[attachment]",
+      ts: (typeof entry.ts === "number" &&
+        isFinite(entry.ts) && entry.ts > 0)
+        ? entry.ts : 0,
+      reply: !!(entry.quote &&
+        typeof entry.quote.id === "string"),
+      attachments: names,
+      resendable: resendable,
+      reason: resendable ? ""
+        : "attachment bytes were not kept — attach " +
+          "the file again to resend" });
+  });
+  return { total: total, items: rows, query: q };
+}
+function undeliveredPanelHeader(panel) {
+  var scope = "These sends did not reach Devon. They " +
+    "live in this browser only, never synced to other " +
+    "devices, and Devon has not seen them. Resend sends " +
+    "the same words again (queued behind earlier queued " +
+    "messages, never leapfrogging them); Dismiss removes " +
+    "the entry and its error note from this browser.";
+  if (!panel.total) {
+    return "Undelivered — nothing failed. " + scope;
+  }
+  var head = "Undelivered — " + panel.total +
+    " failed send" + (panel.total === 1 ? "" : "s") + ". ";
+  if (panel.query && !panel.items.length) {
+    head += "No undelivered message matches that search. ";
+  } else if (panel.query) {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function undeliveredItemLabel(row) {
+  var parts = [row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (n) {
+      return "[" + n + "]";
+    }).join(" "));
+  }
+  parts.push(row.ts
+    ? "attempted " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "attempt time not recorded");
+  if (row.reply) parts.push("reply");
+  if (!row.resendable) parts.push(row.reason);
+  return parts.join(" · ");
+}
+function undeliveredDismissIndexes(entries, index) {
+  var list = Array.isArray(entries) ? entries : [];
+  if (!isUndeliveredOwn(list[index])) return [];
+  var out = [index];
+  var next = list[index + 1];
+  if (next && next.role === "devon" &&
+      next.undelivered === true &&
+      next.deleted !== true) {
+    out.push(index + 1);
+  }
+  return out;
+}
+/* undelivered-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -5882,7 +6003,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -6575,6 +6696,104 @@ renderOutboxPanel();};
 var outboxRetry=document.getElementById("outboxretry");
 if(outboxRetry)outboxRetry.onclick=function(){
 scheduleOutbox(0);};
+
+var undeliveredOpen=false;
+function dismissUndelivered(index){
+var drop=undeliveredDismissIndexes(transcript,index);
+if(!drop.length)return;
+transcript=transcript.filter(function(e,i){
+return drop.indexOf(i)<0;});
+saveTranscript();renderAll();
+meta.textContent=
+"Undelivered message dismissed — it was not sent.";}
+function resendUndelivered(index){
+var entry=transcript[index];
+var row=buildUndeliveredPanel(transcript,"").items.filter(
+function(r){return r.index===index;})[0];
+if(!entry||!row||!row.resendable||entry._resending)return;
+entry._resending=true;renderUndeliveredPanel();
+var clientId=mintClientId();
+var replyTarget=entry.quote||null;
+function queueIt(attempts,cause){
+var stored={text:entry.text};
+if(replyTarget)stored.reply_to=replyTarget.id;
+var item={client_id:clientId,label:entry.text,
+attempts:attempts,queued_ts:Date.now(),payload:stored};
+if(replyTarget)item.quote=replyTarget;
+var plan=queueSend(item,entry);
+meta.textContent=plan.ok?
+"Queued — this will send automatically when the "+
+"connection returns ("+outbox.length+" queued).":
+"Still undelivered: "+cause.message+" — and "+
+plan.error+".";}
+function done(){delete entry._resending;
+renderUndeliveredPanel();}
+if(outbox.length){queueIt(0,new Error(
+"earlier messages are still queued"));done();return;}
+var payload={text:entry.text,session_id:sid,
+client_id:clientId};
+if(replyTarget)payload.reply_to=replyTarget.id;
+call("/console/message",{method:"POST",
+body:JSON.stringify(payload)}).then(function(d){
+delete entry.undelivered;
+applySendSuccess(entry,d,entry.text,replyTarget);
+meta.textContent="Devon is working…";poll();
+}).catch(function(e){
+if(isRetryableSendError(e)){queueIt(1,e);}
+else{meta.textContent="Still undelivered — that did "+
+"not reach Devon: "+e.message;}
+}).then(done);}
+function renderUndeliveredPanel(){
+var total=buildUndeliveredPanel(transcript,"").total;
+var toggle=document.getElementById("undeliveredtoggle");
+if(toggle){toggle.textContent=total?
+"Undelivered ("+total+")":"Undelivered";
+toggle.setAttribute("aria-expanded",
+undeliveredOpen?"true":"false");}
+var bar=document.getElementById("undeliveredbar");
+if(!bar)return;
+bar.hidden=!undeliveredOpen;if(!undeliveredOpen)return;
+var search=document.getElementById("undeliveredsearch");
+var panel=buildUndeliveredPanel(transcript,
+search?search.value:"");
+document.getElementById("undeliveredhead").textContent=
+undeliveredPanelHeader(panel);
+var list=document.getElementById("undeliveredlist");
+list.textContent="";
+panel.items.forEach(function(row){
+var div=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=undeliveredItemLabel(row);
+div.appendChild(label);
+var entry=transcript[row.index];
+var rb=document.createElement("button");
+rb.type="button";
+rb.textContent=entry&&entry._resending?
+"Resending…":"Resend";
+rb.disabled=!row.resendable||!!(entry&&entry._resending);
+if(!row.resendable)rb.title=row.reason;
+(function(idx){rb.onclick=function(){
+resendUndelivered(idx);};})(row.index);
+div.appendChild(rb);
+var db=document.createElement("button");
+db.type="button";db.textContent="Dismiss";
+db.disabled=!!(entry&&entry._resending);
+(function(idx){db.onclick=function(){
+dismissUndelivered(idx);};})(row.index);
+div.appendChild(db);list.appendChild(div);});}
+var undeliveredToggle=
+document.getElementById("undeliveredtoggle");
+if(undeliveredToggle)undeliveredToggle.onclick=function(){
+undeliveredOpen=!undeliveredOpen;
+renderUndeliveredPanel();};
+var undeliveredClose=
+document.getElementById("undeliveredclose");
+if(undeliveredClose)undeliveredClose.onclick=function(){
+undeliveredOpen=false;renderUndeliveredPanel();};
+var undeliveredSearch=
+document.getElementById("undeliveredsearch");
+if(undeliveredSearch)undeliveredSearch.oninput=function(){
+renderUndeliveredPanel();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;

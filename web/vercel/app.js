@@ -3098,6 +3098,127 @@ function removeOutboxItem(items, clientId) {
   });
 }
 /* outbox-panel:end */
+/* undelivered-panel:start — pure undelivered-panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists this browser's own sends that finally failed
+ * (labelled undelivered, local-only, never synced): preview,
+ * attempt time and reply mark. Plain text can be resent;
+ * attachment bytes were never kept with an undelivered
+ * entry, so an attachment send says so and must be attached
+ * again — its label is never resent as if it were words.
+ * Dismiss removes the entry and its paired Devon error
+ * note, nothing else. Queued sends belong to the Outbox
+ * panel and never list here. */
+function isUndeliveredOwn(entry) {
+  return !!(entry && (entry.role === "user" ||
+      entry.role === "you") &&
+    entry.undelivered === true &&
+    entry.queued !== true && entry.deleted !== true &&
+    typeof entry.text === "string");
+}
+function undeliveredAttachmentOnly(text) {
+  var t = String(text || "").trim();
+  if (t.charAt(0) !== "[" ||
+      t.charAt(t.length - 1) !== "]") return false;
+  var kinds = ["image", "audio", "video", "document",
+    "voice", "file"];
+  return t.slice(1, -1).split("] [").every(
+    function (part) {
+      var at = part.indexOf(": ");
+      return at > 0 &&
+        kinds.indexOf(part.slice(0, at)) >= 0 &&
+        part.slice(at + 2).trim().length > 0 &&
+        part.indexOf("[") < 0 &&
+        part.indexOf("]") < 0;
+    });
+}
+function buildUndeliveredPanel(rawEntries, query) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var q = String(query || "").trim().toLowerCase();
+  var rows = [], total = 0;
+  entries.forEach(function (entry, idx) {
+    if (!isUndeliveredOwn(entry)) return;
+    total += 1;
+    var atts = (Array.isArray(entry.attachments) &&
+        entry.attachments.length)
+      ? entry.attachments
+      : (entry.media ? [entry.media] : []);
+    var names = atts.map(function (m) {
+      return String((m && m.name) || "file").slice(0, 200);
+    });
+    var hay = (entry.text + " " + names.join(" "))
+      .toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    var preview = entry.text.replace(/\s+/g, " ").trim();
+    if (preview.length > 140) {
+      preview = preview.slice(0, 139) + "…";
+    }
+    var resendable = !!entry.text.trim() &&
+      !atts.length &&
+      !undeliveredAttachmentOnly(entry.text);
+    rows.push({ index: idx,
+      preview: preview || "[attachment]",
+      ts: (typeof entry.ts === "number" &&
+        isFinite(entry.ts) && entry.ts > 0)
+        ? entry.ts : 0,
+      reply: !!(entry.quote &&
+        typeof entry.quote.id === "string"),
+      attachments: names,
+      resendable: resendable,
+      reason: resendable ? ""
+        : "attachment bytes were not kept — attach " +
+          "the file again to resend" });
+  });
+  return { total: total, items: rows, query: q };
+}
+function undeliveredPanelHeader(panel) {
+  var scope = "These sends did not reach Devon. They " +
+    "live in this browser only, never synced to other " +
+    "devices, and Devon has not seen them. Resend sends " +
+    "the same words again (queued behind earlier queued " +
+    "messages, never leapfrogging them); Dismiss removes " +
+    "the entry and its error note from this browser.";
+  if (!panel.total) {
+    return "Undelivered — nothing failed. " + scope;
+  }
+  var head = "Undelivered — " + panel.total +
+    " failed send" + (panel.total === 1 ? "" : "s") + ". ";
+  if (panel.query && !panel.items.length) {
+    head += "No undelivered message matches that search. ";
+  } else if (panel.query) {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function undeliveredItemLabel(row) {
+  var parts = [row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (n) {
+      return "[" + n + "]";
+    }).join(" "));
+  }
+  parts.push(row.ts
+    ? "attempted " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "attempt time not recorded");
+  if (row.reply) parts.push("reply");
+  if (!row.resendable) parts.push(row.reason);
+  return parts.join(" · ");
+}
+function undeliveredDismissIndexes(entries, index) {
+  var list = Array.isArray(entries) ? entries : [];
+  if (!isUndeliveredOwn(list[index])) return [];
+  var out = [index];
+  var next = list[index + 1];
+  if (next && next.role === "devon" &&
+      next.undelivered === true &&
+      next.deleted !== true) {
+    out.push(index + 1);
+  }
+  return out;
+}
+/* undelivered-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6232,6 +6353,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderReactionsPanel();
     renderThreadsPanel();
     renderOutboxPanel();
+    renderUndeliveredPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -8903,6 +9025,155 @@ function lightboxDownloadName(m){
     chatOutboxRetry.addEventListener("click", function () {
       scheduleOutbox(0);
     });
+  }
+
+  var chatUndeliveredOpen = false;
+  function dismissUndelivered(index) {
+    var drop = undeliveredDismissIndexes(
+      chatTranscript, index);
+    if (!drop.length) return;
+    chatTranscript = chatTranscript.filter(
+      function (e, i) { return drop.indexOf(i) < 0; });
+    saveChatState();
+    renderChatAll();
+    $("chat-meta").textContent =
+      "Undelivered message dismissed — it was not sent.";
+  }
+  function resendUndelivered(index) {
+    var entry = chatTranscript[index];
+    var row = buildUndeliveredPanel(chatTranscript, "")
+      .items.filter(function (r) {
+        return r.index === index;
+      })[0];
+    if (!entry || !row || !row.resendable ||
+        entry._resending) return;
+    entry._resending = true;
+    renderUndeliveredPanel();
+    var clientId = mintClientId();
+    var replyTarget = entry.quote || null;
+    function queueIt(attempts, cause) {
+      var stored = { text: entry.text };
+      if (replyTarget) stored.reply_to = replyTarget.id;
+      var item = { client_id: clientId,
+        label: entry.text, attempts: attempts,
+        queued_ts: Date.now(), payload: stored };
+      if (replyTarget) item.quote = replyTarget;
+      var plan = queueSend(item, entry);
+      $("chat-meta").textContent = plan.ok
+        ? "Queued — this will send automatically when " +
+          "the connection returns (" + outbox.length +
+          " queued)."
+        : "Still undelivered: " + cause.message +
+          " — and " + plan.error + ".";
+    }
+    function done() {
+      delete entry._resending;
+      renderUndeliveredPanel();
+    }
+    if (outbox.length) {
+      queueIt(0, new Error(
+        "earlier messages are still queued"));
+      done();
+      return;
+    }
+    var payload = { text: entry.text,
+      session_id: chatSessionId, client_id: clientId };
+    if (replyTarget) payload.reply_to = replyTarget.id;
+    api("/console/message",
+      { method: "POST", body: payload }).then(
+      function (resp) {
+        delete entry.undelivered;
+        applySendSuccess(entry, resp, entry.text,
+          replyTarget);
+        chatWaitingSince = Date.now();
+        $("chat-meta").textContent = "Devon is working…";
+        scheduleConsolePoll();
+        return pollConsole();
+      }).catch(function (err) {
+        if (isRetryableSendError(err)) {
+          queueIt(1, err);
+        } else {
+          $("chat-meta").textContent =
+            "Still undelivered — that did not reach " +
+            "Devon: " + err.message;
+        }
+      }).then(done);
+  }
+  function renderUndeliveredPanel() {
+    var total = buildUndeliveredPanel(
+      chatTranscript, "").total;
+    var toggle = $("chat-undelivered-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Undelivered (" + total + ")" : "Undelivered";
+      toggle.setAttribute("aria-expanded",
+        chatUndeliveredOpen ? "true" : "false");
+    }
+    var bar = $("chat-undelivered-bar");
+    if (!bar) return;
+    bar.hidden = !chatUndeliveredOpen;
+    if (!chatUndeliveredOpen) return;
+    var search = $("chat-undelivered-search");
+    var panel = buildUndeliveredPanel(chatTranscript,
+      search ? search.value : "");
+    $("chat-undelivered-head").textContent =
+      undeliveredPanelHeader(panel);
+    var list = $("chat-undelivered-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = undeliveredItemLabel(row);
+      div.appendChild(label);
+      var entry = chatTranscript[row.index];
+      var rb = document.createElement("button");
+      rb.type = "button";
+      rb.textContent = entry && entry._resending
+        ? "Resending…" : "Resend";
+      rb.disabled = !row.resendable ||
+        !!(entry && entry._resending);
+      if (!row.resendable) rb.title = row.reason;
+      (function (idx) {
+        rb.addEventListener("click", function () {
+          resendUndelivered(idx);
+        });
+      })(row.index);
+      div.appendChild(rb);
+      var db = document.createElement("button");
+      db.type = "button";
+      db.textContent = "Dismiss";
+      db.disabled = !!(entry && entry._resending);
+      (function (idx) {
+        db.addEventListener("click", function () {
+          dismissUndelivered(idx);
+        });
+      })(row.index);
+      div.appendChild(db);
+      list.appendChild(div);
+    });
+  }
+  var chatUndeliveredToggle =
+    $("chat-undelivered-toggle");
+  if (chatUndeliveredToggle) {
+    chatUndeliveredToggle.addEventListener("click",
+      function () {
+        chatUndeliveredOpen = !chatUndeliveredOpen;
+        renderUndeliveredPanel();
+      });
+  }
+  var chatUndeliveredClose = $("chat-undelivered-close");
+  if (chatUndeliveredClose) {
+    chatUndeliveredClose.addEventListener("click",
+      function () {
+        chatUndeliveredOpen = false;
+        renderUndeliveredPanel();
+      });
+  }
+  var chatUndeliveredSearch =
+    $("chat-undelivered-search");
+  if (chatUndeliveredSearch) {
+    chatUndeliveredSearch.addEventListener("input",
+      renderUndeliveredPanel);
   }
 
   var chatStatsOpen = false;

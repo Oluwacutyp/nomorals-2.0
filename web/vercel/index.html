@@ -150,6 +150,7 @@
         <button id="chat-reactions-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-reactions-bar">Reactions</button>
         <button id="chat-threads-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-threads-bar">Threads</button>
         <button id="chat-outbox-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-outbox-bar">Outbox</button>
+        <button id="chat-undelivered-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-undelivered-bar">Undelivered</button>
         <button id="chat-stats-toggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="chat-stats-bar">Stats</button>
         <label class="btn btn-ghost" id="chat-import-label">Import preview<input id="chat-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="field-hint"><input id="chat-notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
@@ -192,6 +193,12 @@
         <button id="chat-outbox-retry" class="btn btn-ghost" type="button">Retry now</button>
         <div id="chat-outbox-list"></div>
         <button id="chat-outbox-close" class="btn btn-ghost" type="button">Close outbox</button>
+      </div>
+      <div id="chat-undelivered-bar" hidden aria-label="Undelivered panel">
+        <div id="chat-undelivered-head" role="status"></div>
+        <input id="chat-undelivered-search" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages">
+        <div id="chat-undelivered-list"></div>
+        <button id="chat-undelivered-close" class="btn btn-ghost" type="button">Close undelivered</button>
       </div>
       <div id="chat-stats-bar" hidden aria-label="Transcript stats">
         <div id="chat-stats-list" role="status"></div>
