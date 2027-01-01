@@ -14532,18 +14532,42 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       "Delete");
     db.type = "button";
     db.addEventListener("click", function () {
-      if (!confirm("Delete this message from the synced " +
-          "transcript on every device? Devon already received " +
-          "it; this removes the shared record.")) return;
+      function currentEditPlan() {
+        var editBox = null;
+        Array.prototype.forEach.call(
+          bubble.querySelectorAll(
+            ".chat-edit-box[data-edit-id]"),
+          function (box) {
+            if (box.getAttribute("data-edit-id") ===
+                entry.id) editBox = box;
+          });
+        var editState = openEditBoxes[entry.id] || {};
+        return deleteEditPlan(
+          editBox ? editBox.value : "",
+          typeof editState.base === "string"
+            ? editState.base : entry.text);
+      }
+      if (!confirm(deleteMessageConfirmText(
+          currentEditPlan()))) return;
+      db.disabled = true;
       api("/console/transcript/delete", {
         method: "POST",
         body: { id: entry.id,
           device: placeDevice() },
       }).then(function (d) {
+        /* Re-read the box: words typed while the delete
+         * was in flight are restored by the rebuild
+         * stash, and this note must not overwrite that
+         * fate silently. */
+        var plan = currentEditPlan();
         applyLocalUpdate(d && d.entry);
         toast("Message deleted everywhere the synced " +
-          "transcript shows.");
+          "transcript shows." + (plan.restore
+            ? " Your unsaved edit is back in the " +
+              "message box, unsent."
+            : ""));
       }).catch(function (err) {
+        db.disabled = false;
         toast("Could not delete: " + err.message, "err");
       });
     });
@@ -14752,12 +14776,9 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     plan.drop.forEach(function (d) {
       delete openEditBoxes[d.id];
       if (d.text !== d.base) {
-        toast(d.reason === "deleted"
-          ? "The message you were editing was deleted " +
-            "— your unsaved edit was discarded."
-          : "The message you were editing is no longer " +
-            "in this transcript — your unsaved edit " +
-            "was discarded.", "err");
+        var restored = deleteEditPlan(d.text, d.base)
+          .restore && restorePendingWords(d.text);
+        toast(editDropNote(d.reason, restored), "err");
       }
     });
   }
@@ -16298,6 +16319,41 @@ function recoverDraftKeptNote(plan) {
     " is kept in the composer, unsent.";
 }
 /* recoverdraft:end */
+/* deleteedit:start — pure delete-with-open-edit logic,
+ * node-tested by extraction; identical in both UIs.
+ * Deleting a message whose edit box holds unsaved words
+ * must not destroy them: they go back to the message box,
+ * unsent, appended after any draft. An untyped box holds
+ * only the message being deleted, so it restores nothing.
+ * Junk never restores. */
+function deleteEditPlan(boxText, baseText) {
+  var unsaved = typeof boxText === "string" &&
+    typeof baseText === "string" &&
+    boxText !== baseText && !!boxText.trim();
+  return { restore: unsaved,
+    words: unsaved ? boxText : "" };
+}
+function deleteMessageConfirmText(plan) {
+  var text = "Delete this message from the synced " +
+    "transcript on every device? Devon already " +
+    "received it; this removes the shared record.";
+  if (plan && plan.restore === true)
+    text += " Your unsaved edit in the open box will " +
+      "be put back in the message box, unsent, so it " +
+      "is not lost.";
+  return text;
+}
+function editDropNote(reason, restored) {
+  var head = reason === "deleted"
+    ? "The message you were editing was deleted"
+    : "The message you were editing is no longer " +
+      "in this transcript";
+  return head + (restored === true
+    ? " — your unsaved edit is back in the message " +
+      "box, unsent."
+    : " — your unsaved edit could not be kept.");
+}
+/* deleteedit:end */
 
 
 /* panelcache:start — pure logic, identical in both UIs */

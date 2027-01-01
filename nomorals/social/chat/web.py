@@ -14638,15 +14638,29 @@ eb.onclick=function(){startEdit(e,row);};row.appendChild(eb);
 var db=document.createElement("button");db.type="button";
 db.className="deletebtn";db.textContent="Delete";
 db.onclick=function(){
-if(!confirm("Delete this message from the synced transcript "+
-"on every device? Devon already received it; this removes "+
-"the shared record."))return;
+function currentEditPlan(){
+var editBox=null;
+Array.prototype.forEach.call(
+row.querySelectorAll(".editbox[data-edit-id]"),
+function(box){
+if(box.getAttribute("data-edit-id")===e.id)
+editBox=box;});
+var editState=openEditBoxes[e.id]||{};
+return deleteEditPlan(editBox?editBox.value:"",
+typeof editState.base==="string"?editState.base:e.text);}
+if(!confirm(deleteMessageConfirmText(
+currentEditPlan())))return;
+db.disabled=true;
 call("/console/transcript/delete",{method:"POST",
 body:JSON.stringify({id:e.id,
 device:placeDevice()})}).then(function(d){
+var plan=currentEditPlan();
 applyLocalUpdate(d.entry);meta.textContent=
-"Message deleted everywhere the synced transcript shows.";
-}).catch(function(err){meta.textContent=
+"Message deleted everywhere the synced transcript shows."+
+(plan.restore?" Your unsaved edit is back in the "+
+"message box, unsent.":"");
+}).catch(function(err){db.disabled=false;
+meta.textContent=
 "Could not delete: "+err.message;});};
 row.appendChild(db);}
 var openEditBoxes={};
@@ -14775,12 +14789,9 @@ editBoxStash.push(k);});
 plan.drop.forEach(function(d){
 delete openEditBoxes[d.id];
 if(d.text!==d.base){
-meta.textContent=d.reason==="deleted"
-?"The message you were editing was deleted "+
-"\u2014 your unsaved edit was discarded."
-:"The message you were editing is no longer "+
-"in this transcript \u2014 your unsaved edit "+
-"was discarded.";}});}
+var restored=deleteEditPlan(d.text,d.base).restore&&
+restorePendingWords(d.text);
+meta.textContent=editDropNote(d.reason,restored);}});}
 function restoreEditBoxes(){
 var stash=editBoxStash;
 editBoxStash=[];
@@ -15820,6 +15831,41 @@ function recoverDraftKeptNote(plan) {
     " is kept in the composer, unsent.";
 }
 /* recoverdraft:end */
+/* deleteedit:start — pure delete-with-open-edit logic,
+ * node-tested by extraction; identical in both UIs.
+ * Deleting a message whose edit box holds unsaved words
+ * must not destroy them: they go back to the message box,
+ * unsent, appended after any draft. An untyped box holds
+ * only the message being deleted, so it restores nothing.
+ * Junk never restores. */
+function deleteEditPlan(boxText, baseText) {
+  var unsaved = typeof boxText === \"string\" &&
+    typeof baseText === \"string\" &&
+    boxText !== baseText && !!boxText.trim();
+  return { restore: unsaved,
+    words: unsaved ? boxText : \"\" };
+}
+function deleteMessageConfirmText(plan) {
+  var text = \"Delete this message from the synced \" +
+    \"transcript on every device? Devon already \" +
+    \"received it; this removes the shared record.\";
+  if (plan && plan.restore === true)
+    text += \" Your unsaved edit in the open box will \" +
+      \"be put back in the message box, unsent, so it \" +
+      \"is not lost.\";
+  return text;
+}
+function editDropNote(reason, restored) {
+  var head = reason === \"deleted\"
+    ? \"The message you were editing was deleted\"
+    : \"The message you were editing is no longer \" +
+      \"in this transcript\";
+  return head + (restored === true
+    ? \" — your unsaved edit is back in the message \" +
+      \"box, unsent.\"
+    : \" — your unsaved edit could not be kept.\");
+}
+/* deleteedit:end */
 
 /* panelcache:start — pure logic, identical in both UIs */
 function panelCacheLiveIds(entries,floor){
