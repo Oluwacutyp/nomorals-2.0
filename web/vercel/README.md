@@ -16,7 +16,8 @@ Four views, all real, all against Devon's actual API
   settings and slash commands as Telegram/WhatsApp chat, owner token
   required. The API server bridges to the bot process's console adapter;
   the console credential stays server-side and never reaches the browser.
-  The transcript + browser session id persist in this browser only.
+  The transcript syncs across devices from Devon's server-side
+  record; the browser session id stays per-tab in this browser.
 - **Status** — `GET /health` (version, schema, uptime, providers, runtime
   beacon), `GET /ready` (database), `GET /events` (recent activity,
   auto-refreshes every 15s), `GET /tools` (what the saved token may call),
@@ -176,6 +177,9 @@ settings default) with the port open.
 | `POST /console/message` | server.py (web-real-entry) | owner only | Message real Devon via the console runtime |
 | `GET /console/parts?session_id=` | server.py (web-session-parts) | owner only | Drain this browser session's Devon reply parts (own cursor) |
 | `GET /console/typing?session_id=` | server.py (web-session-parts) | owner only | Devon typing state |
+| `GET /console/transcript?after=&limit=` | server.py (web-transcript-sync) | owner only | Synced transcript past a seq cursor |
+| `POST /console/transcript/import` | server.py (web-transcript-sync) | owner only | Merge pre-sync local history, deduped by entry id |
+| `POST /console/transcript/clear` | server.py (web-transcript-sync) | owner only | Clear the synced transcript everywhere |
 | `GET /events` | server.py:823 | `DB_READ` | Recent activity (polled) |
 | `GET /tools` | server.py:685 | token (filtered to grant) | Tools the token may call |
 | `GET /browser/sessions` | server.py (ux-session1) | `SYS_CONFIG` (owner) | Live browser session cards |
@@ -188,15 +192,25 @@ Pairing actions (`nomorals/social/pairing_web.py:238`): `pair_whatsapp`
 `{id}`, `toggle` `{id, name, on}`. Every action returns the fresh state.
 
 Chat flow: `POST /console/message {text, session_id}` returns
-`{ok, chat: "web:console"}` once the runtime has the turn; replies are
+`{ok, chat: "web:console", entry_id, seq}` once the runtime has the turn; replies are
 captured parts drained by polling
 `GET /console/parts?session_id=...` — capture is a bounded log and each
 browser session drains from its own cursor, so concurrent tabs each
 receive the complete reply stream exactly once instead of splitting
 parts; parts that expire before a tab reads them come back as
 `dropped` and the UI says so. `GET /console/typing?session_id=...`
-drives the typing line. The session id is per-tab (`sessionStorage`);
-the transcript persists in `localStorage` as shared history. Bridge failures are
+drives the typing line. The session id is per-tab (`sessionStorage`).
+The transcript syncs: the console adapter records every owner message
+and reply part server-side, and this page merges
+`GET /console/transcript?after=&limit=` by stable entry id (live parts
+carry the same tags, so nothing renders twice; parts still drain per
+tab). Pre-sync local history imports once via
+`POST /console/transcript/import`, deduped server-side; undelivered
+sends never import and stay local, labelled. Clear is explicit:
+"Clear this browser" hides synced history here only (a local floor
+sync respects), "Clear everywhere"
+(`POST /console/transcript/clear`) removes the synced copy for all
+devices; Devon's memory and session are untouched either way. Bridge failures are
 distinct honest codes — `console_not_configured`, `console_misconfigured`,
 `console_unreachable`, `console_auth_failed`, `console_upstream_error` —
 and a failed send stays visible in the transcript labelled undelivered.

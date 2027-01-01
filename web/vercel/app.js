@@ -11,6 +11,13 @@
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
  *   GET  /console/typing?session_id=... -> {ok, typing}
+ *   GET  /console/transcript?after=&limit= -> synced owner-seat
+ *        transcript (same conversation on every device), merged
+ *        here by stable entry id; POST /console/transcript/import
+ *        merges pre-sync local history once (deduped server-side,
+ *        undelivered never imports); POST
+ *        /console/transcript/clear clears it everywhere. Clearing
+ *        this browser only sets a local floor sync respects.
  *   GET  /console/media?id=... -> media bytes (owner only); in proxy
  *        mode a service worker adds the Authorization header to the
  *        media element's own Range requests so audio/video stream
@@ -346,7 +353,14 @@
 
   var CHAT_LS_KEY = "devon.web.chat.v1";
   var CHAT_TAB_KEY = "devon.web.tab.session.v1";
-  var chatTranscript = []; /* [{role, text}] this browser only */
+  var CHAT_EPOCH_KEY = "devon.web.chat.epoch";
+  var CHAT_FLOOR_KEY = "devon.web.chat.floor";
+  var chatTranscript = []; /* [{role, text, media?, id?, seq?,
+                               undelivered?}] synced + local-only */
+  var chatSyncEpoch = 0;
+  var chatSyncFloor = 0;
+  var chatSyncBusy = false;
+  var chatPollCount = 0;
   /* Per-TAB session id (sessionStorage): two tabs of this browser
    * must not share a reply cursor or they steal parts from each
    * other. The transcript stays in localStorage, shared as history;
@@ -362,18 +376,20 @@
       if (raw) {
         var saved = JSON.parse(raw);
         if (Array.isArray(saved.transcript)) {
-          chatTranscript = saved.transcript.filter(function (r) {
-            return r && (r.role === "user" || r.role === "devon") &&
-              typeof r.text === "string" &&
-              (!r.media || (typeof r.media === "object" &&
-                typeof r.media.id === "string"));
-          }).slice(-100);
+          chatTranscript = saved.transcript.map(cleanChatEntry)
+            .filter(Boolean).slice(-100);
         }
         /* saved.sessionId (pre per-tab builds) is deliberately not
          * reused: it was shared across tabs via localStorage, which
          * is exactly the cursor collision this fixes. */
       }
     } catch (e) { /* private mode: transcript just doesn't persist */ }
+    try {
+      chatSyncEpoch = parseInt(
+        localStorage.getItem(CHAT_EPOCH_KEY) || "0", 10) || 0;
+      chatSyncFloor = parseInt(
+        localStorage.getItem(CHAT_FLOOR_KEY) || "0", 10) || 0;
+    } catch (e) { /* sync state just doesn't persist */ }
     try {
       var tab = sessionStorage.getItem(CHAT_TAB_KEY);
       if (typeof tab === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(tab)) {
@@ -395,7 +411,58 @@
     } catch (e) { /* ignore */ }
   }
 
-  function chatAdd(role, text, persist) {
+  /* One transcript entry, rebuilt from safe fields only — the
+   * same validation for local history and synced server entries:
+   * media descriptor rebuilt (smuggled path/token dropped), id/seq
+   * kept only in their valid shapes. Server role "you" maps to
+   * this UI's "user". */
+  function cleanChatEntry(r) {
+    if (!r || typeof r.text !== "string") return null;
+    var role = r.role === "you" ? "user" : r.role;
+    if (role !== "user" && role !== "devon") return null;
+    var e = { role: role, text: r.text.slice(0, 20000) };
+    if (r.media && typeof r.media === "object" &&
+        typeof r.media.id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(r.media.id)) {
+      var kind = ["image", "audio", "video", "document"]
+        .indexOf(r.media.kind) >= 0 ? r.media.kind : "document";
+      e.media = { id: r.media.id, kind: kind,
+        name: String(r.media.name || "file").slice(0, 200),
+        caption: String(r.media.caption || "").slice(0, 2000),
+        mime: String(r.media.mime || "").slice(0, 100) };
+    }
+    if (r.undelivered === true) e.undelivered = true;
+    if (typeof r.id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(r.id)) e.id = r.id;
+    if (typeof r.seq === "number" && r.seq > 0) {
+      e.seq = Math.floor(r.seq);
+    }
+    return e;
+  }
+  function chatMaxSeq() {
+    var m = chatSyncFloor;
+    chatTranscript.forEach(function (e) {
+      if (e.seq && e.seq > m) m = e.seq;
+    });
+    return m;
+  }
+  function renderChatEntry(e) {
+    if (e.media) chatAddMedia(e.media, false);
+    else chatAdd(e.role,
+      (e.undelivered ? "Undelivered — " : "") + e.text, false);
+  }
+  function renderChatAll() {
+    $("chat-log").innerHTML = "";
+    chatTranscript.forEach(renderChatEntry);
+  }
+  function newChatSession() {
+    chatSessionId = "web-" + Math.random().toString(36).slice(2) +
+      Date.now().toString(36);
+    try { sessionStorage.setItem(CHAT_TAB_KEY, chatSessionId); }
+    catch (e) { /* cursor just won't survive reload */ }
+  }
+
+  function chatAdd(role, text, persist, opts) {
     var log = $("chat-log");
     var row = el("div", "chat-row " + role);
     var who = el("div", "chat-who", role === "user" ? "You" : "Devon");
@@ -405,10 +472,16 @@
     row.appendChild(bubble);
     log.appendChild(row);
     log.scrollTop = log.scrollHeight;
+    var entry = { role: role, text: text };
+    Object.defineProperty(entry, "_bubble", { value: bubble });
+    if (opts && opts.id) entry.id = opts.id;
+    if (opts && opts.seq) entry.seq = opts.seq;
+    if (opts && opts.undelivered) entry.undelivered = true;
     if (persist !== false) {
-      chatTranscript.push({ role: role, text: text });
+      chatTranscript.push(entry);
       saveChatState();
     }
+    return entry;
   }
 
   /* A media reply part: fetch the bytes with the owner header and
@@ -417,7 +490,7 @@
    * bubble instead of leaving a blank or a bare [media] line. The
    * transcript keeps the media descriptor (opaque id only), so a
    * reload re-fetches while it is still within its server TTL. */
-  function chatAddMedia(media, persist) {
+  function chatAddMedia(media, persist, opts) {
     media = media || {};
     var kind = media.kind || media.media_kind || "document";
     var name = String(media.name || "file");
@@ -433,13 +506,16 @@
     log.appendChild(row);
     log.scrollTop = log.scrollHeight;
     if (persist !== false) {
-      chatTranscript.push({
+      var mediaEntry = {
         role: "devon",
         text: (caption ? caption + " " : "") +
           "[" + kind + ": " + name + "]",
         media: { id: String(media.id || ""), kind: kind, name: name,
                  caption: caption, mime: String(media.mime || "") },
-      });
+      };
+      if (opts && opts.id) mediaEntry.id = opts.id;
+      if (opts && opts.seq) mediaEntry.seq = opts.seq;
+      chatTranscript.push(mediaEntry);
       saveChatState();
     }
     if (!media.id) {
@@ -495,12 +571,110 @@
       });
   }
 
+  /* Server-side transcript sync: the adapter records every owner
+   * message and reply part, so another device shows the same
+   * conversation. Merge by stable entry id (no duplication, parts
+   * still drain per tab — sync never steals one); pre-sync local
+   * entries import once under client ids, undelivered never
+   * imports (it never reached Devon, so it stays local, labelled);
+   * an epoch bump (clear everywhere) drops this browser's synced
+   * copy; the local floor keeps a this-browser clear cleared. */
+  function mergeServerTranscript(entries) {
+    var known = {}, changed = false;
+    chatTranscript.forEach(function (e) {
+      if (e.id) known[e.id] = true;
+    });
+    (entries || []).forEach(function (raw) {
+      var e = cleanChatEntry(raw);
+      if (!e || !e.id || known[e.id]) return;
+      if (e.seq && e.seq <= chatSyncFloor) return;
+      known[e.id] = true;
+      chatTranscript.push(e);
+      changed = true;
+    });
+    if (changed) {
+      chatTranscript.sort(function (a, b) {
+        return (a.seq || 1e15) - (b.seq || 1e15);
+      });
+      chatTranscript = chatTranscript.slice(-100);
+      saveChatState();
+      renderChatAll();
+    }
+    return changed;
+  }
+  function importLegacyTranscript() {
+    var legacy = chatTranscript.filter(function (e) {
+      return !e.id && !e.undelivered;
+    });
+    if (!legacy.length) return Promise.resolve();
+    legacy.forEach(function (e) {
+      e.id = "c-" + Math.random().toString(36).slice(2) +
+        Date.now().toString(36);
+    });
+    saveChatState();
+    var chain = Promise.resolve();
+    for (var i = 0; i < legacy.length; i += 10) {
+      (function (batch) {
+        chain = chain.then(function () {
+          return api("/console/transcript/import", {
+            method: "POST",
+            body: { entries: batch.map(function (e) {
+              return { id: e.id, role: e.role, text: e.text,
+                       media: e.media };
+            }) },
+          });
+        });
+      })(legacy.slice(i, i + 10));
+    }
+    return chain;
+  }
+  function syncTranscript() {
+    if (chatSyncBusy) return Promise.resolve();
+    if (settings.mode === "direct" && !settings.apiBase) {
+      return Promise.resolve();
+    }
+    chatSyncBusy = true;
+    return importLegacyTranscript().then(function () {
+      return api("/console/transcript?after=" + chatMaxSeq() +
+        "&limit=200");
+    }).then(function (d) {
+      if (d && typeof d.epoch === "number" &&
+          d.epoch !== chatSyncEpoch) {
+        var firstSync = !chatSyncEpoch && !chatSyncFloor;
+        chatSyncEpoch = d.epoch;
+        try {
+          localStorage.setItem(CHAT_EPOCH_KEY, String(chatSyncEpoch));
+        } catch (e) { /* ignore */ }
+        if (!firstSync) {
+          chatTranscript = chatTranscript.filter(function (e) {
+            return e.undelivered || !e.seq;
+          });
+          chatSyncFloor = 0;
+          try { localStorage.setItem(CHAT_FLOOR_KEY, "0"); }
+          catch (e) { /* ignore */ }
+          saveChatState();
+          renderChatAll();
+        }
+        return api("/console/transcript?after=0&limit=200")
+          .then(function (d2) {
+            mergeServerTranscript(d2 && d2.entries);
+          });
+      }
+      mergeServerTranscript(d && d.entries);
+    }).catch(function () {
+      /* Sync failure keeps local history; send/poll surface the
+       * real connection error where the user is looking. */
+    }).then(function () { chatSyncBusy = false; });
+  }
+
   /* One poll drains this tab's reply parts + typing. The session id
    * selects this tab's own cursor server-side, so another tab
    * polling at the same time receives its own complete stream and
    * neither steals parts from the other; late replies after the
    * wait window still render instead of being lost. */
   function pollConsole() {
+    chatPollCount++;
+    if (chatPollCount % 10 === 1) syncTranscript();
     var q = "?session_id=" + encodeURIComponent(chatSessionId);
     return api("/console/parts" + q).then(function (resp) {
       var parts = (resp && resp.parts) || [];
@@ -508,11 +682,17 @@
         chatAdd("devon", "(" + resp.dropped + " earlier reply part(s) " +
           "expired before this tab read them.)", false);
       }
-      parts.forEach(function (part) {
+      var entryIds = (resp && resp.entry_ids) || [];
+      var entrySeqs = (resp && resp.entry_seqs) || [];
+      parts.forEach(function (part, i) {
+        if (entryIds[i] && chatTranscript.some(function (e) {
+          return e.id === entryIds[i];
+        })) return; /* already merged from sync — never twice */
+        var tag = { id: entryIds[i], seq: entrySeqs[i] };
         if (part && typeof part === "object" && part.kind === "media") {
-          chatAddMedia(part.media || {});
+          chatAddMedia(part.media || {}, true, tag);
         } else {
-          chatAdd("devon", String(part));
+          chatAdd("devon", String(part), true, tag);
         }
       });
       if (parts.length) chatWaitingSince = 0;
@@ -542,7 +722,7 @@
   function sendChat(text) {
     var input = $("chat-input");
     var sendBtn = $("chat-send");
-    chatAdd("user", text);
+    var mine = chatAdd("user", text);
     input.value = "";
     input.disabled = true;
     sendBtn.disabled = true;
@@ -550,15 +730,25 @@
     return api("/console/message", {
       method: "POST",
       body: { text: text, session_id: chatSessionId },
-    }).then(function () {
+    }).then(function (resp) {
+      if (resp && resp.entry_id) mine.id = resp.entry_id;
+      if (resp && resp.seq) mine.seq = resp.seq;
+      saveChatState();
       chatWaitingSince = Date.now();
       $("chat-meta").textContent = "Devon is working…";
       scheduleConsolePoll();
       return pollConsole();
     }).catch(function (err) {
       /* Honest failure: the turn stays visible, labelled undelivered,
-       * instead of silently diverging from Devon's context. */
-      chatAdd("devon", "That did not reach Devon: " + err.message);
+       * instead of silently diverging from Devon's context. It is
+       * local-only and never imports into the synced transcript. */
+      mine.undelivered = true;
+      saveChatState();
+      if (mine._bubble) {
+        mine._bubble.textContent = "Undelivered — " + mine.text;
+      }
+      chatAdd("devon", "That did not reach Devon: " + err.message,
+        true, { undelivered: true });
       $("chat-meta").textContent = "";
     }).finally(function () {
       input.disabled = false;
@@ -1010,13 +1200,43 @@
     sendChat(text);
   });
   $("chat-clear").addEventListener("click", function () {
+    chatSyncFloor = chatMaxSeq();
+    try {
+      localStorage.setItem(CHAT_FLOOR_KEY, String(chatSyncFloor));
+    } catch (e) { /* ignore */ }
     chatTranscript = [];
     newChatSession();
     saveChatState();
     $("chat-log").innerHTML = "";
     $("chat-meta").textContent = "";
-    chatAdd("devon", "Local transcript cleared — my memory and session are " +
-      "untouched. What would you like to talk about?", false);
+    chatAdd("devon", "Cleared in this browser only — the synced " +
+      "transcript still exists on Devon and other devices, and new " +
+      "messages will appear here. My memory and session are " +
+      "untouched.", false);
+  });
+  var chatClearAll = $("chat-clear-all");
+  if (chatClearAll) chatClearAll.addEventListener("click", function () {
+    api("/console/transcript/clear", { method: "POST", body: {} })
+      .then(function (d) {
+        chatSyncEpoch = (d && d.epoch) || chatSyncEpoch;
+        chatSyncFloor = (d && d.latest_seq) || chatMaxSeq();
+        try {
+          localStorage.setItem(CHAT_EPOCH_KEY, String(chatSyncEpoch));
+          localStorage.setItem(CHAT_FLOOR_KEY, String(chatSyncFloor));
+        } catch (e) { /* ignore */ }
+        chatTranscript = chatTranscript.filter(function (e) {
+          return e.undelivered;
+        });
+        saveChatState();
+        renderChatAll();
+        chatAdd("devon", "Synced transcript cleared everywhere — " +
+          "other devices drop their synced copy on next sync. " +
+          "Undelivered notes stay on the device that wrote them. " +
+          "My memory and session are untouched.", false);
+      })
+      .catch(function (err) {
+        toast("Could not clear everywhere: " + err.message, "err");
+      });
   });
   $("chat-input").addEventListener("keydown", function (ev) {
     if (ev.key === "Enter" && !ev.shiftKey) {
@@ -1113,16 +1333,14 @@
 
   loadChatState();
   if (chatTranscript.length) {
-    chatTranscript.forEach(function (r) {
-      if (r.media) chatAddMedia(r.media, false);
-      else chatAdd(r.role, r.text, false);
-    });
-    scheduleConsolePoll(); /* drain any reply that landed while away */
+    renderChatAll();
   } else {
     chatAdd("devon", "Hi — I'm Devon, the real one: same memory, settings " +
       "and commands as chat. Open Settings, enter my API address and " +
       "owner token, then say something — or try /menu.", false);
   }
+  scheduleConsolePoll(); /* drain replies + sync other devices */
+  syncTranscript();
   route();
   scheduleStatus();
   if (settings.apiBase || settings.mode === "proxy") {

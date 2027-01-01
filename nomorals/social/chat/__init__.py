@@ -273,6 +273,8 @@ def build_adapter(settings: Any, name: str, *, on_new_member: Any = None,
             token=chat.web_console_token or "",
             media_dir=str(settings.resolve(
                 "data/media/web-console")),
+            transcript_dir=str(settings.resolve(
+                "data/chat/web-console")),
         )
     if name == "webhook":
         if not chat.webhook_enabled:

@@ -1868,6 +1868,63 @@ class APIServer:
                            query: dict[str, str]) -> Any:
             return _console_poll("/console/typing", query)
 
+        @self.route("GET", "/console/transcript",
+                    description="Synced Devon web-console transcript "
+                                "past a seq cursor (owner only)")
+        def console_transcript(body: dict[str, Any],
+                               query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            try:
+                after = int(str(query.get("after", "0") or "0"))
+                limit = int(str(query.get("limit", "200") or "200"))
+            except ValueError:
+                return 400, {"ok": False, "code": "invalid_cursor",
+                             "error": "after/limit must be integers"}
+            if after < 0 or limit < 1:
+                return 400, {"ok": False, "code": "invalid_cursor",
+                             "error": "after must be >= 0 and "
+                                      "limit >= 1"}
+            return server._console_call(
+                "GET", f"/console/transcript?after={after}"
+                       f"&limit={min(limit, 200)}")
+
+        @self.route("POST", "/console/transcript/import",
+                    description="Merge pre-sync local web-console "
+                                "history, deduped by entry id "
+                                "(owner only)")
+        def console_transcript_import(body: dict[str, Any],
+                                      query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            entries = body.get("entries")
+            if not isinstance(entries, list) or len(entries) > 100:
+                return 400, {"ok": False, "code": "invalid_entries",
+                             "error": "entries must be a list of "
+                                      "at most 100"}
+            # Only the entries cross the bridge; the adapter
+            # re-validates and rebuilds every one, so smuggled
+            # identity/path/credential fields cannot ride along.
+            return server._console_call(
+                "POST", "/console/transcript/import",
+                {"entries": entries})
+
+        @self.route("POST", "/console/transcript/clear",
+                    description="Clear the synced web-console "
+                                "transcript everywhere (owner only)")
+        def console_transcript_clear(body: dict[str, Any],
+                                     query: dict[str, str]) -> Any:
+            refusal = _query_token_refusal(query)
+            if refusal is not None:
+                return refusal
+            server._require_owner()
+            return server._console_call(
+                "POST", "/console/transcript/clear", {})
+
         @self.route("GET", "/console/media",
                     description="Fetch one Devon web-console media "
                                 "reply by opaque id (owner only)")

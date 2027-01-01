@@ -46,6 +46,24 @@ its own HTTP in-process). Endpoints, all JSON:
   disk) so a bot restart inside the TTL does not kill transcript
   media; expired or vanished media answers an honest 410, never a
   silent blank.
+* ``GET /console/transcript?after=<seq>&limit=<n>`` — the synced
+  owner-seat transcript: every owner message and reply part this
+  adapter records, bounded and (when a transcript directory is
+  configured) persisted across bot restarts, so opening Devon on
+  another device or browser shows the same conversation instead of
+  that browser's local history only. Entries carry a stable id and
+  a monotonic ``seq``; clients merge by id (no duplication, reply
+  parts still drain per session — sync never steals a part).
+  ``POST /console/transcript/import`` merges a browser's pre-sync
+  local history once, deduped by client entry id, sanitized the
+  same way the UIs validate local entries (media descriptors only,
+  never a path or credential; undelivered sends are refused —
+  they never reached Devon, so they stay local-only, labelled).
+  ``POST /console/transcript/clear`` clears the synced transcript
+  everywhere (epoch bump; synced devices drop their synced copy on
+  next sync). Clearing one browser stays a local-only act with a
+  local floor, so sync does not resurrect what that browser
+  cleared. Devon's memory and session are untouched either way.
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
@@ -54,8 +72,9 @@ its own HTTP in-process). Endpoints, all JSON:
   never the token, never a server path), so a reload or a new tab
   restores the conversation and re-fetches media inside its TTL,
   matching the Vercel UI; expired media and undelivered sends render
-  honestly instead of vanishing, and clearing the transcript is
-  local-only (Devon's memory and session are untouched).
+  honestly instead of vanishing. The page also syncs the
+  server-side transcript (above), merging by entry id; clearing
+  offers this-browser-only and everywhere as distinct acts.
 
 Authentication is header-only: the ``X-Console-Token`` header must
 match ``chat.web_console_token`` when one is configured. The legacy
@@ -102,7 +121,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row img,.row video{max-width:100%;border-radius:10px;display:block}
 .row audio{width:100%}.row a{color:#9fc3ff}
 .row.undelivered{outline:1px dashed #e0a458}
-#clear{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
+#clear,#clearall{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
 </style></head><body><main>
 <h1>Devon</h1>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
@@ -111,7 +130,8 @@ Try <code>/menu</code> or <code>/settings</code>.</p>
 <input id="token" type="password" autocomplete="current-password"></label>
 <button id="savetoken" type="button">Save for this tab</button></div>
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
-<button id="clear" type="button">Clear local transcript</button>
+<button id="clear" type="button">Clear this browser</button>
+<button id="clearall" type="button">Clear everywhere</button>
 <form id="f"><textarea id="text" placeholder="Say something to Devon…" aria-label="Message to Devon"></textarea>
 <button id="send" type="submit">Send</button></form>
 </main><script>
@@ -128,6 +148,10 @@ function tok(){return sessionStorage.getItem("devon.console.token")||"";}
    server path -- so a reload re-fetches media bytes header-only
    while they are inside the server TTL and says so honestly after. */
 var TKEY="devon.console.transcript.v1",transcript=[],lockedMedia=[];
+var EKEY="devon.console.transcript.epoch",FKEY="devon.console.transcript.floor";
+var syncEpoch=0,syncFloor=0,syncBusy=false,pollCount=0;
+try{syncEpoch=parseInt(localStorage.getItem(EKEY)||"0",10)||0;
+syncFloor=parseInt(localStorage.getItem(FKEY)||"0",10)||0;}catch(e){}
 function cleanMedia(m){if(!m||typeof m!=="object"||typeof m.id!=="string"||
 !/^[A-Za-z0-9_-]{1,128}$/.test(m.id))return null;
 return{id:m.id,kind:["image","audio","video","document"].indexOf(m.kind)>=0?m.kind:"document",
@@ -136,7 +160,9 @@ mime:String(m.mime||"").slice(0,100)};}
 function cleanEntry(r){if(!r||(r.role!=="you"&&r.role!=="devon")||
 typeof r.text!=="string")return null;
 var e={role:r.role,text:r.text.slice(0,20000)},m=cleanMedia(r.media);
-if(m)e.media=m;if(r.undelivered===true)e.undelivered=true;return e;}
+if(m)e.media=m;if(r.undelivered===true)e.undelivered=true;
+if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
+if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);return e;}
 function saveTranscript(){try{localStorage.setItem(TKEY,
 JSON.stringify(transcript.slice(-100)));}catch(e){}}
 function loadTranscript(){
@@ -151,8 +177,15 @@ d.className="row "+e.role+(e.undelivered?" undelivered":"");
 d.textContent=(e.undelivered?"Undelivered — ":"")+e.text;log.appendChild(d);
 window.scrollTo(0,document.body.scrollHeight);return d;}
 function add(who,text,opts){var e={role:who,text:String(text)};
-if(opts&&opts.undelivered)e.undelivered=true;renderText(e);
-if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}}
+if(opts&&opts.undelivered)e.undelivered=true;
+if(opts&&opts.id)e.id=opts.id;if(opts&&opts.seq)e.seq=opts.seq;
+Object.defineProperty(e,"_node",{value:renderText(e)});
+if(!opts||opts.persist!==false){transcript.push(e);saveTranscript();}
+return e;}
+function renderEntry(e){if(e.media)renderMedia(e.media);else renderText(e);}
+function renderAll(){log.innerHTML="";transcript.forEach(renderEntry);}
+function maxSeq(){var m=syncFloor;transcript.forEach(function(e){
+if(e.seq&&e.seq>m)m=e.seq;});return m;}
 var mediaWorkerReady=null;
 function postMediaToken(){if(!("serviceWorker" in navigator))return;
 var msg={type:"devon-console-media-token",token:tok()};
@@ -217,17 +250,36 @@ window.scrollTo(0,document.body.scrollHeight);})
 function renderMedia(m){var d=document.createElement("div");d.className="row devon";
 var label=document.createElement("div");d.appendChild(label);log.appendChild(d);
 fetchMedia(d,label,m);return d;}
-function addMedia(raw){var m=cleanMedia(raw);
-if(!m){add("devon","Media unavailable: no valid media id was supplied.");return;}
+function addMedia(raw,entryId,seq){var m=cleanMedia(raw);
+if(!m){add("devon","Media unavailable: no valid media id was supplied.",
+{id:entryId,seq:seq});return;}
 renderMedia(m);
-transcript.push({role:"devon",text:(m.caption?m.caption+" ":"")+
-"["+m.kind+": "+m.name+"]",media:m});saveTranscript();}
+var e={role:"devon",text:(m.caption?m.caption+" ":"")+
+"["+m.kind+": "+m.name+"]",media:m};
+if(entryId)e.id=entryId;if(seq)e.seq=seq;
+transcript.push(e);saveTranscript();}
 loadTranscript();
-transcript.forEach(function(e){if(e.media)renderMedia(e.media);else renderText(e);});
-document.getElementById("clear").onclick=function(){transcript=[];
-try{localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
-log.innerHTML="";meta.textContent=
-"Local transcript cleared — Devon's memory and session are untouched.";};
+transcript.forEach(renderEntry);
+document.getElementById("clear").onclick=function(){
+syncFloor=maxSeq();
+try{localStorage.setItem(FKEY,String(syncFloor));
+localStorage.removeItem(TKEY);sessionStorage.removeItem("devon.console.log");}catch(e){}
+transcript=[];log.innerHTML="";meta.textContent=
+"Cleared in this browser only — the synced transcript still exists "+
+"on Devon and other devices; new messages will appear here. "+
+"Devon's memory and session are untouched.";};
+var clearAllBtn=document.getElementById("clearall");
+if(clearAllBtn)clearAllBtn.onclick=function(){
+call("/console/transcript/clear",{method:"POST",body:"{}"}).then(function(d){
+syncEpoch=d.epoch||syncEpoch;syncFloor=d.latest_seq||maxSeq();
+transcript=transcript.filter(function(e){return e.undelivered;});
+try{localStorage.setItem(EKEY,String(syncEpoch));
+localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
+saveTranscript();renderAll();meta.textContent=
+"Synced transcript cleared everywhere — other devices drop their "+
+"synced copy on next sync. Undelivered notes stay on the device "+
+"that wrote them. Devon's memory and session are untouched.";
+}).catch(fail);};
 function call(path,opts){opts=opts||{};opts.headers={"Content-Type":"application/json"};
 if(tok())opts.headers["X-Console-Token"]=tok();
 return fetch(path,opts).then(function(r){return r.json().catch(function(){return{};}).then(function(d){
@@ -235,22 +287,80 @@ if(!r.ok){var e=new Error(d.error||("console answered "+r.status));e.status=r.st
 function fail(e){if(e.status===403){document.getElementById("tokenbox").hidden=false;
 meta.textContent="Console token needed or rejected — enter it above. It stays in this tab only, never in the URL.";}
 else meta.textContent="That did not reach Devon: "+e.message;}
-function poll(){return call("/console/parts?session_id="+encodeURIComponent(sid)).then(function(d){
+/* Server-side transcript sync: the adapter records every owner
+   message and reply part, so another device sees the same
+   conversation. Merge is by stable entry id (no duplication);
+   pre-sync local entries import once under client ids (undelivered
+   never imports -- it never reached Devon); a server epoch bump
+   (clear everywhere) drops this browser's synced copy; the local
+   floor keeps a this-browser clear from being resurrected. */
+function mergeServer(entries){var known={},changed=false;
+transcript.forEach(function(e){if(e.id)known[e.id]=true;});
+(entries||[]).forEach(function(raw){var e=cleanEntry(raw);
+if(!e||!e.id||known[e.id])return;
+if(e.seq&&e.seq<=syncFloor)return;
+known[e.id]=true;transcript.push(e);changed=true;});
+if(changed){transcript.sort(function(a,b){
+return (a.seq||1e15)-(b.seq||1e15);});
+transcript=transcript.slice(-100);saveTranscript();renderAll();}
+return changed;}
+function importLegacy(){var legacy=transcript.filter(function(e){
+return !e.id&&!e.undelivered;});
+if(!legacy.length)return Promise.resolve();
+legacy.forEach(function(e){e.id="c-"+Math.random().toString(36).slice(2)+
+Date.now().toString(36);});saveTranscript();
+var chain=Promise.resolve();
+for(var i=0;i<legacy.length;i+=10){(function(batch){
+chain=chain.then(function(){return call("/console/transcript/import",
+{method:"POST",body:JSON.stringify({entries:batch,epoch:syncEpoch})});});
+})(legacy.slice(i,i+10));}
+return chain;}
+function syncTranscript(){if(syncBusy)return Promise.resolve();
+syncBusy=true;
+return importLegacy().then(function(){
+return call("/console/transcript?after="+maxSeq()+"&limit=200");
+}).then(function(d){
+if(typeof d.epoch==="number"&&d.epoch!==syncEpoch){
+var firstSync=!syncEpoch&&!syncFloor;
+syncEpoch=d.epoch;
+try{localStorage.setItem(EKEY,String(syncEpoch));}catch(e){}
+if(!firstSync){transcript=transcript.filter(function(e){
+return e.undelivered||!e.seq;});syncFloor=0;
+try{localStorage.setItem(FKEY,"0");}catch(e){}
+saveTranscript();renderAll();}
+return call("/console/transcript?after=0&limit=200")
+.then(function(d2){mergeServer(d2.entries);});}
+mergeServer(d.entries);
+}).catch(function(e){if(e.status===403)
+document.getElementById("tokenbox").hidden=false;})
+.then(function(){syncBusy=false;});}
+function poll(){pollCount++;
+if(pollCount%10===1)syncTranscript();
+return call("/console/parts?session_id="+encodeURIComponent(sid)).then(function(d){
 if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before this tab read them.)",{persist:false});
-(d.parts||[]).forEach(function(p){if(p&&typeof p==="object"&&p.kind==="media")addMedia(p.media||{});else add("devon",String(p));});
+var ids=d.entry_ids||[],seqs=d.entry_seqs||[];
+(d.parts||[]).forEach(function(p,i){
+if(ids[i]&&transcript.some(function(e){return e.id===ids[i];}))return;
+if(p&&typeof p==="object"&&p.kind==="media")addMedia(p.media||{},ids[i],seqs[i]);
+else add("devon",String(p),{id:ids[i],seq:seqs[i]});});
 return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function(t){
 meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
 document.getElementById("savetoken").onclick=function(){
 sessionStorage.setItem("devon.console.token",document.getElementById("token").value);
 postMediaToken();
 document.getElementById("token").value="";document.getElementById("tokenbox").hidden=true;
-var retry=lockedMedia;lockedMedia=[];retry.forEach(function(f){f();});poll();};
+var retry=lockedMedia;lockedMedia=[];retry.forEach(function(f){f();});
+syncTranscript();poll();};
 document.getElementById("f").onsubmit=function(ev){ev.preventDefault();
 var box=document.getElementById("text"),text=box.value.trim();if(!text)return;
-add("you",text);box.value="";meta.textContent="Sending to Devon…";
+var mine=add("you",text);box.value="";meta.textContent="Sending to Devon…";
 call("/console/message",{method:"POST",body:JSON.stringify({text:text,session_id:sid})})
-.then(function(){meta.textContent="Devon is working…";poll();})
-.catch(function(e){fail(e);
+.then(function(d){if(d.entry_id)mine.id=d.entry_id;
+if(d.seq)mine.seq=d.seq;saveTranscript();
+meta.textContent="Devon is working…";poll();})
+.catch(function(e){fail(e);mine.undelivered=true;saveTranscript();
+if(mine._node){mine._node.className+=" undelivered";
+mine._node.textContent="Undelivered — "+mine.text;}
 add("devon","That did not reach Devon: "+e.message,{undelivered:true});});};
 document.getElementById("text").addEventListener("keydown",function(ev){
 if(ev.key==="Enter"&&!ev.shiftKey){ev.preventDefault();
@@ -371,6 +481,33 @@ _MEDIA_STORE_MAX_BYTES = register_cap(
     protective=True,
 )
 
+#: Synced transcript bounds. The adapter records every owner
+#: message and reply part for the owner seat so any device shows
+#: the same conversation; retention is capped by entries and by
+#: serialized bytes (oldest trimmed first), each entry's text by
+#: the same bound the UIs apply to local history.
+_TRANSCRIPT_MAX_ENTRIES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_TRANSCRIPT_MAX_ENTRIES",
+    500,
+    area="social",
+    what="synced web-console transcript entries retained",
+    protective=True,
+)
+
+_TRANSCRIPT_MAX_BYTES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_TRANSCRIPT_MAX_BYTES",
+    800_000,
+    area="social",
+    what="serialized bytes retained in the synced web-console "
+         "transcript",
+    protective=True,
+)
+
+_TRANSCRIPT_MAX_TEXT = 20_000
+_TRANSCRIPT_IMPORT_MAX = 100
+_ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_DESCRIPTOR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
 _MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
 #: Content types the console will serve under their own name. Anything
@@ -429,6 +566,62 @@ def _media_name(media: MediaRef, mime: str) -> str:
         ext = mimetypes.guess_extension(mime) or ""
         name = "media" + ext
     return name
+
+
+def _clean_media_descriptor(raw: Any) -> dict[str, Any] | None:
+    """A transcript media descriptor, rebuilt from safe fields only.
+
+    Mirrors the UIs' local-entry validation: opaque id shape, kind
+    from the known set, sanitized display name, capped caption and
+    mime. Smuggled path/token fields never survive the rebuild.
+    """
+    if not isinstance(raw, dict):
+        return None
+    media_id = str(raw.get("id") or "")
+    if not _DESCRIPTOR_ID_RE.match(media_id):
+        return None
+    kind = str(raw.get("kind") or raw.get("media_kind") or "")
+    if kind not in ("image", "audio", "video", "document"):
+        kind = "document"
+    name = "".join(
+        c for c in os.path.basename(str(raw.get("name") or "file"))
+        if c.isprintable() and c not in '"\\/').strip(" .")[:120]
+    return {
+        "id": media_id, "kind": kind, "name": name or "file",
+        "caption": str(raw.get("caption") or "")[:2000],
+        "mime": str(raw.get("mime") or "")[:100],
+    }
+
+
+def _clean_transcript_entry(raw: Any) -> dict[str, Any] | None:
+    """One synced transcript entry, rebuilt from safe fields only.
+
+    Role is ``you``/``devon`` (the Vercel UI's ``user`` normalizes
+    to ``you``); undelivered entries are refused outright — they
+    never reached Devon, so syncing them would falsify the shared
+    history. Returns None for anything malformed.
+    """
+    if not isinstance(raw, dict) or raw.get("undelivered") is True:
+        return None
+    role = str(raw.get("role") or "")
+    if role == "user":
+        role = "you"
+    if role not in ("you", "devon"):
+        return None
+    text = raw.get("text")
+    if not isinstance(text, str):
+        return None
+    entry: dict[str, Any] = {
+        "role": role, "text": text[:_TRANSCRIPT_MAX_TEXT]}
+    media = _clean_media_descriptor(raw.get("media"))
+    if media is not None:
+        entry["media"] = media
+    entry_id = str(raw.get("id") or "")
+    if entry_id:
+        if not _ENTRY_ID_RE.match(entry_id):
+            return None
+        entry["id"] = entry_id
+    return entry
 
 
 class _ConsoleHandler(BaseHTTPRequestHandler):
@@ -497,7 +690,10 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.rstrip("/") != "/console/message":
+        path = parsed.path.rstrip("/")
+        if path not in ("/console/message",
+                        "/console/transcript/import",
+                        "/console/transcript/clear"):
             self._send_json(404, {"ok": False,
                                   "error": "want POST /console/message"})
             return
@@ -527,6 +723,23 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # instead of raising AttributeError into the handler thread.
             self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
             return
+        adapter = self.adapter
+        if path == "/console/transcript/clear":
+            self._send_json(200, {"ok": True,
+                                  **adapter.clear_transcript()})
+            return
+        if path == "/console/transcript/import":
+            entries = payload.get("entries")
+            if not isinstance(entries, list) or \
+                    len(entries) > _TRANSCRIPT_IMPORT_MAX:
+                self._send_json(400, {
+                    "ok": False, "code": "invalid_entries",
+                    "error": "entries must be a list of at most "
+                             f"{_TRANSCRIPT_IMPORT_MAX}"})
+                return
+            self._send_json(200, {"ok": True,
+                                  **adapter.import_transcript(entries)})
+            return
         text = str(payload.get("text", "") or "")
         session_id = str(payload.get("session_id", "") or "")
         if session_id and not _SESSION_ID_RE.match(session_id):
@@ -536,7 +749,6 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
         if not text.strip():
             self._send_json(400, {"ok": False, "error": "text is required"})
             return
-        adapter = self.adapter
         # Meta is built here, never taken from the client: a browser
         # cannot assert a person_id or any other identity claim. The
         # runtime recomputes identity from the operator seat
@@ -557,8 +769,14 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             # the current end of the log, so the reply this message
             # earns is always ahead of it, never replayed or missed.
             adapter.note_session(adapter.chat.key, session_id)
+        # Record before delivery so the owner entry's seq precedes
+        # every reply part it earns; the id/seq let the sending
+        # browser tag its local copy for sync dedupe.
+        entry = adapter.record_transcript("you", text)
         adapter._deliver(adapter._handler, message)
-        self._send_json(200, {"ok": True, "chat": message.chat.key})
+        self._send_json(200, {"ok": True, "chat": message.chat.key,
+                              "entry_id": entry["id"],
+                              "seq": entry["seq"]})
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         parsed = urllib.parse.urlparse(self.path)
@@ -618,6 +836,26 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                 self._serve_media(handle, total, mime, name, kind)
             finally:
                 handle.close()
+            return
+        if path == "/console/transcript":
+            query = urllib.parse.parse_qs(parsed.query)
+            try:
+                after = int(query.get("after", ["0"])[0])
+                limit = int(query.get("limit", ["200"])[0])
+            except ValueError:
+                self._send_json(400, {"ok": False,
+                                      "code": "invalid_cursor",
+                                      "error": "after/limit must be "
+                                               "integers"})
+                return
+            if after < 0 or limit < 1:
+                self._send_json(400, {"ok": False,
+                                      "code": "invalid_cursor",
+                                      "error": "after must be >= 0 and "
+                                               "limit >= 1"})
+                return
+            self._send_json(200, {"ok": True, **adapter.transcript(
+                after=after, limit=min(limit, 200))})
             return
         self._serve_parts_typing(parsed, path)
 
@@ -706,10 +944,13 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                       "error": "invalid session_id"})
                 return
             if path == "/console/parts":
-                parts, dropped = adapter.drain_parts(
-                    adapter.chat.key, session_id)
-                self._send_json(200, {"ok": True, "parts": parts,
-                                      "dropped": dropped})
+                parts, dropped, entry_ids, entry_seqs = \
+                    adapter.drain_parts_tagged(
+                        adapter.chat.key, session_id)
+                self._send_json(200, {
+                    "ok": True, "parts": parts, "dropped": dropped,
+                    "entry_ids": entry_ids,
+                    "entry_seqs": entry_seqs})
             else:
                 self._send_json(200, {"ok": True, "typing":
                                       adapter.typing_active(
@@ -732,6 +973,7 @@ class WebAdapter(ChatAdapter):
         port: int = 8791,
         token: str = "",
         media_dir: str = "",
+        transcript_dir: str = "",
     ) -> None:
         super().__init__()
         # chat_id "console" matters: PartnerRuntime._is_operator() treats
@@ -746,13 +988,26 @@ class WebAdapter(ChatAdapter):
         #: tests); the adapter factory wires Devon's data home so
         #: media ids survive a bot restart inside their TTL.
         self.media_dir = str(media_dir or "")
+        #: Directory for the synced transcript file. Empty falls
+        #: back to the media store directory; both empty keeps the
+        #: transcript in-process only (direct construction, tests).
+        #: The factory wires Devon's data home so the conversation
+        #: survives a bot restart and syncs across devices.
+        self.transcript_dir = str(transcript_dir or "") or self.media_dir
+        self._transcript_error = ""
+        self._transcript: list[dict[str, Any]] = []
+        self._transcript_seq = 0
+        self._transcript_epoch = 0
         self._media_store_error = ""
         self._server: ThreadingHTTPServer | None = None
         self._handler: IncomingHandler | None = None
-        #: Bounded reply log per chat key: (sequence, text) oldest
-        #: first. Sessions drain from their own cursor into this log,
-        #: so concurrent tabs cannot steal parts from each other.
-        self._parts_log: dict[str, list[tuple[int, Any]]] = {}
+        #: Bounded reply log per chat key: (sequence, part,
+        #: transcript entry id, transcript seq) oldest first.
+        #: Sessions drain from their own cursor into this log, so
+        #: concurrent tabs cannot steal parts from each other; the
+        #: entry tags let a browser dedupe live parts against the
+        #: synced transcript instead of rendering them twice.
+        self._parts_log: dict[str, list[tuple[int, Any, str, int]]] = {}
         #: Opaque media id -> fetchable reply bytes metadata. The
         #: server path lives only here, never in a part or response.
         self._media: dict[str, dict[str, Any]] = {}
@@ -762,6 +1017,9 @@ class WebAdapter(ChatAdapter):
         #: cursor for clients that send none.
         self._sessions: dict[tuple[str, str], dict[str, float]] = {}
         self._lock = threading.Lock()
+        if self.transcript_dir:
+            with self._lock:
+                self._load_transcript_locked()
         if self.media_dir:
             with self._lock:
                 self._load_media_store_locked(sweep_orphans=True)
@@ -839,12 +1097,34 @@ class WebAdapter(ChatAdapter):
                           message_id=f"web-{int(time.time() * 1000)}")
 
     def _append_part(self, chat: ChatRef, part: Any) -> None:
-        """One captured reply part (text string or media dict)."""
+        """One captured reply part (text string or media dict).
+
+        Owner-seat parts also land in the synced transcript (media
+        as its opaque descriptor only), so a device that was not
+        polling still sees the reply on next sync.
+        """
+        entry_id, entry_seq = "", 0
+        if chat.key == self.chat.key:
+            if isinstance(part, dict) and part.get("kind") == "media":
+                descriptor = _clean_media_descriptor(
+                    part.get("media") or {})
+                caption = str((part.get("media") or {}).get(
+                    "caption") or "")
+                kind = (descriptor or {}).get("kind", "document")
+                name = (descriptor or {}).get("name", "file")
+                entry = self.record_transcript(
+                    "devon",
+                    (caption + " " if caption else "")
+                    + f"[{kind}: {name}]",
+                    media=descriptor)
+            else:
+                entry = self.record_transcript("devon", str(part))
+            entry_id, entry_seq = entry["id"], int(entry["seq"])
         with self._lock:
             seq = self._parts_seq.get(chat.key, 0) + 1
             self._parts_seq[chat.key] = seq
             log = self._parts_log.setdefault(chat.key, [])
-            log.append((seq, part))
+            log.append((seq, part, entry_id, entry_seq))
             if _MAX_PARTS_RETAINED and len(log) > _MAX_PARTS_RETAINED:
                 del log[:len(log) - _MAX_PARTS_RETAINED]
             self._last_send[chat.key] = time.time()
@@ -890,12 +1170,23 @@ class WebAdapter(ChatAdapter):
 
     def drain_parts(self, key: str,
                     session_id: str = "") -> tuple[list[Any], int]:
-        """Parts past this session's cursor, plus how many expired.
+        """Parts past this session's cursor, plus how many expired."""
+        parts, dropped, _ids, _seqs = self.drain_parts_tagged(
+            key, session_id)
+        return parts, dropped
+
+    def drain_parts_tagged(
+            self, key: str, session_id: str = "",
+    ) -> tuple[list[Any], int, list[str], list[int]]:
+        """Drain with each part's synced-transcript id/seq alongside.
 
         Each session advances only its own cursor: two tabs polling
-        the same chat both receive every part exactly once. ``dropped``
-        counts parts trimmed from the bounded log before this session
-        read them — reported, never silently lost.
+        the same chat both receive every part exactly once.
+        ``dropped`` counts parts trimmed from the bounded log before
+        this session read them — reported, never silently lost (and
+        recoverable from the synced transcript, which retains its
+        own bounded window). The tags let the browser merge live
+        parts with synced history by id, never twice.
         """
         with self._lock:
             entry = self._session_locked(key, session_id, time.time())
@@ -904,9 +1195,11 @@ class WebAdapter(ChatAdapter):
             dropped = 0
             if log and cursor < log[0][0] - 1:
                 dropped = (log[0][0] - 1) - cursor
-            parts = [text for seq, text in log if seq > cursor]
+            fresh = [item for item in log if item[0] > cursor]
             entry["cursor"] = float(self._parts_seq.get(key, 0))
-            return parts, dropped
+            return ([item[1] for item in fresh], dropped,
+                    [item[2] for item in fresh],
+                    [item[3] for item in fresh])
 
     def take_parts(self, key: str, session_id: str = "") -> list[Any]:
         """Drain captured reply parts for one session (oldest first)."""
@@ -926,8 +1219,8 @@ class WebAdapter(ChatAdapter):
                 cursor = 0
             else:
                 cursor = int(entry["cursor"])
-            return [text for seq, text in self._parts_log.get(key, [])
-                    if seq > cursor]
+            return [item[1] for item in self._parts_log.get(key, [])
+                    if item[0] > cursor]
 
     def last_send_age(self, key: str) -> float | None:
         """Seconds since the last reply part for this chat (None = never)."""
@@ -964,6 +1257,210 @@ class WebAdapter(ChatAdapter):
                 self._session_locked(key, session_id, now)
             until = self._typing_until.get(key, 0.0)
         return now < until
+
+    # ── synced transcript ───────────────────────────────────────────────────
+    #
+    # The owner-seat conversation, recorded server-side: owner
+    # messages at POST /console/message, reply parts at capture.
+    # Entries {id, seq, role, text, media?, ts} merge into any
+    # browser by id; seq is monotonic across clears (epoch bumps
+    # instead), so a stale cursor can never alias new entries.
+    # Persisted as one atomic JSON file in ``transcript_dir``
+    # (0o700/0o600, no credential or server path inside — media is
+    # the opaque descriptor only). A corrupt file quarantines and
+    # starts empty; an unwritable store degrades to in-process,
+    # named in health. One bot process owns the store, like the
+    # media registry.
+
+    def _transcript_path(self) -> str:
+        return os.path.join(self.transcript_dir, "transcript.json")
+
+    def _trim_transcript_locked(self) -> None:
+        """Enforce entry/byte bounds, oldest first. Lock held."""
+        if _TRANSCRIPT_MAX_ENTRIES and \
+                len(self._transcript) > _TRANSCRIPT_MAX_ENTRIES:
+            del self._transcript[
+                :len(self._transcript) - _TRANSCRIPT_MAX_ENTRIES]
+        if _TRANSCRIPT_MAX_BYTES:
+            while self._transcript and len(json.dumps(
+                    self._transcript).encode()) > \
+                    _TRANSCRIPT_MAX_BYTES:
+                self._transcript.pop(0)
+
+    def _persist_transcript_locked(self) -> None:
+        """Write the transcript atomically. Lock held.
+
+        Failure degrades to in-process sync (logged, surfaced in
+        health); it never breaks a send already captured.
+        """
+        if not self.transcript_dir:
+            return
+        payload = json.dumps({
+            "version": 1, "seq": self._transcript_seq,
+            "epoch": self._transcript_epoch,
+            "entries": self._transcript,
+        }, sort_keys=True).encode()
+        try:
+            os.makedirs(self.transcript_dir, mode=0o700, exist_ok=True)
+            try:
+                os.chmod(self.transcript_dir, 0o700)
+            except OSError:
+                pass
+            self._atomic_write(self._transcript_path(), payload)
+            self._transcript_error = ""
+        except OSError as exc:
+            self._transcript_error = type(exc).__name__
+            _log.warning("web transcript write failed (%s); sync "
+                         "stays in-process only", type(exc).__name__)
+
+    def _load_transcript_locked(self) -> None:
+        """Load + re-validate the persisted transcript. Lock held."""
+        if not self.transcript_dir:
+            return
+        try:
+            with open(self._transcript_path(), "rb") as handle:
+                raw = handle.read(4_000_001)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self._transcript_error = type(exc).__name__
+            _log.warning("web transcript unreadable (%s); starting "
+                         "empty", type(exc).__name__)
+            return
+        try:
+            parsed = json.loads(raw)
+            if (not isinstance(parsed, dict)
+                    or parsed.get("version") != 1
+                    or not isinstance(parsed.get("entries"), list)):
+                raise ValueError("bad transcript shape")
+            seq = int(parsed.get("seq") or 0)
+            epoch = int(parsed.get("epoch") or 0)
+        except (ValueError, TypeError):
+            self._transcript_error = "corrupt_transcript"
+            _log.warning("web transcript corrupt; quarantining it "
+                         "and starting empty")
+            try:
+                os.replace(self._transcript_path(),
+                           f"{self._transcript_path()}.corrupt-"
+                           f"{int(time.time())}")
+            except OSError:
+                pass
+            return
+        seen_ids: set[str] = set()
+        entries: list[dict[str, Any]] = []
+        for raw_entry in parsed["entries"]:
+            entry = _clean_transcript_entry(raw_entry)
+            if entry is None or not entry.get("id") \
+                    or entry["id"] in seen_ids:
+                continue
+            try:
+                entry_seq = int(raw_entry.get("seq"))
+                ts = float(raw_entry.get("ts") or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if entry_seq <= 0:
+                continue
+            entry["seq"] = entry_seq
+            entry["ts"] = ts
+            seen_ids.add(entry["id"])
+            entries.append(entry)
+        entries.sort(key=lambda e: int(e["seq"]))
+        self._transcript = entries
+        self._transcript_seq = max(
+            seq, entries[-1]["seq"] if entries else 0)
+        self._transcript_epoch = max(0, epoch)
+        self._trim_transcript_locked()
+
+    def record_transcript(
+            self, role: str, text: str, *,
+            media: dict[str, Any] | None = None,
+            entry_id: str = "") -> dict[str, Any]:
+        """Append one entry with the next seq; returns a copy."""
+        with self._lock:
+            self._transcript_seq += 1
+            entry: dict[str, Any] = {
+                "id": entry_id or f"t-{self._transcript_seq}",
+                "seq": self._transcript_seq,
+                "role": role,
+                "text": str(text)[:_TRANSCRIPT_MAX_TEXT],
+                "ts": time.time(),
+            }
+            descriptor = _clean_media_descriptor(media)
+            if descriptor is not None:
+                entry["media"] = descriptor
+            self._transcript.append(entry)
+            self._trim_transcript_locked()
+            self._persist_transcript_locked()
+            return dict(entry)
+
+    def transcript(self, *, after: int = 0,
+                   limit: int = 200) -> dict[str, Any]:
+        """Synced entries past ``after`` (oldest first, bounded).
+
+        ``truncated`` says entries between the cursor and the
+        retained window were trimmed — the client shows the window
+        it got, never a silent gap presented as whole history.
+        """
+        with self._lock:
+            fresh = [dict(e) for e in self._transcript
+                     if int(e["seq"]) > after]
+            oldest = (int(self._transcript[0]["seq"])
+                      if self._transcript else
+                      self._transcript_seq + 1)
+            return {
+                "entries": fresh[:max(1, limit)],
+                "latest_seq": self._transcript_seq,
+                "epoch": self._transcript_epoch,
+                "truncated": after < oldest - 1,
+            }
+
+    def import_transcript(
+            self, raw_entries: list[Any]) -> dict[str, Any]:
+        """Merge a browser's pre-sync local history, deduped by id.
+
+        Every entry is rebuilt through the same validation the
+        UIs apply locally; malformed and undelivered entries are
+        skipped and counted, never stored. Re-importing the same
+        history (another tab, a retry) imports nothing twice.
+        """
+        imported = duplicates = skipped = 0
+        with self._lock:
+            known = {e["id"] for e in self._transcript}
+            for raw_entry in raw_entries:
+                entry = _clean_transcript_entry(raw_entry)
+                if entry is None or not entry.get("id"):
+                    skipped += 1
+                    continue
+                if entry["id"] in known:
+                    duplicates += 1
+                    continue
+                self._transcript_seq += 1
+                entry["seq"] = self._transcript_seq
+                entry["ts"] = time.time()
+                self._transcript.append(entry)
+                known.add(entry["id"])
+                imported += 1
+            if imported:
+                self._trim_transcript_locked()
+                self._persist_transcript_locked()
+            return {"imported": imported, "duplicates": duplicates,
+                    "skipped": skipped,
+                    "latest_seq": self._transcript_seq,
+                    "epoch": self._transcript_epoch}
+
+    def clear_transcript(self) -> dict[str, Any]:
+        """Clear the synced transcript everywhere (epoch bump).
+
+        Seq keeps climbing so no stale cursor aliases a future
+        entry; synced browsers see the epoch change and drop their
+        synced copy. Devon's memory and session are untouched.
+        """
+        with self._lock:
+            self._transcript = []
+            self._transcript_epoch += 1
+            self._persist_transcript_locked()
+            return {"epoch": self._transcript_epoch,
+                    "latest_seq": self._transcript_seq}
 
     # ── persisted media store ───────────────────────────────────────────────
     #
@@ -1393,4 +1890,9 @@ class WebAdapter(ChatAdapter):
             else "persisted")
         with self._lock:
             info["media_items"] = len(self._media)
+            info["transcript_entries"] = len(self._transcript)
+        info["transcript_store"] = (
+            "memory-only" if not self.transcript_dir
+            else "degraded" if self._transcript_error
+            else "persisted")
         return info

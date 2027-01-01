@@ -61,7 +61,8 @@ class El {
   requestSubmit() {}
 }
 const ids = {};
-["log", "meta", "tokenbox", "token", "savetoken", "clear", "f",
+["log", "meta", "tokenbox", "token", "savetoken", "clear",
+ "clearall", "f",
  "text", "send"].forEach((id) => { ids[id] = new El("div"); });
 ids.tokenbox.hidden = true;
 global.document = {
@@ -226,7 +227,7 @@ class ConsoleTranscriptPageTests(unittest.TestCase):
         out = _run_page("restore")
         self.assertIsNone(out["afterClearSaved"])
         self.assertEqual(out["afterClearLog"], "")
-        self.assertIn("Local transcript cleared", out["meta"])
+        self.assertIn("Cleared in this browser only", out["meta"])
         self.assertIn("memory and session are untouched", out["meta"])
 
     def test_locked_media_retries_after_token_entry(self):
@@ -269,7 +270,8 @@ class ConsoleTranscriptServeTests(unittest.TestCase):
             headers = resp.headers
         self.assertIn("devon.console.transcript.v1", body)
         self.assertIn("localStorage", body)
-        self.assertIn("Clear local transcript", body)
+        self.assertIn("Clear this browser", body)
+        self.assertIn("Clear everywhere", body)
         self.assertIn("Undelivered", body)
         self.assertIn("devon.console.session", body)  # per-tab cursor
         self.assertIn("sessionStorage", body)
