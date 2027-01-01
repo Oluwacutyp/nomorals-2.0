@@ -2251,8 +2251,11 @@ function queuedEntryText(label) {
  * be Devon's memory or the full history. Every entry is rebuilt
  * from safe fields only: attachment descriptors (id/kind/name/
  * caption/mime/voice), never bytes, server paths or credentials;
- * deleted entries export wordless; quote/pin/reaction/edit/
- * undelivered/queued state rides along. */
+ * deleted entries export wordless; quote (with its thread
+ * parent id)/pin/saved/reminder/reaction/edit/undelivered/
+ * queued state rides along. Saved and reminder snapshots are
+ * rebuilt by their cleaners (smuggled fields dropped, deleted
+ * or aged-out targets wordless) and respect the clear floor. */
 function exportTs(raw) {
   return (typeof raw === "number" && isFinite(raw) &&
     raw > 0 && raw < 4102444800) ? raw : 0;
@@ -2271,13 +2274,22 @@ function exportAttachment(raw) {
   return out;
 }
 function buildTranscriptExport(entries, pins, reactions, floor,
-    exportedAt) {
+    exportedAt, saved, reminders) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var shownPins = visiblePins(pins, fl);
   var pinnedIds = {};
   shownPins.forEach(function (p) { pinnedIds[p.id] = true; });
   var shownReactions = visibleReactions(reactions, fl);
+  var shownSaved = visibleSaved(saved, fl);
+  var savedIds = {};
+  shownSaved.forEach(function (p) { savedIds[p.id] = true; });
+  var shownReminders = visibleReminders(reminders, fl);
+  var remindersById = {};
+  shownReminders.forEach(function (r) {
+    if (!remindersById[r.id]) remindersById[r.id] = [];
+    remindersById[r.id].push(r);
+  });
   var out = [];
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -2297,9 +2309,15 @@ function buildTranscriptExport(entries, pins, reactions, floor,
       item.ts = ts;
       item.timestamp = new Date(ts * 1000).toISOString();
     }
+    var quote = cleanQuote(e.quote);
+    if (quote && quote.id !== item.id) {
+      item.reply_to = quote.id;
+    }
     if (e.deleted === true) {
       item.deleted = true;
       item.text = "";
+      if (item.id && pinnedIds[item.id]) item.pinned = true;
+      if (item.id && savedIds[item.id]) item.saved = true;
       out.push(item);
       return;
     }
@@ -2308,8 +2326,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     if (e.edited === true) item.edited = true;
     if (e.undelivered === true) item.undelivered = true;
     if (e.queued === true) item.queued = true;
-    var q = cleanQuote(e.quote);
-    if (q && q.id !== item.id) item.quote = q;
+    if (quote && quote.id !== item.id) item.quote = quote;
     var list = [], seen = {};
     (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
       : []).forEach(function (m) {
@@ -2322,6 +2339,16 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     }
     if (list.length) item.attachments = list;
     if (item.id && pinnedIds[item.id]) item.pinned = true;
+    if (item.id && savedIds[item.id]) item.saved = true;
+    if (item.id && remindersById[item.id]) {
+      item.reminders = remindersById[item.id].map(
+        function (r) {
+          return { reminder_id: r.reminder_id,
+            remind_at: r.remind_at,
+            remind_at_iso: new Date(
+              r.remind_at * 1000).toISOString() };
+        });
+    }
     if (item.id) {
       var emoji = reactionFor(shownReactions, item.id);
       if (emoji) item.reaction = emoji;
@@ -2332,7 +2359,7 @@ function buildTranscriptExport(entries, pins, reactions, floor,
     /^\d{4}-\d{2}-\d{2}T/.test(exportedAt)) ? exportedAt : "";
   return {
     kind: "devon-transcript-export",
-    version: 1,
+    version: 2,
     exported_at: at,
     window: {
       entries: out.length,
@@ -2346,7 +2373,9 @@ function buildTranscriptExport(entries, pins, reactions, floor,
         "caption). Deleted messages export wordless."
     },
     entries: out,
-    pins: shownPins
+    pins: shownPins,
+    saved: shownSaved,
+    reminders: shownReminders
   };
 }
 function exportInline(raw) {
@@ -2368,6 +2397,10 @@ function transcriptExportMarkdown(exp) {
     if (e.timestamp) head += " — " + e.timestamp;
     var marks = [];
     if (e.pinned) marks.push("pinned");
+    if (e.saved) marks.push("saved");
+    (e.reminders || []).forEach(function (r) {
+      marks.push("reminder " + r.remind_at_iso);
+    });
     if (e.reaction) marks.push("reaction " + e.reaction);
     if (e.edited) marks.push("edited");
     if (e.undelivered) marks.push("undelivered");
@@ -2377,6 +2410,10 @@ function transcriptExportMarkdown(exp) {
     if (e.deleted) {
       lines.push("_This message was deleted._", "");
       return;
+    }
+    if (e.reply_to) {
+      lines.push("Reply to: `" + exportInline(e.reply_to) +
+        "`", "");
     }
     if (e.quote) {
       var q = e.quote;
@@ -2413,6 +2450,30 @@ function transcriptExportMarkdown(exp) {
     lines.push("## Pinned messages", "");
     exp.pins.forEach(function (p) {
       lines.push("- " + pinLabel(p));
+    });
+    lines.push("");
+  }
+  if (exp.saved && exp.saved.length) {
+    lines.push("## Saved messages", "");
+    exp.saved.forEach(function (p) {
+      lines.push("- " + savedLabel(p));
+    });
+    lines.push("");
+  }
+  if (exp.reminders && exp.reminders.length) {
+    lines.push("## Reminders", "");
+    exp.reminders.forEach(function (r) {
+      var when = new Date(r.remind_at * 1000).toISOString();
+      var label = r.deleted
+        ? "message was deleted"
+        : r.unavailable
+          ? "message is no longer in the synced transcript"
+          : (r.role === "devon" ? "Devon" : "you") + ": " +
+            exportInline(r.text || r.attachment_name ||
+              "(no text)") +
+            (r.edited ? " (edited)" : "");
+      lines.push("- " + when + " · " + label +
+        " (entry `" + exportInline(r.id) + "`)");
     });
     lines.push("");
   }
@@ -6596,7 +6657,8 @@ function lightboxDownloadName(m){
   function downloadTranscriptExport(ext) {
     var at = new Date().toISOString();
     var exp = buildTranscriptExport(chatTranscript, chatPins,
-      chatReactions, chatSyncFloor, at);
+      chatReactions, chatSyncFloor, at, chatSaved,
+      chatReminders);
     if (!exp.entries.length) {
       toast("Nothing to export yet — the retained transcript " +
         "window in this browser is empty.", "err");

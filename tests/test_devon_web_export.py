@@ -102,8 +102,8 @@ const out = blocks.map((block) => {
 });
 console.log(JSON.stringify(out));
 """
-        names = ["reply-quote", "pins", "reactions",
-                 "transcript-export"]
+        names = ["reply-quote", "pins", "saved", "remind",
+                 "reactions", "transcript-export"]
         blocks = [
             "\n".join(self._extract(JS, n) for n in names),
             "\n".join(self._extract(web_mod._CONSOLE_PAGE, n)
@@ -201,7 +201,8 @@ console.log(JSON.stringify(out));
                        "Export Markdown", "Export JSON",
                        "downloadTranscriptExport",
                        "buildTranscriptExport(transcript,pins,"
-                       "reactions,syncFloor,at)",
+                       "reactions,syncFloor,at,savedList,"
+                       "reminderList)",
                        "transcriptExportFilename(ext,at)",
                        "URL.createObjectURL",
                        "exportTs(r.ts)"):
