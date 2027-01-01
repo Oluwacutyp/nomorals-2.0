@@ -439,7 +439,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
-<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button><button id="voicetoggle" type="button" aria-expanded="false" aria-controls="voicebar">Voice</button><button id="documentstoggle" type="button" aria-expanded="false" aria-controls="documentsbar">Documents</button><button id="imagestoggle" type="button" aria-expanded="false" aria-controls="imagesbar">Images</button><button id="videotoggle" type="button" aria-expanded="false" aria-controls="videobar">Video</button><button id="attachmentstoggle" type="button" aria-expanded="false" aria-controls="attachmentsbar">Attachments</button><button id="activitytoggle" type="button" aria-expanded="false" aria-controls="activitybar">Activity</button><button id="pendingtoggle" type="button" aria-expanded="false" aria-controls="pendingbar">Pending</button><button id="markstoggle" type="button" aria-expanded="false" aria-controls="marksbar">Marks</button><button id="conversationtoggle" type="button" aria-expanded="false" aria-controls="conversationbar">Conversation</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button><button id="voicetoggle" type="button" aria-expanded="false" aria-controls="voicebar">Voice</button><button id="documentstoggle" type="button" aria-expanded="false" aria-controls="documentsbar">Documents</button><button id="imagestoggle" type="button" aria-expanded="false" aria-controls="imagesbar">Images</button><button id="videotoggle" type="button" aria-expanded="false" aria-controls="videobar">Video</button><button id="attachmentstoggle" type="button" aria-expanded="false" aria-controls="attachmentsbar">Attachments</button><button id="activitytoggle" type="button" aria-expanded="false" aria-controls="activitybar">Activity</button><button id="pendingtoggle" type="button" aria-expanded="false" aria-controls="pendingbar">Pending</button><button id="markstoggle" type="button" aria-expanded="false" aria-controls="marksbar">Marks</button><button id="conversationtoggle" type="button" aria-expanded="false" aria-controls="conversationbar">Conversation</button><button id="contenttoggle" type="button" aria-expanded="false" aria-controls="contentbar">Content</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
@@ -447,7 +447,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="voicebar" hidden aria-label="Voice panel"><div id="voicehead" role="status"></div><input id="voicesearch" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio"><label>Show <select id="voicefilter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="voicelist"></div><button id="voiceclose" type="button">Close voice</button></div><div id="documentsbar" hidden aria-label="Documents panel"><div id="documentshead" role="status"></div><input id="documentssearch" type="search" placeholder="Search documents in this window" aria-label="Search documents"><label>Show <select id="documentsfilter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="documentslist"></div><button id="documentsclose" type="button">Close documents</button></div><div id="imagesbar" hidden aria-label="Images panel"><div id="imageshead" role="status"></div><input id="imagessearch" type="search" placeholder="Search images in this window" aria-label="Search images"><label>Show <select id="imagesfilter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="imageslist"></div><button id="imagesclose" type="button">Close images</button></div><div id="videobar" hidden aria-label="Video panel"><div id="videohead" role="status"></div><input id="videosearch" type="search" placeholder="Search videos in this window" aria-label="Search videos"><label>Show <select id="videofilter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="videolist"></div><button id="videoclose" type="button">Close video</button></div><div id="attachmentsbar" hidden aria-label="Attachments overview"><div id="attachmentshead" role="status"></div><div id="attachmentslatest"></div><input id="attachmentssearch" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments"><label>Kind <select id="attachmentskind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label><label>From <select id="attachmentssender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="attachmentslist"></div><button id="attachmentsclose" type="button">Close attachments</button></div><div id="activitybar" hidden aria-label="Activity overview"><div id="activityhead" role="status"></div><div id="activitylatest"></div><input id="activitysearch" type="search" placeholder="Search recent activity in this window" aria-label="Search activity"><label>Day <select id="activityday" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label><label>From <select id="activitysender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="activitylist"></div><button id="activityclose" type="button">Close activity</button></div><div id="pendingbar" hidden aria-label="Pending overview"><div id="pendinghead" role="status"></div><input id="pendingsearch" type="search" placeholder="Search everything pending" aria-label="Search pending"><label>Kind <select id="pendingkind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label><div id="pendinglist"></div><button id="pendingclose" type="button">Close pending</button></div><div id="marksbar" hidden aria-label="Marks overview"><div id="markshead" role="status"></div><input id="markssearch" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks"><label>Kind <select id="markskind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label><div id="markslist"></div><button id="marksclose" type="button">Close marks</button></div><div id="conversationbar" hidden aria-label="Conversation overview"><div id="conversationhead" role="status"></div><input id="conversationsearch" type="search" placeholder="Search threads, quoted replies and edited messages" aria-label="Search conversation"><label>Kind <select id="conversationkind" aria-label="Conversation kind filter"><option value="all">All conversation</option><option value="thread">Threads</option><option value="quoted">Quoted replies</option><option value="edited">Edited</option><option value="deleted">Deleted</option></select></label><div id="conversationlist"></div><button id="conversationclose" type="button">Close conversation</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="voicebar" hidden aria-label="Voice panel"><div id="voicehead" role="status"></div><input id="voicesearch" type="search" placeholder="Search voice and audio in this window" aria-label="Search voice and audio"><label>Show <select id="voicefilter" aria-label="Voice filter"><option value="all">All voice and audio</option><option value="voice">Voice notes</option><option value="audio">Other audio</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="voicelist"></div><button id="voiceclose" type="button">Close voice</button></div><div id="documentsbar" hidden aria-label="Documents panel"><div id="documentshead" role="status"></div><input id="documentssearch" type="search" placeholder="Search documents in this window" aria-label="Search documents"><label>Show <select id="documentsfilter" aria-label="Documents filter"><option value="all">All documents</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="documentslist"></div><button id="documentsclose" type="button">Close documents</button></div><div id="imagesbar" hidden aria-label="Images panel"><div id="imageshead" role="status"></div><input id="imagessearch" type="search" placeholder="Search images in this window" aria-label="Search images"><label>Show <select id="imagesfilter" aria-label="Images filter"><option value="all">All images</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="imageslist"></div><button id="imagesclose" type="button">Close images</button></div><div id="videobar" hidden aria-label="Video panel"><div id="videohead" role="status"></div><input id="videosearch" type="search" placeholder="Search videos in this window" aria-label="Search videos"><label>Show <select id="videofilter" aria-label="Video filter"><option value="all">All videos</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="videolist"></div><button id="videoclose" type="button">Close video</button></div><div id="attachmentsbar" hidden aria-label="Attachments overview"><div id="attachmentshead" role="status"></div><div id="attachmentslatest"></div><input id="attachmentssearch" type="search" placeholder="Search all attachments in this window" aria-label="Search attachments"><label>Kind <select id="attachmentskind" aria-label="Attachment kind filter"><option value="all">All kinds</option><option value="image">Images</option><option value="audio">Audio</option><option value="voice">Voice notes</option><option value="video">Video</option><option value="document">Documents</option></select></label><label>From <select id="attachmentssender" aria-label="Attachment sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="attachmentslist"></div><button id="attachmentsclose" type="button">Close attachments</button></div><div id="activitybar" hidden aria-label="Activity overview"><div id="activityhead" role="status"></div><div id="activitylatest"></div><input id="activitysearch" type="search" placeholder="Search recent activity in this window" aria-label="Search activity"><label>Day <select id="activityday" aria-label="Activity day filter"><option value="all">All days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="earlier">Earlier</option><option value="future">Future-dated</option><option value="notime">No recorded time</option></select></label><label>From <select id="activitysender" aria-label="Activity sender filter"><option value="all">Everyone</option><option value="you">Mine</option><option value="devon">Devon's</option></select></label><div id="activitylist"></div><button id="activityclose" type="button">Close activity</button></div><div id="pendingbar" hidden aria-label="Pending overview"><div id="pendinghead" role="status"></div><input id="pendingsearch" type="search" placeholder="Search everything pending" aria-label="Search pending"><label>Kind <select id="pendingkind" aria-label="Pending kind filter"><option value="all">All pending</option><option value="scheduled">Scheduled</option><option value="reminder">Reminders</option><option value="queued">Queued</option><option value="undelivered">Undelivered</option></select></label><div id="pendinglist"></div><button id="pendingclose" type="button">Close pending</button></div><div id="marksbar" hidden aria-label="Marks overview"><div id="markshead" role="status"></div><input id="markssearch" type="search" placeholder="Search saved, pinned and reacted messages" aria-label="Search marks"><label>Kind <select id="markskind" aria-label="Marks kind filter"><option value="all">All marks</option><option value="saved">Saved</option><option value="pinned">Pinned</option><option value="reaction">Reactions</option></select></label><div id="markslist"></div><button id="marksclose" type="button">Close marks</button></div><div id="conversationbar" hidden aria-label="Conversation overview"><div id="conversationhead" role="status"></div><input id="conversationsearch" type="search" placeholder="Search threads, quoted replies and edited messages" aria-label="Search conversation"><label>Kind <select id="conversationkind" aria-label="Conversation kind filter"><option value="all">All conversation</option><option value="thread">Threads</option><option value="quoted">Quoted replies</option><option value="edited">Edited</option><option value="deleted">Deleted</option></select></label><div id="conversationlist"></div><button id="conversationclose" type="button">Close conversation</button></div><div id="contentbar" hidden aria-label="Content overview"><div id="contenthead" role="status"></div><input id="contentsearch" type="search" placeholder="Search links, code and media" aria-label="Search content"><label>Kind <select id="contentkind" aria-label="Content kind filter"><option value="all">All content</option><option value="link">Links</option><option value="code">Code</option><option value="media">Media</option></select></label><div id="contentlist"></div><button id="contentclose" type="button">Close content</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -5115,6 +5115,162 @@ function conversationRowLabel(row) {
     row.preview;
 }
 /* conversation-overview:end */
+/* content-overview:start — pure content overview
+ * logic, identical in both UIs, node-tested by
+ * extraction. One view over the content carried
+ * by this browser's retained window: links, code
+ * snippets and media. Before this, each lived in
+ * its own panel with its own count, so nothing
+ * answered "what links, code and media are in
+ * this conversation" in one place. Rows rebuild
+ * only through the existing builders
+ * (buildLinksPanel, buildCodePanel,
+ * buildMediaGallery) over delivered entries only:
+ * queued and undelivered sends never count here
+ * (they live in Pending), forged roles and
+ * deleted entries list nothing, words at/under a
+ * this-browser clear floor stay hidden, only
+ * http/https links list, inline code is not a
+ * snippet, and media rows are descriptors only.
+ * No server change; opening links, copying code
+ * and playing/downloading media stay in each
+ * kind's own panel. */
+function contentKindFilter(raw) {
+  return ["link", "code", "media"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function buildContentOverview(entries, floor,
+    query, kind, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase()
+    .slice(0, 200);
+  var kf = contentKindFilter(kind);
+  var delivered = (Array.isArray(entries)
+    ? entries : []).filter(function (e) {
+      return e && typeof e === "object" &&
+        e.queued !== true && e.undelivered !== true;
+    });
+  var rows = [];
+  var seenLinks = {}, distinctLinks = 0;
+  buildLinksPanel(delivered, fl, "", tz).items
+    .forEach(function (item) {
+      if (!seenLinks[item.href]) {
+        seenLinks[item.href] = true;
+        distinctLinks += 1;
+      }
+      rows.push({ kind: "link",
+        entryId: item.entryId || "",
+        preview: linkItemLabel(item),
+        search: item.href + " " + item.label });
+    });
+  var codeLines = 0;
+  buildCodePanel(delivered, fl, "", tz).items
+    .forEach(function (item) {
+      codeLines += item.lines || 0;
+      rows.push({ kind: "code",
+        entryId: item.entryId || "",
+        preview: codeItemLabel(item),
+        search: item.lang + " " +
+          String(item.code || "").slice(0, 2000) });
+    });
+  var gallery = buildMediaGallery(delivered, fl,
+    "all");
+  var voice = 0;
+  gallery.items.forEach(function (item) {
+    if (item.voice === true) voice += 1;
+    rows.push({ kind: "media",
+      entryId: item.entryId || "",
+      mediaKind: item.voice === true
+        ? "voice" : item.kind,
+      preview: galleryItemLabel(item),
+      search: item.kind + " " +
+        (item.caption || "") + " " +
+        (item.name || "") });
+  });
+  var counts = { link: 0, code: 0, media: 0 };
+  var seenEntries = {}, distinctMessages = 0;
+  rows.forEach(function (row) {
+    counts[row.kind] += 1;
+    if (row.entryId) {
+      if (!seenEntries[row.entryId]) {
+        seenEntries[row.entryId] = true;
+        distinctMessages += 1;
+      }
+    } else {
+      distinctMessages += 1;
+    }
+  });
+  var order = { link: 0, code: 1, media: 2 };
+  var items = rows.filter(function (row) {
+    if (kf !== "all" && row.kind !== kf) return false;
+    if (!q) return true;
+    var hay = (row.kind + " " + row.preview + " " +
+      (row.mediaKind || "") + " " + row.search)
+      .toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  items.sort(function (a, b) {
+    return order[a.kind] - order[b.kind];
+  });
+  return { total: counts.link + counts.code +
+      counts.media,
+    counts: counts,
+    mediaCounts: gallery.counts,
+    voice: voice,
+    codeLines: codeLines,
+    distinctLinks: distinctLinks,
+    distinctMessages: distinctMessages,
+    items: items, query: q, kind: kf };
+}
+function contentOverviewLines(ov) {
+  var o = ov || {};
+  var c = o.counts || {};
+  var m = o.mediaCounts || {};
+  var scope = "Only this browser's retained window " +
+    "is listed (synced entries included); older, " +
+    "cleared or aged-out messages are not. Queued " +
+    "and undelivered sends are not counted here — " +
+    "they live in Pending. Only http/https links " +
+    "list; inline code is not a snippet; media " +
+    "bytes past their server expiry answer expired " +
+    "in words. Opening links, copying code and " +
+    "playing or downloading media stay in each " +
+    "kind's own panel.";
+  if (!o.total) {
+    return ["Content — no links, code snippets or " +
+      "media in this window yet. Send or receive a " +
+      "link, a fenced code block, a photo, voice " +
+      "note, video or file and it will show up " +
+      "here. " + scope];
+  }
+  var lines = ["Content — " + o.total +
+    " item(s) across " + (o.distinctMessages || 0) +
+    " message(s) in this window: " + (c.link || 0) +
+    " link(s) (" + (o.distinctLinks || 0) +
+    " distinct), " + (c.code || 0) +
+    " code snippet(s) (" + (o.codeLines || 0) +
+    " line(s)), " + (c.media || 0) + " media item(s) " +
+    "(images " + (m.image || 0) + ", audio " +
+    (m.audio || 0) + " including " + (o.voice || 0) +
+    " voice, video " + (m.video || 0) +
+    ", documents " + (m.document || 0) + "). " +
+    scope];
+  if ((o.query || o.kind !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No content item matches that search " +
+        "or filter.");
+  }
+  return lines;
+}
+function contentRowLabel(row) {
+  var names = { link: "Link", code: "Code",
+    media: "Media" };
+  return (names[row.kind] || row.kind) + " · " +
+    row.preview;
+}
+/* content-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -7835,7 +7991,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();renderMarksOverview();renderConversationOverview();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();renderMarksOverview();renderConversationOverview();renderContentOverview();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -9620,6 +9776,62 @@ var conversationKind=
 document.getElementById("conversationkind");
 if(conversationKind)conversationKind.onchange=function(){
 renderConversationOverview();};
+
+var contentOpen=false;
+function renderContentOverview(){
+var ov0=buildContentOverview(transcript,
+syncFloor,"","all",tzName);
+var toggle=document.getElementById("contenttoggle");
+if(toggle){toggle.textContent=ov0.total?
+"Content ("+ov0.total+")":"Content";
+toggle.setAttribute("aria-expanded",
+contentOpen?"true":"false");}
+var bar=document.getElementById("contentbar");
+if(!bar)return;
+bar.hidden=!contentOpen;
+if(!contentOpen)return;
+var search=document.getElementById("contentsearch");
+var kind=document.getElementById("contentkind");
+var ov=buildContentOverview(transcript,
+syncFloor,search?search.value:"",
+kind?kind.value:"all",tzName);
+var head=document.getElementById("contenthead");
+head.textContent="";
+contentOverviewLines(ov).forEach(function(line){
+var div=document.createElement("div");
+div.textContent=line;head.appendChild(div);});
+var list=document.getElementById("contentlist");
+list.textContent="";
+ov.items.forEach(function(row){
+var div=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=contentRowLabel(row);
+div.appendChild(label);
+var btn=document.createElement("button");
+btn.type="button";
+btn.textContent="Jump to message";
+btn.disabled=!row.entryId;
+(function(r){btn.onclick=function(){
+jumpToGalleryItem(r);};})(row);
+div.appendChild(btn);
+list.appendChild(div);});}
+var contentToggle=
+document.getElementById("contenttoggle");
+if(contentToggle)contentToggle.onclick=function(){
+contentOpen=!contentOpen;
+renderContentOverview();};
+var contentClose=
+document.getElementById("contentclose");
+if(contentClose)contentClose.onclick=function(){
+contentOpen=false;
+renderContentOverview();};
+var contentSearch=
+document.getElementById("contentsearch");
+if(contentSearch)contentSearch.oninput=function(){
+renderContentOverview();};
+var contentKind=document.getElementById("contentkind");
+if(contentKind)contentKind.onchange=function(){
+renderContentOverview();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;

@@ -5051,6 +5051,162 @@ function conversationRowLabel(row) {
     row.preview;
 }
 /* conversation-overview:end */
+/* content-overview:start — pure content overview
+ * logic, identical in both UIs, node-tested by
+ * extraction. One view over the content carried
+ * by this browser's retained window: links, code
+ * snippets and media. Before this, each lived in
+ * its own panel with its own count, so nothing
+ * answered "what links, code and media are in
+ * this conversation" in one place. Rows rebuild
+ * only through the existing builders
+ * (buildLinksPanel, buildCodePanel,
+ * buildMediaGallery) over delivered entries only:
+ * queued and undelivered sends never count here
+ * (they live in Pending), forged roles and
+ * deleted entries list nothing, words at/under a
+ * this-browser clear floor stay hidden, only
+ * http/https links list, inline code is not a
+ * snippet, and media rows are descriptors only.
+ * No server change; opening links, copying code
+ * and playing/downloading media stay in each
+ * kind's own panel. */
+function contentKindFilter(raw) {
+  return ["link", "code", "media"]
+    .indexOf(raw) >= 0 ? raw : "all";
+}
+function buildContentOverview(entries, floor,
+    query, kind, tz) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var q = String(query || "").trim().toLowerCase()
+    .slice(0, 200);
+  var kf = contentKindFilter(kind);
+  var delivered = (Array.isArray(entries)
+    ? entries : []).filter(function (e) {
+      return e && typeof e === "object" &&
+        e.queued !== true && e.undelivered !== true;
+    });
+  var rows = [];
+  var seenLinks = {}, distinctLinks = 0;
+  buildLinksPanel(delivered, fl, "", tz).items
+    .forEach(function (item) {
+      if (!seenLinks[item.href]) {
+        seenLinks[item.href] = true;
+        distinctLinks += 1;
+      }
+      rows.push({ kind: "link",
+        entryId: item.entryId || "",
+        preview: linkItemLabel(item),
+        search: item.href + " " + item.label });
+    });
+  var codeLines = 0;
+  buildCodePanel(delivered, fl, "", tz).items
+    .forEach(function (item) {
+      codeLines += item.lines || 0;
+      rows.push({ kind: "code",
+        entryId: item.entryId || "",
+        preview: codeItemLabel(item),
+        search: item.lang + " " +
+          String(item.code || "").slice(0, 2000) });
+    });
+  var gallery = buildMediaGallery(delivered, fl,
+    "all");
+  var voice = 0;
+  gallery.items.forEach(function (item) {
+    if (item.voice === true) voice += 1;
+    rows.push({ kind: "media",
+      entryId: item.entryId || "",
+      mediaKind: item.voice === true
+        ? "voice" : item.kind,
+      preview: galleryItemLabel(item),
+      search: item.kind + " " +
+        (item.caption || "") + " " +
+        (item.name || "") });
+  });
+  var counts = { link: 0, code: 0, media: 0 };
+  var seenEntries = {}, distinctMessages = 0;
+  rows.forEach(function (row) {
+    counts[row.kind] += 1;
+    if (row.entryId) {
+      if (!seenEntries[row.entryId]) {
+        seenEntries[row.entryId] = true;
+        distinctMessages += 1;
+      }
+    } else {
+      distinctMessages += 1;
+    }
+  });
+  var order = { link: 0, code: 1, media: 2 };
+  var items = rows.filter(function (row) {
+    if (kf !== "all" && row.kind !== kf) return false;
+    if (!q) return true;
+    var hay = (row.kind + " " + row.preview + " " +
+      (row.mediaKind || "") + " " + row.search)
+      .toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+  items.sort(function (a, b) {
+    return order[a.kind] - order[b.kind];
+  });
+  return { total: counts.link + counts.code +
+      counts.media,
+    counts: counts,
+    mediaCounts: gallery.counts,
+    voice: voice,
+    codeLines: codeLines,
+    distinctLinks: distinctLinks,
+    distinctMessages: distinctMessages,
+    items: items, query: q, kind: kf };
+}
+function contentOverviewLines(ov) {
+  var o = ov || {};
+  var c = o.counts || {};
+  var m = o.mediaCounts || {};
+  var scope = "Only this browser's retained window " +
+    "is listed (synced entries included); older, " +
+    "cleared or aged-out messages are not. Queued " +
+    "and undelivered sends are not counted here — " +
+    "they live in Pending. Only http/https links " +
+    "list; inline code is not a snippet; media " +
+    "bytes past their server expiry answer expired " +
+    "in words. Opening links, copying code and " +
+    "playing or downloading media stay in each " +
+    "kind's own panel.";
+  if (!o.total) {
+    return ["Content — no links, code snippets or " +
+      "media in this window yet. Send or receive a " +
+      "link, a fenced code block, a photo, voice " +
+      "note, video or file and it will show up " +
+      "here. " + scope];
+  }
+  var lines = ["Content — " + o.total +
+    " item(s) across " + (o.distinctMessages || 0) +
+    " message(s) in this window: " + (c.link || 0) +
+    " link(s) (" + (o.distinctLinks || 0) +
+    " distinct), " + (c.code || 0) +
+    " code snippet(s) (" + (o.codeLines || 0) +
+    " line(s)), " + (c.media || 0) + " media item(s) " +
+    "(images " + (m.image || 0) + ", audio " +
+    (m.audio || 0) + " including " + (o.voice || 0) +
+    " voice, video " + (m.video || 0) +
+    ", documents " + (m.document || 0) + "). " +
+    scope];
+  if ((o.query || o.kind !== "all") && o.total) {
+    lines.push(o.items && o.items.length
+      ? "Showing " + o.items.length + " matching."
+      : "No content item matches that search " +
+        "or filter.");
+  }
+  return lines;
+}
+function contentRowLabel(row) {
+  var names = { link: "Link", code: "Code",
+    media: "Media" };
+  return (names[row.kind] || row.kind) + " · " +
+    row.preview;
+}
+/* content-overview:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -8200,6 +8356,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderPendingOverview();
     renderMarksOverview();
     renderConversationOverview();
+    renderContentOverview();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -12521,6 +12678,81 @@ function lightboxDownloadName(m){
   if (chatConversationKind) {
     chatConversationKind.addEventListener("change",
       renderConversationOverview);
+  }
+
+  var chatContentOpen = false;
+  function renderContentOverview() {
+    var ov0 = buildContentOverview(chatTranscript,
+      chatSyncFloor, "", "all", chatTimezone);
+    var toggle = $("chat-content-toggle");
+    if (toggle) {
+      toggle.textContent = ov0.total
+        ? "Content (" + ov0.total + ")"
+        : "Content";
+      toggle.setAttribute("aria-expanded",
+        chatContentOpen ? "true" : "false");
+    }
+    var bar = $("chat-content-bar");
+    if (!bar) return;
+    bar.hidden = !chatContentOpen;
+    if (!chatContentOpen) return;
+    var search = $("chat-content-search");
+    var kind = $("chat-content-kind");
+    var ov = buildContentOverview(chatTranscript,
+      chatSyncFloor, search ? search.value : "",
+      kind ? kind.value : "all", chatTimezone);
+    var head = $("chat-content-head");
+    head.textContent = "";
+    contentOverviewLines(ov).forEach(function (line) {
+      var div = document.createElement("div");
+      div.textContent = line;
+      head.appendChild(div);
+    });
+    var list = $("chat-content-list");
+    list.textContent = "";
+    ov.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = contentRowLabel(row);
+      div.appendChild(label);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Jump to message";
+      btn.disabled = !row.entryId;
+      (function (r) {
+        btn.addEventListener("click", function () {
+          jumpToGalleryItem(r);
+        });
+      })(row);
+      div.appendChild(btn);
+      list.appendChild(div);
+    });
+  }
+  var chatContentToggle = $("chat-content-toggle");
+  if (chatContentToggle) {
+    chatContentToggle.addEventListener("click",
+      function () {
+        chatContentOpen = !chatContentOpen;
+        renderContentOverview();
+      });
+  }
+  var chatContentClose = $("chat-content-close");
+  if (chatContentClose) {
+    chatContentClose.addEventListener("click",
+      function () {
+        chatContentOpen = false;
+        renderContentOverview();
+      });
+  }
+  var chatContentSearch = $("chat-content-search");
+  if (chatContentSearch) {
+    chatContentSearch.addEventListener("input",
+      renderContentOverview);
+  }
+  var chatContentKind = $("chat-content-kind");
+  if (chatContentKind) {
+    chatContentKind.addEventListener("change",
+      renderContentOverview);
   }
 
   var chatStatsOpen = false;
