@@ -614,6 +614,38 @@
       ": " + text + (q.edited ? " (edited)" : "") +
       (q.text_truncated ? " (first 1000 characters kept)" : "");
   }
+  /* The pending reply quote must follow sync, not freeze at
+   * tap time: editing the parent on another device changes
+   * what sending will quote, so the bar and the saved draft
+   * rebuild from the current entry; a deleted parent clears
+   * the reply; an unresolved quote regains its words when
+   * the entry arrives. A parent merely absent from this
+   * browser's retained window changes nothing - it may
+   * still resolve in the server's wider window. */
+  function replyBarRefreshPlan(pending, entries) {
+    var q = cleanQuote(pending);
+    if (!q || !Array.isArray(entries)) {
+      return { action: "none" };
+    }
+    var entry = null;
+    entries.forEach(function (e) {
+      if (e && e.id === q.id) entry = e;
+    });
+    if (!entry) return { action: "none" };
+    if (entry.deleted === true) {
+      return { action: "clear" };
+    }
+    var fresh = cleanQuote({
+      id: entry.id, role: entry.role, text: entry.text,
+      edited: entry.edited === true,
+      text_truncated: entry.text_truncated === true,
+      device: entry.sent_device });
+    if (!fresh || JSON.stringify(fresh) ===
+        JSON.stringify(q)) {
+      return { action: "none" };
+    }
+    return { action: "update", quote: fresh };
+  }
   function canReply(entry) {
     return !!(entry && typeof entry.id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
@@ -13732,6 +13764,28 @@ function searchFilterStatusText(rawQuery, rawFilters,
     if (bar) bar.hidden = true;
     saveDraft();
   }
+  /* Rebuild the pending quote from the current transcript
+   * on every render: edited-out words leave the bar and
+   * the saved draft, a deleted parent clears the reply,
+   * and the label always composes the current device
+   * name. Unchanged quotes save nothing. */
+  function refreshReplyBar() {
+    if (!pendingReply) return;
+    var plan = replyBarRefreshPlan(pendingReply,
+      chatTranscript);
+    if (plan.action === "clear") { clearReply(); return; }
+    if (plan.action === "update") {
+      pendingReply = plan.quote;
+      saveDraft();
+    }
+    var bar = $("chat-reply-bar"),
+      label = $("chat-reply-text");
+    if (bar && label) {
+      label.textContent = quoteLabel(pendingReply,
+        presenceSynced);
+      bar.hidden = false;
+    }
+  }
   /* Draft autosave DOM: composer text + pending quote persist
    * per browser and restore on reload; attachments are counted
    * only, never stored, and the status line says so. The draft
@@ -13901,7 +13955,6 @@ function searchFilterStatusText(rawQuery, rawFilters,
     if (!e || !e.id) return;
     chatTranscript = applyTranscriptUpdate(
       chatTranscript, e).slice(-100);
-    if (pendingReply && pendingReply.id === e.id) clearReply();
     saveChatState();
     renderChatAll();
   }
@@ -14967,6 +15020,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     if (typeof refreshLightboxCaption === "function")
       refreshLightboxCaption();
     refreshOpenThread();
+    refreshReplyBar();
   }
   function stampNode(like) {
     var stamp = entryStamp(like, chatTimezone,
@@ -15043,6 +15097,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderContentOverview();
     renderHomeOverview();
     refreshOpenThread();
+    refreshReplyBar();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -15773,8 +15828,13 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
     });
     if (!legacy.length) return Promise.resolve();
     legacy.forEach(function (e) {
+      var oldId = e.id;
       e.id = "c-" + Math.random().toString(36).slice(2) +
         Date.now().toString(36);
+      if (pendingReply && pendingReply.id === oldId) {
+        pendingReply.id = e.id;
+        saveDraft();
+      }
     });
     saveChatState();
     var chain = Promise.resolve();
@@ -15869,6 +15929,10 @@ function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
           chatTranscript = chatTranscript.filter(function (e) {
             return e.undelivered || !e.seq;
           });
+          /* Cleared everywhere: the parent is gone
+           * server-side, so its words leave the reply
+           * bar and the saved draft too. */
+          clearReply();
           chatSyncFloor = 0;
           unreadReadSeq = 0;
           saveUnreadRead();

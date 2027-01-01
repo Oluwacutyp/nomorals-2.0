@@ -843,6 +843,28 @@ function quoteLabel(quote, presenceRaw) {
     ": " + text + (q.edited ? " (edited)" : "") +
     (q.text_truncated ? " (first 1000 characters kept)" : "");
 }
+/* The pending reply quote must follow sync, not freeze at
+ * tap time: editing the parent on another device changes
+ * what sending will quote, so the bar and the saved draft
+ * rebuild from the current entry; a deleted parent clears
+ * the reply; an unresolved quote regains its words when
+ * the entry arrives. A parent merely absent from this
+ * browser's retained window changes nothing - it may
+ * still resolve in the server's wider window. */
+function replyBarRefreshPlan(pending,entries){
+var q=cleanQuote(pending);
+if(!q||!Array.isArray(entries))return{action:"none"};
+var entry=null;
+entries.forEach(function(e){if(e&&e.id===q.id)entry=e;});
+if(!entry)return{action:"none"};
+if(entry.deleted===true)return{action:"clear"};
+var fresh=cleanQuote({id:entry.id,role:entry.role,
+text:entry.text,edited:entry.edited===true,
+text_truncated:entry.text_truncated===true,
+device:entry.sent_device});
+if(!fresh||JSON.stringify(fresh)===JSON.stringify(q))
+return{action:"none"};
+return{action:"update",quote:fresh};}
 function canReply(entry) {
   return !!(entry && typeof entry.id === "string" &&
     /^[A-Za-z0-9_-]{1,128}$/.test(entry.id) &&
@@ -13930,6 +13952,22 @@ var box=document.getElementById("text");if(box)box.focus();}
 function clearReply(){pendingReply=null;
 var bar=document.getElementById("replybar");if(bar)bar.hidden=true;
 saveDraft();}
+/* Rebuild the pending quote from the current transcript
+ * on every render: edited-out words leave the bar and
+ * the saved draft, a deleted parent clears the reply,
+ * and the label always composes the current device
+ * name. Unchanged quotes save nothing. */
+function refreshReplyBar(){
+if(!pendingReply)return;
+var plan=replyBarRefreshPlan(pendingReply,transcript);
+if(plan.action==="clear"){clearReply();return;}
+if(plan.action==="update"){pendingReply=plan.quote;
+saveDraft();}
+var bar=document.getElementById("replybar"),
+label=document.getElementById("replytext");
+if(bar&&label){
+label.textContent=quoteLabel(pendingReply,presenceSynced);
+bar.hidden=false;}}
 /* Draft autosave DOM: composer text + pending quote persist
    per browser and restore on reload; attachments are counted
    only, never stored, and the status line says so. The draft
@@ -14034,7 +14072,6 @@ b.className="reply";b.textContent="Reply";
 b.onclick=function(){setReply(e);};return b;}
 function applyLocalUpdate(raw){var e=cleanEntry(raw);if(!e||!e.id)return;
 transcript=applyTranscriptUpdate(transcript,e).slice(-100);
-if(pendingReply&&pendingReply.id===e.id)clearReply();
 saveTranscript();renderAll();}
 function editDeleteButtons(e,row){if(!canEditEntry(e))return;
 var eb=document.createElement("button");eb.type="button";
@@ -14514,7 +14551,7 @@ if(sig===sentNameSig)return;sentNameSig=sig;
 if(transcript.length)renderAll();
 if(typeof refreshLightboxCaption==="function")
 refreshLightboxCaption();
-refreshOpenThread();}
+refreshOpenThread();refreshReplyBar();}
 function stampNode(like){
 var stamp=entryStamp(like,tzName,
 like&&like.sent_device&&typeof deviceLabelFor==="function"?
@@ -14594,7 +14631,7 @@ if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
 renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();renderVoicePanel();renderDocumentsPanel();renderImagesPanel();renderVideoPanel();renderAttachmentsOverview();renderActivityOverview();renderPendingOverview();renderMarksOverview();renderConversationOverview();renderContentOverview();renderHomeOverview();
-refreshOpenThread();
+refreshOpenThread();refreshReplyBar();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -16955,8 +16992,11 @@ saveTranscript();renderAll();}
 function importLegacy(){var legacy=transcript.filter(function(e){
 return isLegacyImportable(e);});
 if(!legacy.length)return Promise.resolve();
-legacy.forEach(function(e){e.id="c-"+Math.random().toString(36).slice(2)+
-Date.now().toString(36);});saveTranscript();
+legacy.forEach(function(e){var oldId=e.id;
+e.id="c-"+Math.random().toString(36).slice(2)+
+Date.now().toString(36);
+if(pendingReply&&pendingReply.id===oldId){
+pendingReply.id=e.id;saveDraft();}});saveTranscript();
 var chain=Promise.resolve();
 for(var i=0;i<legacy.length;i+=10){(function(batch){
 chain=chain.then(function(){return call("/console/transcript/import",
@@ -16991,7 +17031,10 @@ var firstSync=!syncEpoch&&!syncFloor;
 syncEpoch=d.epoch;
 try{localStorage.setItem(EKEY,String(syncEpoch));}catch(e){}
 if(!firstSync){transcript=transcript.filter(function(e){
-return e.undelivered||!e.seq;});syncFloor=0;
+return e.undelivered||!e.seq;});
+/* Cleared everywhere: the parent is gone server-side,
+ * so its words leave the reply bar and saved draft. */
+clearReply();syncFloor=0;
 unreadReadSeq=0;saveUnreadRead();
 try{localStorage.setItem(FKEY,"0");}catch(e){}
 saveTranscript();renderAll();}
