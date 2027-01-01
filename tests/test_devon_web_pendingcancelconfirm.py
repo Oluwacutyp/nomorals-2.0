@@ -45,6 +45,12 @@ const assert = require("assert");
 for (const kind of ["queued", "undelivered",
     "scheduled"]) {
   const t = pendingCancelConfirmText(kind, true);
+  // Audit37: own words return to the message box.
+  assert.ok(t.includes("message box"), kind);
+  assert.ok(!t.includes("no copy is kept"), kind);
+}
+for (const kind of ["queued", "undelivered"]) {
+  const t = pendingCancelConfirmText(kind, false);
   assert.ok(t.includes("cannot be undone"), kind);
   assert.ok(t.includes("no copy is kept"), kind);
 }

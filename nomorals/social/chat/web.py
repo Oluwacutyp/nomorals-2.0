@@ -2280,27 +2280,47 @@ function clearLocalKeep(entry) {
 function pendingCancelConfirmText(kind, mine) {
   var fate = "This cannot be undone and no copy " +
     "is kept.";
+  var back = "Its words will go back into the " +
+    "message box, after anything already written " +
+    "there.";
   if (kind === "queued")
-    return (mine === false
+    return mine === false
       ? "Cancel that queued message on your other " +
         "device? It has not been sent and will not " +
-        "be sent. "
+        "be sent. " + fate
       : "Cancel this queued message? It has not " +
-        "been sent and will not be sent. ") + fate;
+        "been sent and will not be sent. " + back;
   if (kind === "undelivered")
-    return (mine === false
+    return mine === false
       ? "Dismiss that undelivered message on your " +
-        "other device? It never reached Devon. "
+        "other device? It never reached Devon. " + fate
       : "Dismiss this undelivered message? It " +
         "never reached Devon, and this browser " +
-        "holds its only resendable copy. ") + fate;
+        "holds its only resendable copy. " + back;
   if (kind === "scheduled")
     return "Cancel this scheduled message? It " +
-      "will not be sent. " + fate;
+      "will not be sent. " + back;
   return "Cancel this pending message? It will " +
     "not be sent. " + fate;
 }
 /* pendingcancel:end */
+/* pendingrestore:start — pure pending-cancel restore
+ * logic, node-tested by extraction; identical in both
+ * UIs. Cancelling an own queued, undelivered or
+ * scheduled message returns its words to the message
+ * box instead of destroying them: appended after any
+ * current draft, never overwriting it. Junk words
+ * change nothing; a junk draft degrades to the words
+ * alone. Other-device cancels restore nothing -- those
+ * words are not held here. */
+function pendingRestoreText(current, words) {
+  var held = typeof words === "string" ? words : "";
+  var draft = typeof current === "string" ? current : "";
+  if (!held.trim()) return draft;
+  if (!draft.trim()) return held;
+  return draft.replace(/\\s+$/, "") + "\\n\\n" + held;
+}
+/* pendingrestore:end */
 /* clearconfirm:start — pure clear confirmation
  * logic, node-tested by extraction; identical in
  * both UIs. Deleting one message asks first;
@@ -15293,6 +15313,12 @@ if(item.queued_ts)e.ts=item.queued_ts/1000;
 if(item.quote)e.quote=item.quote;
 transcript.push(e);changed=true;}});
 if(changed)saveTranscript();}
+function restorePendingWords(words){
+var box=document.getElementById("text");
+if(!box||typeof words!=="string"||!words.trim())
+return false;
+box.value=pendingRestoreText(box.value,words);
+saveDraft();if(box.focus)box.focus();return true;}
 function cancelQueued(clientId){
 var mine=outbox.some(function(q){
 return q.client_id===clientId;});
@@ -15300,13 +15326,20 @@ if(!confirm(pendingCancelConfirmText("queued",mine)))return;
 if(!mine){outboxSyncRecord("cancel",clientId);
 meta.textContent="Cancelling that queued message on your other device — it will not be sent.";
 renderOutboxPanel();return;}
+var held=outbox.filter(function(q){
+return q.client_id===clientId;})[0];
+var words=held&&held.payload&&
+typeof held.payload.text==="string"
+?held.payload.text:(held?held.label:"");
 outbox=outbox.filter(function(q){
 return q.client_id!==clientId;});
 saveOutbox();outboxSyncRecord("remove",clientId);
 transcript=transcript.filter(function(e){
 return e.client_id!==clientId;});
 saveTranscript();renderAll();
-meta.textContent="Queued message cancelled — it was not sent.";
+meta.textContent="Queued message cancelled — it was not sent."+
+(restorePendingWords(words)
+?" Its words are back in the message box.":"");
 scheduleOutbox(0);}
 function queueSend(item,mine){
 var plan=planOutboxAdd(outbox,item);
@@ -16335,7 +16368,9 @@ transcript=transcript.filter(function(e,i){
 return drop.indexOf(i)<0;});
 saveTranscript();renderAll();
 meta.textContent=
-"Undelivered message dismissed — it was not sent.";}
+"Undelivered message dismissed — it was not sent."+
+(restorePendingWords(gone&&gone.text)
+?" Its words are back in the message box.":"");}
 function resendUndelivered(index){
 var entry=transcript[index];
 var row=buildUndeliveredPanel(transcript,"").items.filter(
@@ -18289,7 +18324,10 @@ if(!confirm(pendingCancelConfirmText("scheduled",true)))return;
 call("/console/scheduled/cancel",{method:"POST",
 body:JSON.stringify({id:item.id})}).then(function(){
 setSchedState("Scheduled message cancelled - it "+
-"will not be sent.");refreshScheduled();
+"will not be sent."+
+(restorePendingWords(item.text)
+?" Its words are back in the message box.":""));
+refreshScheduled();
 }).catch(function(e){setSchedState(
 "Could not cancel: "+e.message);});};
 row.appendChild(btn);
