@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Devon — Web</title>
+<script data-theme-boot>(function(){try{var c=localStorage.getItem("devon.theme.v1");if(c!=="light"&&c!=="dark")c="auto";var d=c==="dark"||(c==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.style.colorScheme=d?"dark":"light";}catch(e){document.documentElement.dataset.theme="dark";}})();</script>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -19,6 +20,7 @@
     <a href="#/browser" data-view="browser" class="nav-link">Browser</a>
     <a href="#/pair" data-view="pair" class="nav-link">Pairing</a>
   </nav>
+  <button id="theme-btn" class="btn btn-ghost" type="button" aria-label="Theme: Auto. Activate to change theme">Theme: Auto</button>
   <button id="settings-btn" class="btn btn-ghost" type="button">Settings</button>
 </header>
 

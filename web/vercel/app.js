@@ -1115,6 +1115,31 @@ function messageCopyFeedbackText(ok) {
       "and copy it manually";
 }
 /* message-copy:end */
+/* theme:start — pure theme logic, node-tested by extraction,
+ * identical in both UIs. The choice is auto/light/dark; auto
+ * follows the operating system (prefers-color-scheme) live.
+ * Anything stored that is not one of those three reads as
+ * auto, never as a guessed theme. */
+function themeChoice(raw) {
+  return raw === "light" || raw === "dark" || raw === "auto"
+    ? raw : "auto";
+}
+function themeResolve(choice, systemDark) {
+  var c = themeChoice(choice);
+  return c === "auto" ? (systemDark ? "dark" : "light") : c;
+}
+function themeNext(choice) {
+  var c = themeChoice(choice);
+  return c === "auto" ? "light" : c === "light" ? "dark" : "auto";
+}
+function themeLabel(choice, systemDark) {
+  var c = themeChoice(choice);
+  if (c === "auto") {
+    return "Theme: Auto (" + themeResolve(c, systemDark) + ")";
+  }
+  return "Theme: " + (c === "light" ? "Light" : "Dark");
+}
+/* theme:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -5141,8 +5166,63 @@ function lightboxDownloadName(m){
     setConn("bad", "Not connected — open Settings and enter Devon's API address and token.");
   });
 
+  /* Theme DOM: light/dark/auto, persisted per browser under a
+   * key shared with the console UI, applied before first paint
+   * by the boot script in index.html (no flash of the wrong
+   * theme), following the OS live while on Auto and syncing
+   * across tabs via the storage event. */
+  var THEME_KEY = "devon.theme.v1";
+  function themeSystemDark() {
+    return !!(window.matchMedia &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+  function applyTheme(choice) {
+    var resolved = themeResolve(choice, themeSystemDark());
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+    var btn = $("theme-btn");
+    if (btn) {
+      var label = themeLabel(choice, themeSystemDark());
+      btn.textContent = label;
+      btn.setAttribute("aria-label",
+        label + ". Activate to change theme");
+    }
+    return resolved;
+  }
+  function storedTheme() {
+    try { return themeChoice(localStorage.getItem(THEME_KEY)); }
+    catch (e) { return "auto"; }
+  }
+  function wireTheme() {
+    var btn = $("theme-btn");
+    if (!btn) return;
+    var choice = storedTheme();
+    applyTheme(choice);
+    btn.addEventListener("click", function () {
+      choice = themeNext(choice);
+      try { localStorage.setItem(THEME_KEY, choice); }
+      catch (e) { /* applies for this tab; named in label */ }
+      applyTheme(choice);
+    });
+    if (window.matchMedia) {
+      var mq = window.matchMedia("(prefers-color-scheme: dark)");
+      var onChange = function () {
+        if (choice === "auto") applyTheme(choice);
+      };
+      if (mq.addEventListener) mq.addEventListener("change", onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+    window.addEventListener("storage", function (ev) {
+      if (ev.key === THEME_KEY) {
+        choice = themeChoice(ev.newValue);
+        applyTheme(choice);
+      }
+    });
+  }
+
   /* ── boot ─────────────────────────────────────────────────── */
 
+  wireTheme();
   loadChatState();
   restoreDraft();
   wireUnread();
