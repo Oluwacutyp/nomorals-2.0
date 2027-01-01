@@ -2250,15 +2250,19 @@ function partFloorShow(seq, floor) {
 /* partfloor:end */
 /* clearlocalkeep:start — pure clear-local keep
  * logic, node-tested by extraction; identical in
- * both UIs. The confirmation promises queued and
- * undelivered messages stay: neither is a synced
- * entry, and an undelivered note's bytes never
- * sync, so this browser holds its only resendable
- * copy. Everything else is cleared history. */
+ * both UIs. The confirmation promises queued,
+ * undelivered and still-sending messages stay: none
+ * is a synced entry yet, and an undelivered note's
+ * bytes never sync, so this browser holds its only
+ * resendable copy. A sending entry dropped here
+ * would fail detached -- words gone, no Resend --
+ * so it stays until it lands or fails in view.
+ * Everything else is cleared history. */
 function clearLocalKeep(entry) {
   return !!entry && typeof entry === "object" &&
     (entry.queued === true ||
-     entry.undelivered === true);
+     entry.undelivered === true ||
+     entry.sending === true);
 }
 /* clearlocalkeep:end */
 /* clearconfirm:start — pure clear confirmation
@@ -2295,7 +2299,9 @@ function clearEverywhereConfirmText(scheduledCount,
         "this — cancel any in Scheduled first if you " +
         "do not want them to send.",
     "Undelivered notes stay on the device that wrote " +
-      "them. Devon's memory and session are untouched."
+      "them, and a message still sending stays until " +
+      "it lands or fails in view. Devon's memory and " +
+      "session are untouched."
   ];
   return lines.join("\\n\\n");
 }
@@ -2309,9 +2315,10 @@ function clearLocalConfirmText(messageCount) {
       "other devices, and new messages will appear " +
       "here. Pins, saved messages and reminders for " +
       "the cleared messages stop showing here.",
-    "Queued and undelivered messages stay. Scheduled " +
-      "messages are not cancelled — they will still " +
-      "send at their time.",
+    "Queued and undelivered messages stay, and a " +
+      "message still sending stays until it lands or " +
+      "fails in view. Scheduled messages are not " +
+      "cancelled — they will still send at their time.",
     "Devon's memory is untouched."
   ];
   return lines.join("\\n\\n");
@@ -17639,7 +17646,7 @@ unreadReadSeq=Math.max(unreadReadSeq,syncFloor);saveUnreadRead();
 syncCursor=syncFloor;
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
 transcript=transcript.filter(function(e){
-return e.undelivered||e.queued;});
+return clearLocalKeep(e);});
 try{localStorage.setItem(EKEY,String(syncEpoch));
 localStorage.setItem(FKEY,String(syncFloor));}catch(e){}
 pins=[];reactions=[];savedList=[];reminderList=[];closeRemindChooser();saveTranscript();renderAll();clearReply();
