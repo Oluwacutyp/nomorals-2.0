@@ -439,7 +439,7 @@ aria-label="Search transcript" autocomplete="off">
 <button id="linkstoggle" type="button" aria-expanded="false" aria-controls="linksbar">Links</button>
 <button id="codetoggle" type="button" aria-expanded="false" aria-controls="codebar">Code</button>
 <button id="reactionstoggle" type="button" aria-expanded="false" aria-controls="reactionsbar">Reactions</button>
-<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button>
+<button id="threadstoggle" type="button" aria-expanded="false" aria-controls="threadsbar">Threads</button><button id="outboxtoggle" type="button" aria-expanded="false" aria-controls="outboxbar">Outbox</button><button id="undeliveredtoggle" type="button" aria-expanded="false" aria-controls="undeliveredbar">Undelivered</button><button id="editedtoggle" type="button" aria-expanded="false" aria-controls="editedbar">Edited &amp; deleted</button><button id="quotedtoggle" type="button" aria-expanded="false" aria-controls="quotedbar">Quoted</button>
 <button id="statstoggle" type="button" aria-expanded="false" aria-controls="statsbar">Stats</button>
 <label id="importlabel">Import preview<input id="importfile" type="file" accept=".json,application/json" hidden></label>
 <div id="gallerybar" hidden aria-label="Media gallery"><div id="galleryhead" role="status"></div><label>Show <select id="galleryfilter" aria-label="Gallery kind filter"><option value="all">All media</option><option value="image">Images</option><option value="audio">Audio</option><option value="video">Video</option><option value="document">Documents</option></select></label><div id="gallerygrid"></div><div id="gallerylist"></div><button id="galleryclose" type="button">Close gallery</button></div>
@@ -447,7 +447,7 @@ aria-label="Search transcript" autocomplete="off">
 <div id="codebar" hidden aria-label="Code snippets panel"><div id="codehead" role="status"></div><input id="codesearch" type="search" placeholder="Search code in this window" aria-label="Search code snippets"><div id="codelist"></div><button id="codeclose" type="button">Close code</button></div>
 <div id="reactionsbar" hidden aria-label="Reactions panel"><div id="reactionshead" role="status"></div><input id="reactionssearch" type="search" placeholder="Search reacted messages in this window" aria-label="Search reacted messages"><div id="reactionslist"></div><button id="reactionsclose" type="button">Close reactions</button></div>
 <div id="threadsbar" hidden aria-label="Threads panel"><div id="threadshead" role="status"></div><input id="threadssearch" type="search" placeholder="Search reply threads in this window" aria-label="Search reply threads"><div id="threadslist"></div><button id="threadsclose" type="button">Close threads</button></div>
-<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
+<div id="outboxbar" hidden aria-label="Outbox panel"><div id="outboxhead" role="status"></div><input id="outboxsearch" type="search" placeholder="Search queued messages in this browser" aria-label="Search queued messages"><button id="outboxretry" type="button">Retry now</button><div id="outboxlist"></div><button id="outboxclose" type="button">Close outbox</button></div><div id="undeliveredbar" hidden aria-label="Undelivered panel"><div id="undeliveredhead" role="status"></div><input id="undeliveredsearch" type="search" placeholder="Search undelivered messages in this browser" aria-label="Search undelivered messages"><div id="undeliveredlist"></div><button id="undeliveredclose" type="button">Close undelivered</button></div><div id="editedbar" hidden aria-label="Edited and deleted panel"><div id="editedhead" role="status"></div><input id="editedsearch" type="search" placeholder="Search edited and deleted messages in this window" aria-label="Search edited and deleted messages"><label>Show <select id="editedfilter" aria-label="Edited or deleted filter"><option value="all">Edited and deleted</option><option value="edited">Edited only</option><option value="deleted">Deleted only</option></select></label><div id="editedlist"></div><button id="editedclose" type="button">Close edited &amp; deleted</button></div><div id="quotedbar" hidden aria-label="Quoted panel"><div id="quotedhead" role="status"></div><input id="quotedsearch" type="search" placeholder="Search quoted replies in this window" aria-label="Search quoted replies"><label>Show <select id="quotedfilter" aria-label="Quoted parent filter"><option value="all">All quoted</option><option value="in-window">Quoted in this window</option><option value="outside">Quoted not in this window</option></select></label><div id="quotedlist"></div><button id="quotedclose" type="button">Close quoted</button></div><div id="statsbar" hidden aria-label="Transcript stats"><div id="statslist" role="status"></div><button id="statsclose" type="button">Close stats</button></div>
 <div id="importbar" hidden aria-label="Imported transcript preview"><div id="importstatus" role="status"></div><input id="importsearch" type="search" placeholder="Search within this preview" aria-label="Search within imported preview"><button id="importclose" type="button">Close preview</button><div id="importlist"></div></div>
 <label class="voice"><input id="notify" type="checkbox"> Notify me of new Devon messages while this tab is hidden</label>
 <span id="notifystatus" role="status"></span>
@@ -3385,6 +3385,157 @@ function editedItemLabel(row) {
   return parts.join(" · ");
 }
 /* edited-panel:end */
+/* quoted-panel:start — pure quoted/reply panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists retained-window entries that quote another
+ * message. The quote snapshot is the server-resolved one
+ * already on the entry (cleanQuote); a quoted parent
+ * outside this window is named as such and its words are
+ * never invented beyond that snapshot. Queued,
+ * undelivered and deleted replies never list. */
+function quotedPanelRow(entries, entry, idx) {
+  if (!entry || entry.undelivered === true ||
+      entry.queued === true ||
+      entry.deleted === true) return null;
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (role !== "you" && role !== "devon") return null;
+  var quote = cleanQuote(entry.quote);
+  if (!quote || quote.id === entry.id) return null;
+  var parentIndex = -1, parentState = "outside";
+  for (var i = 0; i < entries.length; i += 1) {
+    var p = entries[i];
+    if (!p || p.id !== quote.id ||
+        p.undelivered === true || p.queued === true) {
+      continue;
+    }
+    var prole = p.role === "user" ? "you" : p.role;
+    if (prole !== "you" && prole !== "devon") continue;
+    parentIndex = i;
+    parentState = p.deleted === true
+      ? "deleted" : "in-window";
+    break;
+  }
+  if (quote.deleted === true) parentState = "deleted";
+  else if (quote.unresolved === true &&
+      parentState !== "in-window") {
+    parentState = "unresolved";
+  }
+  var atts = Array.isArray(entry.attachments)
+    ? entry.attachments
+    : (entry.media ? [entry.media] : []);
+  var names = atts.map(function (m) {
+    return String((m && m.name) || "file").slice(0, 200);
+  });
+  var preview = String(entry.text || "")
+    .replace(/\s+/g, " ").trim();
+  if (preview.length > 140) {
+    preview = preview.slice(0, 139) + "…";
+  }
+  var quotePreview, quoteSender = "";
+  if (quote.deleted === true) {
+    quotePreview = "a message that was deleted";
+  } else if (quote.unresolved === true) {
+    quotePreview = "a message no longer in the " +
+      "synced transcript";
+  } else {
+    quoteSender = quote.role === "devon"
+      ? "Devon" : "you";
+    quotePreview = quote.text.replace(/\s+/g, " ")
+      .trim();
+    if (quotePreview.length > 140) {
+      quotePreview = quotePreview.slice(0, 139) + "…";
+    }
+    if (quote.edited === true) {
+      quotePreview += " (edited)";
+    }
+  }
+  return { index: idx,
+    sender: role === "devon" ? "Devon" : "you",
+    preview: preview || "[attachment]",
+    attachments: names,
+    quoteId: quote.id,
+    quoteSender: quoteSender,
+    quotePreview: quotePreview || "[attachment]",
+    parentIndex: parentIndex,
+    parentState: parentState,
+    ts: (typeof entry.ts === "number" &&
+      isFinite(entry.ts) && entry.ts > 0)
+      ? entry.ts : 0 };
+}
+function buildQuotedPanel(rawEntries, query, filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var q = String(query || "").trim().toLowerCase();
+  var f = (filter === "in-window" || filter === "outside")
+    ? filter : "all";
+  var rows = [], total = 0, inWindow = 0;
+  entries.forEach(function (entry, idx) {
+    var row = quotedPanelRow(entries, entry, idx);
+    if (!row) return;
+    total += 1;
+    if (row.parentState === "in-window") inWindow += 1;
+    if (f === "in-window" &&
+        row.parentState !== "in-window") return;
+    if (f === "outside" &&
+        row.parentState === "in-window") return;
+    var hay = (row.sender + " " + row.preview + " " +
+      row.quoteSender + " " + row.quotePreview + " " +
+      row.parentState + " " +
+      row.attachments.join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push(row);
+  });
+  return { total: total, inWindow: inWindow,
+    outside: total - inWindow, items: rows,
+    query: q, filter: f };
+}
+function quotedPanelHeader(panel) {
+  var scope = "Only replies in the retained window " +
+    "in this browser are listed. Quoted words are the " +
+    "server-resolved snapshot on each reply; a quoted " +
+    "message outside this window is named as such and " +
+    "cannot be jumped to here.";
+  if (!panel.total) {
+    return "Quoted — none in this window. " + scope;
+  }
+  var head = "Quoted — " + panel.total +
+    (panel.total === 1 ? " reply" : " replies") +
+    " quoting another message, " + panel.inWindow +
+    " quoted in this window, " + panel.outside +
+    " not. ";
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No quoted reply matches that search " +
+      "or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function quotedItemLabel(row) {
+  var parts = [row.sender + ": " + row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (n) {
+      return "[" + n + "]";
+    }).join(" "));
+  }
+  parts.push("quoting " +
+    (row.quoteSender ? row.quoteSender + ": " : "") +
+    row.quotePreview);
+  parts.push(row.parentState === "in-window"
+    ? "quoted message in this window"
+    : row.parentState === "deleted"
+      ? "quoted message deleted"
+      : row.parentState === "unresolved"
+        ? "quoted message unresolved"
+        : "quoted message outside this window");
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+/* quoted-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6105,7 +6256,7 @@ transcript.forEach(renderEntry);
 if(readAloudState.btn&&!readAloudState.adopted)
 stopReadAloud();
 renderPins();renderSaved();renderReminders();refreshReactions();
-renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();
+renderStats();renderGallery();renderLinks();renderCode();renderReactionsPanel();renderThreadsPanel();renderOutboxPanel();renderUndeliveredPanel();renderEditedPanel();renderQuotedPanel();
 var si=document.getElementById("search");
 if(si&&(searchQuery(si.value)||
 searchFiltersActive(currentSearchFilters())))
@@ -6950,6 +7101,76 @@ renderEditedPanel();};
 var editedFilter=document.getElementById("editedfilter");
 if(editedFilter)editedFilter.onchange=function(){
 renderEditedPanel();};
+
+var quotedOpen=false;
+function jumpToQuotedIndex(index,check,missing){
+var entry=transcript[index];
+if(!entry||!entry._node||!check(entry)){
+meta.textContent=missing;return;}
+transcript.forEach(function(e){
+if(e._node)e._node.classList.remove("pincurrent");});
+entry._node.classList.add("pincurrent");
+if(entry._node.scrollIntoView)
+entry._node.scrollIntoView({block:"center",
+behavior:"smooth"});}
+function jumpToQuotedReply(row){
+jumpToQuotedIndex(row.index,function(entry){
+var q=cleanQuote(entry.quote);
+return !!q&&q.id===row.quoteId;},
+"That reply is no longer in this browser's "+
+"retained window.");}
+function jumpToQuotedParent(row){
+jumpToQuotedIndex(row.parentIndex,function(entry){
+return entry.id===row.quoteId;},
+"The quoted message is not in this browser's "+
+"retained window.");}
+function renderQuotedPanel(){
+var total=buildQuotedPanel(transcript,"","all").total;
+var toggle=document.getElementById("quotedtoggle");
+if(toggle){toggle.textContent=total?
+"Quoted ("+total+")":"Quoted";
+toggle.setAttribute("aria-expanded",
+quotedOpen?"true":"false");}
+var bar=document.getElementById("quotedbar");
+if(!bar)return;
+bar.hidden=!quotedOpen;if(!quotedOpen)return;
+var search=document.getElementById("quotedsearch");
+var filter=document.getElementById("quotedfilter");
+var panel=buildQuotedPanel(transcript,
+search?search.value:"",filter?filter.value:"all");
+document.getElementById("quotedhead").textContent=
+quotedPanelHeader(panel);
+var list=document.getElementById("quotedlist");
+list.textContent="";
+panel.items.forEach(function(row){
+var div=document.createElement("div");
+var label=document.createElement("div");
+label.textContent=quotedItemLabel(row);
+div.appendChild(label);
+var rb=document.createElement("button");
+rb.type="button";rb.textContent="Jump to reply";
+(function(r){rb.onclick=function(){
+jumpToQuotedReply(r);};})(row);
+div.appendChild(rb);
+if(row.parentState==="in-window"&&row.parentIndex>=0){
+var pb=document.createElement("button");
+pb.type="button";pb.textContent="Jump to quoted";
+(function(r){pb.onclick=function(){
+jumpToQuotedParent(r);};})(row);
+div.appendChild(pb);}
+list.appendChild(div);});}
+var quotedToggle=document.getElementById("quotedtoggle");
+if(quotedToggle)quotedToggle.onclick=function(){
+quotedOpen=!quotedOpen;renderQuotedPanel();};
+var quotedClose=document.getElementById("quotedclose");
+if(quotedClose)quotedClose.onclick=function(){
+quotedOpen=false;renderQuotedPanel();};
+var quotedSearch=document.getElementById("quotedsearch");
+if(quotedSearch)quotedSearch.oninput=function(){
+renderQuotedPanel();};
+var quotedFilter=document.getElementById("quotedfilter");
+if(quotedFilter)quotedFilter.onchange=function(){
+renderQuotedPanel();};
 var statsOpen=false;
 function renderStats(){
 var bar=document.getElementById("statsbar");if(!bar)return;

@@ -3321,6 +3321,157 @@ function editedItemLabel(row) {
   return parts.join(" · ");
 }
 /* edited-panel:end */
+/* quoted-panel:start — pure quoted/reply panel logic,
+ * identical in both UIs, node-tested by extraction. The
+ * panel lists retained-window entries that quote another
+ * message. The quote snapshot is the server-resolved one
+ * already on the entry (cleanQuote); a quoted parent
+ * outside this window is named as such and its words are
+ * never invented beyond that snapshot. Queued,
+ * undelivered and deleted replies never list. */
+function quotedPanelRow(entries, entry, idx) {
+  if (!entry || entry.undelivered === true ||
+      entry.queued === true ||
+      entry.deleted === true) return null;
+  var role = entry.role === "user" ? "you" : entry.role;
+  if (role !== "you" && role !== "devon") return null;
+  var quote = cleanQuote(entry.quote);
+  if (!quote || quote.id === entry.id) return null;
+  var parentIndex = -1, parentState = "outside";
+  for (var i = 0; i < entries.length; i += 1) {
+    var p = entries[i];
+    if (!p || p.id !== quote.id ||
+        p.undelivered === true || p.queued === true) {
+      continue;
+    }
+    var prole = p.role === "user" ? "you" : p.role;
+    if (prole !== "you" && prole !== "devon") continue;
+    parentIndex = i;
+    parentState = p.deleted === true
+      ? "deleted" : "in-window";
+    break;
+  }
+  if (quote.deleted === true) parentState = "deleted";
+  else if (quote.unresolved === true &&
+      parentState !== "in-window") {
+    parentState = "unresolved";
+  }
+  var atts = Array.isArray(entry.attachments)
+    ? entry.attachments
+    : (entry.media ? [entry.media] : []);
+  var names = atts.map(function (m) {
+    return String((m && m.name) || "file").slice(0, 200);
+  });
+  var preview = String(entry.text || "")
+    .replace(/\s+/g, " ").trim();
+  if (preview.length > 140) {
+    preview = preview.slice(0, 139) + "…";
+  }
+  var quotePreview, quoteSender = "";
+  if (quote.deleted === true) {
+    quotePreview = "a message that was deleted";
+  } else if (quote.unresolved === true) {
+    quotePreview = "a message no longer in the " +
+      "synced transcript";
+  } else {
+    quoteSender = quote.role === "devon"
+      ? "Devon" : "you";
+    quotePreview = quote.text.replace(/\s+/g, " ")
+      .trim();
+    if (quotePreview.length > 140) {
+      quotePreview = quotePreview.slice(0, 139) + "…";
+    }
+    if (quote.edited === true) {
+      quotePreview += " (edited)";
+    }
+  }
+  return { index: idx,
+    sender: role === "devon" ? "Devon" : "you",
+    preview: preview || "[attachment]",
+    attachments: names,
+    quoteId: quote.id,
+    quoteSender: quoteSender,
+    quotePreview: quotePreview || "[attachment]",
+    parentIndex: parentIndex,
+    parentState: parentState,
+    ts: (typeof entry.ts === "number" &&
+      isFinite(entry.ts) && entry.ts > 0)
+      ? entry.ts : 0 };
+}
+function buildQuotedPanel(rawEntries, query, filter) {
+  var entries = Array.isArray(rawEntries) ? rawEntries : [];
+  var q = String(query || "").trim().toLowerCase();
+  var f = (filter === "in-window" || filter === "outside")
+    ? filter : "all";
+  var rows = [], total = 0, inWindow = 0;
+  entries.forEach(function (entry, idx) {
+    var row = quotedPanelRow(entries, entry, idx);
+    if (!row) return;
+    total += 1;
+    if (row.parentState === "in-window") inWindow += 1;
+    if (f === "in-window" &&
+        row.parentState !== "in-window") return;
+    if (f === "outside" &&
+        row.parentState === "in-window") return;
+    var hay = (row.sender + " " + row.preview + " " +
+      row.quoteSender + " " + row.quotePreview + " " +
+      row.parentState + " " +
+      row.attachments.join(" ")).toLowerCase();
+    if (q && hay.indexOf(q) < 0) return;
+    rows.push(row);
+  });
+  return { total: total, inWindow: inWindow,
+    outside: total - inWindow, items: rows,
+    query: q, filter: f };
+}
+function quotedPanelHeader(panel) {
+  var scope = "Only replies in the retained window " +
+    "in this browser are listed. Quoted words are the " +
+    "server-resolved snapshot on each reply; a quoted " +
+    "message outside this window is named as such and " +
+    "cannot be jumped to here.";
+  if (!panel.total) {
+    return "Quoted — none in this window. " + scope;
+  }
+  var head = "Quoted — " + panel.total +
+    (panel.total === 1 ? " reply" : " replies") +
+    " quoting another message, " + panel.inWindow +
+    " quoted in this window, " + panel.outside +
+    " not. ";
+  if ((panel.query || panel.filter !== "all") &&
+      !panel.items.length) {
+    head += "No quoted reply matches that search " +
+      "or filter. ";
+  } else if (panel.query || panel.filter !== "all") {
+    head += "Showing " + panel.items.length +
+      " matching. ";
+  }
+  return head + scope;
+}
+function quotedItemLabel(row) {
+  var parts = [row.sender + ": " + row.preview];
+  if (row.attachments.length) {
+    parts.push(row.attachments.map(function (n) {
+      return "[" + n + "]";
+    }).join(" "));
+  }
+  parts.push("quoting " +
+    (row.quoteSender ? row.quoteSender + ": " : "") +
+    row.quotePreview);
+  parts.push(row.parentState === "in-window"
+    ? "quoted message in this window"
+    : row.parentState === "deleted"
+      ? "quoted message deleted"
+      : row.parentState === "unresolved"
+        ? "quoted message unresolved"
+        : "quoted message outside this window");
+  parts.push(row.ts
+    ? "sent " +
+      new Date(row.ts * 1000).toLocaleString()
+    : "send time not recorded");
+  return parts.join(" · ");
+}
+/* quoted-panel:end */
 /* transcript-export:start — pure export logic, node-tested by
  * extraction. Export covers only the retained transcript window
  * kept in this browser (synced entries from other devices
@@ -6457,6 +6608,7 @@ function searchFilterStatusText(rawQuery, rawFilters,
     renderOutboxPanel();
     renderUndeliveredPanel();
     renderEditedPanel();
+    renderQuotedPanel();
     var input = $("chat-search");
     if (input && (searchQuery(input.value) ||
         searchFiltersActive(currentSearchFilters()))) {
@@ -9364,6 +9516,116 @@ function lightboxDownloadName(m){
   if (chatEditedFilter) {
     chatEditedFilter.addEventListener("change",
       renderEditedPanel);
+  }
+
+  var chatQuotedOpen = false;
+  function jumpToQuotedIndex(index, check, missing) {
+    var entry = chatTranscript[index];
+    if (!entry || !entry._node || !check(entry)) {
+      toast(missing, "err");
+      return;
+    }
+    chatTranscript.forEach(function (e) {
+      if (e._node) e._node.classList.remove(
+        "chat-pin-current");
+    });
+    entry._node.classList.add("chat-pin-current");
+    if (entry._node.scrollIntoView) {
+      entry._node.scrollIntoView({ block: "center",
+        behavior: "smooth" });
+    }
+  }
+  function jumpToQuotedReply(row) {
+    jumpToQuotedIndex(row.index, function (entry) {
+      var q = cleanQuote(entry.quote);
+      return !!q && q.id === row.quoteId;
+    }, "That reply is no longer in this browser's " +
+      "retained window.");
+  }
+  function jumpToQuotedParent(row) {
+    jumpToQuotedIndex(row.parentIndex,
+      function (entry) {
+        return entry.id === row.quoteId;
+      }, "The quoted message is not in this " +
+        "browser's retained window.");
+  }
+  function renderQuotedPanel() {
+    var total = buildQuotedPanel(
+      chatTranscript, "", "all").total;
+    var toggle = $("chat-quoted-toggle");
+    if (toggle) {
+      toggle.textContent = total
+        ? "Quoted (" + total + ")" : "Quoted";
+      toggle.setAttribute("aria-expanded",
+        chatQuotedOpen ? "true" : "false");
+    }
+    var bar = $("chat-quoted-bar");
+    if (!bar) return;
+    bar.hidden = !chatQuotedOpen;
+    if (!chatQuotedOpen) return;
+    var search = $("chat-quoted-search");
+    var filter = $("chat-quoted-filter");
+    var panel = buildQuotedPanel(chatTranscript,
+      search ? search.value : "",
+      filter ? filter.value : "all");
+    $("chat-quoted-head").textContent =
+      quotedPanelHeader(panel);
+    var list = $("chat-quoted-list");
+    list.textContent = "";
+    panel.items.forEach(function (row) {
+      var div = document.createElement("div");
+      var label = document.createElement("div");
+      label.textContent = quotedItemLabel(row);
+      div.appendChild(label);
+      var rb = document.createElement("button");
+      rb.type = "button";
+      rb.textContent = "Jump to reply";
+      (function (r) {
+        rb.addEventListener("click", function () {
+          jumpToQuotedReply(r);
+        });
+      })(row);
+      div.appendChild(rb);
+      if (row.parentState === "in-window" &&
+          row.parentIndex >= 0) {
+        var pb = document.createElement("button");
+        pb.type = "button";
+        pb.textContent = "Jump to quoted";
+        (function (r) {
+          pb.addEventListener("click", function () {
+            jumpToQuotedParent(r);
+          });
+        })(row);
+        div.appendChild(pb);
+      }
+      list.appendChild(div);
+    });
+  }
+  var chatQuotedToggle = $("chat-quoted-toggle");
+  if (chatQuotedToggle) {
+    chatQuotedToggle.addEventListener("click",
+      function () {
+        chatQuotedOpen = !chatQuotedOpen;
+        renderQuotedPanel();
+      });
+  }
+  var chatQuotedClose = $("chat-quoted-close");
+  if (chatQuotedClose) {
+    chatQuotedClose.addEventListener("click",
+      function () {
+        chatQuotedOpen = false;
+        renderQuotedPanel();
+      });
+  }
+  var chatQuotedSearch = $("chat-quoted-search");
+  if (chatQuotedSearch) {
+    chatQuotedSearch.addEventListener("input",
+      renderQuotedPanel);
+  }
+  var chatQuotedFilter = $("chat-quoted-filter");
+  if (chatQuotedFilter) {
+    chatQuotedFilter.addEventListener("change",
+      renderQuotedPanel);
   }
 
   var chatStatsOpen = false;
