@@ -1020,6 +1020,101 @@ function applyTranscriptUpdate(entries, update) {
   return out;
 }
 /* edit-delete:end */
+/* message-copy:start — pure copy logic, node-tested by
+ * extraction, identical in both UIs. Copy carries the entry's
+ * raw words only: never the quote block, stamp, edited/queued/
+ * undelivered labels, attachment descriptors (id/mime/path),
+ * or any credential. Deleted and attachment-only entries have
+ * nothing to copy and say so in words instead of copying the
+ * tombstone or a synthetic "[image: name]" label. */
+function copyAttachments(entry) {
+  var raw = [];
+  if (entry && Array.isArray(entry.attachments)) {
+    raw = entry.attachments.slice(0, 10);
+  } else if (entry && entry.media) {
+    raw = [entry.media];
+  }
+  var out = [];
+  raw.forEach(function (m) {
+    if (!m || typeof m !== "object") return;
+    var kind = ["image", "audio", "video", "document"]
+      .indexOf(m.kind) >= 0 ? m.kind : "document";
+    out.push({ kind: kind,
+      name: String(m.name || "file").slice(0, 200),
+      caption: String(m.caption || "").slice(0, 2000) });
+  });
+  return out;
+}
+function copySyntheticOnly(text) {
+  var rest = String(text || "").trim();
+  if (!rest || rest.charAt(0) !== "[") return false;
+  while (rest) {
+    if (rest.charAt(rest.length - 1) !== "]") return false;
+    var open = rest.lastIndexOf("[");
+    if (open < 0) return false;
+    var inner = rest.slice(open + 1, rest.length - 1);
+    var colon = inner.indexOf(": ");
+    if (colon < 0) return false;
+    var kind = inner.slice(0, colon);
+    if (["image", "audio", "video", "document"]
+        .indexOf(kind) < 0) return false;
+    rest = rest.slice(0, open).trim();
+  }
+  return true;
+}
+function copyEntryText(entry) {
+  if (!entry || typeof entry !== "object") {
+    return { ok: false, text: "",
+      note: "Nothing to copy — this entry has no text." };
+  }
+  if (entry.deleted === true) {
+    return { ok: false, text: "",
+      note: "This message was deleted — " +
+        "there is no text to copy." };
+  }
+  var atts = copyAttachments(entry);
+  var text = typeof entry.text === "string"
+    ? entry.text.slice(0, 20000) : "";
+  /* Local media entries may carry a synthetic
+   * "caption [kind: name]" label as their text; the label is a
+   * descriptor, not words, so strip it and keep the caption. */
+  atts.forEach(function (a) {
+    var label = "[" + a.kind + ": " + a.name + "]";
+    if (text === label) text = "";
+    else if (text.length > label.length &&
+        text.slice(text.length - label.length - 1) ===
+          " " + label) {
+      text = text.slice(0, text.length - label.length - 1);
+    }
+  });
+  if (text.trim() && !copySyntheticOnly(text)) {
+    return { ok: true, text: text, note: "" };
+  }
+  var captions = [];
+  atts.forEach(function (a) {
+    if (a.caption.trim() &&
+        captions.indexOf(a.caption) < 0) {
+      captions.push(a.caption);
+    }
+  });
+  if (captions.length) {
+    return { ok: true,
+      text: captions.join(String.fromCharCode(10)), note: "" };
+  }
+  if (atts.length || copySyntheticOnly(text)) {
+    return { ok: false, text: "",
+      note: "This message is attachment-only — " +
+        "there is no text to copy." };
+  }
+  return { ok: false, text: "",
+    note: "This message has no text to copy." };
+}
+function messageCopyFeedbackText(ok) {
+  return ok ? "Copied"
+    : "Copy failed — select the message text " +
+      "and copy it manually";
+}
+/* message-copy:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -1910,15 +2005,15 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
    * horizontally scrolling <pre> with a Copy button; inline
    * code is styled. Every node is built with textContent /
    * text nodes only, so markup in a reply stays inert words. */
-  function copyCodeText(code, btn) {
+  function copyTextToClipboard(text, btn, feedback) {
     function done(ok) {
-      btn.textContent = copyFeedbackText(ok);
+      btn.textContent = feedback(ok);
       setTimeout(function () { btn.textContent = "Copy"; }, 2500);
     }
     function fallback() {
       try {
         var ta = document.createElement("textarea");
-        ta.value = code;
+        ta.value = text;
         ta.setAttribute("readonly", "");
         ta.style.position = "fixed";
         ta.style.opacity = "0";
@@ -1931,11 +2026,38 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       } catch (e) { done(false); }
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(code).then(
+      navigator.clipboard.writeText(text).then(
         function () { done(true); }, fallback);
     } else {
       fallback();
     }
+  }
+  function copyCodeText(code, btn) {
+    copyTextToClipboard(code, btn, copyFeedbackText);
+  }
+  /* Message copy: every entry gets a Copy button carrying its
+   * raw words only. Deleted / attachment-only entries say so
+   * in words (toast + button) instead of copying a tombstone
+   * or a descriptor label. */
+  function copyButton(entry) {
+    var btn = el("button", "btn btn-ghost chat-copy-btn",
+      "Copy");
+    btn.type = "button";
+    btn.setAttribute("aria-label", "Copy message text");
+    btn.addEventListener("click", function () {
+      var plan = copyEntryText(entry);
+      if (!plan.ok) {
+        toast(plan.note, "err");
+        btn.textContent = "Nothing to copy";
+        setTimeout(function () {
+          btn.textContent = "Copy";
+        }, 2500);
+        return;
+      }
+      copyTextToClipboard(plan.text, btn,
+        messageCopyFeedbackText);
+    });
+    return btn;
   }
   function renderRichText(body, text) {
     body.textContent = "";
@@ -2796,6 +2918,9 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     if (opts && opts.deleted) row.classList.add("chat-deleted");
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
+    bubble.appendChild(copyButton(
+      (opts && opts.entry) || { text: text,
+        deleted: !!(opts && opts.deleted) }));
     if (opts && opts.entry && opts.entry.queued &&
         opts.entry.client_id) {
       row.classList.add("chat-queued");
@@ -3043,6 +3168,12 @@ function lightboxDownloadName(m){
     bubble.appendChild(stampNode(mediaLike));
     var rb = opts && replyButton(opts.entry || opts);
     if (rb) bubble.appendChild(rb);
+    if (opts && opts.entry) {
+      bubble.appendChild(copyButton(opts.entry));
+    } else if (opts && opts.copyEntry) {
+      bubble.appendChild(copyButton(
+        { text: "", attachments: [media] }));
+    }
     if (opts && opts.entry) {
       editDeleteButtons(opts.entry, bubble);
       var pb = pinButton(opts.entry);
@@ -3313,6 +3444,7 @@ function lightboxDownloadName(m){
         var tag = { id: entryIds[i], seq: entrySeqs[i],
           ts: entryTss[i] };
         if (part && typeof part === "object" && part.kind === "media") {
+          tag.copyEntry = true;
           chatAddMedia(part.media || {}, true, tag);
         } else {
           chatAdd("devon", String(part), true, tag);

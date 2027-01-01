@@ -218,7 +218,7 @@ input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
 .row.queued{outline:1px dashed #7aa7e0}
 .quote{border-left:3px solid #6ea8fe;padding:2px 8px;margin-bottom:6px;
 color:#c7d5e4;background:rgba(110,168,254,.12);border-radius:6px;font-size:.92em}
-button.reply,button.editbtn,button.deletebtn,button.pinbtn,button.reactbtn{background:none;
+button.reply,button.copybtn,button.editbtn,button.deletebtn,button.pinbtn,button.reactbtn{background:none;
 border:1px solid #33404e;color:#9fb0c0;padding:2px 10px;
 margin-top:6px;margin-right:6px;font-size:.85em}
 .row.deleted{opacity:.65;font-style:italic}
@@ -953,6 +953,101 @@ function applyTranscriptUpdate(entries, update) {
   return out;
 }
 /* edit-delete:end */
+/* message-copy:start — pure copy logic, node-tested by
+ * extraction, identical in both UIs. Copy carries the entry's
+ * raw words only: never the quote block, stamp, edited/queued/
+ * undelivered labels, attachment descriptors (id/mime/path),
+ * or any credential. Deleted and attachment-only entries have
+ * nothing to copy and say so in words instead of copying the
+ * tombstone or a synthetic "[image: name]" label. */
+function copyAttachments(entry) {
+  var raw = [];
+  if (entry && Array.isArray(entry.attachments)) {
+    raw = entry.attachments.slice(0, 10);
+  } else if (entry && entry.media) {
+    raw = [entry.media];
+  }
+  var out = [];
+  raw.forEach(function (m) {
+    if (!m || typeof m !== "object") return;
+    var kind = ["image", "audio", "video", "document"]
+      .indexOf(m.kind) >= 0 ? m.kind : "document";
+    out.push({ kind: kind,
+      name: String(m.name || "file").slice(0, 200),
+      caption: String(m.caption || "").slice(0, 2000) });
+  });
+  return out;
+}
+function copySyntheticOnly(text) {
+  var rest = String(text || "").trim();
+  if (!rest || rest.charAt(0) !== "[") return false;
+  while (rest) {
+    if (rest.charAt(rest.length - 1) !== "]") return false;
+    var open = rest.lastIndexOf("[");
+    if (open < 0) return false;
+    var inner = rest.slice(open + 1, rest.length - 1);
+    var colon = inner.indexOf(": ");
+    if (colon < 0) return false;
+    var kind = inner.slice(0, colon);
+    if (["image", "audio", "video", "document"]
+        .indexOf(kind) < 0) return false;
+    rest = rest.slice(0, open).trim();
+  }
+  return true;
+}
+function copyEntryText(entry) {
+  if (!entry || typeof entry !== "object") {
+    return { ok: false, text: "",
+      note: "Nothing to copy — this entry has no text." };
+  }
+  if (entry.deleted === true) {
+    return { ok: false, text: "",
+      note: "This message was deleted — " +
+        "there is no text to copy." };
+  }
+  var atts = copyAttachments(entry);
+  var text = typeof entry.text === "string"
+    ? entry.text.slice(0, 20000) : "";
+  /* Local media entries may carry a synthetic
+   * "caption [kind: name]" label as their text; the label is a
+   * descriptor, not words, so strip it and keep the caption. */
+  atts.forEach(function (a) {
+    var label = "[" + a.kind + ": " + a.name + "]";
+    if (text === label) text = "";
+    else if (text.length > label.length &&
+        text.slice(text.length - label.length - 1) ===
+          " " + label) {
+      text = text.slice(0, text.length - label.length - 1);
+    }
+  });
+  if (text.trim() && !copySyntheticOnly(text)) {
+    return { ok: true, text: text, note: "" };
+  }
+  var captions = [];
+  atts.forEach(function (a) {
+    if (a.caption.trim() &&
+        captions.indexOf(a.caption) < 0) {
+      captions.push(a.caption);
+    }
+  });
+  if (captions.length) {
+    return { ok: true,
+      text: captions.join(String.fromCharCode(10)), note: "" };
+  }
+  if (atts.length || copySyntheticOnly(text)) {
+    return { ok: false, text: "",
+      note: "This message is attachment-only — " +
+        "there is no text to copy." };
+  }
+  return { ok: false, text: "",
+    note: "This message has no text to copy." };
+}
+function messageCopyFeedbackText(ok) {
+  return ok ? "Copied"
+    : "Copy failed — select the message text " +
+      "and copy it manually";
+}
+/* message-copy:end */
 /* pins:start — pure pin logic, node-tested by extraction.
  * Pins are server-held entry ids (bounded); the snapshot shown
  * is rebuilt server-side from the current entry on every sync,
@@ -1843,11 +1938,11 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
  * horizontally scrolling <pre> with a Copy button; inline code
  * is styled. Nodes are built with textContent / text nodes
  * only, so markup in a reply stays inert words. */
-function copyCodeText(code,btn){
-function done(ok){btn.textContent=copyFeedbackText(ok);
+function copyTextToClipboard(text,btn,feedback){
+function done(ok){btn.textContent=feedback(ok);
 setTimeout(function(){btn.textContent="Copy";},2500);}
 function fallback(){try{
-var ta=document.createElement("textarea");ta.value=code;
+var ta=document.createElement("textarea");ta.value=text;
 ta.setAttribute("readonly","");
 ta.style.position="fixed";ta.style.opacity="0";
 document.body.appendChild(ta);ta.select();
@@ -1855,8 +1950,23 @@ var ok=document.execCommand&&document.execCommand("copy");
 document.body.removeChild(ta);done(!!ok);
 }catch(e){done(false);}}
 if(navigator.clipboard&&navigator.clipboard.writeText){
-navigator.clipboard.writeText(code).then(
+navigator.clipboard.writeText(text).then(
 function(){done(true);},fallback);}else fallback();}
+function copyCodeText(code,btn){
+copyTextToClipboard(code,btn,copyFeedbackText);}
+function copyButton(e){
+var b=document.createElement("button");b.type="button";
+b.className="copybtn";b.textContent="Copy";
+if(b.setAttribute)b.setAttribute("aria-label",
+"Copy message text");
+b.onclick=function(){
+var plan=copyEntryText(e);
+if(!plan.ok){meta.textContent=plan.note;
+b.textContent="Nothing to copy";
+setTimeout(function(){b.textContent="Copy";},2500);
+return;}
+copyTextToClipboard(plan.text,b,messageCopyFeedbackText);};
+return b;}
 function renderRichText(body,text){body.textContent="";
 parseCodeSegments(text).forEach(function(seg){
 if(seg.type==="code"){
@@ -2352,6 +2462,7 @@ em.className="editedmark";em.textContent="(edited)";
 d.appendChild(em);}
 d.appendChild(stampNode(e));
 var rb=replyButton(e);if(rb)d.appendChild(rb);
+d.appendChild(copyButton(e));
 if(e.queued&&e.client_id){var cb=document.createElement(
 "button");cb.type="button";cb.className="cancelqueued";
 cb.textContent="Cancel queued";
@@ -2705,6 +2816,7 @@ var label=document.createElement("div");d.appendChild(label);
 d.appendChild(stampNode(entry||{ts:ts,
 undelivered:!!undelivered}));
 if(entry){var rb=replyButton(entry);if(rb)d.appendChild(rb);
+d.appendChild(copyButton(entry));
 editDeleteButtons(entry,d);
 var pb2=pinButton(entry);if(pb2)d.appendChild(pb2);
 var xb2=reactionBar(entry);if(xb2)d.appendChild(xb2);
