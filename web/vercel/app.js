@@ -753,6 +753,240 @@ function slashKeyAction(key, open, count) {
   return "";
 }
 /* slash:end */
+
+/* emoji:start — pure emoji-picker logic, node-tested by
+ * extraction. Identical in both UIs. The curated catalog
+ * ships in-page: no external assets and no fetch. Only
+ * catalog emoji can be inserted or remembered as recent;
+ * search matches names and keywords. */
+var EMOJI_CATALOG = [
+["😀", "grinning face", "smile happy grin"],
+["😁", "beaming face", "smile grin happy teeth"],
+["😂", "face with tears of joy", "laugh lol funny cry"],
+["🤣", "rolling on the floor laughing", "laugh lol rofl funny"],
+["😊", "smiling face with smiling eyes", "smile blush happy"],
+["😍", "smiling face with heart-eyes", "love adore hearts"],
+["😘", "face blowing a kiss", "kiss love"],
+["😎", "smiling face with sunglasses", "cool shades"],
+["🤩", "star-struck", "wow amazed star"],
+["🥳", "partying face", "party celebrate birthday"],
+["😏", "smirking face", "smirk sly"],
+["😌", "relieved face", "calm content"],
+["😴", "sleepy face", "sleep tired zzz"],
+["🤔", "thinking face", "think hmm question"],
+["🤨", "face with raised eyebrow", "skeptical doubt"],
+["😐", "neutral face", "meh blank"],
+["😑", "expressionless face", "blank meh"],
+["🙄", "face with rolling eyes", "eyeroll whatever"],
+["😬", "grimacing face", "awkward cringe teeth"],
+["🤐", "zipper-mouth face", "secret quiet zip"],
+["🤫", "shushing face", "quiet shh secret"],
+["🫡", "saluting face", "salute respect yes sir"],
+["🤯", "exploding head", "mind blown shock wow"],
+["🥺", "pleading face", "please puppy eyes beg"],
+["😢", "crying face", "cry sad tear"],
+["😭", "loudly crying face", "cry sob sad tears"],
+["😱", "face screaming in fear", "scream shock scared"],
+["😤", "face with steam from nose", "angry huff determined"],
+["😡", "enraged face", "angry mad rage"],
+["🤬", "face with symbols on mouth", "swearing angry curse"],
+["😈", "smiling face with horns", "devil evil mischief"],
+["💀", "skull", "dead death skeleton"],
+["💩", "pile of poo", "poop shit crap"],
+["🤡", "clown face", "clown joke"],
+["👻", "ghost", "boo halloween spirit"],
+["👽", "alien", "ufo space extraterrestrial"],
+["🤖", "robot", "bot machine ai"],
+["🎃", "jack-o-lantern", "pumpkin halloween"],
+["😺", "grinning cat", "cat smile"],
+["🙈", "see-no-evil monkey", "monkey hide embarrassed"],
+["🙉", "hear-no-evil monkey", "monkey ears"],
+["🙊", "speak-no-evil monkey", "monkey mouth"],
+["👍", "thumbs up", "like approve yes good"],
+["👎", "thumbs down", "dislike no bad"],
+["👏", "clapping hands", "clap applause bravo"],
+["🙌", "raising hands", "celebrate praise hooray"],
+["🙏", "folded hands", "please thanks pray hope"],
+["🤝", "handshake", "deal agree partnership"],
+["💪", "flexed biceps", "strong muscle power gym"],
+["👌", "ok hand", "okay perfect fine"],
+["✌️", "victory hand", "peace victory two"],
+["🤞", "crossed fingers", "luck hope wish"],
+["🤙", "call me hand", "call shaka hang loose"],
+["👀", "eyes", "look watching see"],
+["🧠", "brain", "mind think smart"],
+["❤️", "red heart", "love heart"],
+["🧡", "orange heart", "love heart"],
+["💛", "yellow heart", "love heart"],
+["💚", "green heart", "love heart"],
+["💙", "blue heart", "love heart"],
+["💜", "purple heart", "love heart"],
+["🖤", "black heart", "love heart dark"],
+["💔", "broken heart", "heartbreak sad love"],
+["💯", "hundred points", "100 perfect score keep it real"],
+["💥", "collision", "boom explosion bang"],
+["💫", "dizzy", "star swirl sparkle"],
+["💦", "sweat droplets", "water splash drops"],
+["🔥", "fire", "hot flame lit"],
+["✨", "sparkles", "shine magic stars"],
+["⭐", "star", "favorite rating"],
+["🌟", "glowing star", "shine bright"],
+["⚡", "high voltage", "lightning zap electric fast"],
+["☀️", "sun", "sunny weather day"],
+["🌙", "crescent moon", "night sleep"],
+["🌈", "rainbow", "colors pride weather"],
+["❄️", "snowflake", "snow cold winter"],
+["🌊", "water wave", "ocean sea surf"],
+["🍎", "red apple", "fruit food"],
+["🍌", "banana", "fruit food"],
+["🍇", "grapes", "fruit food wine"],
+["🍓", "strawberry", "fruit berry food"],
+["🍕", "pizza", "food slice cheese"],
+["🍔", "hamburger", "burger food"],
+["🌮", "taco", "food mexican"],
+["🍣", "sushi", "food japanese fish"],
+["🍰", "shortcake", "cake dessert birthday sweet"],
+["☕", "hot beverage", "coffee tea drink"],
+["🍺", "beer mug", "beer drink alcohol cheers"],
+["🥂", "clinking glasses", "cheers celebrate champagne toast"],
+["⚽", "soccer ball", "football sport"],
+["🏀", "basketball", "sport ball hoop"],
+["🎮", "video game", "game controller gaming"],
+["🎲", "game die", "dice random game"],
+["🎯", "bullseye", "target goal dart"],
+["🏆", "trophy", "win champion award"],
+["🥇", "first place medal", "gold win champion"],
+["🎉", "party popper", "celebrate party congrats tada"],
+["🎊", "confetti ball", "party celebrate"],
+["🎁", "wrapped gift", "present birthday gift"],
+["🎂", "birthday cake", "birthday celebrate cake"],
+["🎵", "musical note", "music song note"],
+["🎧", "headphone", "music listen audio"],
+["🎤", "microphone", "sing mic voice karaoke"],
+["📸", "camera with flash", "photo picture snapshot"],
+["📱", "mobile phone", "phone smartphone cell"],
+["💻", "laptop", "computer work code"],
+["⌨️", "keyboard", "type computer keys"],
+["🖥️", "desktop computer", "monitor pc screen"],
+["🔧", "wrench", "tool fix repair"],
+["🔨", "hammer", "tool build fix"],
+["⚙️", "gear", "settings config cog"],
+["🔒", "locked", "lock secure private"],
+["🔓", "unlocked", "unlock open"],
+["🔑", "key", "password access unlock"],
+["💡", "light bulb", "idea bright light"],
+["📌", "pushpin", "pin note mark"],
+["📎", "paperclip", "attach clip"],
+["✂️", "scissors", "cut trim"],
+["📚", "books", "read study library"],
+["✏️", "pencil", "write edit draw"],
+["📝", "memo", "note write document"],
+["💰", "money bag", "money cash rich dollars"],
+["💸", "money with wings", "money spend flying cash"],
+["📈", "chart increasing", "growth stocks up graph"],
+["📉", "chart decreasing", "loss stocks down graph"],
+["🚀", "rocket", "launch space ship fast"],
+["✈️", "airplane", "flight travel plane fly"],
+["🚗", "automobile", "car drive vehicle"],
+["🏠", "house", "home building"],
+["🌍", "globe showing europe-africa", "earth world planet"],
+["🐶", "dog face", "dog puppy pet"],
+["🐱", "cat face", "cat kitten pet"],
+["🦁", "lion", "animal king"],
+["🐸", "frog", "animal toad"],
+["🦋", "butterfly", "insect pretty"],
+["🌸", "cherry blossom", "flower spring pink"],
+["🌹", "rose", "flower love red"],
+["🌻", "sunflower", "flower yellow"],
+["🍀", "four leaf clover", "luck lucky clover"],
+["✅", "check mark button", "done yes correct tick"],
+["❌", "cross mark", "no wrong delete x"],
+["⚠️", "warning", "alert caution danger"],
+["❓", "red question mark", "question help unknown"],
+["❗", "red exclamation mark", "important alert wow"],
+["💤", "zzz", "sleep tired snore"],
+["👋", "waving hand", "hello hi bye wave"],
+["🫶", "heart hands", "love heart hands"],
+["🤷", "person shrugging", "shrug dunno whatever"],
+["🤦", "person facepalming", "facepalm doh embarrassed"],
+["🏃", "person running", "run exercise fast"],
+["🧘", "person in lotus position", "yoga meditate calm"],
+["👑", "crown", "king queen royal"],
+["💎", "gem stone", "diamond jewel rich"],
+["🛡️", "shield", "protect security defense"],
+["⚔️", "crossed swords", "battle fight war"],
+["🎭", "performing arts", "theatre drama masks acting"],
+["🃏", "joker", "card wild game"]
+];
+function emojiKnown(e) {
+  if (typeof e !== "string" || !e) return false;
+  for (var i = 0; i < EMOJI_CATALOG.length; i++)
+    if (EMOJI_CATALOG[i][0] === e) return true;
+  return false;
+}
+function emojiName(e) {
+  for (var i = 0; i < EMOJI_CATALOG.length; i++)
+    if (EMOJI_CATALOG[i][0] === e) return EMOJI_CATALOG[i][1];
+  return "";
+}
+function cleanEmojiRecents(raw) {
+  var out = [];
+  if (!Array.isArray(raw)) return out;
+  for (var i = 0; i < raw.length && out.length < 16; i++) {
+    var e = raw[i];
+    if (emojiKnown(e) && out.indexOf(e) < 0) out.push(e);
+  }
+  return out;
+}
+function emojiNextRecents(recents, e) {
+  var clean = cleanEmojiRecents(recents);
+  if (!emojiKnown(e)) return clean;
+  var out = [e];
+  for (var i = 0; i < clean.length && out.length < 16; i++)
+    if (clean[i] !== e) out.push(clean[i]);
+  return out;
+}
+function emojiSearch(query, limit) {
+  var cap = typeof limit === "number" && isFinite(limit)
+    ? Math.max(1, Math.min(192, Math.floor(limit))) : 96;
+  var q = typeof query === "string"
+    ? query.toLowerCase().trim() : "";
+  var terms = q ? q.split(" ").filter(function (t) {
+    return t.length > 0; }) : [];
+  var prefix = [], rest = [];
+  for (var i = 0; i < EMOJI_CATALOG.length; i++) {
+    var entry = EMOJI_CATALOG[i];
+    var hay = entry[1] + " " + entry[2];
+    var ok = true;
+    for (var j = 0; j < terms.length; j++)
+      if (hay.indexOf(terms[j]) < 0) { ok = false; break; }
+    if (!ok) continue;
+    var item = { e: entry[0], name: entry[1] };
+    if (terms.length && entry[1].indexOf(terms[0]) === 0)
+      prefix.push(item);
+    else rest.push(item);
+  }
+  return prefix.concat(rest).slice(0, cap);
+}
+function emojiInsert(text, start, end, e) {
+  if (typeof text !== "string" || !emojiKnown(e)) return null;
+  function clamp(v) {
+    if (typeof v !== "number" || !isFinite(v))
+      return text.length;
+    return Math.max(0, Math.min(text.length, Math.floor(v)));
+  }
+  var a = clamp(start), b = clamp(end);
+  if (b < a) { var t = a; a = b; b = t; }
+  return { text: text.slice(0, a) + e + text.slice(b),
+    caret: a + e.length };
+}
+function emojiMove(index, count, delta) {
+  if (!count || count < 1) return -1;
+  if (typeof index !== "number" || index < 0)
+    return delta < 0 ? count - 1 : 0;
+  return ((index + delta) % count + count) % count;
+}
+/* emoji:end */
 /* edit-delete:start — pure edit/delete logic, node-tested by
  * extraction. Only your own synced entries can be edited or
  * deleted; Devon's entries, undelivered local notes and
@@ -4582,6 +4816,114 @@ function lightboxDownloadName(m){
   $("chat-input").addEventListener("blur", function () {
     setTimeout(slashHide, 150);
   });
+  var emojiState = { open: false, recents: [] };
+  try {
+    emojiState.recents = cleanEmojiRecents(JSON.parse(
+      localStorage.getItem("devon.web.emoji.recent.v1") || "[]"));
+  } catch (e) { emojiState.recents = []; }
+  function emojiButton(item) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "chat-emoji-item";
+    b.textContent = item.e;
+    b.title = item.name;
+    b.setAttribute("aria-label", "Insert " + item.name);
+    b.addEventListener("mousedown", function (ev) {
+      ev.preventDefault();
+    });
+    b.addEventListener("click", function () {
+      emojiPick(item.e);
+    });
+    return b;
+  }
+  function emojiRender() {
+    var query = $("chat-emoji-search").value;
+    var recentBox = $("chat-emoji-recent");
+    recentBox.textContent = "";
+    if (!query.trim() && emojiState.recents.length) {
+      var label = document.createElement("span");
+      label.className = "chat-emoji-recent-label";
+      label.textContent = "Recent";
+      recentBox.appendChild(label);
+      emojiState.recents.forEach(function (e) {
+        recentBox.appendChild(
+          emojiButton({ e: e, name: emojiName(e) }));
+      });
+    }
+    var items = emojiSearch(query, 96);
+    var grid = $("chat-emoji-grid");
+    grid.textContent = "";
+    items.forEach(function (item) {
+      grid.appendChild(emojiButton(item));
+    });
+    $("chat-emoji-note").textContent = items.length ? "" :
+      "No emoji matches \u201c" + query.trim() +
+      "\u201d — try a shorter word.";
+  }
+  function emojiPick(e) {
+    var input = $("chat-input");
+    var done = emojiInsert(input.value,
+      typeof input.selectionStart === "number"
+        ? input.selectionStart : null,
+      typeof input.selectionEnd === "number"
+        ? input.selectionEnd : null, e);
+    if (!done) return;
+    input.value = done.text;
+    emojiState.recents =
+      emojiNextRecents(emojiState.recents, e);
+    try {
+      localStorage.setItem("devon.web.emoji.recent.v1",
+        JSON.stringify(emojiState.recents));
+    } catch (err) { /* recents are best-effort */ }
+    saveDraft();
+    emojiRender();
+    input.focus();
+    try { input.setSelectionRange(done.caret, done.caret); }
+    catch (err) { /* caret is best-effort */ }
+  }
+  function emojiSetOpen(open, refocus) {
+    emojiState.open = open;
+    $("chat-emoji").hidden = !open;
+    $("chat-emoji-btn").setAttribute("aria-expanded",
+      open ? "true" : "false");
+    if (open) {
+      emojiRender();
+      $("chat-emoji-search").focus();
+    } else if (refocus) {
+      $("chat-emoji-btn").focus();
+    }
+  }
+  $("chat-emoji-btn").addEventListener("click", function () {
+    emojiSetOpen(!emojiState.open, false);
+  });
+  $("chat-emoji-search").addEventListener("input", emojiRender);
+  $("chat-emoji").addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      emojiSetOpen(false, true);
+      return;
+    }
+    var deltas = { ArrowRight: 1, ArrowLeft: -1,
+      ArrowDown: 8, ArrowUp: -8 };
+    if (!(ev.key in deltas)) return;
+    var grid = $("chat-emoji-grid");
+    var buttons = Array.prototype.slice.call(
+      grid.querySelectorAll(".chat-emoji-item"));
+    var index = buttons.indexOf(document.activeElement);
+    if (index < 0) return;
+    ev.preventDefault();
+    var next = emojiMove(index, buttons.length,
+      deltas[ev.key]);
+    if (buttons[next]) buttons[next].focus();
+  });
+  document.addEventListener("click", function (ev) {
+    if (!emojiState.open) return;
+    var panel = $("chat-emoji");
+    if (panel.contains(ev.target) ||
+        $("chat-emoji-btn").contains(ev.target)) return;
+    emojiSetOpen(false, false);
+  });
+
 
   $("status-refresh").addEventListener("click", function () { refreshStatus(); });
   $("browser-refresh").addEventListener("click", function () { refreshBrowser(); });

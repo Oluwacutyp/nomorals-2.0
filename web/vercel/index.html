@@ -55,9 +55,16 @@
         <button id="chat-reply-cancel" class="btn btn-ghost" type="button">Cancel reply</button>
       </div>
       <div id="chat-slash" class="chat-slash" hidden role="listbox" aria-label="Command suggestions"></div>
+      <div id="chat-emoji" class="chat-emoji" hidden role="dialog" aria-label="Emoji picker">
+        <input id="chat-emoji-search" type="search" placeholder="Search emoji by name — try fire, love, party" aria-label="Search emoji" autocomplete="off">
+        <div id="chat-emoji-recent" class="chat-emoji-recent" aria-label="Recent emoji"></div>
+        <div id="chat-emoji-grid" class="chat-emoji-grid" role="group" aria-label="Emoji"></div>
+        <div id="chat-emoji-note" class="chat-emoji-note" role="status"></div>
+      </div>
       <form id="chat-form" class="chat-form" autocomplete="off">
         <label class="visually-hidden" for="chat-input">Message to Devon</label>
         <textarea id="chat-input" rows="2" placeholder="Say something to Devon… attach, paste or drop photos, files or voice notes too (Enter sends, Shift+Enter for a new line)" autocomplete="off"></textarea>
+        <button id="chat-emoji-btn" class="btn btn-ghost" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-emoji" title="Insert emoji">😊 Emoji</button>
         <label class="btn btn-ghost" for="chat-attach">Attach</label>
         <input id="chat-attach" type="file" multiple hidden>
         <span id="chat-attach-name" class="field-hint"></span>
