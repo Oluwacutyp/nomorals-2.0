@@ -118,22 +118,27 @@ its own HTTP in-process). Endpoints, all JSON:
   updates together under the epoch bump. Editing the transcript
   never rewrites what Devon already received or remembers — it
   is the shared record both UIs show, labelled as edited.
-  ``POST /console/transcript/pin {"id", "pinned"}`` pins or
+  ``POST /console/transcript/pin {"id", "pinned",
+  "device"}`` pins or
   unpins any synced entry (either role; bounded count with an
   honest cap refusal, forged ids refuse, a deleted entry
   cannot be newly pinned). Pins are held server-side as entry
-  ids only and ride every ``GET /console/transcript`` as
+  ids plus the random origin-device tag only
+  (claimed names never ride; rows compose the
+  owner-chosen presence label) and ride every ``GET /console/transcript`` as
   ``pins`` snapshots rebuilt from the current entry, so pins
   sync across devices, an edited pin shows current words
   marked edited, and a deleted or aged-out pin shows no words
   at all — never stale text. Clear-everywhere wipes pins with
   the entries; a this-browser clear hides pins at/under its
   local floor in that browser only.
-* ``POST /console/transcript/save {"id", "saved"}`` saves or
+* ``POST /console/transcript/save {"id", "saved",
+  "device"}`` saves or
   unsaves any synced entry (either role; larger bounded
   count than pins with an honest cap refusal, forged ids
   refuse, a deleted entry cannot be newly saved). Saved
-  messages are held server-side as entry ids only and ride
+  messages are held server-side as entry ids plus
+  the random origin-device tag only and ride
   every ``GET /console/transcript`` as ``saved`` snapshots
   rebuilt from the current entry, newest saved first, so
   they sync across devices, an edited saved message shows
@@ -5161,6 +5166,12 @@ function presenceNoteSync(raw) {
   if (typeof reminderNameRender === "function" &&
       reminderNameRender)
     reminderNameRender();
+  if (typeof savedNameRender === "function" &&
+      savedNameRender)
+    savedNameRender();
+  if (typeof pinNameRender === "function" &&
+      pinNameRender)
+    pinNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -6200,6 +6211,8 @@ var outboxSyncDrop = null;
 var outboxSyncRender = null;
 var scheduledNameRender = null;
 var reminderNameRender = null;
+var savedNameRender = null;
+var pinNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -6589,14 +6602,19 @@ function cleanPin(raw) {
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
   var seq = (typeof raw.seq === "number" && raw.seq > 0)
     ? Math.floor(raw.seq) : 0;
+  var device = (typeof raw.device === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
+    ? raw.device : "";
   if (raw.deleted === true) {
     var gone = { id: raw.id, deleted: true };
     if (seq) gone.seq = seq;
+    if (device) gone.device = device;
     return gone;
   }
   if (raw.unavailable === true) {
     var aged = { id: raw.id, unavailable: true };
     if (seq) aged.seq = seq;
+    if (device) aged.device = device;
     return aged;
   }
   var role = raw.role === "user" ? "you" : raw.role;
@@ -6606,6 +6624,7 @@ function cleanPin(raw) {
     text: raw.text.slice(0, 1000) };
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
+  if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
     out.attachment_name = raw.attachment_name.slice(0, 200);
@@ -6634,13 +6653,20 @@ function cleanPins(raw) {
   });
   return out;
 }
-function pinLabel(pin) {
+function pinLabel(pin, presenceRaw) {
   var p = cleanPin(pin);
   if (!p) return "";
-  if (p.deleted) return "Pinned message was deleted.";
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(p.device, presenceRaw) : "";
+  var origin = deviceName
+    ? " · pinned on " + deviceName : "";
+  if (p.deleted) {
+    return "Pinned message was deleted." + origin;
+  }
   if (p.unavailable) {
     return "Pinned message is no longer in the " +
-      "synced transcript.";
+      "synced transcript." + origin;
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.length > 140
@@ -6656,7 +6682,7 @@ function pinLabel(pin) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Pinned · " + who + ": " + text +
-    (p.edited ? " (edited)" : "");
+    (p.edited ? " (edited)" : "") + origin;
 }
 function canPinEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6685,7 +6711,7 @@ function pinHasMedia(pin) {
      p.attachment_count));
 }
 function filterPins(pins, floor, query, role, media,
-    retainedIds) {
+    retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var wantRole = role === "user" ? "you" : role;
@@ -6723,13 +6749,17 @@ function filterPins(pins, floor, query, role, media,
           pinHasMedia(pin)) return;
     }
     if (q) {
+      var deviceName = (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(pin.device, presenceRaw) : "";
       var hay = [
-        gone ? pinLabel(pin)
+        gone ? pinLabel(pin, presenceRaw)
           : (pin.role === "devon" ? "devon" : "you"),
         gone ? "" : pin.text,
         gone ? "" : (pin.attachment_name || ""),
         gone ? "" : (pin.attachment_kind || ""),
         pin.edited === true ? "edited" : "",
+        deviceName,
         isRetained ? "retained" : "outside retained",
       ].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return;
@@ -6801,16 +6831,21 @@ function cleanSavedItem(raw) {
   var savedTs = (typeof raw.saved_ts === "number" &&
     isFinite(raw.saved_ts) && raw.saved_ts > 0)
     ? raw.saved_ts : 0;
+  var device = (typeof raw.device === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
+    ? raw.device : "";
   if (raw.deleted === true) {
     var gone = { id: raw.id, deleted: true };
     if (seq) gone.seq = seq;
     if (savedTs) gone.saved_ts = savedTs;
+    if (device) gone.device = device;
     return gone;
   }
   if (raw.unavailable === true) {
     var aged = { id: raw.id, unavailable: true };
     if (seq) aged.seq = seq;
     if (savedTs) aged.saved_ts = savedTs;
+    if (device) aged.device = device;
     return aged;
   }
   var role = raw.role === "user" ? "you" : raw.role;
@@ -6821,6 +6856,7 @@ function cleanSavedItem(raw) {
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
   if (savedTs) out.saved_ts = savedTs;
+  if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
     out.attachment_name = raw.attachment_name.slice(0, 200);
@@ -6849,13 +6885,20 @@ function cleanSaved(raw) {
   });
   return out;
 }
-function savedLabel(item) {
+function savedLabel(item, presenceRaw) {
   var p = cleanSavedItem(item);
   if (!p) return "";
-  if (p.deleted) return "Saved message was deleted.";
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(p.device, presenceRaw) : "";
+  var origin = deviceName
+    ? " · saved on " + deviceName : "";
+  if (p.deleted) {
+    return "Saved message was deleted." + origin;
+  }
   if (p.unavailable) {
     return "Saved message is no longer in the " +
-      "synced transcript.";
+      "synced transcript." + origin;
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
@@ -6872,7 +6915,7 @@ function savedLabel(item) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Saved · " + who + ": " + text +
-    (p.edited ? " (edited)" : "");
+    (p.edited ? " (edited)" : "") + origin;
 }
 function canSaveEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6906,7 +6949,7 @@ function savedHasMedia(item) {
      p.attachment_count));
 }
 function filterSaved(saved, floor, query, role, media,
-    retainedIds) {
+    retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var wantRole = role === "user" ? "you" : role;
@@ -6944,13 +6987,17 @@ function filterSaved(saved, floor, query, role, media,
           savedHasMedia(item)) return;
     }
     if (q) {
+      var deviceName = (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw) : "";
       var hay = [
-        gone ? savedLabel(item)
+        gone ? savedLabel(item, presenceRaw)
           : (item.role === "devon" ? "devon" : "you"),
         gone ? "" : item.text,
         gone ? "" : (item.attachment_name || ""),
         gone ? "" : (item.attachment_kind || ""),
         item.edited === true ? "edited" : "",
+        deviceName,
         isRetained ? "retained" : "outside retained",
       ].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return;
@@ -10112,7 +10159,7 @@ function marksSnapshotPreview(item) {
   return marksPreview(preview);
 }
 function buildMarksOverview(entries, saved, pins,
-    reactions, floor, query, kind, tz) {
+    reactions, floor, query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
@@ -10143,6 +10190,10 @@ function buildMarksOverview(entries, saved, pins,
     noteKind(item.id, "saved");
     rows.push({ kind: "saved", entryId: item.id,
       preview: marksSnapshotPreview(item),
+      deviceName: (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw)
+        : "",
       retained: !!retained[item.id],
       gone: item.deleted === true ||
         item.unavailable === true });
@@ -10151,6 +10202,10 @@ function buildMarksOverview(entries, saved, pins,
     noteKind(item.id, "pinned");
     rows.push({ kind: "pinned", entryId: item.id,
       preview: marksSnapshotPreview(item),
+      deviceName: (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw)
+        : "",
       retained: !!retained[item.id],
       gone: item.deleted === true ||
         item.unavailable === true });
@@ -10199,6 +10254,7 @@ function buildMarksOverview(entries, saved, pins,
     if (!q) return true;
     var hay = (row.kind + " " + (row.emoji || "") +
       " " + row.preview + " " +
+      (row.deviceName || "") + " " +
       (row.retained ? "retained"
         : "outside retained") + " " +
       (row.gone ? "deleted aged-out" : ""))
@@ -10268,6 +10324,11 @@ function marksRowLabel(row) {
   var parts = [(names[row.kind] || row.kind) +
     (row.emoji ? " " + row.emoji : "")];
   parts.push(row.preview);
+  if (row.deviceName) {
+    parts.push((row.kind === "pinned"
+      ? "pinned on " : "saved on ") +
+      row.deviceName);
+  }
   if (row.when) parts.push(row.when);
   parts.push(row.retained
     ? "in this browser's retained window"
@@ -13234,7 +13295,8 @@ if(e._node.scrollIntoView)
 e._node.scrollIntoView({block:"center",behavior:"smooth"});}
 function setPin(id,want){
 return call("/console/transcript/pin",{method:"POST",
-body:JSON.stringify({id:id,pinned:want})}).then(function(d){
+body:JSON.stringify({id:id,pinned:want,
+device:placeDevice()})}).then(function(d){
 pins=cleanPins(d.pins);renderPins();refreshPinButtons();
 meta.textContent=want?
 "Pinned — it now shows on every synced device.":
@@ -13256,7 +13318,7 @@ return e&&e.id&&!(typeof e.seq==="number"&&syncFloor>0&&
 e.seq<=syncFloor);}).map(function(e){return e.id;});
 var panel=filterPins(pins,syncFloor,
 search?search.value:"",role?role.value:"all",
-media?media.value:"all",retainedIds);
+media?media.value:"all",retainedIds,presenceSynced);
 var status=document.getElementById("pinstatus");
 if(status)status.textContent=pinnedSearchHeader(panel);
 if(!panel.items.length){var empty=document.createElement("div");
@@ -13266,7 +13328,8 @@ bar.appendChild(empty);return;}
 panel.items.forEach(function(pin){
 var item=document.createElement("div");item.className="pinitem";
 var jump=document.createElement("button");jump.type="button";
-jump.className="pinjump";jump.textContent=pinLabel(pin)+
+jump.className="pinjump";
+jump.textContent=pinLabel(pin,presenceSynced)+
 (pin.retained?"":" · outside this browser's retained window");
 jump.onclick=function(){jumpToPin(pin);};
 item.appendChild(jump);
@@ -13298,7 +13361,8 @@ if(e._node.scrollIntoView)
 e._node.scrollIntoView({block:"center",behavior:"smooth"});}
 function setSaved(id,want){
 return call("/console/transcript/save",{method:"POST",
-body:JSON.stringify({id:id,saved:want})}).then(function(d){
+body:JSON.stringify({id:id,saved:want,
+device:placeDevice()})}).then(function(d){
 savedList=cleanSaved(d.saved_list);renderSaved();refreshSaveButtons();
 meta.textContent=want?
 "Saved — find it under Saved on every synced device.":
@@ -13322,7 +13386,7 @@ return e&&e.id&&!(typeof e.seq==="number"&&syncFloor>0&&
 e.seq<=syncFloor);}).map(function(e){return e.id;});
 var panel=filterSaved(savedList,syncFloor,
 search?search.value:"",role?role.value:"all",
-media?media.value:"all",retainedIds);
+media?media.value:"all",retainedIds,presenceSynced);
 var status=document.getElementById("savedstatus");
 if(status)status.textContent=savedSearchHeader(panel);
 if(!panel.items.length){var empty=document.createElement("div");
@@ -13335,7 +13399,8 @@ bar.appendChild(empty);return;}
 panel.items.forEach(function(item){
 var row=document.createElement("div");row.className="saveditem";
 var jump=document.createElement("button");jump.type="button";
-jump.className="savedjump";jump.textContent=savedLabel(item)+
+jump.className="savedjump";
+jump.textContent=savedLabel(item,presenceSynced)+
 (item.retained?"":" · outside this browser's retained window");
 jump.onclick=function(){jumpToSaved(item);};
 row.appendChild(jump);
@@ -15411,7 +15476,7 @@ return "Open reactions";}
 function renderMarksOverview(){
 renderHomeOverview();
 var ov0=buildMarksOverview(transcript,savedList,pins,
-reactions,syncFloor,"","all",tzName);
+reactions,syncFloor,"","all",tzName,presenceSynced);
 var toggle=document.getElementById("markstoggle");
 if(toggle){toggle.textContent=ov0.total?
 "Marks ("+ov0.total+")":"Marks";
@@ -15425,7 +15490,7 @@ var search=document.getElementById("markssearch");
 var kind=document.getElementById("markskind");
 var ov=buildMarksOverview(transcript,savedList,pins,
 reactions,syncFloor,search?search.value:"",
-kind?kind.value:"all",tzName);
+kind?kind.value:"all",tzName,presenceSynced);
 var head=document.getElementById("markshead");
 head.textContent="";
 marksOverviewLines(ov).forEach(function(line){
@@ -15590,7 +15655,7 @@ pending:buildPendingOverview(schedItems,reminderList,
 syncFloor,outbox,transcript,Date.now(),"","all",
 outboxBusy,outboxSyncItems(),undeliveredSyncItems(),presenceSynced),
 marks:buildMarksOverview(transcript,savedList,pins,
-reactions,syncFloor,"","all",tzName),
+reactions,syncFloor,"","all",tzName,presenceSynced),
 activity:buildActivityOverview(transcript,syncFloor,
 tzName,Date.now()/1000,"","all","all"),
 attachments:buildAttachmentsOverview(transcript,
@@ -15792,6 +15857,8 @@ outboxSyncLocal=function(){return outbox;};
 outboxSyncRender=function(){renderOutboxPanel();};
 scheduledNameRender=function(){renderScheduled();};
 reminderNameRender=function(){renderReminders();};
+savedNameRender=function(){renderSaved();};
+pinNameRender=function(){renderPins();};
 outboxSyncDrop=function(ids){var before=outbox.length;outbox=outbox.filter(function(q){return ids.indexOf(q.client_id)<0;});saveOutbox();transcript=transcript.filter(function(e){return !e.client_id||ids.indexOf(e.client_id)<0;});saveTranscript();renderAll();if(outbox.length!==before)meta.textContent="Queued message cancelled on your other device — it was not sent.";scheduleOutbox(0);};
 undeliveredSyncPost=function(op){return call("/console/undelivered",{method:"POST",body:JSON.stringify(op)});};
 undeliveredSyncLocal=function(){var changed=false;
@@ -18289,12 +18356,20 @@ def _pin_snapshot(
     """
     pin_id = str(record.get("id") or "")
     seq = int(record.get("seq") or 0)
+    device = record.get("device")
+    if not isinstance(device, str) or \
+            not _PLACE_DEVICE_RE.match(device):
+        device = ""
     if entry is None:
         out: dict[str, Any] = {"id": pin_id, "unavailable": True}
         if seq > 0:
             out["seq"] = seq
+        if device:
+            out["device"] = device
         return out
     out = _quote_snapshot(entry)
+    if device:
+        out["device"] = device
     entry_seq = int(entry.get("seq") or 0)
     if entry_seq > 0:
         out["seq"] = entry_seq
@@ -18886,10 +18961,13 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     "error": "pinned must be true or false; "
                              "nothing was changed"})
                 return
-            # Only id + pinned cross into the adapter; any
-            # client-claimed words/role are ignored — the pin
+            # Only id + pinned + the random device tag
+            # cross into the adapter; any client-claimed
+            # words/role/label are ignored — the pin
             # snapshot is rebuilt server-side from the entry.
-            status, result = adapter.set_pin(entry_id, pinned)
+            status, result = adapter.set_pin(
+                entry_id, pinned,
+                device=payload.get("device"))
             self._send_json(status, result)
             return
         if path == "/console/transcript/save":
@@ -18908,10 +18986,13 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                     "error": "saved must be true or false; "
                              "nothing was changed"})
                 return
-            # Only id + saved cross into the adapter; any
-            # client-claimed words/role are ignored — the
-            # saved snapshot is rebuilt server-side.
-            status, result = adapter.set_saved(entry_id, saved)
+            # Only id + saved + the random device tag
+            # cross into the adapter; any client-claimed
+            # words/role/label are ignored — the saved
+            # snapshot is rebuilt server-side.
+            status, result = adapter.set_saved(
+                entry_id, saved,
+                device=payload.get("device"))
             self._send_json(status, result)
             return
         if path == "/console/favourites":
@@ -20209,9 +20290,15 @@ class WebAdapter(ChatAdapter):
                 except (TypeError, ValueError):
                     continue
                 seen_pins.add(pin_id)
-                pins.append({"id": pin_id,
-                             "seq": max(0, pin_seq),
-                             "pinned_ts": pinned_ts})
+                pin_record: dict[str, Any] = {
+                    "id": pin_id,
+                    "seq": max(0, pin_seq),
+                    "pinned_ts": pinned_ts}
+                pin_device = raw_pin.get("device")
+                if isinstance(pin_device, str) and \
+                        _PLACE_DEVICE_RE.match(pin_device):
+                    pin_record["device"] = pin_device
+                pins.append(pin_record)
         self._pins = pins[:_MAX_PINS or 20]
         saved: list[dict[str, Any]] = []
         raw_saved = parsed.get("saved")
@@ -20231,9 +20318,15 @@ class WebAdapter(ChatAdapter):
                 except (TypeError, ValueError):
                     continue
                 seen_saved.add(saved_id)
-                saved.append({"id": saved_id,
-                              "seq": max(0, saved_seq),
-                              "saved_ts": saved_ts})
+                saved_record: dict[str, Any] = {
+                    "id": saved_id,
+                    "seq": max(0, saved_seq),
+                    "saved_ts": saved_ts}
+                saved_device = raw_item.get("device")
+                if isinstance(saved_device, str) and \
+                        _PLACE_DEVICE_RE.match(saved_device):
+                    saved_record["device"] = saved_device
+                saved.append(saved_record)
         self._saved = saved[-(_MAX_SAVED or 200):]
         favourites: list[dict[str, Any]] = []
         raw_favourites = parsed.get("favourites")
@@ -21469,7 +21562,8 @@ class WebAdapter(ChatAdapter):
 
     def set_pin(
             self, entry_id: str,
-            pinned: bool) -> tuple[int, dict[str, Any]]:
+            pinned: bool,
+            device: Any = None) -> tuple[int, dict[str, Any]]:
         """Pin/unpin one synced entry; (status, payload).
 
         Any role may be pinned — this is the owner seat's own
@@ -21520,10 +21614,14 @@ class WebAdapter(ChatAdapter):
                         "error": f"at most {cap} messages can "
                                  "be pinned; unpin one first "
                                  "— nothing was pinned"}
-                self._pins.append({
+                pin_record: dict[str, Any] = {
                     "id": entry_id,
                     "seq": int(target.get("seq") or 0),
-                    "pinned_ts": time.time()})
+                    "pinned_ts": time.time()}
+                if isinstance(device, str) and \
+                        _PLACE_DEVICE_RE.match(device):
+                    pin_record["device"] = device
+                self._pins.append(pin_record)
                 self._persist_transcript_locked()
                 return 200, {
                     "ok": True, "pinned": True,
@@ -21565,7 +21663,8 @@ class WebAdapter(ChatAdapter):
 
     def set_saved(
             self, entry_id: str,
-            saved: bool) -> tuple[int, dict[str, Any]]:
+            saved: bool,
+            device: Any = None) -> tuple[int, dict[str, Any]]:
         """Save/unsave one synced entry; (status, payload).
 
         Any role may be saved — this is the owner seat's own
@@ -21619,10 +21718,14 @@ class WebAdapter(ChatAdapter):
                         "error": f"at most {cap} messages can "
                                  "be saved; unsave one first "
                                  "— nothing was saved"}
-                self._saved.append({
+                saved_record: dict[str, Any] = {
                     "id": entry_id,
                     "seq": int(target.get("seq") or 0),
-                    "saved_ts": time.time()})
+                    "saved_ts": time.time()}
+                if isinstance(device, str) and \
+                        _PLACE_DEVICE_RE.match(device):
+                    saved_record["device"] = device
+                self._saved.append(saved_record)
                 self._persist_transcript_locked()
                 return 200, {
                     "ok": True, "saved": True,

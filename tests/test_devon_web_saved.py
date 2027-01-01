@@ -363,7 +363,7 @@ console.log("ok");
     def test_ui_wiring(self):
         for source in (JS, web_mod._CONSOLE_PAGE):
             self.assertIn("/console/transcript/save", source)
-            self.assertIn("savedLabel(item)", source)
+            self.assertIn("savedLabel(item", source)
             self.assertIn("visibleSaved(", source)
             self.assertIn("canSaveEntry", source)
             self.assertIn("renderSaved()", source)

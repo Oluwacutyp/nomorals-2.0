@@ -323,7 +323,7 @@ console.log("ok");
     def test_ui_wiring(self):
         for source in (JS, web_mod._CONSOLE_PAGE):
             self.assertIn("/console/transcript/pin", source)
-            self.assertIn("pinLabel(pin)", source)
+            self.assertIn("pinLabel(pin", source)
             self.assertIn("visiblePins(", source)
             self.assertIn("canPinEntry", source)
             self.assertIn("renderPins()", source)

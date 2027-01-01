@@ -4954,6 +4954,12 @@ function presenceNoteSync(raw) {
   if (typeof reminderNameRender === "function" &&
       reminderNameRender)
     reminderNameRender();
+  if (typeof savedNameRender === "function" &&
+      savedNameRender)
+    savedNameRender();
+  if (typeof pinNameRender === "function" &&
+      pinNameRender)
+    pinNameRender();
   presenceBeat();
 }
 var ownerTypingPost = null;
@@ -5993,6 +5999,8 @@ var outboxSyncDrop = null;
 var outboxSyncRender = null;
 var scheduledNameRender = null;
 var reminderNameRender = null;
+var savedNameRender = null;
+var pinNameRender = null;
 function outboxSyncOps() {
   return cleanOutboxOps(favouritesRead(
     OUTBOX_SYNC_OPS_KEY, []));
@@ -6382,14 +6390,19 @@ function cleanPin(raw) {
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
   var seq = (typeof raw.seq === "number" && raw.seq > 0)
     ? Math.floor(raw.seq) : 0;
+  var device = (typeof raw.device === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
+    ? raw.device : "";
   if (raw.deleted === true) {
     var gone = { id: raw.id, deleted: true };
     if (seq) gone.seq = seq;
+    if (device) gone.device = device;
     return gone;
   }
   if (raw.unavailable === true) {
     var aged = { id: raw.id, unavailable: true };
     if (seq) aged.seq = seq;
+    if (device) aged.device = device;
     return aged;
   }
   var role = raw.role === "user" ? "you" : raw.role;
@@ -6399,6 +6412,7 @@ function cleanPin(raw) {
     text: raw.text.slice(0, 1000) };
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
+  if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
     out.attachment_name = raw.attachment_name.slice(0, 200);
@@ -6427,13 +6441,20 @@ function cleanPins(raw) {
   });
   return out;
 }
-function pinLabel(pin) {
+function pinLabel(pin, presenceRaw) {
   var p = cleanPin(pin);
   if (!p) return "";
-  if (p.deleted) return "Pinned message was deleted.";
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(p.device, presenceRaw) : "";
+  var origin = deviceName
+    ? " · pinned on " + deviceName : "";
+  if (p.deleted) {
+    return "Pinned message was deleted." + origin;
+  }
   if (p.unavailable) {
     return "Pinned message is no longer in the " +
-      "synced transcript.";
+      "synced transcript." + origin;
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.length > 140
@@ -6449,7 +6470,7 @@ function pinLabel(pin) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Pinned · " + who + ": " + text +
-    (p.edited ? " (edited)" : "");
+    (p.edited ? " (edited)" : "") + origin;
 }
 function canPinEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6478,7 +6499,7 @@ function pinHasMedia(pin) {
      p.attachment_count));
 }
 function filterPins(pins, floor, query, role, media,
-    retainedIds) {
+    retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var wantRole = role === "user" ? "you" : role;
@@ -6516,13 +6537,17 @@ function filterPins(pins, floor, query, role, media,
           pinHasMedia(pin)) return;
     }
     if (q) {
+      var deviceName = (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(pin.device, presenceRaw) : "";
       var hay = [
-        gone ? pinLabel(pin)
+        gone ? pinLabel(pin, presenceRaw)
           : (pin.role === "devon" ? "devon" : "you"),
         gone ? "" : pin.text,
         gone ? "" : (pin.attachment_name || ""),
         gone ? "" : (pin.attachment_kind || ""),
         pin.edited === true ? "edited" : "",
+        deviceName,
         isRetained ? "retained" : "outside retained",
       ].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return;
@@ -6594,16 +6619,21 @@ function cleanSavedItem(raw) {
   var savedTs = (typeof raw.saved_ts === "number" &&
     isFinite(raw.saved_ts) && raw.saved_ts > 0)
     ? raw.saved_ts : 0;
+  var device = (typeof raw.device === "string" &&
+    /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
+    ? raw.device : "";
   if (raw.deleted === true) {
     var gone = { id: raw.id, deleted: true };
     if (seq) gone.seq = seq;
     if (savedTs) gone.saved_ts = savedTs;
+    if (device) gone.device = device;
     return gone;
   }
   if (raw.unavailable === true) {
     var aged = { id: raw.id, unavailable: true };
     if (seq) aged.seq = seq;
     if (savedTs) aged.saved_ts = savedTs;
+    if (device) aged.device = device;
     return aged;
   }
   var role = raw.role === "user" ? "you" : raw.role;
@@ -6614,6 +6644,7 @@ function cleanSavedItem(raw) {
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
   if (savedTs) out.saved_ts = savedTs;
+  if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
     out.attachment_name = raw.attachment_name.slice(0, 200);
@@ -6642,13 +6673,20 @@ function cleanSaved(raw) {
   });
   return out;
 }
-function savedLabel(item) {
+function savedLabel(item, presenceRaw) {
   var p = cleanSavedItem(item);
   if (!p) return "";
-  if (p.deleted) return "Saved message was deleted.";
+  var deviceName = (typeof deviceLabelFor ===
+      "function")
+    ? deviceLabelFor(p.device, presenceRaw) : "";
+  var origin = deviceName
+    ? " · saved on " + deviceName : "";
+  if (p.deleted) {
+    return "Saved message was deleted." + origin;
+  }
   if (p.unavailable) {
     return "Saved message is no longer in the " +
-      "synced transcript.";
+      "synced transcript." + origin;
   }
   var who = p.role === "devon" ? "Devon" : "you";
   var text = p.text.split(String.fromCharCode(10))
@@ -6665,7 +6703,7 @@ function savedLabel(item) {
   else if (media) text = text + " " + media;
   if (!text) text = "(no text)";
   return "Saved · " + who + ": " + text +
-    (p.edited ? " (edited)" : "");
+    (p.edited ? " (edited)" : "") + origin;
 }
 function canSaveEntry(entry) {
   return !!(entry && typeof entry.id === "string" &&
@@ -6699,7 +6737,7 @@ function savedHasMedia(item) {
      p.attachment_count));
 }
 function filterSaved(saved, floor, query, role, media,
-    retainedIds) {
+    retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
     ? "" : query).trim().toLowerCase().slice(0, 200);
   var wantRole = role === "user" ? "you" : role;
@@ -6737,13 +6775,17 @@ function filterSaved(saved, floor, query, role, media,
           savedHasMedia(item)) return;
     }
     if (q) {
+      var deviceName = (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw) : "";
       var hay = [
-        gone ? savedLabel(item)
+        gone ? savedLabel(item, presenceRaw)
           : (item.role === "devon" ? "devon" : "you"),
         gone ? "" : item.text,
         gone ? "" : (item.attachment_name || ""),
         gone ? "" : (item.attachment_kind || ""),
         item.edited === true ? "edited" : "",
+        deviceName,
         isRetained ? "retained" : "outside retained",
       ].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return;
@@ -9905,7 +9947,7 @@ function marksSnapshotPreview(item) {
   return marksPreview(preview);
 }
 function buildMarksOverview(entries, saved, pins,
-    reactions, floor, query, kind, tz) {
+    reactions, floor, query, kind, tz, presenceRaw) {
   var fl = (typeof floor === "number" && floor > 0)
     ? Math.floor(floor) : 0;
   var q = String(query || "").trim().toLowerCase()
@@ -9936,6 +9978,10 @@ function buildMarksOverview(entries, saved, pins,
     noteKind(item.id, "saved");
     rows.push({ kind: "saved", entryId: item.id,
       preview: marksSnapshotPreview(item),
+      deviceName: (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw)
+        : "",
       retained: !!retained[item.id],
       gone: item.deleted === true ||
         item.unavailable === true });
@@ -9944,6 +9990,10 @@ function buildMarksOverview(entries, saved, pins,
     noteKind(item.id, "pinned");
     rows.push({ kind: "pinned", entryId: item.id,
       preview: marksSnapshotPreview(item),
+      deviceName: (typeof deviceLabelFor ===
+          "function")
+        ? deviceLabelFor(item.device, presenceRaw)
+        : "",
       retained: !!retained[item.id],
       gone: item.deleted === true ||
         item.unavailable === true });
@@ -9992,6 +10042,7 @@ function buildMarksOverview(entries, saved, pins,
     if (!q) return true;
     var hay = (row.kind + " " + (row.emoji || "") +
       " " + row.preview + " " +
+      (row.deviceName || "") + " " +
       (row.retained ? "retained"
         : "outside retained") + " " +
       (row.gone ? "deleted aged-out" : ""))
@@ -10061,6 +10112,11 @@ function marksRowLabel(row) {
   var parts = [(names[row.kind] || row.kind) +
     (row.emoji ? " " + row.emoji : "")];
   parts.push(row.preview);
+  if (row.deviceName) {
+    parts.push((row.kind === "pinned"
+      ? "pinned on " : "saved on ") +
+      row.deviceName);
+  }
   if (row.when) parts.push(row.when);
   parts.push(row.retained
     ? "in this browser's retained window"
@@ -13159,7 +13215,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
   }
   function setPin(id, want) {
     return api("/console/transcript/pin", {
-      method: "POST", body: { id: id, pinned: want },
+      method: "POST", body: { id: id, pinned: want,
+        device: placeDevice() },
     }).then(function (d) {
       chatPins = cleanPins(d && d.pins);
       renderPins();
@@ -13192,7 +13249,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var panel = filterPins(chatPins, chatSyncFloor,
       search ? search.value : "",
       role ? role.value : "all",
-      media ? media.value : "all", retainedIds);
+      media ? media.value : "all", retainedIds,
+      presenceSynced);
     var status = $("chat-pin-status");
     if (status) {
       status.textContent = pinnedSearchHeader(panel);
@@ -13205,7 +13263,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     panel.items.forEach(function (pin) {
       var item = el("div", "chat-pin-item");
       var jump = el("button", "chat-pin-jump",
-        pinLabel(pin) + (pin.retained ? ""
+        pinLabel(pin, presenceSynced) +
+        (pin.retained ? ""
           : " · outside this browser's retained window"));
       jump.type = "button";
       jump.addEventListener("click", function () {
@@ -13354,6 +13413,12 @@ function searchFilterStatusText(rawQuery, rawFilters,
   reminderNameRender = function () {
     renderReminders();
   };
+  savedNameRender = function () {
+    renderSaved();
+  };
+  pinNameRender = function () {
+    renderPins();
+  };
   outboxSyncDrop = function (ids) {
     var before = outbox.length;
     outbox = outbox.filter(function (q) {
@@ -13414,7 +13479,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
   };
   function setSaved(id, want) {
     return api("/console/transcript/save", {
-      method: "POST", body: { id: id, saved: want },
+      method: "POST", body: { id: id, saved: want,
+        device: placeDevice() },
     }).then(function (d) {
       chatSaved = cleanSaved(d && d.saved_list);
       renderSaved();
@@ -13454,7 +13520,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     var panel = filterSaved(chatSaved, chatSyncFloor,
       search ? search.value : "",
       role ? role.value : "all",
-      media ? media.value : "all", retainedIds);
+      media ? media.value : "all", retainedIds,
+      presenceSynced);
     var status = $("chat-saved-status");
     if (status) {
       status.textContent = savedSearchHeader(panel);
@@ -13472,7 +13539,8 @@ function searchFilterStatusText(rawQuery, rawFilters,
     panel.items.forEach(function (item) {
       var row = el("div", "chat-saved-item");
       var jump = el("button", "chat-saved-jump",
-        savedLabel(item) + (item.retained ? ""
+        savedLabel(item, presenceSynced) +
+        (item.retained ? ""
           : " · outside this browser's retained window"));
       jump.type = "button";
       jump.addEventListener("click", function () {
@@ -18646,7 +18714,8 @@ function lightboxDownloadName(m){
     renderHomeOverview();
     var ov0 = buildMarksOverview(chatTranscript,
       chatSaved, chatPins, chatReactions,
-      chatSyncFloor, "", "all", chatTimezone);
+      chatSyncFloor, "", "all", chatTimezone,
+      presenceSynced);
     var toggle = $("chat-marks-toggle");
     if (toggle) {
       toggle.textContent = ov0.total
@@ -18663,7 +18732,8 @@ function lightboxDownloadName(m){
     var ov = buildMarksOverview(chatTranscript,
       chatSaved, chatPins, chatReactions,
       chatSyncFloor, search ? search.value : "",
-      kind ? kind.value : "all", chatTimezone);
+      kind ? kind.value : "all", chatTimezone,
+      presenceSynced);
     var head = $("chat-marks-head");
     head.textContent = "";
     marksOverviewLines(ov).forEach(function (line) {
@@ -18901,7 +18971,8 @@ function lightboxDownloadName(m){
       undeliveredSyncItems(), presenceSynced),
       marks: buildMarksOverview(chatTranscript,
         chatSaved, chatPins, chatReactions,
-        chatSyncFloor, "", "all", chatTimezone),
+        chatSyncFloor, "", "all", chatTimezone,
+        presenceSynced),
       activity: buildActivityOverview(chatTranscript,
         chatSyncFloor, chatTimezone,
         Date.now() / 1000, "", "all", "all"),
