@@ -90,6 +90,7 @@ from ..version import __version__
 
 __all__ = [
     "APIServer",
+    "RawResponse",
     "DEFAULT_GRANT",
     "DEFAULT_PRINCIPAL",
     "OWNER_PRINCIPAL",
@@ -210,6 +211,39 @@ DEFAULT_PRINCIPAL = Principal(name="local", grant=DEFAULT_GRANT)
 
 
 _CONSOLE_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+_CONSOLE_MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+#: Largest media body the console bridge will relay (matches the
+#: adapter's NM_SOCIAL_CHAT_WEB_MAX_MEDIA_BYTES default). A larger
+#: upstream body is an honest 502, never a truncated "success".
+_CONSOLE_MEDIA_MAX_BYTES = 25_000_000
+
+#: Content types relayed under their own name; anything else from
+#: upstream is downgraded to an opaque download.
+_CONSOLE_MEDIA_MIME_ALLOW = frozenset({
+    "image/png", "image/jpeg", "image/gif", "image/webp",
+    "image/avif", "image/bmp",
+    "audio/mpeg", "audio/ogg", "audio/wav", "audio/x-wav",
+    "audio/webm", "audio/mp4", "audio/aac", "audio/flac",
+    "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+    "application/pdf", "text/plain", "application/zip",
+    "application/octet-stream",
+})
+
+
+@dataclass
+class RawResponse:
+    """A non-JSON dispatch payload: exact bytes + content type.
+
+    The HTTP handler sends these verbatim (media relay); every other
+    route keeps the JSON shape. Headers here are additive — the
+    security-header block still applies on top.
+    """
+
+    body: bytes
+    content_type: str = "application/octet-stream"
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 def _validate_console_origin(origin: str) -> tuple[str, bool]:
@@ -801,6 +835,100 @@ class APIServer:
                          "error": "Devon's console returned a "
                                   "non-JSON reply"}
         return status, _redact_secret(payload, self._console_token)
+
+    def _console_media_call(self, media_id: str,
+                            range_header: str = "",
+                            ) -> tuple[int, Any]:
+        """Relay one media reply's bytes from the console adapter.
+
+        Same honesty rules as :meth:`_console_call`: distinct codes
+        for unconfigured / misconfigured / unreachable / auth, the
+        console credential and origin never reach the browser, and
+        expired media is a distinct 410 ``media_unavailable`` — not a
+        generic upstream failure. The browser authenticates to this
+        API with its owner header and receives a blob; no credential
+        ever rides a media URL.
+        """
+        if self._console_misconfigured:
+            return 503, {"ok": False, "code": "console_misconfigured",
+                         "error": "web console bridge is misconfigured "
+                                  "on the server (invalid console origin)"}
+        if not self.console_origin:
+            return 503, {"ok": False, "code": "console_not_configured",
+                         "error": "web console is not configured: enable "
+                                  "chat.web_console_enabled and run the "
+                                  "bot process with the web surface"}
+        headers = {"Accept": "*/*"}
+        if self._console_token:
+            headers["X-Console-Token"] = self._console_token
+        if range_header and re.match(r"^bytes=\d*-\d*$",
+                                     range_header.strip()):
+            headers["Range"] = range_header.strip()
+        request = urllib.request.Request(
+            self.console_origin + "/console/media?id=" + media_id,
+            method="GET", headers=headers)
+        try:
+            with urllib.request.urlopen(
+                    request, timeout=self.console_timeout) as resp:
+                raw = resp.read(_CONSOLE_MEDIA_MAX_BYTES + 1)
+                status = resp.status
+                upstream_headers = resp.headers
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403:
+                return 502, {"ok": False, "code": "console_auth_failed",
+                             "error": "Devon's console rejected the "
+                                      "server-side console credential; "
+                                      "check chat.web_console_token "
+                                      "matches in both processes"}
+            if exc.code in (404, 410):
+                return 410, {"ok": False, "code": "media_unavailable",
+                             "error": "this media expired or is no "
+                                      "longer available"}
+            if exc.code == 416:
+                return 416, {"ok": False, "code": "media_range_invalid",
+                             "error": "that byte range is outside "
+                                      "this media"}
+            return 502, {"ok": False, "code": "console_upstream_error",
+                         "error": f"Devon's console answered "
+                                  f"{exc.code} for GET /console/media"}
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return 503, {"ok": False, "code": "console_unreachable",
+                         "error": "Devon's console is unreachable: is "
+                                  "the bot process running with the "
+                                  "web surface enabled?"}
+        if len(raw) > _CONSOLE_MEDIA_MAX_BYTES:
+            return 502, {"ok": False, "code": "console_upstream_error",
+                         "error": "Devon's console media reply was "
+                                  "oversized"}
+        mime = str(upstream_headers.get("Content-Type", "")
+                   ).split(";", 1)[0].strip().lower()
+        if mime not in _CONSOLE_MEDIA_MIME_ALLOW:
+            mime = "application/octet-stream"
+        # Rebuild the disposition from a sanitized filename: upstream
+        # header text is never relayed verbatim into a response.
+        disposition = str(
+            upstream_headers.get("Content-Disposition", ""))
+        name_match = re.search(r'filename="([^"]{1,200})"', disposition)
+        name = "".join(
+            c for c in (name_match.group(1) if name_match else "media")
+            if c.isprintable() and c not in '"\\/').strip(" .")[:120]
+        inline = disposition.lower().startswith("inline") and (
+            mime.startswith(("image/", "audio/", "video/"))
+            or mime == "application/pdf")
+        extra = {
+            "Content-Disposition":
+                f'{"inline" if inline else "attachment"}; '
+                f'filename="{name or "media"}"',
+            "Accept-Ranges": "bytes",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        }
+        content_range = str(
+            upstream_headers.get("Content-Range", "")).strip()
+        if status == 206 and re.match(
+                r"^bytes \d+-\d+/\d+$", content_range):
+            extra["Content-Range"] = content_range
+        return status, RawResponse(body=raw, content_type=mime,
+                                   headers=extra)
 
     def dispatch(
         self,
@@ -1589,6 +1717,20 @@ class APIServer:
                            query: dict[str, str]) -> Any:
             return _console_poll("/console/typing", query)
 
+        @self.route("GET", "/console/media",
+                    description="Fetch one Devon web-console media "
+                                "reply by opaque id (owner only)")
+        def console_media(body: dict[str, Any],
+                          query: dict[str, str],
+                          headers: dict[str, str] | None = None) -> Any:
+            server._require_owner()
+            media_id = str(query.get("id", "") or "")
+            if not _CONSOLE_MEDIA_ID_RE.match(media_id):
+                return 400, {"ok": False, "code": "invalid_media_id",
+                             "error": "invalid media id"}
+            return server._console_media_call(
+                media_id, (headers or {}).get("range", ""))
+
         @self.route("POST", "/memory/remember", description="Store a memory record")
         def remember(body: dict[str, Any], query: dict[str, str]) -> dict[str, Any]:
             _require_capability(server._current_principal(),
@@ -2108,6 +2250,27 @@ def _make_handler(server: APIServer) -> type[BaseHTTPRequestHandler]:
         def _respond(self, status: int, payload: Any, *,
                      extra_headers: dict[str, str] | None = None,
                      problem: bool = False) -> None:
+            if isinstance(payload, RawResponse):
+                raw = payload.body
+                merged = {**payload.headers, **(extra_headers or {})}
+                self.send_response(status)
+                self.send_header("Content-Type", payload.content_type)
+                self.send_header("Content-Length", str(len(raw)))
+                self._send_security_headers(
+                    merged.pop("Content-Security-Policy", CSP))
+                request_id = getattr(self, "_request_id", "")
+                if request_id:
+                    self.send_header("X-Request-ID", request_id)
+                cors_origin = self._cors_origin()
+                if cors_origin:
+                    self.send_header("Access-Control-Allow-Origin",
+                                     cors_origin)
+                    self.send_header("Vary", "Origin")
+                for name, value in merged.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             raw = json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             if problem:

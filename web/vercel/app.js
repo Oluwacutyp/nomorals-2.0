@@ -11,6 +11,8 @@
  *        this tab's own reply cursor — concurrent tabs each receive
  *        the complete stream instead of splitting parts between them
  *   GET  /console/typing?session_id=... -> {ok, typing}
+ *   GET  /console/media?id=... -> media bytes (owner only); fetched
+ *        as a blob with the Authorization header, never a token URL
  *                      (same memory/settings/commands as chat), bridged
  *                      by the API server to the bot process console;
  *                      NOT the raw model router (POST /chat).
@@ -179,6 +181,41 @@
     });
   }
 
+  /* Binary twin of api(): media bytes with the same owner header.
+   * The reply becomes a blob object URL for <img>/<audio>/<video> or
+   * a download link — the token never rides a URL an element loads. */
+  function apiBlob(path) {
+    var base;
+    if (settings.mode === "proxy") {
+      base = "/api";
+    } else {
+      if (!settings.apiBase) {
+        return Promise.reject(new Error(
+          "No API address saved. Open Settings and enter Devon's API address."));
+      }
+      base = settings.apiBase;
+    }
+    var headers = {};
+    if (settings.token) headers["Authorization"] = "Bearer " + settings.token;
+    return fetch(base + path, { method: "GET", headers: headers })
+      .then(function (resp) {
+        if (!resp.ok) {
+          return resp.text().then(function (raw) {
+            var data = null;
+            try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
+            var described = describeApiError(
+              resp.status, data, "GET", path, settings.mode);
+            var err = new Error(resp.status === 410
+              ? "this media expired or is no longer available"
+              : described.message);
+            err.status = resp.status; err.code = described.code;
+            throw err;
+          });
+        }
+        return resp.blob();
+      });
+  }
+
   /* Tokenless probe: is anything answering at the address at all? */
   function probeLive() {
     return api("/live", { method: "GET" });
@@ -260,7 +297,9 @@
         if (Array.isArray(saved.transcript)) {
           chatTranscript = saved.transcript.filter(function (r) {
             return r && (r.role === "user" || r.role === "devon") &&
-              typeof r.text === "string";
+              typeof r.text === "string" &&
+              (!r.media || (typeof r.media === "object" &&
+                typeof r.media.id === "string"));
           }).slice(-100);
         }
         /* saved.sessionId (pre per-tab builds) is deliberately not
@@ -305,6 +344,72 @@
     }
   }
 
+  /* A media reply part: fetch the bytes with the owner header and
+   * render by kind — image inline, audio/video playable, anything
+   * else a download link. Expired/unavailable media says so in the
+   * bubble instead of leaving a blank or a bare [media] line. The
+   * transcript keeps the media descriptor (opaque id only), so a
+   * reload re-fetches while it is still within its server TTL. */
+  function chatAddMedia(media, persist) {
+    media = media || {};
+    var kind = media.kind || media.media_kind || "document";
+    var name = String(media.name || "file");
+    var caption = String(media.caption || "");
+    var log = $("chat-log");
+    var row = el("div", "chat-row devon");
+    row.appendChild(el("div", "chat-who", "Devon"));
+    var bubble = el("div", "chat-bubble chat-media");
+    var label = el("div", "chat-media-label",
+      (caption ? caption + "\n" : "") + "Loading " + name + "…");
+    bubble.appendChild(label);
+    row.appendChild(bubble);
+    log.appendChild(row);
+    log.scrollTop = log.scrollHeight;
+    if (persist !== false) {
+      chatTranscript.push({
+        role: "devon",
+        text: (caption ? caption + " " : "") +
+          "[" + kind + ": " + name + "]",
+        media: { id: String(media.id || ""), kind: kind, name: name,
+                 caption: caption, mime: String(media.mime || "") },
+      });
+      saveChatState();
+    }
+    if (!media.id) {
+      label.textContent = (caption ? caption + "\n" : "") +
+        "Media unavailable: no media id was supplied.";
+      return;
+    }
+    apiBlob("/console/media?id=" + encodeURIComponent(media.id))
+      .then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        var node;
+        if (kind === "image") {
+          node = el("img", "chat-media-img");
+          node.alt = caption || name;
+        } else if (kind === "audio") {
+          node = el("audio", "chat-media-audio");
+          node.controls = true;
+        } else if (kind === "video") {
+          node = el("video", "chat-media-video");
+          node.controls = true;
+        } else {
+          node = el("a", "chat-media-download",
+            "Download " + name);
+          node.download = name;
+        }
+        node.src = url;
+        if (node.tagName === "A") node.href = url;
+        label.textContent = caption;
+        bubble.appendChild(node);
+        log.scrollTop = log.scrollHeight;
+      })
+      .catch(function (err) {
+        label.textContent = (caption ? caption + "\n" : "") +
+          "Media unavailable: " + err.message;
+      });
+  }
+
   /* One poll drains this tab's reply parts + typing. The session id
    * selects this tab's own cursor server-side, so another tab
    * polling at the same time receives its own complete stream and
@@ -318,7 +423,13 @@
         chatAdd("devon", "(" + resp.dropped + " earlier reply part(s) " +
           "expired before this tab read them.)", false);
       }
-      parts.forEach(function (part) { chatAdd("devon", String(part)); });
+      parts.forEach(function (part) {
+        if (part && typeof part === "object" && part.kind === "media") {
+          chatAddMedia(part.media || {});
+        } else {
+          chatAdd("devon", String(part));
+        }
+      });
       if (parts.length) chatWaitingSince = 0;
       return api("/console/typing" + q).then(function (t) {
         if (t && t.typing) {
@@ -917,7 +1028,10 @@
 
   loadChatState();
   if (chatTranscript.length) {
-    chatTranscript.forEach(function (r) { chatAdd(r.role, r.text, false); });
+    chatTranscript.forEach(function (r) {
+      if (r.media) chatAddMedia(r.media, false);
+      else chatAdd(r.role, r.text, false);
+    });
     scheduleConsolePoll(); /* drain any reply that landed while away */
   } else {
     chatAdd("devon", "Hi — I'm Devon, the real one: same memory, settings " +

@@ -205,6 +205,12 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
   word-break: break-word;
 }
 .chat-row.user .chat-bubble { background: var(--accent-soft); }
+.chat-media-img, .chat-media-video {
+  max-width: 100%; border-radius: 10px; display: block; margin-top: 6px;
+}
+.chat-media-audio { width: 100%; margin-top: 6px; }
+.chat-media-download { display: inline-block; margin-top: 6px; }
+.chat-media-label { white-space: pre-wrap; }
 .chat-row-meta {
   font-size: 12px;
   color: var(--faint);

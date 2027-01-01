@@ -126,8 +126,10 @@ class ConsolePageTests(unittest.TestCase):
             caption="here")
         parts = adapter.take_parts("web:console")
         self.assertEqual(len(parts), 1)
-        self.assertNotIn("/srv/private", parts[0])
-        self.assertIn("[media]", parts[0])
+        self.assertNotIn("/srv/private", str(parts[0]))
+        # Missing file: honest unavailable note, never a bare [media].
+        self.assertIn("media unavailable", parts[0])
+        self.assertIn("here", parts[0])
 
 
 class _StubConsole(BaseHTTPRequestHandler):

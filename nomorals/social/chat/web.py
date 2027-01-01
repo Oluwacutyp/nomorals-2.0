@@ -28,6 +28,13 @@ its own HTTP in-process). Endpoints, all JSON:
 * ``GET /console/typing?session_id=...`` — whether a typing indicator
   should render (conversation-level state; the session id only keeps
   that session's cursor registration alive).
+* ``GET /console/media?id=...`` — the bytes behind a media reply part.
+  ``send_media`` captures a structured part (opaque id, kind, mime,
+  display name, size, caption — never the server path); the browser
+  fetches the bytes with its token in a header (never the URL) and
+  renders image/audio/video inline or a download link for documents.
+  The registry is bounded (items, bytes, TTL); expired or vanished
+  media answers an honest 410, never a silent blank.
 * ``GET /health`` — ``{"ok": true, "platform": "web"}``.
 * ``GET /`` and ``GET /console`` — the console page itself (static,
   secret-free; the page sends the token in the ``X-Console-Token``
@@ -43,7 +50,10 @@ from __future__ import annotations
 
 import hmac
 import json
+import mimetypes
+import os
 import re
+import secrets
 import threading
 import time
 import urllib.parse
@@ -69,6 +79,8 @@ main{max-width:820px;margin:0 auto;padding:20px}
 form{display:flex;gap:8px;margin-top:14px}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
 button{border-radius:10px;padding:0 18px;cursor:pointer}#meta{color:#9fb0c0;min-height:1.4em;margin-top:8px}
 input[type=password]{width:100%;padding:10px;border-radius:10px;margin:8px 0}
+.row img,.row video{max-width:100%;border-radius:10px;display:block}
+.row audio{width:100%}.row a{color:#9fc3ff}
 </style></head><body><main>
 <h1>Devon</h1>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
@@ -90,6 +102,28 @@ function add(who,text){var d=document.createElement("div");d.className="row "+wh
 d.textContent=text;log.appendChild(d);window.scrollTo(0,document.body.scrollHeight);
 try{var h=JSON.parse(sessionStorage.getItem("devon.console.log")||"[]");
 h.push([who,text]);sessionStorage.setItem("devon.console.log",JSON.stringify(h.slice(-100)));}catch(e){}}
+function addMedia(m){var d=document.createElement("div");d.className="row devon";
+var label=document.createElement("div");
+label.textContent=(m.caption?m.caption+"\n":"")+"Loading "+(m.name||"media")+"…";
+d.appendChild(label);log.appendChild(d);
+var headers={};if(tok())headers["X-Console-Token"]=tok();
+fetch("/console/media?id="+encodeURIComponent(m.id),{headers:headers})
+.then(function(r){if(!r.ok)throw new Error(r.status===410?
+"this media expired or is no longer available":"console answered "+r.status);
+return r.blob();}).then(function(b){var url=URL.createObjectURL(b);var node;
+if(m.kind==="image"){node=document.createElement("img");node.alt=m.caption||m.name||"image from Devon";}
+else if(m.kind==="audio"){node=document.createElement("audio");node.controls=true;}
+else if(m.kind==="video"){node=document.createElement("video");node.controls=true;}
+else{node=document.createElement("a");node.textContent="Download "+(m.name||"file");
+node.download=m.name||"download";}
+node.src=url;if(node.tagName==="A")node.href=url;
+label.textContent=m.caption||"";d.appendChild(node);
+window.scrollTo(0,document.body.scrollHeight);})
+.catch(function(e){label.textContent=(m.caption?m.caption+"\n":"")+
+"Media unavailable: "+e.message;});
+try{var h=JSON.parse(sessionStorage.getItem("devon.console.log")||"[]");
+h.push(["devon",(m.caption?m.caption+" ":"")+"["+(m.kind||"media")+": "+(m.name||"file")+"]"]);
+sessionStorage.setItem("devon.console.log",JSON.stringify(h.slice(-100)));}catch(e){}}
 try{JSON.parse(sessionStorage.getItem("devon.console.log")||"[]").forEach(function(r){
 var d=document.createElement("div");d.className="row "+r[0];d.textContent=r[1];log.appendChild(d);});}catch(e){}
 function call(path,opts){opts=opts||{};opts.headers={"Content-Type":"application/json"};
@@ -101,7 +135,7 @@ meta.textContent="Console token needed or rejected — enter it above. It stays 
 else meta.textContent="That did not reach Devon: "+e.message;}
 function poll(){return call("/console/parts?session_id="+encodeURIComponent(sid)).then(function(d){
 if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before this tab read them.)");
-(d.parts||[]).forEach(function(p){add("devon",p);});
+(d.parts||[]).forEach(function(p){if(p&&typeof p==="object"&&p.kind==="media")addMedia(p.media||{});else add("devon",String(p));});
 return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function(t){
 meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
 document.getElementById("savetoken").onclick=function(){
@@ -163,6 +197,93 @@ _SESSION_TTL_SECONDS = register_cap(
     protective=True,
 )
 
+#: Media reply bounds. A media part carries only an opaque id; the
+#: bytes stay server-side in a bounded registry until the browser
+#: fetches them with its token header. Oversized, expired, evicted or
+#: vanished media renders an honest unavailable note, never a blank.
+_MAX_MEDIA_BYTES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_MEDIA_BYTES",
+    25_000_000,
+    area="social",
+    what="largest media reply served to the web console, bytes",
+    protective=True,
+)
+
+_MAX_MEDIA_ITEMS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_MEDIA_ITEMS",
+    128,
+    area="social",
+    what="media replies retained for web-console fetching",
+    protective=True,
+)
+
+_MEDIA_TTL_SECONDS = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MEDIA_TTL_SECONDS",
+    3600,
+    area="social",
+    what="seconds a web-console media reply stays fetchable",
+    protective=True,
+)
+
+_MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+#: Content types the console will serve under their own name. Anything
+#: else (including a caller-asserted type outside this set) is served
+#: as an opaque download — never as HTML/script the browser would run.
+_MEDIA_MIME_ALLOW = frozenset({
+    "image/png", "image/jpeg", "image/gif", "image/webp",
+    "image/avif", "image/bmp",
+    "audio/mpeg", "audio/ogg", "audio/wav", "audio/x-wav",
+    "audio/webm", "audio/mp4", "audio/aac", "audio/flac",
+    "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+    "application/pdf", "text/plain", "application/zip",
+    "application/octet-stream",
+})
+
+_MEDIA_KIND_BY_MIME = (
+    ("image/", "image"), ("audio/", "audio"), ("video/", "video"),
+)
+
+
+def _media_mime(media: MediaRef) -> str:
+    """The served content type: asserted/guessed, allowlisted only."""
+    asserted = str(media.mime or "").split(";", 1)[0].strip().lower()
+    if asserted in _MEDIA_MIME_ALLOW:
+        return asserted
+    guessed, _enc = mimetypes.guess_type(
+        str(media.name or media.path or ""))
+    guessed = (guessed or "").lower()
+    if guessed in _MEDIA_MIME_ALLOW:
+        return guessed
+    return "application/octet-stream"
+
+
+def _media_kind(media: MediaRef, mime: str) -> str:
+    kind = str(media.kind or "").strip().lower()
+    if kind in ("voice",):
+        kind = "audio"
+    if kind in ("video_note",):
+        kind = "video"
+    if kind in ("image", "audio", "video"):
+        # Trust the bytes' type over the label when they disagree:
+        # an "image" that is really audio must not render as <img>.
+        for prefix, by_mime in _MEDIA_KIND_BY_MIME:
+            if mime.startswith(prefix):
+                return by_mime
+        return "document"
+    return "document"
+
+
+def _media_name(media: MediaRef, mime: str) -> str:
+    """A display/download name with no path, quotes or controls."""
+    raw = os.path.basename(str(media.name or media.path or ""))
+    name = "".join(c for c in raw if c.isprintable() and c not in '"\\/')
+    name = name.strip(" .")[:120]
+    if not name:
+        ext = mimetypes.guess_extension(mime) or ""
+        name = "media" + ext
+    return name
+
 
 class _ConsoleHandler(BaseHTTPRequestHandler):
     adapter: WebAdapter  # set per server instance
@@ -182,6 +303,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; "
             "style-src 'unsafe-inline'; connect-src 'self'; "
+            "img-src blob:; media-src blob:; "
             "base-uri 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(body)
@@ -277,6 +399,68 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "error": "bad token"})
             return
         adapter = self.adapter
+        if path == "/console/media":
+            query = urllib.parse.parse_qs(parsed.query)
+            media_id = query.get("id", [""])[0]
+            if not _MEDIA_ID_RE.match(media_id):
+                self._send_json(400, {"ok": False,
+                                      "error": "invalid media id",
+                                      "code": "invalid_media_id"})
+                return
+            found = adapter.media_bytes(media_id)
+            if found is None:
+                self._send_json(410, {
+                    "ok": False, "code": "media_unavailable",
+                    "error": "this media expired or is no longer "
+                             "available"})
+                return
+            body, mime, name, kind = found
+            total = len(body)
+            start, end, status = 0, total - 1, 200
+            range_header = self.headers.get("Range", "")
+            if range_header:
+                match = re.match(r"^bytes=(\d*)-(\d*)$",
+                                 range_header.strip())
+                if match and (match.group(1) or match.group(2)):
+                    if match.group(1):
+                        start = int(match.group(1))
+                        end = (int(match.group(2))
+                               if match.group(2) else total - 1)
+                    else:  # suffix range: last N bytes
+                        start = max(0, total - int(match.group(2)))
+                    if start > end or start >= total:
+                        self.send_response(416)
+                        self.send_header(
+                            "Content-Range", f"bytes */{total}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    end = min(end, total - 1)
+                    status = 206
+            chunk = body[start:end + 1]
+            disposition = ("inline" if kind in ("image", "audio",
+                                                "video")
+                           or mime == "application/pdf"
+                           else "attachment")
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(chunk)))
+            self.send_header(
+                "Content-Disposition",
+                f'{disposition}; filename="{name}"')
+            self.send_header("Accept-Ranges", "bytes")
+            if status == 206:
+                self.send_header(
+                    "Content-Range",
+                    f"bytes {start}-{end}/{total}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy", "default-src 'none'; sandbox")
+            self.end_headers()
+            self.wfile.write(chunk)
+            return
         if path in ("/console/parts", "/console/typing"):
             query = urllib.parse.parse_qs(parsed.query)
             session_id = query.get("session_id", [""])[0]
@@ -324,7 +508,10 @@ class WebAdapter(ChatAdapter):
         #: Bounded reply log per chat key: (sequence, text) oldest
         #: first. Sessions drain from their own cursor into this log,
         #: so concurrent tabs cannot steal parts from each other.
-        self._parts_log: dict[str, list[tuple[int, str]]] = {}
+        self._parts_log: dict[str, list[tuple[int, Any]]] = {}
+        #: Opaque media id -> fetchable reply bytes metadata. The
+        #: server path lives only here, never in a part or response.
+        self._media: dict[str, dict[str, Any]] = {}
         self._parts_seq: dict[str, int] = {}
         #: (chat key, session id) -> {"cursor": last delivered seq,
         #: "seen": last activity}. Session id "" is the legacy shared
@@ -399,17 +586,21 @@ class WebAdapter(ChatAdapter):
             from .numbered_actions import render_numbered
 
             text = render_numbered(text, buttons, chat.key)
+        self._append_part(chat, text)
+        self.stats["sent"] += 1
+        return SendResult(ok=True, platform=self.name,
+                          message_id=f"web-{int(time.time() * 1000)}")
+
+    def _append_part(self, chat: ChatRef, part: Any) -> None:
+        """One captured reply part (text string or media dict)."""
         with self._lock:
             seq = self._parts_seq.get(chat.key, 0) + 1
             self._parts_seq[chat.key] = seq
             log = self._parts_log.setdefault(chat.key, [])
-            log.append((seq, text))
+            log.append((seq, part))
             if _MAX_PARTS_RETAINED and len(log) > _MAX_PARTS_RETAINED:
                 del log[:len(log) - _MAX_PARTS_RETAINED]
             self._last_send[chat.key] = time.time()
-        self.stats["sent"] += 1
-        return SendResult(ok=True, platform=self.name,
-                          message_id=f"web-{int(time.time() * 1000)}")
 
     def _session_locked(self, key: str, session_id: str,
                         now: float) -> dict[str, float]:
@@ -451,7 +642,7 @@ class WebAdapter(ChatAdapter):
             self._session_locked(key, session_id, time.time())
 
     def drain_parts(self, key: str,
-                    session_id: str = "") -> tuple[list[str], int]:
+                    session_id: str = "") -> tuple[list[Any], int]:
         """Parts past this session's cursor, plus how many expired.
 
         Each session advances only its own cursor: two tabs polling
@@ -470,12 +661,12 @@ class WebAdapter(ChatAdapter):
             entry["cursor"] = float(self._parts_seq.get(key, 0))
             return parts, dropped
 
-    def take_parts(self, key: str, session_id: str = "") -> list[str]:
+    def take_parts(self, key: str, session_id: str = "") -> list[Any]:
         """Drain captured reply parts for one session (oldest first)."""
         return self.drain_parts(key, session_id)[0]
 
     def pending_parts(self, key: str,
-                      session_id: str = "") -> list[str]:
+                      session_id: str = "") -> list[Any]:
         """Peek at what this session would drain, without advancing."""
         with self._lock:
             entry = self._sessions.get((key, session_id))
@@ -528,10 +719,105 @@ class WebAdapter(ChatAdapter):
         return now < until
 
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
-                   parse_mode: str = "") -> SendResult:
-        # Never leak the server filesystem path to the browser.
-        text = "[media]" + (f" — {caption}" if caption else "")
-        return self.send(chat, text, reply_to="")
+                   parse_mode: str = "", reply_to: str = "") -> SendResult:
+        """Capture a media reply the browser can actually render.
+
+        The part carries an opaque id plus kind/mime/name/size/caption
+        — never the server path. Bytes are fetched separately from
+        ``GET /console/media`` with the token in a header, so no
+        credential rides a URL. View-once, missing, unreadable and
+        oversized media deliver an honest unavailable note instead of
+        a bare ``[media]`` line or a silent blank.
+        """
+        caption = str(caption or "")
+        reason = ""
+        size = 0
+        if getattr(media, "view_once", False):
+            reason = ("view-once media cannot be shown on the web "
+                      "console")
+        else:
+            try:
+                stat = os.stat(str(media.path or ""))
+                if not os.path.isfile(str(media.path or "")):
+                    reason = "the media file is no longer available"
+                else:
+                    size = int(stat.st_size)
+                    if _MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES:
+                        reason = (
+                            f"the media is too large for the web "
+                            f"console ({size} bytes, limit "
+                            f"{_MAX_MEDIA_BYTES})")
+            except OSError:
+                reason = "the media file is no longer available"
+        if reason:
+            text = f"[media unavailable: {reason}]"
+            if caption:
+                text += f" — {caption}"
+            return self.send(chat, text, reply_to=reply_to)
+        mime = _media_mime(media)
+        kind = _media_kind(media, mime)
+        name = _media_name(media, mime)
+        media_id = secrets.token_urlsafe(24)
+        now = time.time()
+        with self._lock:
+            if _MEDIA_TTL_SECONDS:
+                stale = [k for k, v in self._media.items()
+                         if now > v["expires"]]
+                for k in stale:
+                    del self._media[k]
+            self._media[media_id] = {
+                "path": str(media.path), "mime": mime, "kind": kind,
+                "name": name, "size": size,
+                "expires": now + (_MEDIA_TTL_SECONDS or 3600),
+                "seen": now,
+            }
+            if _MAX_MEDIA_ITEMS and len(self._media) > _MAX_MEDIA_ITEMS:
+                oldest = sorted(self._media.items(),
+                                key=lambda kv: kv[1]["seen"])
+                for k, _v in oldest[:len(self._media)
+                                     - _MAX_MEDIA_ITEMS]:
+                    if k != media_id:
+                        del self._media[k]
+        part = {"kind": "media", "media": {
+            "id": media_id, "media_kind": kind, "kind": kind,
+            "mime": mime, "name": name, "size": size,
+            "caption": caption,
+            "expires_in": int(_MEDIA_TTL_SECONDS or 3600),
+        }}
+        self._append_part(chat, part)
+        self.stats["sent"] += 1
+        return SendResult(ok=True, platform=self.name,
+                          message_id=f"web-{int(time.time() * 1000)}")
+
+    def media_bytes(self, media_id: str,
+                    ) -> tuple[bytes, str, str, str] | None:
+        """Bytes + mime + name + kind for one media id, or ``None``.
+
+        ``None`` covers unknown, expired, evicted, vanished and
+        grown-past-the-cap alike — the caller answers one honest
+        410 and no path or reason detail leaks to the browser.
+        """
+        now = time.time()
+        with self._lock:
+            entry = self._media.get(media_id)
+            if entry is None or now > entry["expires"]:
+                self._media.pop(media_id, None)
+                return None
+            entry = dict(entry)
+        try:
+            if not os.path.isfile(entry["path"]):
+                return None
+            size = os.path.getsize(entry["path"])
+            if _MAX_MEDIA_BYTES and size > _MAX_MEDIA_BYTES:
+                return None
+            with open(entry["path"], "rb") as handle:
+                body = handle.read(
+                    (_MAX_MEDIA_BYTES or size) + 1)
+        except OSError:
+            return None
+        if _MAX_MEDIA_BYTES and len(body) > _MAX_MEDIA_BYTES:
+            return None
+        return body, entry["mime"], entry["name"], entry["kind"]
 
     def console_url(self) -> str:
         """The base URL the browser console talks to."""

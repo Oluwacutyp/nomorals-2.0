@@ -216,8 +216,13 @@ as a header, never in the URL).
   log (500 parts retained, sessions capped and idle-expired), so no
   tab steals another's reply; a tab opened after a reply landed gets
   no replay, and expired parts are reported as dropped, not lost
-  silently. Media replies render as a
-  `[media]` line (server paths are never leaked to the browser).
+  silently. Media replies render for real: images inline, audio and
+  video playable, other files as download links. The part carries an
+  opaque id only (server paths are never leaked); bytes are fetched
+  from `GET /console/media` as a blob with the owner Authorization
+  header, never a token in a URL. Media is bounded (25 MB, 128 items,
+  1 h TTL by default); expired or oversized media renders an honest
+  unavailable note, and view-once media is refused on web.
 - The status view polls; it is not a live stream (see "What it is not").
 - The token is stored in the browser. That is the standard approach for a
   personal dashboard, but it means anyone with access to that browser
