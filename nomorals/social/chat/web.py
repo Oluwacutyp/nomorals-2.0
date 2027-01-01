@@ -23263,105 +23263,113 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                                  "was not sent"})
                 return
             claimed = True
-        if quote is not None:
-            fresh_quote = adapter.resolve_quote(quote["id"])
-            if fresh_quote is None or \
-                    fresh_quote.get("deleted") is True:
-                for stored in descriptors:
-                    adapter._drop_media_entry(stored["id"])
+        # Quote refresh + record + delivery are
+        # serialised against clear/edit/delete and
+        # other deliveries: none can land in the
+        # refresh-to-delivery gap and leave Devon
+        # holding cleared, edited-out or deleted
+        # words (or a stale quote); delivery order
+        # matches record order.
+        with adapter._reaction_delivery_lock:
+            if quote is not None:
+                fresh_quote = adapter.resolve_quote(quote["id"])
+                if fresh_quote is None or \
+                        fresh_quote.get("deleted") is True:
+                    for stored in descriptors:
+                        adapter._drop_media_entry(stored["id"])
+                    if claimed:
+                        adapter.release_send_claim(client_id)
+                    deleted = fresh_quote is not None
+                    self._send_json(400, {
+                        "ok": False,
+                        "code": "reply_target_deleted"
+                                if deleted else
+                                "reply_target_unknown",
+                        "error": "the message you are "
+                                 "replying to was deleted "
+                                 "\u2014 cancel the reply "
+                                 "and resend; nothing was "
+                                 "sent" if deleted else
+                                 "the message you are "
+                                 "replying to is not in the "
+                                 "synced transcript (it may "
+                                 "have been cleared or aged "
+                                 "out) \u2014 cancel the "
+                                 "reply and resend; nothing "
+                                 "was sent"})
+                    return
+                if fresh_quote != quote:
+                    # Parent edited mid-send: Devon and the
+                    # record get the current words, not the
+                    # superseded snapshot from intake.
+                    quote = fresh_quote
+                    from .notification_ledger import \
+                        redact_phones as _redact
+                    quoted_text = _redact(quote["text"])
+                    meta.pop("quoted_text_truncated", None)
+                    if quote.get("text_truncated") is True:
+                        quoted_text += "\u2026"
+                        meta["quoted_text_truncated"] = True
+                    meta["quoted_text"] = quoted_text
+                    meta["reply_to_text"] = quoted_text
+                    meta["reply_to_sender"] = {
+                        "id": quote["role"],
+                        "name": "Devon"
+                                if quote["role"] == "devon"
+                                else "you",
+                    }
+            message = ChatMessage(
+                chat=adapter.chat,
+                incoming=True,
+                text=text,
+                sender="you",
+                media=media_refs,
+                reply_to=quote["id"] if quote is not None else "",
+                message_id=f"web-{int(time.time() * 1000)}",
+                meta=meta,
+            )
+            if session_id:
+                # Register before delivery: the session cursor starts at
+                # the current end of the log, so the reply this message
+                # earns is always ahead of it, never replayed or missed.
+                adapter.note_session(adapter.chat.key, session_id)
+            # Record before delivery so the owner entry's seq precedes
+            # every reply part it earns; the id/seq let the sending
+            # browser tag its local copy for sync dedupe.
+            entry_text = text
+            if descriptors and not entry_text.strip():
+                entry_text = " ".join(
+                    f"[{d['kind']}: {d['name']}]" for d in descriptors)
+            try:
+                entry = adapter.record_transcript(
+                    "you", entry_text,
+                    media=descriptors or None,
+                    quote=quote, device=payload.get("device"),
+                    expected_epoch=intake_epoch)
+                if entry is not None:
+                    # Remember before delivery: the recorded
+                    # entry is the delivery claim a retry
+                    # dedupes against, and _deliver isolates
+                    # handler errors rather than raising here.
+                    adapter.remember_delivered(
+                        client_id, entry, descriptors, quote)
+            finally:
                 if claimed:
                     adapter.release_send_claim(client_id)
-                deleted = fresh_quote is not None
-                self._send_json(400, {
+            if entry is None:
+                for stored in descriptors:
+                    adapter._drop_media_entry(stored["id"])
+                self._send_json(409, {
                     "ok": False,
-                    "code": "reply_target_deleted"
-                            if deleted else
-                            "reply_target_unknown",
-                    "error": "the message you are "
-                             "replying to was deleted "
-                             "\u2014 cancel the reply "
-                             "and resend; nothing was "
-                             "sent" if deleted else
-                             "the message you are "
-                             "replying to is not in the "
-                             "synced transcript (it may "
-                             "have been cleared or aged "
-                             "out) \u2014 cancel the "
-                             "reply and resend; nothing "
-                             "was sent"})
+                    "code": "transcript_cleared",
+                    "error": "the transcript was cleared on "
+                             "another device while this was "
+                             "sending \u2014 it was not sent; "
+                             "resend it if you still want "
+                             "Devon to see it"})
                 return
-            if fresh_quote != quote:
-                # Parent edited mid-send: Devon and the
-                # record get the current words, not the
-                # superseded snapshot from intake.
-                quote = fresh_quote
-                from .notification_ledger import \
-                    redact_phones as _redact
-                quoted_text = _redact(quote["text"])
-                meta.pop("quoted_text_truncated", None)
-                if quote.get("text_truncated") is True:
-                    quoted_text += "\u2026"
-                    meta["quoted_text_truncated"] = True
-                meta["quoted_text"] = quoted_text
-                meta["reply_to_text"] = quoted_text
-                meta["reply_to_sender"] = {
-                    "id": quote["role"],
-                    "name": "Devon"
-                            if quote["role"] == "devon"
-                            else "you",
-                }
-        message = ChatMessage(
-            chat=adapter.chat,
-            incoming=True,
-            text=text,
-            sender="you",
-            media=media_refs,
-            reply_to=quote["id"] if quote is not None else "",
-            message_id=f"web-{int(time.time() * 1000)}",
-            meta=meta,
-        )
-        if session_id:
-            # Register before delivery: the session cursor starts at
-            # the current end of the log, so the reply this message
-            # earns is always ahead of it, never replayed or missed.
-            adapter.note_session(adapter.chat.key, session_id)
-        # Record before delivery so the owner entry's seq precedes
-        # every reply part it earns; the id/seq let the sending
-        # browser tag its local copy for sync dedupe.
-        entry_text = text
-        if descriptors and not entry_text.strip():
-            entry_text = " ".join(
-                f"[{d['kind']}: {d['name']}]" for d in descriptors)
-        try:
-            entry = adapter.record_transcript(
-                "you", entry_text,
-                media=descriptors or None,
-                quote=quote, device=payload.get("device"),
-                expected_epoch=intake_epoch)
-            if entry is not None:
-                # Remember before delivery: the recorded
-                # entry is the delivery claim a retry
-                # dedupes against, and _deliver isolates
-                # handler errors rather than raising here.
-                adapter.remember_delivered(
-                    client_id, entry, descriptors, quote)
-        finally:
-            if claimed:
-                adapter.release_send_claim(client_id)
-        if entry is None:
-            for stored in descriptors:
-                adapter._drop_media_entry(stored["id"])
-            self._send_json(409, {
-                "ok": False,
-                "code": "transcript_cleared",
-                "error": "the transcript was cleared on "
-                         "another device while this was "
-                         "sending \u2014 it was not sent; "
-                         "resend it if you still want "
-                         "Devon to see it"})
-            return
-        adapter.deliver_in_epoch(
-            adapter._handler, message, intake_epoch)
+            adapter.deliver_in_epoch(
+                adapter._handler, message, intake_epoch)
         reply: dict[str, Any] = {"ok": True,
                                  "chat": message.chat.key,
                                  "entry_id": entry["id"],
@@ -23829,13 +23837,17 @@ class WebAdapter(ChatAdapter):
         #: conversation and are dropped, never
         #: resurrecting cleared words.
         self._delivery_local = threading.local()
-        #: Serialises reaction commit + runtime delivery
-        #: against clear-everywhere, delete, and other
-        #: reactions: delivery order matches stored
-        #: order, and a clear/delete landing mid-delivery
+        #: Serialises every runtime delivery (main send,
+        #: scheduled fire, reaction) commit + delivery
+        #: against clear-everywhere, edit, delete, and
+        #: other deliveries: delivery order matches
+        #: stored order, and a clear/edit/delete landing
+        #: in the record-to-delivery gap or mid-delivery
         #: waits for it and then wins instead of the
-        #: handler reply resurrecting cleared words.
-        #: Re-entrant: a handler may itself react/clear.
+        #: runtime seeing cleared/edited-out/deleted
+        #: words or the handler reply resurrecting them.
+        #: Re-entrant: a handler may itself send/react/
+        #: clear on the same thread.
         self._reaction_delivery_lock = threading.RLock()
         #: Pending scheduled sends [{id, text, send_at,
         #: created_ts, quote?}] held server-side until due,
@@ -25203,60 +25215,66 @@ class WebAdapter(ChatAdapter):
                             if i["id"] != item["id"]]
                         self._persist_scheduled_locked()
                     continue
-                with self._lock:
-                    quote = self._pending_quote_locked(
-                        item.get("quote"))
-                meta: dict[str, Any] = {
-                    "surface": "web-console",
-                    "web_client_id": item["id"],
-                    "scheduled_send_at": item["send_at"],
-                    "scheduled_late_seconds": max(
-                        0.0, now - item["send_at"]),
-                }
-                if quote is not None and \
-                        isinstance(quote.get("text"), str):
-                    from .notification_ledger import (
-                        redact_phones)
-                    quoted_text = redact_phones(quote["text"])
-                    if quote.get("text_truncated") is True:
-                        quoted_text += "…"
-                        meta["quoted_text_truncated"] = True
-                    meta["quoted_text"] = quoted_text
-                    meta["reply_to_text"] = quoted_text
-                    meta["reply_to_sender"] = {
-                        "id": quote["role"],
-                        "name": "Devon" if
-                        quote["role"] == "devon" else "you",
+                # Quote resolve + record + delivery are
+                # serialised against clear/edit/delete:
+                # none can land in the gap and leave the
+                # runtime holding cleared, edited-out or
+                # deleted words (or a stale quote).
+                with self._reaction_delivery_lock:
+                    with self._lock:
+                        quote = self._pending_quote_locked(
+                            item.get("quote"))
+                    meta: dict[str, Any] = {
+                        "surface": "web-console",
+                        "web_client_id": item["id"],
+                        "scheduled_send_at": item["send_at"],
+                        "scheduled_late_seconds": max(
+                            0.0, now - item["send_at"]),
                     }
-                message = ChatMessage(
-                    chat=self.chat, incoming=True,
-                    text=item["text"], sender="you",
-                    media=[],
-                    reply_to=quote["id"] if quote else "",
-                    message_id=f"web-{int(now * 1000)}",
-                    meta=meta)
-                entry = self.record_transcript(
-                    "you", item["text"], quote=quote,
-                    device=item.get("device"),
-                    expected_epoch=fire_epoch)
-                if entry is None:
-                    # Clear-everywhere landed mid-fire:
-                    # it wins this tick -- nothing
-                    # recorded or delivered with the
-                    # cleared quote. The item stays
-                    # pending and fires clean on the
-                    # next tick, quote unresolved.
-                    continue
-                self.remember_delivered(
-                    item["id"], entry, [], quote)
-                self.deliver_in_epoch(
-                    self._handler, message, fire_epoch)
-                with self._lock:
-                    self._scheduled = [
-                        i for i in self._scheduled
-                        if i["id"] != item["id"]]
-                    self._persist_scheduled_locked()
-                fired += 1
+                    if quote is not None and \
+                            isinstance(quote.get("text"), str):
+                        from .notification_ledger import (
+                            redact_phones)
+                        quoted_text = redact_phones(quote["text"])
+                        if quote.get("text_truncated") is True:
+                            quoted_text += "…"
+                            meta["quoted_text_truncated"] = True
+                        meta["quoted_text"] = quoted_text
+                        meta["reply_to_text"] = quoted_text
+                        meta["reply_to_sender"] = {
+                            "id": quote["role"],
+                            "name": "Devon" if
+                            quote["role"] == "devon" else "you",
+                        }
+                    message = ChatMessage(
+                        chat=self.chat, incoming=True,
+                        text=item["text"], sender="you",
+                        media=[],
+                        reply_to=quote["id"] if quote else "",
+                        message_id=f"web-{int(now * 1000)}",
+                        meta=meta)
+                    entry = self.record_transcript(
+                        "you", item["text"], quote=quote,
+                        device=item.get("device"),
+                        expected_epoch=fire_epoch)
+                    if entry is None:
+                        # Clear-everywhere landed mid-fire:
+                        # it wins this tick -- nothing
+                        # recorded or delivered with the
+                        # cleared quote. The item stays
+                        # pending and fires clean on the
+                        # next tick, quote unresolved.
+                        continue
+                    self.remember_delivered(
+                        item["id"], entry, [], quote)
+                    self.deliver_in_epoch(
+                        self._handler, message, fire_epoch)
+                    with self._lock:
+                        self._scheduled = [
+                            i for i in self._scheduled
+                            if i["id"] != item["id"]]
+                        self._persist_scheduled_locked()
+                    fired += 1
             finally:
                 with self._lock:
                     self._scheduled_firing.discard(item["id"])
@@ -26185,15 +26203,19 @@ class WebAdapter(ChatAdapter):
             self, entry_id: str,
             text: str,
             device: Any = None) -> tuple[int, dict[str, Any]]:
-        return self._mutate_transcript_entry(
-            entry_id, "edit", text, device=device)
+        # Wait out an in-flight delivery: the runtime
+        # is told the words as recorded, then the edit
+        # replaces them everywhere.
+        with self._reaction_delivery_lock:
+            return self._mutate_transcript_entry(
+                entry_id, "edit", text, device=device)
 
     def delete_transcript_entry(
             self, entry_id: str,
             device: Any = None) -> tuple[int, dict[str, Any]]:
-        # Wait out an in-flight reaction delivery: the
-        # runtime is told about a reaction that still
-        # exists, then the delete removes it.
+        # Wait out an in-flight delivery: the runtime
+        # is told about words/a reaction that still
+        # exist, then the delete removes them.
         with self._reaction_delivery_lock:
             return self._mutate_transcript_entry(
                 entry_id, "delete", device=device)
@@ -27725,9 +27747,10 @@ class WebAdapter(ChatAdapter):
         entry; synced browsers see the epoch change and drop their
         synced copy. Devon's memory and session are untouched.
         """
-        # Wait out an in-flight reaction delivery first:
-        # its handler reply must land (and be wiped here)
-        # rather than record into the cleared transcript.
+        # Wait out an in-flight delivery first: its
+        # handler reply must land (and be wiped here)
+        # rather than record into the cleared transcript,
+        # and no delivery may start with cleared words.
         with self._reaction_delivery_lock, self._lock:
             cleared_media: list[str] = []
             cleared_ids: list[str] = []
