@@ -227,7 +227,7 @@ mark.searchmark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 1px
 .reactbar{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
 button.reactbtn{padding:2px 8px;margin-top:0;margin-right:0}
 button.reactbtn.on{border-color:#e0a458;background:rgba(224,164,88,.18);color:#e8edf2}
-#clear,#clearall{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
+#clear,#clearall,#exportmd,#exportjson{margin-top:10px;background:none;color:#9fb0c0;border:1px solid #33404e;padding:6px 12px}
 </style></head><body><main>
 <h1>Devon</h1>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
@@ -246,6 +246,8 @@ aria-label="Search transcript" autocomplete="off">
 <div id="log" aria-live="polite"></div><div id="meta" role="status"></div>
 <button id="clear" type="button">Clear this browser</button>
 <button id="clearall" type="button">Clear everywhere</button>
+<button id="exportmd" type="button">Export Markdown</button>
+<button id="exportjson" type="button">Export JSON</button>
 <div id="replybar" hidden><span id="replytext"></span>
 <button id="replycancel" type="button">Cancel reply</button></div>
 <form id="f"><textarea id="text" placeholder="Say something to Devon… (attach, paste or drop photos, files or voice notes too)" aria-label="Message to Devon"></textarea>
@@ -628,6 +630,188 @@ function queuedEntryText(label) {
   return "Queued — will send when Devon is reachable: " + label;
 }
 /* outbox:end */
+/* transcript-export:start — pure export logic, node-tested by
+ * extraction. Export covers only the retained transcript window
+ * kept in this browser (synced entries from other devices
+ * included); the header says so, so an export never claims to
+ * be Devon's memory or the full history. Every entry is rebuilt
+ * from safe fields only: attachment descriptors (id/kind/name/
+ * caption/mime/voice), never bytes, server paths or credentials;
+ * deleted entries export wordless; quote/pin/reaction/edit/
+ * undelivered/queued state rides along. */
+function exportTs(raw) {
+  return (typeof raw === "number" && isFinite(raw) &&
+    raw > 0 && raw < 4102444800) ? raw : 0;
+}
+function exportAttachment(raw) {
+  if (!raw || typeof raw !== "object" ||
+      typeof raw.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
+  var kind = ["image", "audio", "video", "document"]
+    .indexOf(raw.kind) >= 0 ? raw.kind : "document";
+  var out = { id: raw.id, kind: kind,
+    name: String(raw.name || "file").slice(0, 200),
+    caption: String(raw.caption || "").slice(0, 2000),
+    mime: String(raw.mime || "").slice(0, 100) };
+  if (raw.voice === true && kind === "audio") out.voice = true;
+  return out;
+}
+function buildTranscriptExport(entries, pins, reactions, floor,
+    exportedAt) {
+  var fl = (typeof floor === "number" && floor > 0)
+    ? Math.floor(floor) : 0;
+  var shownPins = visiblePins(pins, fl);
+  var pinnedIds = {};
+  shownPins.forEach(function (p) { pinnedIds[p.id] = true; });
+  var shownReactions = visibleReactions(reactions, fl);
+  var out = [];
+  (Array.isArray(entries) ? entries : []).forEach(function (e) {
+    if (!e || typeof e !== "object") return;
+    var role = e.role === "user" ? "you" : e.role;
+    if (role !== "you" && role !== "devon") return;
+    var seq = (typeof e.seq === "number" && e.seq > 0)
+      ? Math.floor(e.seq) : 0;
+    /* Words cleared from this browser (at/under the local
+     * floor) never export from a stale in-memory copy. */
+    if (seq && fl && seq <= fl) return;
+    var item = { role: role };
+    if (typeof e.id === "string" &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(e.id)) item.id = e.id;
+    if (seq) item.seq = seq;
+    var ts = exportTs(e.ts);
+    if (ts) {
+      item.ts = ts;
+      item.timestamp = new Date(ts * 1000).toISOString();
+    }
+    if (e.deleted === true) {
+      item.deleted = true;
+      item.text = "";
+      out.push(item);
+      return;
+    }
+    item.text = typeof e.text === "string"
+      ? e.text.slice(0, 20000) : "";
+    if (e.edited === true) item.edited = true;
+    if (e.undelivered === true) item.undelivered = true;
+    if (e.queued === true) item.queued = true;
+    var q = cleanQuote(e.quote);
+    if (q && q.id !== item.id) item.quote = q;
+    var list = [], seen = {};
+    (Array.isArray(e.attachments) ? e.attachments.slice(0, 10)
+      : []).forEach(function (m) {
+        var d = exportAttachment(m);
+        if (d && !seen[d.id]) { seen[d.id] = true; list.push(d); }
+      });
+    if (!list.length) {
+      var single = exportAttachment(e.media);
+      if (single) list = [single];
+    }
+    if (list.length) item.attachments = list;
+    if (item.id && pinnedIds[item.id]) item.pinned = true;
+    if (item.id) {
+      var emoji = reactionFor(shownReactions, item.id);
+      if (emoji) item.reaction = emoji;
+    }
+    out.push(item);
+  });
+  var at = (typeof exportedAt === "string" &&
+    /^\d{4}-\d{2}-\d{2}T/.test(exportedAt)) ? exportedAt : "";
+  return {
+    kind: "devon-transcript-export",
+    version: 1,
+    exported_at: at,
+    window: {
+      entries: out.length,
+      note: "This export covers only the " + out.length +
+        " message(s) kept in this browser's retained " +
+        "transcript window (synced entries from other " +
+        "devices included). Older, cleared or aged-out " +
+        "messages are not included, and this is not " +
+        "Devon's memory. Attachment bytes are not " +
+        "included — descriptors only (name, kind, mime, " +
+        "caption). Deleted messages export wordless."
+    },
+    entries: out,
+    pins: shownPins
+  };
+}
+function exportInline(raw) {
+  return String(raw === undefined || raw === null ? "" : raw)
+    .replace(/[\\r\\n`]+/g, " ").slice(0, 200);
+}
+function transcriptExportMarkdown(exp) {
+  var lines = ["# Devon transcript export", ""];
+  if (exp.exported_at) {
+    lines.push("Exported: " + exp.exported_at, "");
+  }
+  lines.push("> " + exp.window.note, "");
+  if (!exp.entries.length) {
+    lines.push("_No messages in the retained window._", "");
+  }
+  exp.entries.forEach(function (e) {
+    var who = e.role === "devon" ? "Devon" : "You";
+    var head = "## " + who;
+    if (e.timestamp) head += " — " + e.timestamp;
+    var marks = [];
+    if (e.pinned) marks.push("pinned");
+    if (e.reaction) marks.push("reaction " + e.reaction);
+    if (e.edited) marks.push("edited");
+    if (e.undelivered) marks.push("undelivered");
+    if (e.queued) marks.push("queued");
+    if (marks.length) head += " (" + marks.join(", ") + ")";
+    lines.push(head, "");
+    if (e.deleted) {
+      lines.push("_This message was deleted._", "");
+      return;
+    }
+    if (e.quote) {
+      var q = e.quote;
+      if (q.deleted) {
+        lines.push("> Replying to a message that was deleted.",
+          "");
+      } else if (q.unresolved) {
+        lines.push("> Replying to a message that is no " +
+          "longer in the synced transcript.", "");
+      } else {
+        var qwho = q.role === "devon" ? "Devon" : "you";
+        String(q.text || "").split("\\n").forEach(function (ln) {
+          lines.push("> " + ln);
+        });
+        lines.push("> — " + qwho +
+          (q.edited ? " (edited)" : ""), "");
+      }
+    }
+    if (e.text) lines.push(e.text, "");
+    (e.attachments || []).forEach(function (a) {
+      var line = "- Attachment: `" + exportInline(a.name) +
+        "` (" + a.kind +
+        (a.mime ? ", " + exportInline(a.mime) : "") +
+        (a.voice ? ", voice note" : "") + ")";
+      lines.push(line);
+      if (a.caption) lines.push("  Caption: " + a.caption);
+    });
+    if ((e.attachments || []).length) lines.push("");
+    if (!e.text && !(e.attachments || []).length) {
+      lines.push("_(no text)_", "");
+    }
+  });
+  if (exp.pins && exp.pins.length) {
+    lines.push("## Pinned messages", "");
+    exp.pins.forEach(function (p) {
+      lines.push("- " + pinLabel(p));
+    });
+    lines.push("");
+  }
+  return lines.join("\\n");
+}
+function transcriptExportFilename(ext, exportedAt) {
+  var day = (typeof exportedAt === "string" &&
+    /^\d{4}-\d{2}-\d{2}/.test(exportedAt))
+    ? exportedAt.slice(0, 10) : "undated";
+  return "devon-transcript-" + day + "." +
+    (ext === "json" ? "json" : "md");
+}
+/* transcript-export:end */
 
 /* transcript-search:start — pure search logic, node-tested by
  * extraction. Search covers only the retained transcript window
@@ -714,6 +898,7 @@ typeof r.text!=="string")return null;
 if(r.deleted===true){var t={role:r.role,text:"",deleted:true};
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))t.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0)t.seq=Math.floor(r.seq);
+if(exportTs(r.ts))t.ts=exportTs(r.ts);
 return t.id?t:null;}
 var e={role:r.role,text:r.text.slice(0,20000)},list=cleanMediaList(r.attachments);
 if(r.edited===true)e.edited=true;
@@ -725,6 +910,7 @@ if(r.queued===true&&typeof r.client_id==="string"&&
 e.queued=true;e.client_id=r.client_id;}
 if(typeof r.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(r.id))e.id=r.id;
 if(typeof r.seq==="number"&&r.seq>0)e.seq=Math.floor(r.seq);
+if(exportTs(r.ts))e.ts=exportTs(r.ts);
 var q=cleanQuote(r.quote);if(q&&q.id!==e.id)e.quote=q;return e;}
 function saveTranscript(){try{localStorage.setItem(TKEY,
 JSON.stringify(transcript.slice(-100)));}catch(e){}}
@@ -1214,6 +1400,30 @@ jumpTranscriptSearch(1);};
 var searchClearBtn=document.getElementById("searchclear");
 if(searchClearBtn)searchClearBtn.onclick=function(){
 clearTranscriptSearch();};
+function downloadTranscriptExport(ext){
+var at=new Date().toISOString();
+var exp=buildTranscriptExport(transcript,pins,reactions,syncFloor,at);
+if(!exp.entries.length){meta.textContent=
+"Nothing to export yet — the retained transcript window in "+
+"this browser is empty.";return;}
+var body=ext==="json"?JSON.stringify(exp,null,2)+"\\n"
+:transcriptExportMarkdown(exp);
+var blob=new Blob([body],{type:ext==="json"
+?"application/json":"text/markdown"});
+var url=URL.createObjectURL(blob);
+var a=document.createElement("a");a.href=url;
+a.download=transcriptExportFilename(ext,at);
+document.body.appendChild(a);a.click();a.remove();
+setTimeout(function(){URL.revokeObjectURL(url);},1000);
+meta.textContent="Exported "+exp.entries.length+
+" message(s) from this browser's retained window — "+
+"attachment descriptors only, no bytes.";}
+var exportMdBtn=document.getElementById("exportmd");
+if(exportMdBtn)exportMdBtn.onclick=function(){
+downloadTranscriptExport("md");};
+var exportJsonBtn=document.getElementById("exportjson");
+if(exportJsonBtn)exportJsonBtn.onclick=function(){
+downloadTranscriptExport("json");};
 document.getElementById("clear").onclick=function(){
 syncFloor=maxSeq();syncCursor=syncFloor;
 try{localStorage.setItem(CKEY,String(syncCursor));}catch(e){}
