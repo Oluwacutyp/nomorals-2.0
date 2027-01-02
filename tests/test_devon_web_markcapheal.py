@@ -121,11 +121,13 @@ blocks.forEach(function (block) {
         remind_at: 4102444700 - i, seq: 1}));
     const cappedRem = p.reminders(manyRem);
     assert.strictEqual(cappedRem.length, 50);
-    // First 50 survivors, then sorted by remind_at.
+    // Soonest 50 survivors (consol65: sort
+    // by remind_at before the cap, like the
+    // server store; far-future rows cap out).
     assert.strictEqual(
-      cappedRem[0].reminder_id, "r-50");
+      cappedRem[0].reminder_id, "r-55");
     assert.strictEqual(
-      cappedRem[49].reminder_id, "r-1");
+      cappedRem[49].reminder_id, "r-6");
     const manyReact = Array.from({length: 505},
       (_, i) => ({id: "t-" + (i + 1),
         emoji: "👍", seq: i + 1}));

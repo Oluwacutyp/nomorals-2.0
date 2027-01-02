@@ -2375,7 +2375,10 @@ function scheduledWhenText(sendAtMs, nowMs) {
 function scheduledCleanList(raw) {
   if (!Array.isArray(raw)) return [];
   var out = [], seen = Object.create(null);
-  for (var i = 0; i < raw.length && out.length < 50; i++) {
+  /* Clean whole list, sort soonest first,
+   * then cap: far-future rows must never
+   * evict the soonest scheduled send. */
+  for (var i = 0; i < raw.length; i++) {
     var item = raw[i];
     if (!item || typeof item !== "object") continue;
     if (typeof item.id !== "string" ||
@@ -2403,7 +2406,7 @@ function scheduledCleanList(raw) {
     out.push(clean);
   }
   out.sort(function (a, b) { return a.send_at - b.send_at; });
-  return out;
+  return out.slice(0, 50);
 }
 function scheduledLabel(item, nowMs, presenceRaw) {
   var words = String(item.text || "").replace(/\s+/g, " ");
@@ -9394,11 +9397,13 @@ function cleanReminders(raw) {
       out.push(reminder);
     }
   });
-  out = out.slice(0, 50);
+  /* Sort soonest first before the cap:
+   * far-future rows must never evict the
+   * soonest reminder. */
   out.sort(function (a, b) {
     return a.remind_at - b.remind_at;
   });
-  return out;
+  return out.slice(0, 50);
 }
 function reminderWhenText(remindAtMs, nowMs) {
   var diff = remindAtMs - nowMs;
@@ -15003,10 +15008,8 @@ function buildTranscriptStats(entries, pins, reactions, floor,
           if (d.name === sentName) known = d;
         });
         if (known) known.count += 1;
-        else if (stats.sentDevices.length < 12) {
-          stats.sentDevices.push(
-            { name: sentName, count: 1 });
-        }
+        else stats.sentDevices.push(
+          { name: sentName, count: 1 });
       }
     }
     var quote = cleanQuote(e.quote);
@@ -15021,6 +15024,15 @@ function buildTranscriptStats(entries, pins, reactions, floor,
       if (d.voice === true) stats.voice += 1;
     });
   });
+  /* Busiest first before the cap: twelve
+   * one-off names must never evict the
+   * device that sent the most. */
+  stats.sentDevices.sort(function (a, b) {
+    return b.count - a.count ||
+      (a.name < b.name ? -1 : 1);
+  });
+  stats.sentDevices =
+    stats.sentDevices.slice(0, 12);
   Object.keys(days).sort().forEach(function (day) {
     stats.daysActive += 1;
     if (days[day] > stats.busiestCount) {
@@ -15073,10 +15085,10 @@ function transcriptStatsLines(stats) {
       return d && typeof d.name === "string" &&
         d.name && d.name.length <= 24 &&
         typeof d.count === "number" && d.count > 0;
-    }).slice(0, 12).sort(function (a, b) {
+    }).sort(function (a, b) {
       return b.count - a.count ||
         (a.name < b.name ? -1 : 1);
-    });
+    }).slice(0, 12);
   if (devices.length) {
     lines.push("Your delivered messages sent on " +
       devices.map(function (d) {
@@ -25130,13 +25142,16 @@ def _clean_media_list(raw: Any) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in raw[:_MAX_ATTACHMENTS or 10]:
+    # Clean and dedupe the whole list before the
+    # cap: junk or duplicate rows must never fill
+    # the ten and evict the honest descriptor.
+    for item in raw:
         descriptor = _clean_media_descriptor(item)
         if descriptor is None or descriptor["id"] in seen:
             continue
         seen.add(descriptor["id"])
         out.append(descriptor)
-    return out
+    return out[:_MAX_ATTACHMENTS or 10]
 
 
 _QUOTE_MAX_TEXT = 1000
