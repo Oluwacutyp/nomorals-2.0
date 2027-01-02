@@ -160,7 +160,8 @@ console.log(JSON.stringify(out));
                          "main.rs")
         self.assertEqual(o["meta"]["seg"][0], {
             "type": "code", "lang": "python",
-            "code": "print(1)"})
+            "code": "print(1)", "highlight": [1, 3],
+            "lineNumbers": True})
         self.assertEqual(o["plain"]["seg"][0], {
             "type": "code", "lang": "python",
             "code": "print(1)"})

@@ -16894,8 +16894,12 @@ function codeLang(raw) {
  * bare path after the language. That name is part of
  * what Devon sent, so it rides the segment to the
  * header and the code panel instead of dropping.
- * Highlight metadata ({1,3}, showLineNumbers) is not
- * a title and never becomes one. */
+ * Highlight metadata ({1,3-4}, hl_lines=) and
+ * line-number flags (showLineNumbers, linenos, pandoc
+ * .numberLines, a start line) are not titles either:
+ * they ride the segment as highlighted rows and CSS
+ * line numbers, so the lines Devon pointed at are
+ * the lines the reader sees marked. */
 function codeTitleClean(raw) {
   var s = String(
     raw === undefined || raw === null ? "" : raw)
@@ -16912,30 +16916,140 @@ function codeTitleClean(raw) {
   if (s.length > 120) s = s.slice(0, 120).replace(/[\uD800-\uDBFF]+$/, "").trim();
   return s;
 }
+
+/* Highlight spec -> sorted unique 1-based line
+ * numbers. Ranges expand under a hard cap so a junk
+ * {1-999999} cannot mint a million rows; zero,
+ * negative and non-numeric parts are dropped, a
+ * reversed range reads as the range it names. */
+function codeHighlightLines(raw) {
+  var seen = {}, out = [];
+  String(raw === undefined || raw === null ? "" : raw)
+    .split(/[,\s]+/).forEach(function (part) {
+      var m = part.match(/^(\d{1,6})(?:-(\d{1,6}))?$/);
+      if (!m) return;
+      var a = parseInt(m[1], 10);
+      var b = m[2] ? parseInt(m[2], 10) : a;
+      if (b < a) { var t = a; a = b; b = t; }
+      for (var n = a; n <= b && out.length < 2000; n++) {
+        if (n >= 1 && !seen[n]) {
+          seen[n] = true; out.push(n);
+        }
+      }
+    });
+  return out.sort(function (x, y) { return x - y; });
+}
+function codeHighlightSummary(lines) {
+  var list = codeHighlightLines(
+    (Array.isArray(lines) ? lines : []).join(","));
+  if (!list.length) return "";
+  var parts = [], start = list[0], prev = list[0];
+  for (var i = 1; i <= list.length; i++) {
+    if (i < list.length && list[i] === prev + 1) {
+      prev = list[i]; continue;
+    }
+    parts.push(start === prev ? String(start)
+      : start + "-" + prev);
+    if (i < list.length) start = prev = list[i];
+  }
+  return (list.length === 1 ? "line " : "lines ") +
+    parts.join(", ");
+}
+/* Rows for a highlighted / numbered block, or null
+ * for a plain block (rendered exactly as before).
+ * Display numbers ride data-line into CSS only, so
+ * they never enter the copied or selected code. */
+function codeLineRows(seg) {
+  var s = seg || {};
+  var hl = codeHighlightLines(
+    (Array.isArray(s.highlight) ? s.highlight : [])
+      .join(","));
+  if (!hl.length && !s.lineNumbers) return null;
+  var marked = {};
+  hl.forEach(function (n) { marked[n] = true; });
+  var start = (typeof s.startLine === "number" &&
+    s.startLine > 0) ? Math.floor(s.startLine) : 1;
+  return String(s.code === undefined || s.code === null
+      ? "" : s.code).split("\n")
+    .map(function (text, idx) {
+      return { text: text, hl: !!marked[idx + 1],
+        n: s.lineNumbers ? start + idx : null };
+    });
+}
+function codeBlockAriaLabel(seg) {
+  var s = seg || {};
+  var label = codeBlockLabel(s.lang, s.title) + " code";
+  var summary = codeHighlightSummary(s.highlight);
+  if (summary) label += ", " + summary + " highlighted";
+  if (s.lineNumbers) label += ", line numbers shown";
+  return label;
+}
 function codeFenceInfo(info) {
   var s = String(
     info === undefined || info === null ? "" : info)
     .trim();
   if (!s) return { lang: "", title: "" };
+  /* Highlight / line-number metadata, in the forms
+   * docs and models emit. Junk values earn nothing:
+   * showLineNumbers=false and {0,abc} stay plain. */
+  var highlight = [];
+  var braceHl = s.match(
+    /\{\s*(\d[\d\s,-]*)\}/);
+  if (braceHl) highlight = codeHighlightLines(braceHl[1]);
+  var keyedHl = s.match(
+    /(?:^|\s)(?:hl_lines|hl-lines|highlightLines|highlight-lines|highlight)\s*=\s*(?:"([^"]*)"|'([^']*)'|\[([^\]]*)\]|([^\s}]+))/i);
+  if (keyedHl) {
+    highlight = codeHighlightLines(
+      keyedHl[1] || keyedHl[2] || keyedHl[3] ||
+      keyedHl[4] || "");
+  }
+  var lineNumbers = false, startLine = 0;
+  var numFlag = s.match(
+    /(?:^|[\s{.])(showLineNumbers|lineNumbers|numberLines|line-numbers|linenos)(?:\s*=\s*"?([A-Za-z0-9]+)"?)?(?=[\s}]|$)/i);
+  if (numFlag && (!numFlag[2] ||
+      /^(true|1|yes|on)$/i.test(numFlag[2]))) {
+    lineNumbers = true;
+  }
+  var startMatch = s.match(
+    /(?:^|[\s{])(?:startLine|startFrom|start_line|linenums)\s*=\s*"?([0-9]{1,7})"?(?=[\s}]|$)/i);
+  if (startMatch) {
+    startLine = parseInt(startMatch[1], 10);
+    if (startLine > 1000000) startLine = 0;
+    if (startLine) lineNumbers = true;
+  }
+  function withMeta(out) {
+    if (highlight.length) out.highlight = highlight;
+    if (lineNumbers) out.lineNumbers = true;
+    if (lineNumbers && startLine > 1) {
+      out.startLine = startLine;
+    }
+    return out;
+  }
   var keyed = s.match(
     /(?:^|\s)(?:title|filename|file|name)\s*=\s*("[^"]*"|'[^']*'|[^\s]+)/i);
   var first = s.split(/\s+/)[0] || "";
   var lang = "";
-  if (/^\{\.?[A-Za-z0-9_+#.-]+\}$/.test(first)) {
+  if (/^\{\.?[A-Za-z][A-Za-z0-9_+#.-]*\}$/.test(first)) {
     lang = codeLang(first.replace(/^\{\.?|\}$/g, ""));
+  } else if (/^\{\./.test(first)) {
+    /* Pandoc class form: {.python .numberLines}. */
+    var classLang = s.match(
+      /^\{\s*\.([A-Za-z0-9_+#.-]+)/);
+    lang = classLang ? codeLang(classLang[1]) : "";
   } else if (!/^(?:title|filename|file|name)=/i
       .test(first)) {
-    lang = codeLang(first);
+    /* Attached highlight: python{1,3} is python. */
+    lang = codeLang(first.replace(/\{[\d\s,-]*\}$/, ""));
   }
   if (keyed) {
-    return { lang: lang,
-      title: codeTitleClean(keyed[1]) };
+    return withMeta({ lang: lang,
+      title: codeTitleClean(keyed[1]) });
   }
   var colon = s.match(
     /^([A-Za-z0-9][A-Za-z0-9_+#.-]{0,31}):(\S[\s\S]*)$/);
   if (colon && /[./]/.test(colon[2])) {
-    return { lang: codeLang(colon[1]),
-      title: codeTitleClean(colon[2]) };
+    return withMeta({ lang: codeLang(colon[1]),
+      title: codeTitleClean(colon[2]) });
   }
   var rest = s.slice(first.length).trim();
   if (lang && rest &&
@@ -16943,10 +17057,10 @@ function codeFenceInfo(info) {
        (/^[^\s{}]+$/.test(rest) &&
         (/[\\/]/.test(rest) ||
          /\.[A-Za-z0-9]{1,12}$/.test(rest))))) {
-    return { lang: lang,
-      title: codeTitleClean(rest) };
+    return withMeta({ lang: lang,
+      title: codeTitleClean(rest) });
   }
-  return { lang: lang, title: "" };
+  return withMeta({ lang: lang, title: "" });
 }
 function fenceMarkerOpen(line) {
   var m = String(line).match(
@@ -17102,6 +17216,13 @@ function parseCodeSegments(text) {
       var seg = { type: "code", lang: fenceInfo.lang,
         code: code.join("\n") };
       if (fenceInfo.title) seg.title = fenceInfo.title;
+      if (fenceInfo.highlight) {
+        seg.highlight = fenceInfo.highlight;
+      }
+      if (fenceInfo.lineNumbers) seg.lineNumbers = true;
+      if (fenceInfo.startLine) {
+        seg.startLine = fenceInfo.startLine;
+      }
       out.push(seg);
     } else {
       buf.push(lines[i]);
@@ -17188,6 +17309,9 @@ function extractEntryCode(text) {
         var entry = { lang: codeBlockLabel(seg.lang),
           code: code };
         if (seg.title) entry.title = seg.title;
+        if (seg.highlight) entry.highlight = seg.highlight;
+        if (seg.lineNumbers) entry.lineNumbers = true;
+        if (seg.startLine) entry.startLine = seg.startLine;
         out.push(entry);
         return;
       }
@@ -17297,6 +17421,9 @@ function buildCodePanel(entries, floor, query, tz,
         role: role, entryId: entryId, when: when,
         deviceName: deviceName };
       if (c.title) item.title = c.title;
+      if (c.highlight) item.highlight = c.highlight;
+      if (c.lineNumbers) item.lineNumbers = true;
+      if (c.startLine) item.startLine = c.startLine;
       if (q && ((c.title || "") + " " + c.lang + " " +
           c.code + " " +
           deviceName + " " +
@@ -17334,9 +17461,15 @@ function codeItemLabel(item) {
       c.deviceName.length <= 24)
     ? c.deviceName : "";
   var n = c.lines || 1;
+  var hlSummary = typeof codeHighlightSummary ===
+      "function"
+    ? codeHighlightSummary(c.highlight) : "";
   return (c.title ? c.title + " \u00b7 " : "") +
     (c.lang || "code") + " \u00b7 " + n + " line" +
-    (n === 1 ? "" : "s") + " · from " + who +
+    (n === 1 ? "" : "s") +
+    (hlSummary ? " \u00b7 " + hlSummary + " highlighted"
+      : "") +
+    " · from " + who +
     (sentName ? " (sent on " + sentName + ")" : "") +
     " · " + (c.when || "Time not recorded");
 }
@@ -20319,8 +20452,28 @@ function appendCodeBlock(parent, seg, prefix) {
   wrap.appendChild(head);
   var pre = document.createElement("pre");
   pre.className = base + sep + "pre";
+  if (pre.setAttribute &&
+      typeof codeBlockAriaLabel === "function") {
+    pre.setAttribute("aria-label",
+      codeBlockAriaLabel(seg));
+  }
   var code = document.createElement("code");
-  code.textContent = seg.code;
+  var rows = typeof codeLineRows === "function"
+    ? codeLineRows(seg) : null;
+  if (rows) {
+    rows.forEach(function (row) {
+      var line = document.createElement("span");
+      line.className = base + sep + "line" +
+        (row.hl ? " " + base + sep + "hl" : "");
+      if (row.n !== null && line.setAttribute) {
+        line.setAttribute("data-line", String(row.n));
+      }
+      line.textContent = row.text;
+      code.appendChild(line);
+    });
+  } else {
+    code.textContent = seg.code;
+  }
   pre.appendChild(code);
   wrap.appendChild(pre);
   parent.appendChild(wrap);
@@ -20904,7 +21057,28 @@ function appendRichBlocks(parent, text, prefix, codeClass,
         head.appendChild(btn);
         wrap.appendChild(head);
         var pre = el("pre", "chat-codeblock-pre");
-        pre.appendChild(el("code", "", seg.code));
+        if (pre.setAttribute) {
+          pre.setAttribute("aria-label",
+            codeBlockAriaLabel(seg));
+        }
+        var codeEl = el("code", "");
+        var rows = codeLineRows(seg);
+        if (rows) {
+          rows.forEach(function (row) {
+            var line = el("span",
+              "chat-codeblock-line" +
+              (row.hl ? " chat-codeblock-hl" : ""),
+              row.text);
+            if (row.n !== null && line.setAttribute) {
+              line.setAttribute("data-line",
+                String(row.n));
+            }
+            codeEl.appendChild(line);
+          });
+        } else {
+          codeEl.textContent = seg.code;
+        }
+        pre.appendChild(codeEl);
         wrap.appendChild(pre);
         body.appendChild(wrap);
       } else {
