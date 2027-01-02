@@ -2353,6 +2353,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "regwatch": (0, None),     # /regwatch … — regulatory change monitoring (CBN/SEC/NDPA/FIRS)
     "uprofile": (0, None),     # /uprofile … — prompt-scaffolded profiles + element-level likes (gig/community/business)
     "vnote": (0, None),        # /vnote … — voice notes in chat (audio + searchable transcripts)
+    "mediavault": (0, None),   # /mediavault timeline|voices|search <words>|add <path> [caption]|show <id>|resend <id> [chat]|grant|decline <id>|consent|note <id> <transcript>|forget <id>|sweep|stats — voice/media timeline index: who sent what, where, what was said in it; view-once never kept and sender-deleted never resurrects (hard tombstones), owner-forget is soft, consent gates cross-chat resend, expiry tombstones, dedupe by content hash (owner-only)
     "match": (0, None),        # /match … — curated daily batches + stable two-sided matching
     "cgroup": (0, None),       # /cgroup … — themed groups, events, meetups (#84)
     "challenge": (0, None),    # /challenge … — photo-proof challenges + streaks + squads (#87)
@@ -5525,7 +5526,11 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "vnote": {"what": "voice notes in chat — audio kept for tone, transcripts indexed for search. Full voice language scope: English, Pidgin, Ekiti Yoruba, Hausa, Igbo.",
                 "usage": "/vnote send <chat_id> <audio_path> [language] | search <query> [chat_id] | play <note_id> | preview <public|private> <language> <text>",
                 "example": "/vnote search price",
-                "related": "/uprofile"},
+                "related": "/uprofile /mediavault"},
+    "mediavault": {"what": "the voice/media timeline: every voice note, photo, video and document Devon vaults, indexed by who sent it, in which chat, and what was said in it (caption + transcript searchable), with meaning-label resend/forget buttons. Laws: view-once media is never kept (tombstone only) and sender-deleted media never resurrects — same bytes or same source ref are refused forever; your own forget is soft, vault it again any time. Other people's media starts consent-pending: it may return to its own chat but not travel to another until you grant consent; declined never travels. Expiry tombstones on schedule; identical bytes dedupe to one entry. Owner-only.",
+                "usage": "/mediavault timeline | voices | search <words> | add <path> [caption] | show <id> | resend <id> [chat] | grant <id> | decline <id> | consent | note <id> <transcript> | forget <id> | sweep | stats",
+                "example": "/mediavault voices",
+                "related": "/vnote /museum /artifact"},
     "match": {"what": "curated daily batches + two-sided stable matching — scarcity-as-ritual picks (daily gig/community/learning highlights) and Gale-Shapley mutual-preference matching with importance-weighted questionnaires and front-loaded deal-breakers.",
                 "usage": "/match daily [gig|community|learning] | add <id> | <title> | tags | attrs | questionnaire [surface] | answer <qid> <1-5> | dealbreaker <name> <attr> <pred> <value> | rank <proposer|reviewer> <who> <ids> | run",
                 "example": "/match daily gig",
@@ -9456,7 +9461,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
-                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "places", "food", "hotels", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
+                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "places", "food", "hotels", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "mediavault", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "jobs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
@@ -9819,7 +9824,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation",
      ["schedule", "db", "storage", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "syshealth", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
-      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "places", "food", "hotels", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
+      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "places", "food", "hotels", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "mediavault", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt",
       "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
       "trello", "exness", "stripe", "sec", "security", "av", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
@@ -10630,6 +10635,7 @@ LIST_ONELINERS: dict[str, str] = {
     "db": "inspect the database (tables|schema|query|counts)",
     "storage": "storage dashboard — DB/WAL, migrations, both backups, blobs, disk; check/vacuum/prune (owner-only)",
     "artifact": "saved artifacts: list, info, search bodies, send (or convert) one, export bundles",
+    "mediavault": "voice/media timeline: who sent what, search transcripts, resend with consent — view-once never kept, deleted never resurrects — /mediavault timeline",
     "goals": "goal classes board: goals by domain class, measured vs self-reported progress, briefing/review/focus",
     "careers": "career pipeline: applications by stage, next actions with due dates, stale/overdue called out",
     "jobforge": "JobForge: real job search, ranked matches and draft applications you send yourself (embedded rung, no host needed) — /jobforge search <words>",

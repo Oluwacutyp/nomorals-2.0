@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # tests/registry_census.py so a pin edit there without a
 # reachability re-check fails here.
 EXPECTED_TOOL_CENSUS = 1223
-EXPECTED_CONTROL_CENSUS = 1370  # +1 tradingdesk live board (owner-only); was 1369
+EXPECTED_CONTROL_CENSUS = 1371  # +1 mediavault timeline (owner-only); was 1370
 EXPECTED_PUBLIC_CENSUS = 884  # measured; prior pin stale by 1
 EXPECTED_SURFACES = 13
 EXPECTED_MEDIA_PY = 549  # +director/vidprompt.py +director/promptgallery.py +director/talkthrough.py

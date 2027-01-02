@@ -18095,6 +18095,34 @@ class PartnerRuntime(
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
             )
+        if kind == "mediavault":
+            # Voice/media timeline (owner-only): resend delivery
+            # rides the gateway file-send path, same shape as the
+            # party audio seam; without a chat there is no seam and
+            # the surface answers with an honest ready card.
+            from ...social.chat.mediavault import control_mediavault
+            _mv_chat = message.chat if message is not None else chat
+            _mv_deliver = None
+            if _mv_chat is not None:
+                def _mv_deliver(path: str, caption: str,
+                                send_kind: str,
+                                _chat: Any = _mv_chat) -> bool:
+                    try:
+                        res = self.gateway.send_file(
+                            _chat.platform,
+                            f"{_chat.platform}:{_chat.chat_id}",
+                            path, caption=(caption or "")[:1024],
+                            kind=send_kind)
+                        return not (res is not None and getattr(
+                            res, "ok", True) is False)
+                    except Exception:  # noqa: BLE001 — best-effort
+                        return False
+            return control_mediavault(
+                command.tail or arg,
+                context=self.context,
+                chat_key=chat_key or "",
+                deliver=_mv_deliver,
+            )
         if kind == "match":
             # Curated batches + stable matching — not owner-gated (shared
             # surfaces: gigs, communities, mentoring). Anyone drives it.
