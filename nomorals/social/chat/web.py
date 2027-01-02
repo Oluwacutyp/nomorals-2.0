@@ -2233,8 +2233,10 @@ function installOutcomePlan(outcome) {
  * speaks its label words; a used footnote speaks as
  * "(footnote N)" with its notes at the end, never the raw
  * [^id] markdown, an angle autolink speaks its address,
- * underscore emphasis speaks its words, and a heading's
- * closing hashes never speak; deleted and
+ * underscore emphasis speaks its words, a heading's
+ * closing hashes never speak, and a hard line break
+ * (a trailing backslash) pauses instead of speaking
+ * its backslash; deleted and
  * attachment-only entries have nothing to listen to and say
  * so in words. Long replies are chunked at sentence bounds
  * so one entry speaks as one chain, not one huge utterance
@@ -2299,6 +2301,16 @@ function readAloudSpeechText(raw) {
         }).join("\\n");
     }
   }
+  /* A hard line break is a pause, not a word:
+   * "Line one\\" then "Line two" speaks as two
+   * lines, never "Line one\\. Line two". Runs
+   * after code placeholdering, so a backslash
+   * inside code stays code, and before escape
+   * masking, so an escaped backslash before the
+   * newline stays a literal backslash. */
+  text = typeof richHardBreaks === "function"
+    ? richHardBreaks(text)
+    : text.replace(/\\\\\\r?\\n/g, "\\n");
   text = typeof richMaskEscapes === "function"
     ? richMaskEscapes(text)
     : text.replace(
@@ -18049,6 +18061,9 @@ function codeItemLabel(item) {
  * reference or autolink is literal words that
  * never list, and code, regex forms (\\d) and
  * Windows paths keep their backslashes exactly.
+ * A trailing backslash is a hard line break: the
+ * break renders and speaks, the backslash never
+ * shows as a word at the line end.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -18164,6 +18179,45 @@ function richMaskEscapes(text) {
     ? "" : text).replace(
     /\\\\([!"#$%&'()*+,\\-.\\/:;<=>?@\\[\\\\\\]^_`{|}~])/g,
     "\\uE009$1");
+}
+/* A hard line break -- a backslash at the end of
+ * a line, the form models emit for addresses,
+ * verse and stacked lines -- is the break itself,
+ * never a backslash word at the line end. An odd
+ * run of backslashes before the newline ends in
+ * the break (the pairs before it are escaped
+ * backslashes); an even run is all literal. Code
+ * spans are masked first, so code keeps its own
+ * backslashes exactly, and a trailing backslash
+ * with no newline after it stays literal. */
+function richHardBreaks(text) {
+  var s = String(text === undefined || text === null
+    ? "" : text);
+  if (s.indexOf("\\\\") === -1) return s;
+  var spans = [];
+  var masked = richMaskCodeSpans(s, spans);
+  var out = "", i = 0;
+  while (i < masked.length) {
+    if (masked.charAt(i) === "\\\\") {
+      var run = 0;
+      while (masked.charAt(i + run) === "\\\\") run++;
+      var after = i + run;
+      var nl = masked.charAt(after) === "\\n" ? 1
+        : masked.slice(after, after + 2) === "\\r\\n"
+          ? 2 : 0;
+      if (nl && run % 2 === 1) {
+        out += masked.slice(i, after - 1) + "\\n";
+        i = after + nl; continue;
+      }
+      out += masked.slice(i, after);
+      i = after; continue;
+    }
+    out += masked.charAt(i); i++;
+  }
+  return out.replace(/\\u0000([0-9]+)\\u0000/g,
+    function (whole, idx) {
+      return spans[Number(idx)] || whole;
+    });
 }
 function richUnmaskEscapes(text) {
   /* A later pass may have eaten the punctuation
@@ -19253,8 +19307,8 @@ function richBareDomainAt(s, i) {
   return { text: dom, length: dom.length };
 }
 function richInlineTokens(text, allowLinks) {
-  var s = richStripHtmlComments(String(
-    text === undefined || text === null ? "" : text));
+  var s = richHardBreaks(richStripHtmlComments(String(
+    text === undefined || text === null ? "" : text)));
   var out = [], buf = "";
   function flush() {
     if (buf) {
@@ -20221,7 +20275,9 @@ function extractRichFootnotes(text, keepMarkers) {
     }
     if (i > 0 && defKey[i - 1] &&
         /^(?: {4}|\\t)\\S/.test(lines[i])) {
-      defs[defKey[i - 1]] += " " + lines[i].trim();
+      defs[defKey[i - 1]] = richHardBreaks(
+        defs[defKey[i - 1]] + "\\n" +
+        lines[i].trim()).replace(/\\n/g, " ");
       defKey[i] = defKey[i - 1];
     }
   }
@@ -20310,7 +20366,8 @@ function parseDetailsAt(lines, idx) {
     /<summary\\b[^>]*>([\\s\\S]*?)<\\/summary\\s*>/i);
   if (sm && !whole.slice(0, sm.index).trim() &&
       !/^\\s{0,3}`{3,}/m.test(whole.slice(0, sm.index))) {
-    summary =(function(s){var c=s.slice(0,300);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(300))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(300)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(300)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(300)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(300)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})(sm[1].replace(/<[^>]*>/g, "")
+    summary =(function(s){var c=s.slice(0,300);return (/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(300))||(/[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]$/u.test(c)&&/^\\p{L}/u.test(s.slice(300)))||(/[\\u1100-\\u115F\\uA960-\\uA97C]$/.test(c)&&/^[\\u1100-\\u115F\\uA960-\\uA97C\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF\\uAC00-\\uD7A3]/.test(s.slice(300)))||(/[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\uAC00-\\uD7A3]$/.test(c)&&/^[\\u1160-\\u11A7\\uD7B0-\\uD7C6\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(300)))||(/[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]$/.test(c)&&/^[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]/.test(s.slice(300)))||/[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}\\u200C\\u200D]$/u.test(c)||(/\\r$/.test(c)&&/^\\n/.test(s.charAt(c.length))))?c.replace(/(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]*(?:\\p{L}(?:\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]\\p{L})+\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]?|\\p{L}\\p{M}*[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA\\u1039\\u103A\\u1714\\u1734\\u17D1\\u17D2\\u1B45\\u1BA8\\u1BF3\\u2C4D\\uA98B\\u{11002}\\u{110B9}\\u{11133}\\u{11241}\\u{1134D}\\u{11442}\\u{114C2}\\u{115BF}\\u{1163F}\\u{116B6}\\u{11722}\\u{11932}\\u{11A47}\\u{11C3F}\\u{11D44}\\u{11D97}\\u1A60\\u1B44\\u1BAB\\uA9C0\\uAAF6\\u{10A3F}\\u{113D0}\\u{1193E}\\u{11A99}\\u{11F42}]|[\\u1100-\\u115F\\uA960-\\uA97C]+[\\u1160-\\u11A7\\uD7B0-\\uD7C6]*[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u1160-\\u11A7\\uD7B0-\\uD7C6]+[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|[\\u11A8-\\u11FF\\uD7FB-\\uD7FF]+|[\\uAC00-\\uD7A3][\\u11A8-\\u11FF\\uD7FB-\\uD7FF]*|(?:[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*(?:\\u200D[^\\p{M}\\s](?:[\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u200C]|\\p{M})*)*))(?:[\\u200C\\u200D])?|[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+|[\\u200C\\r]+)$/u,function(m){return m.length>1&&/\\u200C+$/.test(m)&&!/^[\\u200C\\r]+$/.test(m)&&!/^[\\u0600-\\u0605\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u0D4E\\u{110BD}\\u{110CD}\\u{111C0}-\\u{111C5}\\u{111C9}\\u{111D0}-\\u{111D5}\\u{10A06}-\\u{10A0B}\\u{10A15}\\u{10A38}-\\u{10A3A}\\u{10A3F}\\u{1BCA0}-\\u{1BCA3}\\u{1D173}-\\u{1D17A}\\u{113D1}\\u{1193F}\\u{11941}\\u{11A84}-\\u{11A89}\\u{11D46}\\u{11F02}]+\\u200C+$/u.test(m)&&!/^[\\p{M}\\u200C\\u200D\\uFF9E-\\uFF9F\\u0E33\\u0EB3\\u{1F3FB}-\\u{1F3FF}\\u{E0020}-\\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\\u200C+$/,""):""}):c})(richHardBreaks(sm[1])
+      .replace(/<[^>]*>/g, "")
       .replace(/\\s+/g, " ").trim()).replace(/[\\uD800-\\uDBFF\\u200D]+$/, "").replace(/(^|[^\\uDDE6-\\uDDFF])((?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF])*)\\uD83C[\\uDDE6-\\uDDFF]$/, "$1$2") ||
       "Details";
     whole = whole.slice(sm.index + sm[0].length);
