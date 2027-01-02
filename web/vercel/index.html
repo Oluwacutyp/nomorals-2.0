@@ -140,8 +140,13 @@
           <button id="chat-record-again" class="btn btn-ghost" type="button">Re-record</button>
         </span>
         <button class="btn btn-primary" type="submit" id="chat-send">Send</button>
+        <button id="chat-preview-btn" class="btn btn-ghost" type="button" aria-pressed="false" aria-controls="chat-preview" title="Show how this draft will render — nothing is sent">Preview</button>
         <span id="chat-draft-status" class="field-hint" role="status"></span>
         <span id="chat-char-count" class="field-hint" role="status" hidden></span>
+        <div id="chat-preview" class="chat-preview" hidden>
+          <div class="chat-preview-label">Preview — not sent</div>
+          <div id="chat-preview-body" class="chat-preview-body"></div>
+        </div>
         <div id="chat-sched-box">
           <label class="field-hint">Send later
             <input id="chat-sched-when" type="datetime-local"></label>

@@ -481,7 +481,7 @@ main{max-width:820px;margin:0 auto;padding:max(20px,env(safe-area-inset-top,0px)
 #log{display:flex;flex-direction:column;gap:10px;min-height:50vh}
 .row{max-width:85%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
 .you{align-self:flex-end;background:var(--you)}.devon{align-self:flex-start;background:var(--panel)}
-form{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
+form{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}#preview{flex:1 1 100%;border:1px dashed var(--line);border-radius:10px;padding:8px 12px}#preview[hidden]{display:none}#previewlabel{opacity:.75;font-size:.85em;margin-bottom:4px}#previewbtn[aria-pressed="true"]{outline:2px solid var(--accent,#6ea8fe)}textarea{flex:1;min-height:48px;border-radius:10px;padding:10px}
 #attachname{color:var(--muted);font-size:.9em}form.dragover{outline:2px dashed var(--accent);outline-offset:4px;border-radius:10px}label.voice{color:var(--muted);font-size:.9em}
 #recstate{color:var(--muted);font-size:.9em}#recpreview{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
 #recpreview[hidden]{display:none}#recaudio{height:36px;max-width:260px}
@@ -825,7 +825,9 @@ aria-label="Search transcript" autocomplete="off">
 <button id="recdiscard" type="button">Discard</button>
 <button id="recagain" type="button">Re-record</button></span>
 <button id="send" type="submit">Send</button>
+<button id="previewbtn" type="button" aria-pressed="false" aria-controls="preview" title="Show how this draft will render — nothing is sent">Preview</button>
 <span id="draftstatus" role="status"></span><span id="charcount" role="status" hidden></span>
+<div id="preview" hidden><div id="previewlabel">Preview — not sent</div><div id="previewbody"></div></div>
 <div id="schedbox"><label>Send later
 <input id="schedwhen" type="datetime-local"></label>
 <button id="schedbtn" type="button">Schedule</button>
@@ -3182,6 +3184,23 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* composer-preview:start — pure composer preview
+ * logic, node-tested by extraction, identical
+ * in both UIs. The composer was blind: replies
+ * render richly, but a draft with bold, lists,
+ * tables or a checklist showed only raw
+ * punctuation until after sending. previewPlan
+ * shows the panel only while the toggle is on
+ * and the draft has real words; junk and blank
+ * drafts never show one, and the text rides
+ * through unmutated for the rich renderer. */
+function previewPlan(text, on) {
+  if (on !== true || typeof text !== "string" ||
+      !/\\S/.test(text))
+    return { show: false, text: "" };
+  return { show: true, text: text };
+}
+/* composer-preview:end */
 /* inlinevideo:start - pure inline-video logic,
  * node-tested by extraction, identical in both
  * UIs. No video player carried playsinline, so on
@@ -21898,7 +21917,20 @@ Array.prototype.forEach.call(
 document.querySelectorAll(".editbox"),growBox);}
 window.addEventListener("resize",function(){
 growComposer();growEditBoxes();});
+var previewOn=false;
+function refreshPreview(){
+var input=document.getElementById("text"),
+panel=document.getElementById("preview"),
+body=document.getElementById("previewbody"),
+btn=document.getElementById("previewbtn");
+if(!input||!panel||!body||!btn)return;
+btn.setAttribute("aria-pressed",previewOn?"true":"false");
+var plan=previewPlan(input.value,previewOn);
+panel.hidden=!plan.show;
+if(plan.show)renderRichText(body,plan.text);
+else body.textContent="";}
 function refreshCharCount(){
+refreshPreview();
 var input=document.getElementById("text"),
 node=document.getElementById("charcount");
 if(!input||!node)return;
@@ -21931,6 +21963,10 @@ slashState.pending=false;
 slashState.items=[];slashState.active=-1;
 slashRender("Command suggestions unavailable — "+
 "typing and sending still work.");});},120);}
+var previewBtn=document.getElementById("previewbtn");
+if(previewBtn)previewBtn.addEventListener("click",function(){
+previewOn=!previewOn;refreshPreview();
+document.getElementById("text").focus();});
 document.getElementById("text").addEventListener("input",function(){
 growComposer();refreshCharCount();refreshTextDir();
 saveDraft();slashUpdate();});

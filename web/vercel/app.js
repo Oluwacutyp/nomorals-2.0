@@ -2884,6 +2884,23 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* composer-preview:start — pure composer preview
+ * logic, node-tested by extraction, identical
+ * in both UIs. The composer was blind: replies
+ * render richly, but a draft with bold, lists,
+ * tables or a checklist showed only raw
+ * punctuation until after sending. previewPlan
+ * shows the panel only while the toggle is on
+ * and the draft has real words; junk and blank
+ * drafts never show one, and the text rides
+ * through unmutated for the rich renderer. */
+function previewPlan(text, on) {
+  if (on !== true || typeof text !== "string" ||
+      !/\S/.test(text))
+    return { show: false, text: "" };
+  return { show: true, text: text };
+}
+/* composer-preview:end */
 /* inlinevideo:start - pure inline-video logic,
  * node-tested by extraction, identical in both
  * UIs. No video player carried playsinline, so on
@@ -25740,7 +25757,20 @@ function viewFocusPlan(savedKey, view, keys) {
     growComposer();
     growEditBoxes();
   });
+  var previewOn = false;
+  function refreshPreview() {
+    var input = $("chat-input"), panel = $("chat-preview"),
+      body = $("chat-preview-body"), btn = $("chat-preview-btn");
+    if (!input || !panel || !body || !btn) return;
+    btn.setAttribute("aria-pressed",
+      previewOn ? "true" : "false");
+    var plan = previewPlan(input.value, previewOn);
+    panel.hidden = !plan.show;
+    if (plan.show) renderRichText(body, plan.text);
+    else body.textContent = "";
+  }
   function refreshCharCount() {
+    refreshPreview();
     var input = $("chat-input"), node = $("chat-char-count");
     if (!input || !node) return;
     var plan = charCapPlan(input.value);
@@ -25790,6 +25820,13 @@ function viewFocusPlan(savedKey, view, keys) {
         });
     }, 120);
   }
+  var previewBtn = $("chat-preview-btn");
+  if (previewBtn) previewBtn.addEventListener("click",
+    function () {
+      previewOn = !previewOn;
+      refreshPreview();
+      $("chat-input").focus();
+    });
   $("chat-input").addEventListener("input", function () {
     growComposer();
     refreshCharCount();

@@ -357,6 +357,10 @@ legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
 #chat-record-preview { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #chat-record-preview[hidden] { display: none; }
 #chat-record-audio { height: 36px; max-width: 260px; }
+.chat-preview { flex: 1 1 100%; border: 1px dashed var(--line, #444); border-radius: 10px; padding: 8px 12px; }
+.chat-preview[hidden] { display: none; }
+.chat-preview-label { opacity: .75; font-size: .85em; margin-bottom: 4px; }
+#chat-preview-btn[aria-pressed="true"] { outline: 2px solid var(--accent, #6ea8fe); }
 .chat-controls { display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; margin-top: 6px; }
 .chat-controls label { margin: 0; display: flex; flex-direction: column; gap: 2px; }
 .chat-controls input { width: 110px; }
