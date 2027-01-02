@@ -10765,7 +10765,12 @@ function panelRowRefreshPlan(oldRows,newRows){
  * in the chat timezone (dayAgePlan): left open across
  * midnight, an idle chat kept calling yesterday "Today"
  * in dividers, the search date filter and the activity
- * buckets, so a real day change rebuilds once. */
+ * buckets, so a real day change rebuilds once. The
+ * Devices/Elsewhere/activity bars likewise only
+ * re-rendered on sync settles, so offline a device
+ * read "online" and "typing now" forever; the tick
+ * recomputes those texts from last synced state and
+ * re-renders only on a real change. */
 function timeLabelSignature(labels) {
   if (!Array.isArray(labels)) return "";
   return labels.filter(function (label) {
@@ -20166,6 +20171,7 @@ function pickRemoveConfirmText(item) {
   refreshScheduled();
   setInterval(refreshScheduled, 30000);
   var timeLabelAgeSignature = null;
+  var deviceAgeSignature = null;
   var dayAgeDay = null;
   function timeLabelAgeTick() {
     var now = Date.now();
@@ -20176,6 +20182,37 @@ function pickRemoveConfirmText(item) {
     if (dayPlan.render) {
       if (chatTranscript.length) renderChatAll();
       renderScheduled();
+    }
+    var elsewhere = elsewherePlace(placeSynced,
+      placeDevice(), location.hash || "",
+      now / 1000, presenceSynced);
+    var deviceTexts = [
+      presenceSynced === undefined ? ""
+        : presenceSummaryText(presenceSynced,
+            placeDevice(), now / 1000),
+      elsewhere ? elsewhere.label + " · " +
+        elsewhere.age + " · " +
+        (elsewhere.deviceName || "") : "",
+      ownerTypingSynced === undefined ? ""
+        : ownerTypingSummaryText(ownerTypingSynced,
+            placeDevice(), now / 1000, presenceSynced),
+      ownerRecordingSynced === undefined ? ""
+        : ownerRecordingSummaryText(
+            ownerRecordingSynced, placeDevice(),
+            now / 1000, presenceSynced),
+      ownerDictatingSynced === undefined ? ""
+        : ownerDictatingSummaryText(
+            ownerDictatingSynced, placeDevice(),
+            now / 1000, presenceSynced)];
+    var devicePlan = timeLabelAgePlan(
+      deviceAgeSignature, deviceTexts);
+    deviceAgeSignature = devicePlan.signature;
+    if (devicePlan.render) {
+      presenceRender();
+      placeRender();
+      ownerTypingRender();
+      ownerRecordingRender();
+      ownerDictatingRender();
     }
     var labels = visibleReminders(chatReminders,
       chatSyncFloor).map(function (item) {
