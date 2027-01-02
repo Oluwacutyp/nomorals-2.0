@@ -26636,6 +26636,27 @@ class WebAdapter(ChatAdapter):
                 # real one, never the earlier forged words.
                 entries[existing] = entry
         entries.sort(key=lambda e: int(e["seq"]))
+        # Seq uniqueness law: entries and updates share
+        # one seq space (the sync cursor and page bound
+        # are seqs), so a second persisted row at an
+        # already-used seq was silently skipped forever
+        # past a page cut at that seq. One entry per
+        # seq; the t-<seq> copy wins a tie.
+        unique_entries: list[dict[str, Any]] = []
+        seq_index: dict[int, int] = {}
+        for entry in entries:
+            eseq = int(entry["seq"])
+            held = seq_index.get(eseq)
+            if held is None:
+                seq_index[eseq] = len(unique_entries)
+                unique_entries.append(entry)
+            elif entry.get("id") == f"t-{eseq}" and \
+                    unique_entries[held].get("id") != \
+                    f"t-{eseq}":
+                unique_entries[held] = entry
+        entry_seq_healed = \
+            len(unique_entries) != len(entries)
+        entries = unique_entries
         self._transcript = entries
         updates: list[dict[str, Any]] = []
         raw_updates = parsed.get("updates")
@@ -26880,13 +26901,46 @@ class WebAdapter(ChatAdapter):
         # (aged-out delivered included) stand.
         base_seq = max(
             seq, entries[-1]["seq"] if entries else 0)
-        kept_updates = [
-            u for u in updates
-            if int(u["seq"]) <= base_seq
-            and int(u["entry"]["seq"]) <= base_seq]
-        seq_healed = len(kept_updates) != len(updates)
+        # One row per seq across entries + updates: a
+        # twin update (or one at an entry's seq) is
+        # skipped forever past a page cut at that seq.
+        used_seqs = {int(e["seq"]) for e in entries}
+        kept_updates = []
+        for u in updates:
+            useq = int(u["seq"])
+            if useq > base_seq or \
+                    int(u["entry"]["seq"]) > base_seq or \
+                    useq in used_seqs:
+                continue
+            used_seqs.add(useq)
+            kept_updates.append(u)
+        seq_healed = entry_seq_healed or \
+            len(kept_updates) != len(updates)
         updates = kept_updates
         self._transcript_updates = updates
+        # Mark seq identity: pins/saved/reactions carry
+        # their target's seq for the this-browser clear
+        # floor; a persisted future seq let an aged-out
+        # mark escape that floor. Retained marks take
+        # their entry's seq, aged marks clamp to the
+        # latest real seq; honest aged rows stand.
+        if base_seq > 0:
+            entry_seq_by_id = {
+                str(e.get("id") or ""): int(e["seq"])
+                for e in entries}
+            for records in (self._pins, self._saved,
+                            self._reactions):
+                for record in records:
+                    real_seq = entry_seq_by_id.get(
+                        str(record.get("id") or ""))
+                    healed_seq = real_seq if \
+                        real_seq is not None else min(
+                            int(record.get("seq") or 0),
+                            base_seq)
+                    if int(record.get("seq") or 0) != \
+                            healed_seq:
+                        record["seq"] = healed_seq
+                        seq_healed = True
 
         def _future_entry_id(entry_id: str) -> bool:
             future = re.fullmatch(r"t-(\d+)", entry_id)
@@ -27784,6 +27838,20 @@ class WebAdapter(ChatAdapter):
                 continue
             created = _clean_persisted_ts(
                 raw_item.get("created_ts"))
+            # Mark seq identity (reminders): retained
+            # target's seq, else clamp a future seq to
+            # the latest real seq so the clear floor
+            # still hides it here.
+            if self._transcript_seq > 0:
+                target_seq = next(
+                    (int(e["seq"]) for e in self._transcript
+                     if e.get("id") == entry_id), None)
+                healed_seq = target_seq if \
+                    target_seq is not None else min(
+                        seq, self._transcript_seq)
+                if healed_seq != seq:
+                    seq = healed_seq
+                    cleaned = True
             seen.add(reminder_id)
             record: dict[str, Any] = {
                 "reminder_id": reminder_id, "id": entry_id,
