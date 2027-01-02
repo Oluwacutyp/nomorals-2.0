@@ -2313,10 +2313,31 @@ function readAloudSpeechText(raw) {
         : " Image skipped. ";
     });
   text = text.replace(
-    /<a\b[^<>]*>([\s\S]{0,1000}?)<\/a\s*>/gi, "$1");
+    /<a\b([^<>]*)>([\s\S]{0,1000}?)<\/a\s*>/gi,
+    function (whole, rawAttrs, words) {
+      if (words.trim()) return words;
+      var title = /title\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+        .exec(rawAttrs);
+      if (title && (title[1] || title[2] || "").trim()) {
+        return title[1] || title[2];
+      }
+      var href = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+        .exec(rawAttrs);
+      var dest = href
+        ? String(href[1] || href[2] || "").trim() : "";
+      return dest
+        .replace(/^https?:\/\//i, "")
+        .replace(/^mailto:/i, "")
+        .replace(/^#/, "")
+        .replace(/^(?:javascript|data|vbscript):[\s\S]*$/i,
+          "");
+    });
   text = text.replace(/<br\s*\/?>/gi, " ");
   if (typeof richBracketLabelAt === "function" &&
       typeof richLinkedImageAt === "function") {
+    if (typeof resolveRichRefs === "function") {
+      text = resolveRichRefs(text);
+    }
     /* Balanced labels speak their words: a citation
      * label [see [1] note](...) is spoken whole, not
      * as bracket soup plus "(link)". */
@@ -2338,12 +2359,27 @@ function readAloudSpeechText(raw) {
         ? richLinkDestAt(text,
             (sbang ? si + 1 : si) + slab.length)
         : null;
-      if (slab && sdest && (sbang || slab.label)) {
+      if (slab && sdest) {
         spoken += sbang
           ? (slab.label.trim()
             ? " Image: " + slab.label.trim() + ". "
             : " Image skipped. ")
-          : slab.label;
+          : slab.label.trim() ? slab.label
+          : (sdest.title.trim() ||
+            sdest.href.trim()
+              .replace(/^https?:\/\//i, "")
+              .replace(/^mailto:/i, "")
+              .replace(/^#/, "")
+              .replace(/^(?:javascript|data|vbscript):[\s\S]*$/i,
+                ""));
+        if (!sbang && !slab.label.trim() &&
+            typeof richHtmlCap === "function") {
+          /* Keep a spoken destination bounded. */
+          spoken = spoken.replace(
+            /[^\s]{201,}$/, function (word) {
+              return richHtmlCap(word);
+            });
+        }
         si = (sbang ? si + 1 : si) + slab.length +
           sdest.length;
         continue;
@@ -16740,11 +16776,12 @@ function extractEntryLinks(text) {
     while (mi < s.length) {
       var mlab = s.charAt(mi) === "["
         ? richBracketLabelAt(s, mi) : null;
-      var mdest = mlab && mlab.label
+      var mdest = mlab
         ? richLinkDestAt(s, mi + mlab.length) : null;
       if (mlab && mdest &&
           /^https?:\/\//i.test(mdest.href)) {
-        add(mdest.href, mlab.label);
+        add(mdest.href, mlab.label.trim()
+          ? mlab.label : (mdest.title || ""));
         mdOut += " ";
         mi += mlab.length + mdest.length; continue;
       }
@@ -19080,13 +19117,27 @@ function richInlineTokens(text, allowLinks) {
     }
     var linkLab = allowLinks && rest.charAt(0) === "["
       ? richBracketLabelAt(s, i) : null;
-    var linkDest = linkLab && linkLab.label
+    var linkDest = linkLab
       ? richLinkDestAt(s, i + linkLab.length) : null;
     if (linkLab && linkDest) {
       var href = safeRichHref(
         decodeRichEntities(linkDest.href));
       var anchor = href ? "" : richAnchorTarget(
         decodeRichEntities(linkDest.href));
+      if (!href && !anchor) {
+        var mailDest = /^mailto:([A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,})$/i
+          .exec(decodeRichEntities(
+            linkDest.href).trim());
+        if (mailDest) href = "mailto:" + mailDest[1];
+      }
+      if (!href && !anchor &&
+          !linkLab.label.trim()) {
+        /* Unsafe destination and no words: nothing
+         * links and no markdown soup stands. */
+        flush();
+        i += linkLab.length + linkDest.length;
+        continue;
+      }
       if (href || anchor) {
         flush();
         var linkTok = anchor
@@ -19102,6 +19153,16 @@ function richInlineTokens(text, allowLinks) {
         linkTitle = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
           linkTitle, "Spoiler")));
         if (linkTitle) linkTok.title = linkTitle;
+        if (!linkLab.label.trim()) {
+          /* Empty label: the title when named, else
+           * the destination itself -- the address for
+           * mailto, #fragment for a heading jump --
+           * mirroring the empty HTML anchor. */
+          linkTok.children = [{ type: "text",
+            text: linkTitle || richHtmlCap(anchor
+              ? "#" + anchor
+              : href.replace(/^mailto:/i, "")) }];
+        }
         out.push(linkTok);
         i += linkLab.length + linkDest.length; continue;
       }
@@ -19587,7 +19648,8 @@ function resolveRichRefs(text) {
         var after = start + lab.length;
         var idLab = masked.charAt(after) === "["
           ? richBracketLabelAt(masked, after) : null;
-        if (idLab && (bang || lab.label)) {
+        if (idLab && (bang || lab.label ||
+            idLab.label)) {
           var fkey = norm(idLab.label || lab.label);
           var fdef = defs[fkey];
           if (fdef && !(bang &&
