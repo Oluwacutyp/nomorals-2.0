@@ -879,6 +879,7 @@ var tzName="";try{tzName=cleanTimezone(
 localStorage.getItem(TZKEY)||"");}catch(e){}
 var lastStampDay="";
 var syncEpoch=0,syncFloor=0,syncCursor=0,syncBusy=false,pollCount=0;
+var pollFailStreak=0,pollHealthText="";
 try{syncEpoch=parseInt(localStorage.getItem(EKEY)||"0",10)||0;
 syncFloor=parseInt(localStorage.getItem(FKEY)||"0",10)||0;
 syncCursor=parseInt(localStorage.getItem(CKEY)||"0",10)||0;}catch(e){}
@@ -19086,6 +19087,43 @@ function pollTickPlan(inFlight, hidden, online) {
     reason: cadence.reason};
 }
 /* poll-cadence:end */
+/* poll-health:start — pure poll-health logic,
+ * node-tested by extraction, identical in both UIs.
+ * Poll failures were swallowed (Vercel) or surfaced raw
+ * per blip (console), so a dead server or revoked token
+ * left the tab claiming Connected while replies never
+ * arrived; the offline banner only answers the browser
+ * being offline. A rejected token is named at once,
+ * three consecutive failures name Devon unreachable, a
+ * single blip and junk readings never cry wolf, and
+ * while the browser is offline the offline banner
+ * keeps ownership of the message. */
+function pollHealthNext(streak, ok) {
+  if (ok === true) return 0;
+  var n = (typeof streak === "number" && isFinite(streak) &&
+    streak > 0) ? Math.floor(streak) : 0;
+  return n + 1;
+}
+function pollHealthPlan(streak, status, online) {
+  if (online === false)
+    return {show: false, kind: "offline", text: ""};
+  if (status === 401 || status === 403) {
+    return {show: true, kind: "auth", text: "Devon " +
+      "rejected this tab's token, so replies can't " +
+      "arrive - re-enter the token to fix it. This " +
+      "page keeps checking meanwhile."};
+  }
+  var n = (typeof streak === "number" && isFinite(streak) &&
+    streak > 0) ? Math.floor(streak) : 0;
+  if (n >= 3) {
+    return {show: true, kind: "unreachable", text:
+      "Can't reach Devon right now, so replies can't " +
+      "arrive. This page keeps checking and recovers " +
+      "on its own; messages you send stay queued here."};
+  }
+  return {show: false, kind: "ok", text: ""};
+}
+/* poll-health:end */
 var srAnnounceState=null;
 function announceNewMessages(){
 try{var plan=srAnnouncePlan(srAnnounceState,
@@ -21892,7 +21930,21 @@ if(p&&typeof p==="object"&&p.kind==="media")
 addMedia(p.media||{},ids[i],seqs[i],"devon",tss[i]);
 else add("devon",String(p),{id:ids[i],seq:seqs[i],ts:tss[i]});});
 return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function(t){
-meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail)
+meta.textContent=t.typing?"Devon is typing…":"";});})
+.then(function(){pollFailStreak=pollHealthNext(pollFailStreak,true);
+if(pollHealthText&&meta.textContent===pollHealthText)
+meta.textContent="";pollHealthText="";},function(e){
+/* A dead server must not flicker raw errors per blip
+ * or pass silently: count consecutive failures and
+ * name it (pollHealthPlan); recovery clears only this
+ * warning's own text. */
+pollFailStreak=pollHealthNext(pollFailStreak,false);
+var health=pollHealthPlan(pollFailStreak,e&&e.status,
+typeof navigator!=="undefined"?navigator.onLine:undefined);
+if(health.show){pollHealthText=health.text;
+meta.textContent=health.text;
+if(health.kind==="auth")
+document.getElementById("tokenbox").hidden=false;}})
 .then(function(){pollInFlight--;});}
 var pollTimer=null,pollInFlight=0,pollWired=false;
 function schedulePoll(delayMs){
@@ -21900,7 +21952,7 @@ if(!pollWired){pollWired=true;
 document.addEventListener("visibilitychange",function(){
 if(!document.hidden)runPollTick(true);});
 window.addEventListener("online",function(){
-runPollTick(true);});}
+pollFailStreak=0;runPollTick(true);});}
 if(pollTimer)clearTimeout(pollTimer);
 var delay=(typeof delayMs==="number"&&isFinite(delayMs)&&
 delayMs>=0)?delayMs:pollCadencePlan(

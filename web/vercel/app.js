@@ -514,6 +514,43 @@ function pollTickPlan(inFlight, hidden, online) {
     reason: cadence.reason};
 }
 /* poll-cadence:end */
+/* poll-health:start — pure poll-health logic,
+ * node-tested by extraction, identical in both UIs.
+ * Poll failures were swallowed (Vercel) or surfaced raw
+ * per blip (console), so a dead server or revoked token
+ * left the tab claiming Connected while replies never
+ * arrived; the offline banner only answers the browser
+ * being offline. A rejected token is named at once,
+ * three consecutive failures name Devon unreachable, a
+ * single blip and junk readings never cry wolf, and
+ * while the browser is offline the offline banner
+ * keeps ownership of the message. */
+function pollHealthNext(streak, ok) {
+  if (ok === true) return 0;
+  var n = (typeof streak === "number" && isFinite(streak) &&
+    streak > 0) ? Math.floor(streak) : 0;
+  return n + 1;
+}
+function pollHealthPlan(streak, status, online) {
+  if (online === false)
+    return {show: false, kind: "offline", text: ""};
+  if (status === 401 || status === 403) {
+    return {show: true, kind: "auth", text: "Devon " +
+      "rejected this tab's token, so replies can't " +
+      "arrive - re-enter the token to fix it. This " +
+      "page keeps checking meanwhile."};
+  }
+  var n = (typeof streak === "number" && isFinite(streak) &&
+    streak > 0) ? Math.floor(streak) : 0;
+  if (n >= 3) {
+    return {show: true, kind: "unreachable", text:
+      "Can't reach Devon right now, so replies can't " +
+      "arrive. This page keeps checking and recovers " +
+      "on its own; messages you send stay queued here."};
+  }
+  return {show: false, kind: "ok", text: ""};
+}
+/* poll-health:end */
   var srAnnounceState = null;
   function announceNewMessages() {
     try {
@@ -826,6 +863,8 @@ function pollTickPlan(inFlight, hidden, online) {
   var chatSyncCursor = 0;
   var chatSyncBusy = false;
   var chatPollCount = 0;
+  var chatPollFailStreak = 0;
+  var chatPollHealthShown = false;
   /* Per-TAB session id (sessionStorage): two tabs of this browser
    * must not share a reply cursor or they steal parts from each
    * other. The transcript stays in localStorage, shared as history;
@@ -21089,6 +21128,7 @@ function panelCacheLive(id,entries,floor){
           if (!document.hidden) runConsolePollTick(true);
         });
       window.addEventListener("online", function () {
+        chatPollFailStreak = 0;
         runConsolePollTick(true);
       });
     }
@@ -21111,8 +21151,32 @@ function panelCacheLive(id,entries,floor){
     }
     var plan = chatPollPlan();
     if (plan.run) {
-      Promise.resolve().then(pollConsole)
-        .catch(function () { /* surfaced on send; stay quiet */ });
+      Promise.resolve().then(pollConsole).then(function () {
+        chatPollFailStreak =
+          pollHealthNext(chatPollFailStreak, true);
+        if (chatPollHealthShown) {
+          chatPollHealthShown = false;
+          testConnection(false);
+        }
+      }, function (err) {
+        /* A dead server or revoked token must not leave
+         * the bar claiming Connected: count consecutive
+         * failures and name it (pollHealthPlan). Only a
+         * configured tab can cry unreachable -- with no
+         * API address the bar already says so. */
+        if (!(settings.mode === "proxy" || settings.apiBase))
+          return;
+        chatPollFailStreak =
+          pollHealthNext(chatPollFailStreak, false);
+        var health = pollHealthPlan(chatPollFailStreak,
+          err && err.status,
+          typeof navigator !== "undefined" ?
+            navigator.onLine : undefined);
+        if (health.show) {
+          chatPollHealthShown = true;
+          setConn("bad", health.text);
+        }
+      });
     }
     if (immediate === true) syncTranscript();
     scheduleConsolePoll(plan.delayMs);
