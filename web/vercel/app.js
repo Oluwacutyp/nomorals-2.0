@@ -2247,7 +2247,8 @@ function readAloudSpeechText(raw) {
       return alt.trim() ? " Image: " + alt.trim() + ". "
         : " Image skipped. ";
     });
-  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g,
+  text = text.replace(
+    /!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g,
     function (m, alt) {
       return alt.trim() ? " Image: " + alt.trim() + ". "
         : " Image skipped. ";
@@ -16530,8 +16531,10 @@ function codeItemLabel(item) {
  * and reference destinations included), plus bare www. domains
  * (https), bare emails (mailto), angle autolinks and
  * https markdown images (tap to load, never
- * auto-fetched) — javascript:, data: and friends stay
- * literal words. Footnote references with definitions become
+ * auto-fetched); an http image degrades to a plain
+ * link labelled with its alt text, and a relative,
+ * data: or javascript: image to "Image: alt" words —
+ * never literal markdown soup. Footnote references with definitions become
  * numbered markers with a notes block at the end of the reply.
  * A marker inside a details fold, quote, alert or
  * definition keeps its superscript jump button through
@@ -16964,16 +16967,36 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^!\[([^\]\n]*)\]\(\s*(?:<(https:\/\/[^<>\s]+)>|(https:\/\/(?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)/i))) {
+        (m = rest.match(/^!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"([^\"\n]*)\"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/i))) {
       var imgHref = safeRichHref(
         decodeRichEntities(m[2] || m[3]));
+      var imgAlt = decodeRichEntities(m[1])
+        .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+      var imgTitle = decodeRichEntities(
+        m[4] || m[5] || m[6] || "")
+        .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+      flush();
       if (imgHref && /^https:/i.test(imgHref)) {
-        flush();
         out.push({ type: "image", href: imgHref,
-          alt: decodeRichEntities(m[1])
-            .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") });
-        i += m[0].length; continue;
+          alt: imgAlt });
+      } else if (imgHref) {
+        /* Image file not https-loadable (http): one
+         * plain link to the file, labelled with the
+         * alt text, never a stray "!" plus link. */
+        var imgTok = { type: "link", href: imgHref,
+          children: [{ type: "text",
+            text: imgAlt || "Image" }] };
+        if (imgTitle) imgTok.title = imgTitle;
+        out.push(imgTok);
+      } else {
+        /* Relative, data:, javascript: and friends:
+         * plain words naming the image, nothing links
+         * and no literal markdown soup is left. */
+        out.push({ type: "text",
+          text: imgAlt ? "Image: " + imgAlt
+            : "Image" });
       }
+      i += m[0].length; continue;
     }
     if (allowLinks &&
         (m = rest.match(/^\[([^\]\n]+)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/))) {
@@ -17281,7 +17304,6 @@ function resolveRichRefs(text) {
         if (!bang && !label) return whole;
         var key = norm(id || label), def = defs[key];
         if (!def) return whole;
-        if (bang && !/^https:/i.test(def.href)) return whole;
         used[key] = true;
         return inline(label, def, !!bang);
       });
@@ -17294,7 +17316,6 @@ function resolveRichRefs(text) {
         if (!bang && /^[xX ]$/.test(label)) return whole;
         var key = norm(label), def = defs[key];
         if (!def) return whole;
-        if (bang && !/^https:/i.test(def.href)) return whole;
         used[key] = true;
         return inline(label, def, !!bang);
       });
