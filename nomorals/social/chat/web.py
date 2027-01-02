@@ -18899,6 +18899,36 @@ function srAnnouncePlan(state, entries) {
   return {ready: true, seq: maxSeq, text: text};
 }
 /* sr-announce:end */
+/* poll-cadence:start — pure poll-scheduling logic,
+ * node-tested by extraction, identical in both UIs.
+ * Both UIs polled on a fixed 1.5s interval with no
+ * in-flight guard, so on a slow link ticks piled up
+ * overlapping parts/typing fetches competing for the
+ * same thin connection, and the same fixed rate ran
+ * while the tab was hidden and while the browser was
+ * offline. Visible and online keeps 1.5s; hidden backs
+ * off to 10s and offline to 30s; a tick that finds a
+ * poll in flight skips instead of overlapping. Only a
+ * strict hidden/offline reading backs off — junk state
+ * keeps today's rate, and returning to the tab or
+ * regaining the connection polls immediately. */
+function pollCadencePlan(hidden, online) {
+  if (online === false)
+    return {delayMs: 30000, reason: "offline"};
+  if (hidden === true)
+    return {delayMs: 10000, reason: "hidden"};
+  return {delayMs: 1500, reason: "visible"};
+}
+function pollTickPlan(inFlight, hidden, online) {
+  var cadence = pollCadencePlan(hidden, online);
+  if (inFlight === true) {
+    return {run: false, delayMs: cadence.delayMs,
+      reason: "inflight"};
+  }
+  return {run: true, delayMs: cadence.delayMs,
+    reason: cadence.reason};
+}
+/* poll-cadence:end */
 var srAnnounceState=null;
 function announceNewMessages(){
 try{var plan=srAnnouncePlan(srAnnounceState,
@@ -21686,7 +21716,7 @@ mergeTranscriptPages(pages,markSnap,syncSnap);
 }).catch(function(e){if(e.status===403)
 document.getElementById("tokenbox").hidden=false;})
 .then(function(){syncBusy=false;});}
-function poll(){pollCount++;
+function poll(){pollCount++;pollInFlight++;
 if(pollCount%10===1)syncTranscript();
 return call("/console/parts?session_id="+encodeURIComponent(sid)).then(function(d){
 if(d.dropped)add("devon","("+d.dropped+" earlier reply part(s) expired before this tab read them.)",{persist:false});
@@ -21699,7 +21729,31 @@ if(p&&typeof p==="object"&&p.kind==="media")
 addMedia(p.media||{},ids[i],seqs[i],"devon",tss[i]);
 else add("devon",String(p),{id:ids[i],seq:seqs[i],ts:tss[i]});});
 return call("/console/typing?session_id="+encodeURIComponent(sid)).then(function(t){
-meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail);}
+meta.textContent=t.typing?"Devon is typing…":"";});}).catch(fail)
+.then(function(){pollInFlight--;});}
+var pollTimer=null,pollInFlight=0,pollWired=false;
+function schedulePoll(delayMs){
+if(!pollWired){pollWired=true;
+document.addEventListener("visibilitychange",function(){
+if(!document.hidden)runPollTick(true);});
+window.addEventListener("online",function(){
+runPollTick(true);});}
+if(pollTimer)clearTimeout(pollTimer);
+var delay=(typeof delayMs==="number"&&isFinite(delayMs)&&
+delayMs>=0)?delayMs:pollCadencePlan(
+typeof document!=="undefined"?document.hidden:undefined,
+typeof navigator!=="undefined"?navigator.onLine:undefined
+).delayMs;
+pollTimer=setTimeout(function(){runPollTick(false);},delay);}
+function runPollTick(immediate){
+if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}
+var plan=pollTickPlan(pollInFlight>0,
+typeof document!=="undefined"?document.hidden:undefined,
+typeof navigator!=="undefined"?navigator.onLine:undefined);
+if(plan.run){Promise.resolve().then(poll)
+.catch(function(){});}
+if(immediate===true)syncTranscript();
+schedulePoll(plan.delayMs);}
 document.getElementById("savetoken").onclick=function(){
 sessionStorage.setItem("devon.console.token",document.getElementById("token").value);
 postMediaToken();
@@ -23162,7 +23216,7 @@ ensureMediaWorker();
 loadOutbox();ensureQueuedEntries();recoverSending();
 if(outbox.length)renderAll();
 scheduleOutbox(0);
-poll();setInterval(poll,1500);
+runPollTick(false);
 </script></body></html>
 """
 

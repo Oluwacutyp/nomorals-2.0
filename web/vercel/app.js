@@ -484,6 +484,36 @@ function srAnnouncePlan(state, entries) {
   return {ready: true, seq: maxSeq, text: text};
 }
 /* sr-announce:end */
+/* poll-cadence:start — pure poll-scheduling logic,
+ * node-tested by extraction, identical in both UIs.
+ * Both UIs polled on a fixed 1.5s interval with no
+ * in-flight guard, so on a slow link ticks piled up
+ * overlapping parts/typing fetches competing for the
+ * same thin connection, and the same fixed rate ran
+ * while the tab was hidden and while the browser was
+ * offline. Visible and online keeps 1.5s; hidden backs
+ * off to 10s and offline to 30s; a tick that finds a
+ * poll in flight skips instead of overlapping. Only a
+ * strict hidden/offline reading backs off — junk state
+ * keeps today's rate, and returning to the tab or
+ * regaining the connection polls immediately. */
+function pollCadencePlan(hidden, online) {
+  if (online === false)
+    return {delayMs: 30000, reason: "offline"};
+  if (hidden === true)
+    return {delayMs: 10000, reason: "hidden"};
+  return {delayMs: 1500, reason: "visible"};
+}
+function pollTickPlan(inFlight, hidden, online) {
+  var cadence = pollCadencePlan(hidden, online);
+  if (inFlight === true) {
+    return {run: false, delayMs: cadence.delayMs,
+      reason: "inflight"};
+  }
+  return {run: true, delayMs: cadence.delayMs,
+    reason: cadence.reason};
+}
+/* poll-cadence:end */
   var srAnnounceState = null;
   function announceNewMessages() {
     try {
@@ -803,6 +833,8 @@ function srAnnouncePlan(state, entries) {
    * its sessionStorage, so its cursor survives the reload. */
   var chatSessionId = "";
   var chatPollTimer = null;
+  var chatPollInFlight = 0;
+  var chatPollWired = false;
   var chatWaitingSince = 0;
 
   function loadChatState() {
@@ -20816,6 +20848,7 @@ function panelCacheLive(id,entries,floor){
    * wait window still render instead of being lost. */
   function pollConsole() {
     chatPollCount++;
+    chatPollInFlight++;
     if (chatPollCount % 10 === 1) syncTranscript();
     var q = "?session_id=" + encodeURIComponent(chatSessionId);
     return api("/console/parts" + q).then(function (resp) {
@@ -20857,13 +20890,57 @@ function panelCacheLive(id,entries,floor){
         }
         return parts.length;
       });
+    }).then(function (v) {
+      chatPollInFlight--; return v;
+    }, function (e) {
+      chatPollInFlight--; throw e;
     });
   }
-  function scheduleConsolePoll() {
-    if (chatPollTimer) return;
-    chatPollTimer = setInterval(function () {
-      pollConsole().catch(function () { /* surfaced on send; stay quiet */ });
-    }, 1500);
+  function chatPollPlan() {
+    return pollTickPlan(chatPollInFlight > 0,
+      typeof document !== "undefined" ?
+        document.hidden : undefined,
+      typeof navigator !== "undefined" ?
+        navigator.onLine : undefined);
+  }
+  function scheduleConsolePoll(delayMs) {
+    if (!chatPollWired) {
+      chatPollWired = true;
+      /* Backoff is never felt by a person looking at
+       * Devon: returning to the tab or regaining the
+       * connection polls and syncs immediately. */
+      document.addEventListener("visibilitychange",
+        function () {
+          if (!document.hidden) runConsolePollTick(true);
+        });
+      window.addEventListener("online", function () {
+        runConsolePollTick(true);
+      });
+    }
+    if (chatPollTimer) clearTimeout(chatPollTimer);
+    var delay = (typeof delayMs === "number" &&
+      isFinite(delayMs) && delayMs >= 0) ? delayMs :
+      pollCadencePlan(
+        typeof document !== "undefined" ?
+          document.hidden : undefined,
+        typeof navigator !== "undefined" ?
+          navigator.onLine : undefined).delayMs;
+    chatPollTimer = setTimeout(function () {
+      runConsolePollTick(false);
+    }, delay);
+  }
+  function runConsolePollTick(immediate) {
+    if (chatPollTimer) {
+      clearTimeout(chatPollTimer);
+      chatPollTimer = null;
+    }
+    var plan = chatPollPlan();
+    if (plan.run) {
+      Promise.resolve().then(pollConsole)
+        .catch(function () { /* surfaced on send; stay quiet */ });
+    }
+    if (immediate === true) syncTranscript();
+    scheduleConsolePoll(plan.delayMs);
   }
 
   function fileToB64(file) {
