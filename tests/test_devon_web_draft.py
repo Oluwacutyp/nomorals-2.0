@@ -138,8 +138,8 @@ console.log(JSON.stringify(out));
                 # Slash autocomplete shares the input listener:
                 # autosave still runs on every keystroke.
                 '$("chat-input").addEventListener("input", '
-                'function () {\n    saveDraft();\n'
-                '    slashUpdate();',
+                'function () {\n    growComposer();\n'
+                '    saveDraft();\n    slashUpdate();',
                 "restoreDraft();",
                 "clearDraft();",
                 "localStorage.setItem(CHAT_DRAFT_KEY,",
@@ -154,7 +154,7 @@ console.log(JSON.stringify(out));
                 'var DKEY="devon.console.draft.v1";',
                 'document.getElementById("text")'
                 '.addEventListener("input",function(){\n'
-                'saveDraft();slashUpdate();});',
+                'growComposer();saveDraft();slashUpdate();});',
                 "restoreDraft();",
                 "clearDraft();",
                 "localStorage.setItem(DKEY,",

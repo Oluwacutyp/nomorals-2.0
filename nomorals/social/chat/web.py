@@ -2805,6 +2805,31 @@ function leaveGuardPlan(state) {
   return { warn: reasons.length > 0, reasons: reasons };
 }
 /* leaveguard:end */
+/* boxgrow:start — pure text-box autogrow logic,
+ * node-tested by extraction, identical in both
+ * UIs. The composer and edit boxes were fixed
+ * at 2 rows: a long draft, pasted multi-line
+ * message, dictation, restored draft or long
+ * edit meant writing through a 2-line slit.
+ * Grow with content to a cap, then scroll
+ * inside; junk measurements never resize. */
+var BOX_GROW_MIN = 48;
+var BOX_GROW_MAX = 240;
+function boxGrowPlan(content, min, max) {
+  function clean(v) {
+    return typeof v === "number" && isFinite(v) &&
+      v > 0 ? v : null;
+  }
+  var c = clean(content), lo = clean(min),
+    hi = clean(max);
+  if (c === null || lo === null || hi === null ||
+      hi < lo) return null;
+  return {
+    height: Math.ceil(Math.min(Math.max(c, lo), hi)),
+    overflowY: c > hi ? "auto" : "hidden"
+  };
+}
+/* boxgrow:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -14915,6 +14940,8 @@ var down=document.getElementById("textsizedown");
 var up=document.getElementById("textsizeup");
 if(down)down.disabled = c === "small";
 if(up)up.disabled = c === "xlarge";
+if(typeof growComposer==="function"){
+growComposer();growEditBoxes();}
 return c;}
 function storedTextSize(){try{
 return textSizeChoice(localStorage.getItem(TEXTSIZEKEY));
@@ -15948,6 +15975,8 @@ box.setAttribute("data-edit-id",e.id);
 openEditBoxes[e.id]={base:restored?restored.base:e.text,
 warned:!!(restored&&restored.warned)};
 row.appendChild(box);
+growBox(box);
+box.addEventListener("input",function(){growBox(box);});
 if(!restored||restored.focus)box.focus();
 if(restored&&restored.focus&&
 typeof restored.selStart==="number"&&box.setSelectionRange){
@@ -20469,8 +20498,30 @@ var done=slashComplete(input.value,slashState.info,item.name);
 slashHide();if(!done)return;
 input.value=done.text;input.focus();
 try{input.setSelectionRange(done.caret,done.caret);}catch(e){}
-saveDraft();}
+saveDraft();growComposer();}
+/* Box autogrow DOM (see web UI): measure at height
+ * auto, apply the pure plan; hidden boxes stay on
+ * CSS rows until shown and regrown. */
+function growBox(box){
+if(!box||!box.style)return;
+if(!box._growMin)box._growMin=box.offsetHeight||BOX_GROW_MIN;
+box.style.height="auto";
+var content=box.scrollHeight;
+if(!content){box.style.overflowY="";return;}
+var border=Math.max(0,(box.offsetHeight||0)-(box.clientHeight||0));
+var plan=boxGrowPlan(content+border,
+Math.max(BOX_GROW_MIN,box._growMin),BOX_GROW_MAX);
+if(!plan){box.style.overflowY="";return;}
+box.style.height=plan.height+"px";
+box.style.overflowY=plan.overflowY;}
+function growComposer(){growBox(document.getElementById("text"));}
+function growEditBoxes(){
+Array.prototype.forEach.call(
+document.querySelectorAll(".editbox"),growBox);}
+window.addEventListener("resize",function(){
+growComposer();growEditBoxes();});
 function slashComposerWritten(){
+growComposer();
 if(typeof slashState==="undefined"||!slashState)return;
 if(slashWritePlan(slashState.open,
 slashState.pending).update)slashUpdate();}
@@ -20497,7 +20548,7 @@ slashState.items=[];slashState.active=-1;
 slashRender("Command suggestions unavailable — "+
 "typing and sending still work.");});},120);}
 document.getElementById("text").addEventListener("input",function(){
-saveDraft();slashUpdate();});
+growComposer();saveDraft();slashUpdate();});
 document.getElementById("text").addEventListener("keydown",function(ev){
 var action=slashKeyAction(ev.key,slashState.open,
 slashState.items.length);
@@ -21005,7 +21056,7 @@ else if(!typing&&
 document.getElementById("search").value){
 ev.preventDefault();clearTranscriptSearch();}
 });})();
-restoreDraft();
+restoreDraft();growComposer();
 loadOutbox();ensureQueuedEntries();recoverSending();
 if(outbox.length)renderAll();
 scheduleOutbox(0);

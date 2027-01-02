@@ -365,7 +365,12 @@
   function route() {
     var wasApplying = hashHistoryApplying;
     hashHistoryApplying = true;
-    try { routeApply(); }
+    try {
+      routeApply();
+      if (currentView === "chat" &&
+          typeof growComposer === "function")
+        growComposer();
+    }
     finally { hashHistoryApplying = wasApplying; }
   }
   function routeApply() {
@@ -2588,6 +2593,31 @@ function leaveGuardPlan(state) {
   return { warn: reasons.length > 0, reasons: reasons };
 }
 /* leaveguard:end */
+/* boxgrow:start — pure text-box autogrow logic,
+ * node-tested by extraction, identical in both
+ * UIs. The composer and edit boxes were fixed
+ * at 2 rows: a long draft, pasted multi-line
+ * message, dictation, restored draft or long
+ * edit meant writing through a 2-line slit.
+ * Grow with content to a cap, then scroll
+ * inside; junk measurements never resize. */
+var BOX_GROW_MIN = 48;
+var BOX_GROW_MAX = 240;
+function boxGrowPlan(content, min, max) {
+  function clean(v) {
+    return typeof v === "number" && isFinite(v) &&
+      v > 0 ? v : null;
+  }
+  var c = clean(content), lo = clean(min),
+    hi = clean(max);
+  if (c === null || lo === null || hi === null ||
+      hi < lo) return null;
+  return {
+    height: Math.ceil(Math.min(Math.max(c, lo), hi)),
+    overflowY: c > hi ? "auto" : "hidden"
+  };
+}
+/* boxgrow:end */
 /* prefsync:start — pure preferences-sync logic,
  * node-tested by extraction, identical in both
  * UIs. Theme, text size and audio speed sync
@@ -15866,6 +15896,10 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       base: restored ? restored.base : entry.text,
       warned: !!(restored && restored.warned) };
     bubble.appendChild(box);
+    growBox(box);
+    box.addEventListener("input", function () {
+      growBox(box);
+    });
     if (!restored || restored.focus) box.focus();
     if (restored && restored.focus &&
         typeof restored.selStart === "number" &&
@@ -24189,9 +24223,41 @@ function viewFocusPlan(savedKey, view, keys) {
     input.focus();
     try { input.setSelectionRange(done.caret, done.caret); }
     catch (e) { /* caret is best-effort */ }
+    growComposer();
     saveDraft();
   }
+  /* Box autogrow DOM: measure at height auto, apply
+   * the pure plan; a hidden box (scrollHeight 0) is
+   * left to CSS rows until it is shown and regrown
+   * (route/resize/input), never shrunk to the floor. */
+  function growBox(box) {
+    if (!box || !box.style) return;
+    if (!box._growMin)
+      box._growMin = box.offsetHeight || BOX_GROW_MIN;
+    box.style.height = "auto";
+    var content = box.scrollHeight;
+    if (!content) { box.style.overflowY = ""; return; }
+    var border = Math.max(0,
+      (box.offsetHeight || 0) - (box.clientHeight || 0));
+    var plan = boxGrowPlan(content + border,
+      Math.max(BOX_GROW_MIN, box._growMin),
+      BOX_GROW_MAX);
+    if (!plan) { box.style.overflowY = ""; return; }
+    box.style.height = plan.height + "px";
+    box.style.overflowY = plan.overflowY;
+  }
+  function growComposer() { growBox($("chat-input")); }
+  function growEditBoxes() {
+    Array.prototype.forEach.call(
+      document.querySelectorAll(".chat-edit-box"),
+      growBox);
+  }
+  window.addEventListener("resize", function () {
+    growComposer();
+    growEditBoxes();
+  });
   function slashComposerWritten() {
+    growComposer();
     if (typeof slashState === "undefined" ||
         !slashState) return;
     if (slashWritePlan(slashState.open,
@@ -24232,6 +24298,7 @@ function viewFocusPlan(savedKey, view, keys) {
     }, 120);
   }
   $("chat-input").addEventListener("input", function () {
+    growComposer();
     saveDraft();
     slashUpdate();
   });
@@ -24578,6 +24645,10 @@ function viewFocusPlan(savedKey, view, keys) {
     var down = $("textsize-down"), up = $("textsize-up");
     if (down) down.disabled = c === "small";
     if (up) up.disabled = c === "xlarge";
+    if (typeof growComposer === "function") {
+      growComposer();
+      growEditBoxes();
+    }
     return c;
   }
   function storedTextSize() {
@@ -25142,6 +25213,7 @@ function viewFocusPlan(savedKey, view, keys) {
   wireShortcuts();
   loadChatState();
   restoreDraft();
+  growComposer();
   wireUnread();
   if (chatTranscript.length) {
     renderChatAll();
