@@ -530,7 +530,7 @@ h3.richheading{font-size:1.12em}
 h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .richquote{margin:.4em 0;padding:2px 10px;border-left:3px solid var(--accent);opacity:.92}
 .richlist{margin:.35em 0;padding-left:1.5em}
-.richli{margin:.15em 0}
+.richli{margin:.15em 0}.richtask{list-style:none;margin-left:-1.5em}.richtask-box{margin:0 .45em 0 .1em;vertical-align:baseline}.richtask-done{opacity:.65}
 .richli-1{margin-left:1.2em}
 .richli-2{margin-left:2.4em}
 .richli-3{margin-left:3.6em}
@@ -15354,7 +15354,7 @@ function richInlineTokens(text, allowLinks) {
   while (i < s.length) {
     var rest = s.slice(i), m = null;
     if (rest[0] === "\\\\" && rest.length > 1 &&
-        "*_`[]\\\\".indexOf(rest[1]) !== -1) {
+        "*_`[]~\\\\".indexOf(rest[1]) !== -1) {
       buf += rest[1]; i += 2; continue;
     }
     if ((m = rest.match(/^`([^`\\n]+)`/))) {
@@ -15403,6 +15403,13 @@ function richInlineTokens(text, allowLinks) {
     if ((m = rest.match(/^\\*(?=\\S)([^*\\n]*?\\S)\\*/))) {
       flush();
       out.push({ type: "em",
+        children: richInlineTokens(m[1], allowLinks) });
+      i += m[0].length; continue;
+    }
+    if ((m = rest.match(/^~~(?![~\\s])([\\s\\S]*?[^~\\s])~~(?!~)/)) &&
+        m[1].indexOf("\\n\\n") === -1) {
+      flush();
+      out.push({ type: "del",
         children: richInlineTokens(m[1], allowLinks) });
       i += m[0].length; continue;
     }
@@ -15520,9 +15527,17 @@ function parseRichBlocks(text) {
           : cur.match(/^(\\s{0,6})[-*+]\\s+(.*)$/);
         if (im) {
           if (ordered && !items.length) start = parseInt(im[2], 10);
-          items.push({
+          var itemText = ordered ? im[3] : im[2];
+          var tm = itemText.match(
+            /^\\[([ xX])\\]\\s+(\\S[\\s\\S]*)$/);
+          var item = {
             level: Math.min(3, Math.floor(im[1].length / 2)),
-            text: ordered ? im[3] : im[2] });
+            text: tm ? tm[2] : itemText };
+          if (tm) {
+            item.task = true;
+            item.checked = tm[1] !== " ";
+          }
+          items.push(item);
           i++; continue;
         }
         if (items.length && /^\\s{2,}\\S/.test(cur) &&
@@ -15564,6 +15579,11 @@ function appendRichInline(parent, tokens, prefix, codeClass) {
       a.rel = "noopener noreferrer";
       appendRichInline(a, t.children, prefix, codeClass);
       parent.appendChild(a);
+    } else if (t.type === "del") {
+      var sEl = document.createElement("s");
+      sEl.className = prefix + "del";
+      appendRichInline(sEl, t.children, prefix, codeClass);
+      parent.appendChild(sEl);
     } else if (t.type === "strong" || t.type === "em") {
       var n = document.createElement(t.type);
       appendRichInline(n, t.children, prefix, codeClass);
@@ -15587,6 +15607,18 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         var li = document.createElement("li");
         li.className = prefix + "li" +
           (item.level ? " " + prefix + "li-" + item.level : "");
+        if (item.task) {
+          li.className += " " + prefix + "task" +
+            (item.checked ? " " + prefix + "task-done" : "");
+          var cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.className = prefix + "task-box";
+          cb.disabled = true;
+          cb.checked = !!item.checked;
+          cb.setAttribute("aria-label",
+            item.checked ? "Done" : "Not done");
+          li.appendChild(cb);
+        }
         applyTextDir(li, item.text);
         appendRichInline(li, parseRichInline(item.text),
           prefix, codeClass);

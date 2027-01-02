@@ -687,6 +687,10 @@ h6.chat-rich-heading { font-size: 1.02em; }
 .chat-rich-li-1 { margin-left: 1.2em; }
 .chat-rich-li-2 { margin-left: 2.4em; }
 .chat-rich-li-3 { margin-left: 3.6em; }
+.chat-rich-task { list-style: none; margin-left: -1.5em; }
+.chat-rich-task-box { margin: 0 0.45em 0 0.1em;
+  vertical-align: baseline; }
+.chat-rich-task-done { opacity: 0.65; }
 .chat-rich-link { color: var(--accent, #6ea8fe);
   text-decoration: underline; word-break: break-all; }
 .chat-rich-rule { border: none;
