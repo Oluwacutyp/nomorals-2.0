@@ -10,8 +10,10 @@ hid the same words.
 
 After: closed HTML comments drop in render, panel
 and code alike. Comments inside code spans and
-fences stay exactly as sent, escaped and unclosed
-forms stay literal, and raw text is unmutated.
+fences stay exactly as sent, an escaped form
+renders as literal comment words (the escape is
+honoured, no backslash soup), unclosed forms stay
+literal, and raw text is unmutated.
 """
 import json
 import pathlib
@@ -179,7 +181,7 @@ console.log(JSON.stringify(out));
         self.assertEqual(o["abrupt"]["inline"],
                          "a  b  c  d")
         self.assertEqual(o["escaped"]["inline"],
-                         "a \\<!-- literal --> b")
+                         "a <!-- literal --> b")
         self.assertEqual(o["unclosed"]["inline"],
                          "hello <!-- never closed")
         self.assertEqual(o["speechGt"]["speech"],

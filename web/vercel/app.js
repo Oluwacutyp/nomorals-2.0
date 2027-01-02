@@ -2235,7 +2235,9 @@ function installOutcomePlan(outcome) {
  * are spoken: the raw entry text via copyEntryText (never the
  * quote, stamp, labels, attachment descriptors, or any
  * credential), with markdown stripped for the ear. Fenced
- * code is announced and skipped, never read out; deleted and
+ * code is announced and skipped, never read out; escaped
+ * punctuation speaks as the punctuation, an escaped link
+ * speaks its label words; deleted and
  * attachment-only entries have nothing to listen to and say
  * so in words. Long replies are chunked at sentence bounds
  * so one entry speaks as one chain, not one huge utterance
@@ -2254,6 +2256,10 @@ function readAloudSpeechText(raw) {
   text = text.replace(
     /<pre\b[^<>]*>[\s\S]*?<\/pre\s*>/gi,
     " Code block skipped. ");
+  /* An escaped backtick is not a code span: park
+   * it before placeholdering, or \`code\` speaks
+   * with stray backslashes. */
+  text = text.replace(/\\`/g, "\uE009`");
   var speechCode = [];
   text = text.replace(/``([\s\S]*?)``|`([^`]+)`/g,
     function (whole, dbl, sgl) {
@@ -2261,6 +2267,24 @@ function readAloudSpeechText(raw) {
       return "\uE002" + (speechCode.length - 1) +
         "\uE003";
     });
+  if (typeof richReplaceEscapedConstructs ===
+      "function") {
+    text = richReplaceEscapedConstructs(text,
+      function (hit) {
+        if (hit.image) {
+          return hit.label.trim()
+            ? " Image: " + hit.label.trim() + ". "
+            : " Image skipped. ";
+        }
+        if (hit.autolink) return " link ";
+        return hit.label;
+      });
+  }
+  text = typeof richMaskEscapes === "function"
+    ? richMaskEscapes(text)
+    : text.replace(
+      /\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g,
+      "\uE009$1");
   /* Abbreviations speak their expansion once, then
    * the term alone; definition lines never speak.
    * Runs before spoiler masking, so a term hidden in
@@ -2351,7 +2375,9 @@ function readAloudSpeechText(raw) {
           : " Image skipped. ";
         si += slinked.length; continue;
       }
-      var sbang = text.slice(si, si + 2) === "![";
+      var sbang = text.slice(si, si + 2) === "![" &&
+        text.charAt(si - 1) !== "\uE009" &&
+        text.charAt(si - 1) !== "\\";
       var slab = text.charAt(si) === "[" || sbang
         ? richBracketLabelAt(text, sbang ? si + 1 : si)
         : null;
@@ -2462,6 +2488,11 @@ function readAloudSpeechText(raw) {
     .replace(/([,.!?;:])+/g, "$1")
     .replace(/,\s*,/g, ",")
     .trim();
+  text = typeof richUnmaskEscapes === "function"
+    ? richUnmaskEscapes(text)
+    : text.replace(
+      /\uE009([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g,
+      "$1").replace(/\uE009/g, "");
   return text;
 }
 function readAloudChunks(text, maxLen) {
@@ -16691,7 +16722,9 @@ function galleryItemLabel(item) {
  * javascript:, data:, credential-bearing and protocol-relative
  * forms stay literal words in the message and never list.
  * Links inside code spans/fences are not listed, matching how
- * the message renders. Words at/under the clear floor never
+ * the message renders. An escaped link, reference or
+ * autolink is literal words and never lists; label
+ * words unescape exactly as rendered. Words at/under the clear floor never
  * list from a stale copy; forged roles are dropped; deleted
  * entries list nothing. */
 function extractEntryLinks(text) {
@@ -16705,6 +16738,14 @@ function extractEntryLinks(text) {
   s = s.replace(
     /<(script|style|pre)\b[^<>]*>[\s\S]*?<\/\1\s*>/gi,
     " ");
+  if (typeof richReplaceEscapedConstructs ===
+      "function") {
+    s = richReplaceEscapedConstructs(s,
+      function () { return " "; });
+  }
+  if (typeof richMaskEscapes === "function") {
+    s = richMaskEscapes(s);
+  }
   s = resolveRichRefs(
     typeof richStripHtmlComments === "function"
       ? richStripHtmlComments(s) : s);
@@ -16730,6 +16771,9 @@ function extractEntryLinks(text) {
   function add(href, label) {
     if (typeof richDiscordForms === "function") {
       label = richDiscordForms(label || "");
+    }
+    if (typeof richUnmaskEscapes === "function") {
+      label = richUnmaskEscapes(label || "");
     }
     var safe = safeRichHref(decodeRichEntities(href));
     if (!safe || seen[safe]) return;
@@ -17954,6 +17998,13 @@ function codeItemLabel(item) {
  * slug) and an in-message [jump](#install)
  * link scrolls to that heading in the same
  * message, never touching the router hash.
+ * A backslash before ASCII punctuation is the
+ * literal punctuation (\#, \-, \., \<, \& and
+ * friends, not only \* and \_): render, the links
+ * panel and read-aloud agree, an escaped link,
+ * reference or autolink is literal words that
+ * never list, and code, regex forms (\d) and
+ * Windows paths keep their backslashes exactly.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -18044,6 +18095,96 @@ function decodeRichEntities(raw) {
       var value = RICH_ENTITIES[body];
       return value === undefined ? whole : value;
     });
+}
+/* Backslash escapes: a backslash before ASCII
+ * punctuation means that punctuation literally --
+ * the forms Telegram-style and model output is
+ * full of (\#tag, 1\. first, \$5, a \| b). A
+ * backslash before a letter is not a markdown
+ * escape, so regex forms (\d+, \w) and Windows
+ * paths (C:\Users) keep theirs exactly, and code
+ * spans/fences never reach these helpers. The
+ * mask form parks each escaped punctuation behind
+ * a sentinel so later passes (spoiler, emoji,
+ * autolink, emphasis, table pipes) cannot
+ * reinterpret what the author escaped; unmask
+ * restores the literal character. */
+function richUnescapePunct(text) {
+  return String(text === undefined || text === null
+    ? "" : text).replace(
+    /\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g,
+    "$1");
+}
+function richMaskEscapes(text) {
+  return String(text === undefined || text === null
+    ? "" : text).replace(
+    /\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g,
+    "\uE009$1");
+}
+function richUnmaskEscapes(text) {
+  /* A later pass may have eaten the punctuation
+   * itself (emphasis stripping, table pipes to
+   * commas): a lone sentinel drops, never speaks. */
+  return String(text === undefined || text === null
+    ? "" : text).replace(
+    /\uE009([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g,
+    "$1").replace(/\uE009/g, "");
+}
+/* An escaped link, reference, image or autolink
+ * (\[words\](dest), \[words\][ref],
+ * \!\[alt\](dest), \<https://...>) is the author
+ * showing the markdown, not using it: literal
+ * words in render, nothing in the links panel,
+ * the label words in speech. Returns the whole
+ * construct at s[i] or null. Paired TeX delimiters
+ * \[...\] with no destination after them stay
+ * maths and never reach here as a construct. */
+function richEscapedConstructAt(s, i) {
+  var rest = s.slice(i), m = null;
+  if ((m = rest.match(
+      /^\\!\\\[((?:\\[^\n]|[^\]\\\n]){0,200})\\?\]\(([^)\n]{0,500})\)/))) {
+    return { length: m[0].length, image: true,
+      label: richUnescapePunct(m[1]),
+      text: "![" + richUnescapePunct(m[1]) +
+        "](" + m[2] + ")" };
+  }
+  if ((m = rest.match(
+      /^\\\[((?:\\[^\n]|[^\]\\\n]){0,200})\\?\]\(([^)\n]{0,500})\)/))) {
+    return { length: m[0].length, image: false,
+      label: richUnescapePunct(m[1]),
+      text: "[" + richUnescapePunct(m[1]) +
+        "](" + m[2] + ")" };
+  }
+  if ((m = rest.match(
+      /^\\\[((?:\\[^\n]|[^\]\\\n]){0,200})\\?\]\[([^\]\n]{0,100})\]/))) {
+    return { length: m[0].length, image: false,
+      label: richUnescapePunct(m[1]),
+      text: "[" + richUnescapePunct(m[1]) +
+        "][" + m[2] + "]" };
+  }
+  if ((m = rest.match(
+      /^\\<((?:https?:\/\/|mailto:)[^<>\s]{1,500})\\>/i))) {
+    return { length: m[0].length, image: false,
+      label: m[1], autolink: true,
+      text: "<" + m[1] + ">" };
+  }
+  return null;
+}
+function richReplaceEscapedConstructs(text, fn) {
+  var s = String(text === undefined || text === null
+    ? "" : text);
+  if (s.indexOf("\\") === -1) return s;
+  var out = "", i = 0;
+  while (i < s.length) {
+    var hit = s.charAt(i) === "\\"
+      ? richEscapedConstructAt(s, i) : null;
+    if (hit) {
+      out += fn(hit);
+      i += hit.length; continue;
+    }
+    out += s.charAt(i); i++;
+  }
+  return out;
 }
 function safeRichHref(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw).trim();
@@ -19074,13 +19215,25 @@ function richInlineTokens(text, allowLinks) {
   function flush() {
     if (buf) {
       out.push({ type: "text",
-        text: decodeRichEntities(buf) });
+        text: buf.split(/(\uE009.)/).map(
+          function (part) {
+            return part.length === 2 &&
+                part.charAt(0) === "\uE009"
+              ? part.charAt(1)
+              : decodeRichEntities(part);
+          }).join("") });
       buf = "";
     }
   }
   var i = 0;
   while (i < s.length) {
     var rest = s.slice(i), m = null;
+    var escaped = rest.charAt(0) === "\\"
+      ? richEscapedConstructAt(s, i) : null;
+    if (escaped) {
+      buf += escaped.text;
+      i += escaped.length; continue;
+    }
     if ((m = rest.match(/^\$\$([^$\n]{1,1000}?)\$\$/)) ||
         (m = rest.match(/^\\\(([^\n]{1,1000}?)\\\)/)) ||
         (m = rest.match(/^\\\[([^\n]{1,1000}?)\\\]/))) {
@@ -19100,8 +19253,9 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (rest[0] === "\\" && rest.length > 1 &&
-        "*_`[]~!$|=^:\\".indexOf(rest[1]) !== -1) {
-      buf += rest[1]; i += 2; continue;
+        "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+          .indexOf(rest[1]) !== -1) {
+      buf += "\uE009" + rest[1]; i += 2; continue;
     }
     if (rest[0] === "`") {
       var span = richCodeSpanAt(s, i);
@@ -19184,10 +19338,12 @@ function richInlineTokens(text, allowLinks) {
       var linkedTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]$/u.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(
         linked.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-      linkedAlt = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
-        linkedAlt, "Spoiler")));
-      linkedTitle = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
-        linkedTitle, "Spoiler")));
+      linkedAlt = richUnmaskEscapes(richEmojiShortcodes(
+        richDiscordForms(richMaskSpoilers(
+          richMaskEscapes(linkedAlt), "Spoiler"))));
+      linkedTitle = richUnmaskEscapes(richEmojiShortcodes(
+        richDiscordForms(richMaskSpoilers(
+          richMaskEscapes(linkedTitle), "Spoiler"))));
       flush();
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
           linkedHref) {
@@ -19231,10 +19387,12 @@ function richInlineTokens(text, allowLinks) {
       var imgTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]$/u.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(
         imgDest.title)
         .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-      imgAlt = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
-        imgAlt, "Spoiler")));
-      imgTitle = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
-        imgTitle, "Spoiler")));
+      imgAlt = richUnmaskEscapes(richEmojiShortcodes(
+        richDiscordForms(richMaskSpoilers(
+          richMaskEscapes(imgAlt), "Spoiler"))));
+      imgTitle = richUnmaskEscapes(richEmojiShortcodes(
+        richDiscordForms(richMaskSpoilers(
+          richMaskEscapes(imgTitle), "Spoiler"))));
       flush();
       if (imgHref && /^https:/i.test(imgHref)) {
         out.push({ type: "image", href: imgHref,
@@ -19293,8 +19451,10 @@ function richInlineTokens(text, allowLinks) {
         var linkTitle =(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]$/u.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(decodeRichEntities(
           linkDest.title)
           .trim()).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-        linkTitle = richEmojiShortcodes(richDiscordForms(richMaskSpoilers(
-          linkTitle, "Spoiler")));
+        linkTitle = richUnmaskEscapes(
+          richEmojiShortcodes(richDiscordForms(
+            richMaskSpoilers(
+              richMaskEscapes(linkTitle), "Spoiler"))));
         if (linkTitle) linkTok.title = linkTitle;
         if (!linkLab.label.trim()) {
           /* Empty label: the title when named, else
@@ -19816,8 +19976,15 @@ function resolveRichRefs(text) {
      * balanced labels: [a [b] c][id] resolves whole. */
     var resolved = "", ri = 0;
     while (ri < masked.length) {
+      var escHit = masked.charAt(ri) === "\\"
+        ? richEscapedConstructAt(masked, ri) : null;
+      if (escHit) {
+        resolved += masked.slice(ri, ri + escHit.length);
+        ri += escHit.length; continue;
+      }
       var bang = masked.charAt(ri) === "!" &&
-        masked.charAt(ri + 1) === "[";
+        masked.charAt(ri + 1) === "[" &&
+        masked.charAt(ri - 1) !== "\\";
       var start = bang ? ri + 1 : ri;
       var lab = masked.charAt(start) === "[" &&
           masked.charAt(start - 1) !== "\\"
