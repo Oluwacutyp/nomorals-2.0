@@ -742,6 +742,8 @@ h6.chat-rich-heading { font-size: 1.02em; }
   border-left: 3px solid var(--accent, #6ea8fe); }
 .chat-rich-summary { cursor: pointer; font-weight: 600;
   padding: 4px 0; }
+.chat-rich-abbr { text-decoration: underline dotted;
+  text-underline-offset: 0.18em; cursor: help; }
 .chat-rich-footnote-ref { background: none; border: none;
   padding: 0 0.15em; color: var(--accent, #6ea8fe);
   font: inherit; font-size: 0.85em; cursor: pointer;

@@ -2261,6 +2261,21 @@ function readAloudSpeechText(raw) {
       return "\uE002" + (speechCode.length - 1) +
         "\uE003";
     });
+  /* Abbreviations speak their expansion once, then
+   * the term alone; definition lines never speak.
+   * Runs before spoiler masking, so a term hidden in
+   * a spoiler takes its expansion with it. */
+  if (typeof extractRichAbbrevs === "function") {
+    text = extractRichAbbrevs(text).text;
+    var spokenAbbr = Object.create(null);
+    text = text.replace(
+      /\uE006([^\uE007]{1,50})\uE007([^\uE008]{0,200})\uE008/g,
+      function (whole, term, expansion) {
+        if (!expansion || spokenAbbr[term]) return term;
+        spokenAbbr[term] = true;
+        return term + " (" + expansion + ")";
+      });
+  }
   /* A spoiler is never spoken: say one is hidden
    * and leave the words for the reader to reveal. */
   text = typeof richMaskSpoilers === "function"
@@ -16138,6 +16153,13 @@ function extractEntryLinks(text) {
   s = resolveRichRefs(
     typeof richStripHtmlComments === "function"
       ? richStripHtmlComments(s) : s);
+  /* An abbreviation expansion is a title, not a
+   * destination: its words never list as links. */
+  if (typeof extractRichAbbrevs === "function") {
+    s = extractRichAbbrevs(s).text.replace(
+      /\uE006([^\uE007]{1,50})\uE007[^\uE008]{0,200}\uE008/g,
+      "$1");
+  }
   /* Nothing inside a spoiler lists: the panel must
    * not reveal a destination or label the reader
    * has not chosen to uncover. */
@@ -17144,6 +17166,11 @@ function codeItemLabel(item) {
  * mentions) render as a local date/time, the emoji
  * or honest generic mention words; invalid forms
  * stay literal and speech speaks them.
+ * Abbreviation definitions (*[HTML]: HyperText
+ * Markup Language) drop when used and each
+ * whole-word occurrence becomes an <abbr> with
+ * the expansion as its title; unused definitions
+ * stay literal and code/destinations never expand.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -18250,6 +18277,16 @@ function richInlineTokens(text, allowLinks) {
       out.push({ type: "footnote", num: Number(m[1]) });
       i += m[0].length; continue;
     }
+    if ((m = rest.match(
+        /^\uE006([^\uE007]{1,50})\uE007([^\uE008]{0,200})\uE008/))) {
+      flush();
+      out.push({ type: "abbr",
+        text: decodeRichEntities(m[1]),
+        title: decodeRichEntities(m[2]),
+        children: [{ type: "text",
+          text: decodeRichEntities(m[1]) }] });
+      i += m[0].length; continue;
+    }
     if (rest[0] === "<") {
       var discord = richDiscordAt(s, i);
       if (discord) {
@@ -18469,6 +18506,20 @@ function richInlineTokens(text, allowLinks) {
         richInlineTokens(m[2], false).forEach(
           function (tok) { out.push(tok); });
       }
+      i += m[0].length; continue;
+    }
+    if (rest[0] === "<" &&
+        (m = rest.match(/^<abbr\b([^<>]*)>([\s\S]{0,200}?)<\/abbr\s*>/i)) &&
+        m[2].indexOf("\n\n") === -1) {
+      flush();
+      var abbrKids = richInlineTokens(m[2], allowLinks);
+      var abbrText = abbrKids.map(function (tok) {
+        return tok.text || "";
+      }).join("");
+      out.push({ type: "abbr", text: abbrText,
+        title: richHtmlCap(
+          richHtmlAttrs(m[1]).title),
+        children: abbrKids });
       i += m[0].length; continue;
     }
     if (rest[0] === "<" &&
@@ -18893,6 +18944,116 @@ function resolveRichRefs(text) {
   }
   return kept.join("\n");
 }
+/* Abbreviation definitions, the Markdown Extra form
+ * models copy from docs: a "*[HTML]: HyperText Markup
+ * Language" line defines the term, every whole-word
+ * occurrence becomes an abbr token carrying the
+ * expansion as its title, and the definition line
+ * drops -- the same contract as footnote and
+ * reference definitions. An unused definition stays
+ * literal words; code spans, fenced code, link
+ * destinations, bare addresses and HTML tags never
+ * expand; a spoofed sentinel in raw words is
+ * stripped. Case-sensitive, longest term first, so
+ * XHTML and HTML5 never half-expand. */
+function extractRichAbbrevs(text, keepMarkers) {
+  var s = String(text === undefined || text === null
+    ? "" : text);
+  if (!keepMarkers) {
+    s = s.replace(/[\uE006-\uE008]/g, "");
+  }
+  if (s.indexOf("*[") === -1) return { text: s };
+  var lines = s.split("\n"), defs = Object.create(null);
+  var defKey = [], i, m, inFence = false, fenceMark = "";
+  for (i = 0; i < lines.length; i++) {
+    defKey.push("");
+    var fence = lines[i].match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      if (!inFence) {
+        inFence = true; fenceMark = fence[1].charAt(0);
+      } else if (fence[1].charAt(0) === fenceMark) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) continue;
+    m = lines[i].match(
+      /^\s{0,3}\*\[([^\]\n]{1,50})\]:[ \t]+(\S.*?)[ \t]*$/);
+    if (!m) continue;
+    var term = m[1].trim()
+      .replace(/[\uE006-\uE008]/g, "");
+    var expansion = richHtmlCap(m[2]
+      .replace(/\s+/g, " ")
+      .replace(/[\uE006-\uE008]/g, ""));
+    if (!term || !expansion ||
+        term.charAt(0) === "^") continue;
+    if (!defs[term] &&
+        Object.keys(defs).length >= 50) continue;
+    if (!defs[term]) defs[term] = expansion;
+    defKey[i] = term;
+  }
+  var terms = Object.keys(defs);
+  if (!terms.length) return { text: s };
+  terms.sort(function (a, b) {
+    return b.length - a.length;
+  });
+  function esc(t) {
+    return t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  var termRe = new RegExp(
+    "(^|[^A-Za-z0-9_])(" +
+    terms.map(esc).join("|") +
+    ")(?![A-Za-z0-9_])", "g");
+  var used = Object.create(null);
+  function scanPlain(chunk) {
+    return chunk.replace(termRe,
+      function (whole, prefix, term) {
+        if (prefix === "\\") return whole;
+        used[term] = true;
+        return prefix + "\uE006" + term + "\uE007" +
+          defs[term] + "\uE008";
+      });
+  }
+  function scan(line) {
+    var spans = [];
+    var masked = richMaskCodeSpans(line, spans);
+    /* Destinations, addresses and tags are not prose:
+     * a term inside them must not rewrite the href
+     * or attribute it sits in. */
+    var protect = /(\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|<https?:\/\/[^<>\s]+>|https?:\/\/[^\s<>"']+|<[A-Za-z\/][^<>\n]*>)/g;
+    var out = "", last = 0, pm;
+    while ((pm = protect.exec(masked)) !== null) {
+      out += scanPlain(masked.slice(last, pm.index));
+      out += pm[0];
+      last = pm.index + pm[0].length;
+    }
+    out += scanPlain(masked.slice(last));
+    return out.replace(/\u0000([0-9]+)\u0000/g,
+      function (whole, idx) {
+        return spans[Number(idx)] || whole;
+      });
+  }
+  inFence = false; fenceMark = "";
+  var scanned = lines.map(function (line, idx) {
+    var fence = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      if (!inFence) {
+        inFence = true; fenceMark = fence[1].charAt(0);
+      } else if (fence[1].charAt(0) === fenceMark) {
+        inFence = false;
+      }
+      return line;
+    }
+    if (inFence || defKey[idx]) return null;
+    return scan(line);
+  });
+  var kept = [];
+  for (i = 0; i < lines.length; i++) {
+    if (defKey[i] && used[defKey[i]]) continue;
+    kept.push(defKey[i] ? lines[i] : scanned[i]);
+  }
+  return { text: kept.join("\n") };
+}
 function extractRichFootnotes(text, keepMarkers) {
   var s = String(text === undefined || text === null ? "" : text);
   /* Raw reply words may not spoof a marker: sentinel
@@ -19306,6 +19467,8 @@ function parseRichBlocks(text, keepMarkers) {
   var fn = extractRichFootnotes(resolveRichRefs(
     richBlockHtml(richStripHtmlComments(text))),
     keepMarkers);
+  fn = { text: extractRichAbbrevs(fn.text,
+      keepMarkers).text, notes: fn.notes };
   var s = fn.text;
   var lines = s.split("\n"), out = [], i = 0;
   function isBlockStart(line) {
@@ -19634,6 +19797,17 @@ function appendRichInline(parent, tokens, prefix, codeClass,
       tm.title = t.text || "";
       tm.textContent = t.text || "";
       parent.appendChild(tm);
+    } else if (t.type === "abbr") {
+      var ab = document.createElement("abbr");
+      ab.className = prefix + "abbr";
+      if (t.title) ab.title = t.title;
+      if (t.children && t.children.length) {
+        appendRichInline(ab, t.children, prefix,
+          codeClass, fnCtx);
+      } else {
+        ab.textContent = t.text || "";
+      }
+      parent.appendChild(ab);
     } else if (t.type === "mention") {
       var mn = document.createElement("span");
       mn.className = prefix + "mention";
