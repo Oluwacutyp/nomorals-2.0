@@ -4255,6 +4255,63 @@ class WhatsAppAdapter(ChatAdapter):
                         msg.meta["media_unavailable"][0].get("reason")
                         or "download_failed")
             self._deliver(handler, msg)
+        elif kind in ("native_form_answer", "status_reaction"):
+            # Peaceport inbound (bridge/whatsapp-peaceport.mjs):
+            # a submitted native form, or a viewer's tap on a
+            # reaction-sticker status.  Service messages — the
+            # runtime journals/consumes them; neither is
+            # conversation and neither is ever auto-answered.
+            # Answers ride in meta whole (labels included when
+            # the bridge still knew the session); an unknown
+            # session is stamped known=False, never dropped.
+            frm = obj.get("from") or {}
+            sender_id = str(frm.get("id") or "")
+            if not sender_id:
+                return
+            chat_obj = obj.get("chat") or {}
+            chat_id = str(chat_obj.get("id") or "") \
+                or "status@broadcast"
+            ts = obj.get("ts") or 0
+            try:
+                ts = float(ts) / 1000.0
+            except (TypeError, ValueError):
+                ts = time.time()
+            msg = ChatMessage(
+                chat=ChatRef(
+                    platform=self.name,
+                    chat_id=chat_id,
+                    kind=(ChatKind.GROUP
+                          if chat_id.endswith("@g.us")
+                          else ChatKind.DM),
+                    title=str(chat_obj.get("title") or ""),
+                    peer=sender_id,
+                ),
+                incoming=True,
+                text="",
+                sender=str(frm.get("name") or ""),
+                sender_id=sender_id,
+                message_id=str(obj.get("id") or ""),
+                ts=ts,
+            )
+            msg.meta["service"] = kind
+            if kind == "native_form_answer":
+                msg.meta["form_session"] = str(
+                    obj.get("session") or "")
+                msg.meta["form_known"] = bool(obj.get("known"))
+                msg.meta["form_title"] = str(
+                    obj.get("title") or "")
+                msg.meta["form_labels"] = dict(
+                    obj.get("labels") or {})
+                msg.meta["form_answers"] = dict(
+                    obj.get("answers") or {})
+            else:
+                msg.meta["status_reaction_emoji"] = str(
+                    obj.get("emoji") or "")
+                msg.meta["status_id"] = str(
+                    obj.get("status_id") or "")
+                msg.meta["status_reaction_kind"] = str(
+                    obj.get("kind") or "")
+            self._deliver(handler, msg)
         elif kind in ("revoke", "edit"):
             # Evidentiary feeds (defense brief §2.1), pass-through:
             # recognized IF the bridge sends them (Baileys emits
@@ -6745,6 +6802,196 @@ class WhatsAppAdapter(ChatAdapter):
                     reaction.get("sticker_id") or
                     sticker.get("id") or ""),
                 "removed": bool(reaction.get("removed"))}
+
+    # -- peaceport: Peace-xmd bridge shapes (native form, webview,
+    #    icon buttons, biz pills, admin badge, status reaction
+    #    post, view-once album) — bridge/whatsapp-peaceport.mjs.
+    #    Validation mirrors the bridge so a bad shape refuses here
+    #    in words before traffic; the bridge re-validates (the
+    #    wire is never trusted from one side only).  A stale
+    #    bridge answers "unknown cmd" verbatim — never migrated
+    #    onto a lookalike send that would claim the shape landed.
+    def send_native_form(
+            self, chat: ChatRef, title: str,
+            fields: list[dict[str, Any]], *, body: str = "",
+            footer: str = "", button_text: str = "",
+            header: str = "") -> dict[str, Any]:
+        """Native multi-step form card (a2ui_form v2).  Fields:
+        ``{label, options?}`` — options make a choice step, no
+        options a text field (``required`` honoured).  Answers
+        return as ``native_form_answer`` bridge events carrying
+        the ``session`` this returns."""
+        title = str(title or "").strip()
+        if not title:
+            return {"ok": False,
+                    "error": "native form needs a title"}
+        if not isinstance(fields, list) or not 1 <= len(fields) <= 5:
+            return {"ok": False, "error": (
+                "native form needs 1..5 fields")}
+        shaped: list[dict[str, Any]] = []
+        for f in fields:
+            if not isinstance(f, dict) \
+                    or not str(f.get("label") or "").strip():
+                return {"ok": False, "error": (
+                    "every form field needs a label")}
+            row: dict[str, Any] = {
+                "label": str(f["label"]).strip()[:60]}
+            options = f.get("options")
+            if options is not None:
+                if not isinstance(options, list) \
+                        or not 2 <= len(options) <= 6 \
+                        or any(not str(o).strip() for o in options):
+                    return {"ok": False, "error": (
+                        f"field {row['label']!r} needs 2..6 "
+                        "non-empty options")}
+                row["options"] = [str(o).strip()[:40]
+                                  for o in options]
+            elif f.get("required") is False:
+                row["required"] = False
+            shaped.append(row)
+        payload: dict[str, Any] = {
+            "chat": self._jid(chat), "title": title[:60],
+            "fields": shaped}
+        for key, value in (("body", body), ("footer", footer),
+                           ("button_text", button_text),
+                           ("header", header)):
+            if str(value or "").strip():
+                payload[key] = str(value).strip()
+        return self._admin_cmd("send_native_form", payload,
+                               timeout=20)
+
+    def send_webview(self, chat: ChatRef, url: str, *,
+                     label: str = "", body: str = ""
+                     ) -> dict[str, Any]:
+        """In-app webview CTA button (https only)."""
+        url = str(url or "").strip()
+        if not url.lower().startswith("https://"):
+            return {"ok": False, "error": (
+                "webview takes https links only")}
+        payload: dict[str, Any] = {
+            "chat": self._jid(chat), "url": url}
+        if label.strip():
+            payload["label"] = label.strip()[:40]
+        if body.strip():
+            payload["body"] = body.strip()
+        return self._admin_cmd("send_webview", payload, timeout=20)
+
+    def send_icon_buttons(
+            self, chat: ChatRef, body: str,
+            buttons: list[dict[str, Any]]) -> dict[str, Any]:
+        """Quick-reply buttons with native icons (REVIEW /
+        DEFAULT / PROMOTION / DOCUMENT).  Taps return through
+        the same interactive-response path as every keyboard."""
+        if not isinstance(buttons, list) \
+                or not 1 <= len(buttons) <= 3:
+            return {"ok": False, "error": (
+                "icon buttons need 1..3 buttons")}
+        shaped = []
+        for b in buttons:
+            icon = str((b or {}).get("icon") or "").upper()
+            if icon not in ("REVIEW", "DEFAULT", "PROMOTION",
+                            "DOCUMENT"):
+                return {"ok": False, "error": (
+                    f"unknown button icon {icon!r} (one of "
+                    "REVIEW/DEFAULT/PROMOTION/DOCUMENT)")}
+            if not str(b.get("label") or "").strip() \
+                    or not str(b.get("id") or "").strip():
+                return {"ok": False, "error": (
+                    "every icon button needs a label and an id")}
+            shaped.append({"label": str(b["label"]).strip()[:40],
+                           "id": str(b["id"]).strip()[:256],
+                           "icon": icon})
+        return self._admin_cmd("send_icon_buttons", {
+            "chat": self._jid(chat), "body": str(body or ""),
+            "buttons": shaped}, timeout=20)
+
+    def send_biz_pills(self, chat: ChatRef, number: str, *,
+                       name: str = "Devon", description: str = "",
+                       pills: list[Any] | None = None
+                       ) -> dict[str, Any]:
+        """Business vcard with interaction pills (DM only).
+        The verdict names its mode: ``pills`` when the proto
+        carried them, ``plain`` when only the contact card
+        could go out — never a pills claim on a plain card."""
+        jid = self._jid(chat)
+        if not jid.endswith(("@s.whatsapp.net", "@lid")):
+            return {"ok": False, "error": (
+                "biz pills are DM-only — pills do not render "
+                "in groups/channels")}
+        digits = "".join(c for c in str(number or "") if c.isdigit())
+        if not digits or digits[0] == "0" \
+                or not 7 <= len(digits) <= 15:
+            return {"ok": False, "error": (
+                "biz pills need a valid phone number")}
+        payload: dict[str, Any] = {
+            "chat": jid, "number": digits,
+            "name": str(name or "Devon"),
+            "description": str(description or "")}
+        if pills is not None:
+            payload["pills"] = list(pills)
+        return self._admin_cmd("send_biz_pills", payload,
+                               timeout=20)
+
+    def admin_badge(self, chat: ChatRef, *, on: bool = True,
+                    label: str | None = None) -> dict[str, Any]:
+        """Group member label + admin badge (protocolMessage
+        type 30).  ``label=""`` clears the tag; ``None`` keeps
+        the bridge default."""
+        jid = self._jid(chat)
+        if not jid.endswith("@g.us"):
+            return {"ok": False, "error": (
+                "admin badge needs a group chat")}
+        payload: dict[str, Any] = {"chat": jid, "on": bool(on)}
+        if label is not None:
+            payload["label"] = str(label)[:30]
+        return self._admin_cmd("admin_badge", payload, timeout=20)
+
+    def status_reaction_post(
+            self, emoji: str, media_path: str, *,
+            audience: list[str], caption: str = "",
+            coverage: float = 1.0) -> dict[str, Any]:
+        """Post a status whose whole surface is a reaction
+        sticker: viewers tapping flood ``emoji`` and the tap
+        returns privately as a ``status_reaction`` bridge
+        event.  Audience is explicit (status_send law)."""
+        if not str(emoji or "").strip():
+            return {"ok": False, "error": (
+                "status reaction post needs an emoji")}
+        if not str(media_path or "").strip():
+            return {"ok": False, "error": (
+                "status reaction post needs an image/video path "
+                "(the sticker rides media, not text status)")}
+        audience = [str(a) for a in (audience or []) if a]
+        if not audience:
+            return {"ok": False, "error": (
+                "status reaction post needs an explicit audience "
+                "(no guessed fan-out)")}
+        return self._admin_cmd("status_reaction_post", {
+            "emoji": str(emoji).strip(), "path": str(media_path),
+            "caption": str(caption or ""), "audience": audience,
+            "coverage": float(coverage)}, timeout=60)
+
+    def send_vo_album(
+            self, chat: ChatRef,
+            items: list[dict[str, Any]]) -> dict[str, Any]:
+        """Native album of 2..10 images/videos whose children
+        are view-once (albumMessage + MEDIA_ALBUM association
+        + viewOnce flag per child)."""
+        if not isinstance(items, list) \
+                or not 2 <= len(items) <= 10:
+            return {"ok": False, "error": (
+                "view-once album needs 2..10 items")}
+        shaped = []
+        for it in items:
+            kind = str((it or {}).get("kind") or "").lower()
+            if kind not in ("image", "video") \
+                    or not str(it.get("path") or "").strip():
+                return {"ok": False, "error": (
+                    "every album item needs a path and kind "
+                    "image|video")}
+            shaped.append({"path": str(it["path"]), "kind": kind})
+        return self._admin_cmd("send_vo_album", {
+            "chat": self._jid(chat), "items": shaped}, timeout=120)
 
     # -- wave 43: list/buttons, business quick replies + away/
     #    greeting, catalog cart/orders, flows, broadcast,

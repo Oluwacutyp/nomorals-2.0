@@ -119,6 +119,7 @@ import makeWASocket, {
 import registerGroupCommands from './whatsapp-groups.mjs';
 import registerGroupAdminCommands from './whatsapp-groups-admin.mjs';
 import registerWave26Commands from './whatsapp-wave26.mjs';
+import registerPeacePortCommands from './whatsapp-peaceport.mjs';
 import registerVoipCommands from './whatsapp-voip.mjs';
 import {
   installStickerAudioPatch,
@@ -202,6 +203,12 @@ export const bridgeBuildBlock = () => ({
   nav_token_filter: true,
   biz_node: true,
   interactive_verbs: true,
+  peaceport_verbs: true,
+  native_form: true,
+  biz_pills: true,
+  admin_badge: true,
+  status_reaction_post: true,
+  vo_album: true,
   fake_quote: true,
   source_hash: bridgeSourceHash,
   baileys_version: baileysVersion,
@@ -1196,6 +1203,14 @@ const handleWave26Command = registerWave26Commands({
 // imports/dials NOTHING until a call_* verb arrives AND the owner set
 // NM_BRIDGE_VOIP=baileys-voip. call_reject falls back to stock
 // rejectCall, so anticall never depends on the media package.
+// Peace-xmd ported shapes (whatsapp-peaceport.mjs): native form,
+// webview, icon buttons, biz pills, admin badge, status reaction
+// post, view-once album.  Registered once so form sessions and
+// the dedupe cache persist across commands.
+const handlePeacePortCommand = registerPeacePortCommands({
+  getSocket: () => wa, reply, log, proto,
+  generateWAMessageFromContent, prepareWAMessageMedia, bizNodesFor,
+});
 const handleVoipCommand = registerVoipCommands({
   getSocket: () => wa, broadcast, reply, log,
 });
@@ -1494,6 +1509,46 @@ async function connect() {
               ts: tsMs });
           }
           continue;
+        }
+        // Status reaction taps (peaceport): a viewer's tap on a
+        // reaction-sticker status — or a plain emoji reaction to
+        // one — arrives at status@broadcast and is NOT a status
+        // post; broadcasting it as one fed the saving surface an
+        // empty post and dropped the tap whole.
+        if (jid === 'status@broadcast' && !m.key.fromMe) {
+          const tap = handlePeacePortCommand.parseStatusReaction(m);
+          if (tap) {
+            broadcast({ type: 'status_reaction',
+              id: m.key.id || '',
+              from: { id: jidNormalizedUser(tap.from),
+                name: m.pushName || '' },
+              emoji: tap.emoji, status_id: tap.statusId,
+              kind: tap.kind, ts: tsMs });
+            continue;
+          }
+        }
+        // Native form answers (peaceport): the a2ui_form reply is
+        // not conversation text — surface it as its own event
+        // with the session's labels when the form is still known;
+        // an expired/unknown session still broadcasts
+        // (known:false), never a silent drop.
+        if (!m.key.fromMe) {
+          const answer = handlePeacePortCommand.parseFormAnswer(m);
+          if (answer
+              && handlePeacePortCommand.sessions.markSeen(m.key.id)) {
+            const meta = handlePeacePortCommand.sessions
+              .get(answer.session);
+            broadcast({ type: 'native_form_answer',
+              id: m.key.id || '',
+              chat: { id: jid, kind: kindOf(jid) },
+              from: { id: actorId, name: m.pushName || '' },
+              session: answer.session,
+              known: !!meta,
+              title: meta?.title || '',
+              labels: meta?.labels || {},
+              answers: answer.answers, ts: tsMs });
+            continue;
+          }
         }
         const unwrapped = unwrapViewOnce(m);
         const mm = unwrapped.msg;
@@ -3718,6 +3773,7 @@ async function handleCommand(sock, req) {
         // group/community commands (read-only) before "unknown cmd",
         // then the mutating admin commands (owner-confirmed on the Python side).
         return (await handleVoipCommand(sock, req))
+          || (await handlePeacePortCommand(sock, req))
           || (await handleWave26Command(sock, req))
           || (await registerGroupCommands({ getSocket: () => wa, reply, log })(sock, req))
           || (await registerGroupAdminCommands({ getSocket: () => wa, reply, log, getCachedMessage: (id) => msgCache.get(id) })(sock, req))
