@@ -2242,8 +2242,10 @@ function installOutcomePlan(outcome) {
  * browsers truncate. */
 function readAloudSpeechText(raw) {
   var text = String(raw || "").slice(0, 20000).replace(/[\uD800-\uDBFF]$/, "");
-  text = text.replace(/```[\s\S]*?(```|$)/g,
-    " Code block skipped. ");
+  text = typeof maskCodeFences === "function"
+    ? maskCodeFences(text, " Code block skipped. ")
+    : text.replace(/```[\s\S]*?(```|$)/g,
+        " Code block skipped. ");
   var speechCode = [];
   text = text.replace(/``([\s\S]*?)``|`([^`]+)`/g,
     function (whole, dbl, sgl) {
@@ -15916,8 +15918,10 @@ function galleryItemLabel(item) {
  * entries list nothing. */
 function extractEntryLinks(text) {
   var s = String(text === undefined || text === null ? "" : text)
-    .slice(0, 20000).replace(/[\uD800-\uDBFF]$/, "")
-    .replace(/```[\s\S]*?(?:```|$)/g, " ");
+    .slice(0, 20000).replace(/[\uD800-\uDBFF]$/, "");
+  s = typeof maskCodeFences === "function"
+    ? maskCodeFences(s, " ")
+    : s.replace(/```[\s\S]*?(?:```|$)/g, " ");
   var codeSpans = [];
   s = richMaskCodeSpans(s, codeSpans)
     .replace(/\u0000[0-9]+\u0000/g, " ");
@@ -16341,7 +16345,11 @@ function scrollAnchorRestore(saved, rows) {
  * extraction, identical in both UIs. Fenced blocks and inline
  * code are split out of the raw reply text; the raw text itself
  * is never mutated, so search, export and quotes still see
- * exactly what Devon sent. A fence inside a closed
+ * exactly what Devon sent. A fence opens with a run of
+ * 3+ backticks or tildes and closes only on a run of the
+ * same marker at least as long, so a tilde fence renders
+ * as code and a longer fence can hold a shorter one
+ * whole. A fence inside a closed
  * block-level details section stays with its section so
  * the fold holds the code. Rendering builds nodes with
  * textContent only — reply words are never parsed as HTML. */
@@ -16349,6 +16357,48 @@ function codeLang(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw)
     .trim().toLowerCase().split(/\s+/)[0] || "";
   return /^[a-z0-9][a-z0-9_+#.-]{0,31}$/.test(s) ? s : "";
+}
+function fenceMarkerOpen(line) {
+  var m = String(line).match(
+    /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/);
+  if (!m) return null;
+  /* A backtick fence's info string may not itself hold
+   * a backtick (that is an inline code span instead);
+   * a tilde fence's may. */
+  if (m[1][0] === "`" && m[2].indexOf("`") !== -1)
+    return null;
+  return { mark: m[1][0], run: m[1].length, info: m[2] };
+}
+function fenceMarkerClose(line, open) {
+  if (!open) return false;
+  var m = String(line).match(
+    /^\s{0,3}(`{3,}|~{3,})\s*$/);
+  return !!m && m[1][0] === open.mark &&
+    m[1].length >= open.run;
+}
+/* Replace every fenced block (markers included) with a
+ * fixed word, line by line under the same marker rules,
+ * so panels and speech skip exactly the code the reader
+ * was shown as code -- tilde and nested fences included,
+ * an unclosed fence to the end of the text. */
+function maskCodeFences(text, replacement) {
+  var lines = String(
+    text === undefined || text === null ? "" : text)
+    .split("\n"), out = [], open = null;
+  lines.forEach(function (line) {
+    if (open) {
+      if (fenceMarkerClose(line, open)) open = null;
+      return;
+    }
+    var m = fenceMarkerOpen(line);
+    if (m) {
+      open = m;
+      out.push(replacement);
+      return;
+    }
+    out.push(line);
+  });
+  return out.join("\n");
 }
 function parseCodeSegments(text) {
   var s = String(text === undefined || text === null ? "" : text);
@@ -16360,10 +16410,10 @@ function parseCodeSegments(text) {
     }
   }
   function fenceOpen(line) {
-    return line.match(/^\s{0,3}`{3,}([^`]*)$/);
+    return fenceMarkerOpen(line);
   }
-  function fenceClose(line) {
-    return /^\s{0,3}`{3,}\s*$/.test(line);
+  function fenceClose(line, open) {
+    return fenceMarkerClose(line, open);
   }
   function detailsDelta(line) {
     var opens = (line.match(/<details\b[^>]*>/gi) || [])
@@ -16380,15 +16430,16 @@ function parseCodeSegments(text) {
    * section, and an unclosed section never enters this
    * mode, so its fence stays a plain code block. */
   function detailsClosedAhead(idx) {
-    var depth = 0, inFence = false;
+    var depth = 0, inFence = null;
     for (var j = idx; j < lines.length &&
         j <= idx + 2000; j++) {
       if (inFence) {
-        if (fenceClose(lines[j])) inFence = false;
+        if (fenceClose(lines[j], inFence))
+          inFence = null;
         continue;
       }
       if (depth > 0 && fenceOpen(lines[j])) {
-        inFence = true;
+        inFence = fenceOpen(lines[j]);
         continue;
       }
       depth += detailsDelta(lines[j]);
@@ -16396,15 +16447,16 @@ function parseCodeSegments(text) {
     }
     return false;
   }
-  var detailsDepth = 0, detailsFence = false;
+  var detailsDepth = 0, detailsFence = null;
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i];
     if (detailsDepth > 0) {
       buf.push(line);
       if (detailsFence) {
-        if (fenceClose(line)) detailsFence = false;
+        if (fenceClose(line, detailsFence))
+          detailsFence = null;
       } else if (fenceOpen(line)) {
-        detailsFence = true;
+        detailsFence = fenceOpen(line);
       } else {
         detailsDepth += detailsDelta(line);
         if (detailsDepth < 0) detailsDepth = 0;
@@ -16423,10 +16475,10 @@ function parseCodeSegments(text) {
       var code = [];
       i++;
       for (; i < lines.length; i++) {
-        if (/^\s{0,3}`{3,}\s*$/.test(lines[i])) break;
+        if (fenceClose(lines[i], m)) break;
         code.push(lines[i]);
       }
-      out.push({ type: "code", lang: codeLang(m[1]),
+      out.push({ type: "code", lang: codeLang(m.info),
         code: code.join("\n") });
     } else {
       buf.push(lines[i]);
@@ -16514,19 +16566,20 @@ function extractEntryCode(text) {
        * the second pass, so its fence splits out and
        * the panel still lists the snippet. Code lines
        * themselves are never touched. */
-      var kept = [], inFence = false;
+      var kept = [], inFence = null;
       String(seg.text || "").split("\n")
         .forEach(function (line) {
           if (inFence) {
             kept.push(line);
-            if (/^\s{0,3}`{3,}\s*$/.test(line)) {
-              inFence = false;
+            if (typeof fenceMarkerClose === "function" &&
+                fenceMarkerClose(line, inFence)) {
+              inFence = null;
             }
             return;
           }
           kept.push(line.replace(/<\/details\s*>/gi, ""));
-          if (/^\s{0,3}`{3,}[^`]*$/.test(line)) {
-            inFence = true;
+          if (typeof fenceMarkerOpen === "function") {
+            inFence = fenceMarkerOpen(line);
           }
         });
       collect(kept.join("\n"), depth + 1);

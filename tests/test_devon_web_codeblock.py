@@ -58,7 +58,7 @@ const out = blocks.map(function (block) {
     garbage: f.parseCodeSegments(null),
     badLang: f.parseCodeSegments(
       "```<script>alert(1)</script>\\nx\\n```"),
-    tildeNotFence: f.parseCodeSegments("~~~\\nx\\n~~~"),
+    tildeFence: f.parseCodeSegments("~~~\\nx\\n~~~"),
     inline: f.parseInlineCode("run `make test` then `go` ok"),
     inlineNone: f.parseInlineCode("no ticks here"),
     inlineUnclosed: f.parseInlineCode("a `lonely tick"),
@@ -99,8 +99,9 @@ console.log(JSON.stringify(out));
         # A markup "language" is refused, never rendered as-is.
         self.assertEqual(r["badLang"][0]["lang"], "")
         self.assertEqual(r["badLang"][0]["code"], "x")
-        self.assertEqual(r["tildeNotFence"], [
-            {"type": "text", "text": "~~~\nx\n~~~"}])
+        # A tilde fence is a fence (audit146).
+        self.assertEqual(r["tildeFence"], [
+            {"type": "code", "lang": "", "code": "x"}])
         self.assertEqual(r["inline"], [
             {"text": "run ", "code": False},
             {"text": "make test", "code": True},
