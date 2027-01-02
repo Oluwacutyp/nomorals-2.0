@@ -740,6 +740,7 @@ img,video{max-width:100%}
 <span class="textsize" role="group" aria-label="Text size"><button id="textsizedown" type="button" aria-label="Smaller text" title="Smaller text">A−</button><button id="textsizereset" type="button" aria-label="Text: Default (100%). Activate to reset text size" title="Reset text size">Text: Default</button><button id="textsizeup" type="button" aria-label="Larger text" title="Larger text">A+</button></span>
 <button id="audiospeedbtn" type="button" data-audio-speed="1" aria-label="Speed: 1× (normal). Activate to change audio playback speed" title="Audio playback speed — activate to change">Speed: 1× (normal)</button>
 <button id="shortcutsbtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcutsmodal" title="Keyboard shortcuts (Ctrl/Cmd + /)">Shortcuts</button>
+<button id="installbtn" type="button" hidden title="Install Devon as an app on this device">Install Devon</button>
 <p>Real Devon console — same runtime, memory, settings and commands as chat.
 Try <code>/menu</code> or <code>/settings</code>.</p>
 <nav id="breadcrumbs" aria-label="Breadcrumb" hidden></nav>
@@ -2008,6 +2009,39 @@ function wakeLockAction(plan, held) {
   return held === true ? "none" : "acquire";
 }
 /* wakelock:end */
+/* installprompt:start — pure install-prompt logic,
+ * node-tested by extraction, identical in both UIs.
+ * Audit99 made Devon installable, but nothing captured
+ * beforeinstallprompt, so installing meant hunting the
+ * browser menu and the browser's offer was discarded.
+ * The Install button shows only when the browser has
+ * really offered installation, never inside the
+ * already-installed app, never after install, and
+ * never twice while a prompt is open. Junk never
+ * shows it; browsers that never offer (iOS Safari)
+ * show no dead button. */
+function installPromptPlan(state) {
+  state = state || {};
+  if (state.standalone === true)
+    return { show: false, reason: "standalone" };
+  if (state.installed === true)
+    return { show: false, reason: "installed" };
+  if (state.prompting === true)
+    return { show: false, reason: "prompting" };
+  if (state.offered !== true)
+    return { show: false, reason: "not-offered" };
+  return { show: true, reason: "offered" };
+}
+function installOutcomePlan(outcome) {
+  if (outcome === "accepted")
+    return "Devon installed — find her on your " +
+      "home screen or app list.";
+  if (outcome === "dismissed")
+    return "Devon not installed. The browser may " +
+      "offer again later.";
+  return "";
+}
+/* installprompt:end */
 /* read-aloud:start — pure read-aloud logic, node-tested by
  * extraction, identical in both UIs. Only Devon's own words
  * are spoken: the raw entry text via copyEntryText (never the
@@ -22395,6 +22429,49 @@ else if(!typing&&
 document.getElementById("search").value){
 ev.preventDefault();clearTranscriptSearch();}
 });})();
+
+/* Install prompt: capture the browser's offer instead
+ * of discarding it, show Install Devon only while the
+ * offer is real, prompt on the user's click, name the
+ * outcome, and hide for good once installed. */
+var installOffer=null,installDone=false,
+installPrompting=false;
+function syncInstallButton(){
+var btn=document.getElementById("installbtn");
+if(!btn)return;
+var standalone=false;
+try{standalone=!!((window.matchMedia&&
+window.matchMedia("(display-mode: standalone)").matches)||
+window.navigator.standalone===true);}
+catch(e){standalone=false;}
+var plan=installPromptPlan({offered:!!installOffer,
+standalone:standalone,installed:installDone,
+prompting:installPrompting});
+btn.hidden=!plan.show;}
+function installNote(outcome){
+var line=installOutcomePlan(outcome);
+if(line)meta.textContent=line;}
+window.addEventListener("beforeinstallprompt",function(ev){
+ev.preventDefault();installOffer=ev;syncInstallButton();});
+window.addEventListener("appinstalled",function(){
+installDone=true;installOffer=null;syncInstallButton();
+installNote("accepted");});
+(function(){var btn=document.getElementById("installbtn");
+if(btn)btn.addEventListener("click",function(){
+if(!installOffer||installPrompting){
+syncInstallButton();return;}
+var offer=installOffer;installPrompting=true;
+syncInstallButton();
+try{offer.prompt();}catch(e){installPrompting=false;
+installOffer=null;syncInstallButton();return;}
+Promise.resolve(offer.userChoice).then(function(choice){
+installPrompting=false;installOffer=null;
+if(choice&&choice.outcome==="accepted")installDone=true;
+syncInstallButton();
+installNote(choice&&choice.outcome);})
+.catch(function(){installPrompting=false;
+installOffer=null;syncInstallButton();});});
+syncInstallButton();})();
 restoreDraft();applyShareIn();growComposer();refreshCharCount();
 loadOutbox();ensureQueuedEntries();recoverSending();
 if(outbox.length)renderAll();

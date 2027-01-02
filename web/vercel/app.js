@@ -1711,6 +1711,39 @@ function wakeLockAction(plan, held) {
   return held === true ? "none" : "acquire";
 }
 /* wakelock:end */
+/* installprompt:start — pure install-prompt logic,
+ * node-tested by extraction, identical in both UIs.
+ * Audit99 made Devon installable, but nothing captured
+ * beforeinstallprompt, so installing meant hunting the
+ * browser menu and the browser's offer was discarded.
+ * The Install button shows only when the browser has
+ * really offered installation, never inside the
+ * already-installed app, never after install, and
+ * never twice while a prompt is open. Junk never
+ * shows it; browsers that never offer (iOS Safari)
+ * show no dead button. */
+function installPromptPlan(state) {
+  state = state || {};
+  if (state.standalone === true)
+    return { show: false, reason: "standalone" };
+  if (state.installed === true)
+    return { show: false, reason: "installed" };
+  if (state.prompting === true)
+    return { show: false, reason: "prompting" };
+  if (state.offered !== true)
+    return { show: false, reason: "not-offered" };
+  return { show: true, reason: "offered" };
+}
+function installOutcomePlan(outcome) {
+  if (outcome === "accepted")
+    return "Devon installed — find her on your " +
+      "home screen or app list.";
+  if (outcome === "dismissed")
+    return "Devon not installed. The browser may " +
+      "offer again later.";
+  return "";
+}
+/* installprompt:end */
 /* read-aloud:start — pure read-aloud logic, node-tested by
  * extraction, identical in both UIs. Only Devon's own words
  * are spoken: the raw entry text via copyEntryText (never the
@@ -26644,6 +26677,85 @@ function viewFocusPlan(savedKey, view, keys) {
     });
   }
 
+
+  /* Install prompt: capture the browser's offer instead
+   * of discarding it, show Install Devon only while the
+   * offer is real, prompt on the user's click, name the
+   * outcome, and hide for good once installed. */
+  var installOffer = null;
+  var installDone = false;
+  var installPrompting = false;
+  function syncInstallButton() {
+    var btn = $("install-btn");
+    if (!btn) return;
+    var standalone = false;
+    try {
+      standalone = !!(
+        (window.matchMedia &&
+         window.matchMedia(
+           "(display-mode: standalone)").matches) ||
+        window.navigator.standalone === true);
+    } catch (e) { standalone = false; }
+    var plan = installPromptPlan({
+      offered: !!installOffer,
+      standalone: standalone,
+      installed: installDone,
+      prompting: installPrompting
+    });
+    btn.hidden = !plan.show;
+  }
+  function wireInstallPrompt() {
+    window.addEventListener("beforeinstallprompt",
+      function (ev) {
+        ev.preventDefault();
+        installOffer = ev;
+        syncInstallButton();
+      });
+    window.addEventListener("appinstalled",
+      function () {
+        installDone = true;
+        installOffer = null;
+        syncInstallButton();
+        toast(installOutcomePlan("accepted"), "ok");
+      });
+    var btn = $("install-btn");
+    if (btn) btn.addEventListener("click", function () {
+      if (!installOffer || installPrompting) {
+        syncInstallButton();
+        return;
+      }
+      var offer = installOffer;
+      installPrompting = true;
+      syncInstallButton();
+      try {
+        offer.prompt();
+      } catch (e) {
+        installPrompting = false;
+        installOffer = null;
+        syncInstallButton();
+        return;
+      }
+      Promise.resolve(offer.userChoice)
+        .then(function (choice) {
+          installPrompting = false;
+          installOffer = null;
+          if (choice && choice.outcome === "accepted")
+            installDone = true;
+          syncInstallButton();
+          var line = installOutcomePlan(
+            choice && choice.outcome);
+          if (line) toast(line,
+            choice.outcome === "accepted" ? "ok" : "");
+        })
+        .catch(function () {
+          installPrompting = false;
+          installOffer = null;
+          syncInstallButton();
+        });
+    });
+    syncInstallButton();
+  }
+
   /* ── boot ─────────────────────────────────────────────────── */
 
   wireTheme();
@@ -26652,6 +26764,7 @@ function viewFocusPlan(savedKey, view, keys) {
   wireOnePlay();
   wireMediaSession();
   wireShortcuts();
+  wireInstallPrompt();
   trapModalTab($("settings-modal"));
   trapModalTab($("shortcuts-modal"));
   loadChatState();
