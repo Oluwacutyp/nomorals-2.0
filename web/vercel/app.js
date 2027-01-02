@@ -2095,6 +2095,7 @@ function scheduledCleanList(raw) {
     if (!item || typeof item !== "object") continue;
     if (typeof item.id !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(item.id) ||
+        /^t-[1-9]\d*$/.test(item.id) ||
         seen[item.id]) continue;
     if (typeof item.text !== "string" || !item.text.trim())
       continue;
@@ -9015,6 +9016,7 @@ function cleanReminderItem(raw) {
   if (!raw || typeof raw !== "object" ||
       typeof raw.reminder_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.reminder_id) ||
+      /^t-[1-9]\d*$/.test(raw.reminder_id) ||
       typeof raw.id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
       typeof raw.remind_at !== "number" ||

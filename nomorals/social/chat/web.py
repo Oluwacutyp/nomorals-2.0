@@ -2352,6 +2352,7 @@ function scheduledCleanList(raw) {
     if (!item || typeof item !== "object") continue;
     if (typeof item.id !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(item.id) ||
+        /^t-[1-9]\d*$/.test(item.id) ||
         seen[item.id]) continue;
     if (typeof item.text !== "string" || !item.text.trim())
       continue;
@@ -9272,6 +9273,7 @@ function cleanReminderItem(raw) {
   if (!raw || typeof raw !== "object" ||
       typeof raw.reminder_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.reminder_id) ||
+      /^t-[1-9]\d*$/.test(raw.reminder_id) ||
       typeof raw.id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ||
       typeof raw.remind_at !== "number" ||
@@ -28242,6 +28244,7 @@ class WebAdapter(ChatAdapter):
             sched_id = _clean_str(raw_item.get("id"))
             text = raw_item.get("text")
             if not _ENTRY_ID_RE.match(sched_id) or \
+                    _is_entry_namespace_id(sched_id) or \
                     sched_id in seen or \
                     sched_id in reserved or \
                     not isinstance(text, str) or \
@@ -28715,6 +28718,10 @@ class WebAdapter(ChatAdapter):
              for e in self._transcript} | \
             {str(i.get("id") or "")
              for i in self._scheduled}
+        raw_reminder_ids = {
+            _clean_str(r.get("reminder_id"))
+            for r in parsed["reminders"]
+            if isinstance(r, dict)}
         for raw_item in parsed["reminders"]:
             if not isinstance(raw_item, dict):
                 cleaned = True
@@ -28723,9 +28730,14 @@ class WebAdapter(ChatAdapter):
                 raw_item.get("reminder_id"))
             entry_id = _clean_str(raw_item.get("id"))
             if not _ENTRY_ID_RE.match(reminder_id) or \
+                    _is_entry_namespace_id(
+                        reminder_id) or \
                     reminder_id in seen or \
                     reminder_id in reserved or \
-                    not _ENTRY_ID_RE.match(entry_id):
+                    not _ENTRY_ID_RE.match(entry_id) or \
+                    entry_id in raw_reminder_ids or \
+                    self._quote_identity_refusal_locked(
+                        entry_id):
                 cleaned = True
                 continue
             seq = _clean_persisted_seq(
