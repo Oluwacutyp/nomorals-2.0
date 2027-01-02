@@ -1132,13 +1132,7 @@ function cleanDraftDeviceName(raw) {
     if (label.indexOf(bad.charAt(i)) !== -1)
       return "";
   }
-  var digits = 0;
-  for (var j = 0; j < label.length; j++) {
-    var ch = label.charAt(j);
-    digits = ch >= "0" && ch <= "9"
-      ? digits + 1 : 0;
-    if (digits >= 7) return "";
-  }
+  if (/\p{Nd}{7,}/u.test(label)) return "";
   return label;
 }
 function cleanSyncedDraft(raw) {
@@ -6030,13 +6024,7 @@ function deviceLabelFor(device, presenceRaw) {
       if (label.indexOf(bad.charAt(i)) !== -1)
         return;
     }
-    var digits = 0;
-    for (var j = 0; j < label.length; j++) {
-      var ch = label.charAt(j);
-      digits = ch >= "0" && ch <= "9"
-        ? digits + 1 : 0;
-      if (digits >= 7) return;
-    }
+    if (/\p{Nd}{7,}/u.test(label)) return;
     var ts = typeof entry.last_seen === "number" &&
       isFinite(entry.last_seen)
       ? entry.last_seen : 0;
@@ -6144,7 +6132,7 @@ function cleanDeviceLabel(raw) {
     return "";
   if (/[<>&@\\]/.test(label) ||
       label.indexOf("://") !== -1 ||
-      /\d{7,}/.test(label) ||
+      /\p{Nd}{7,}/u.test(label) ||
       /^\S{20,}$/.test(label)) return "";
   return label;
 }
@@ -6247,6 +6235,18 @@ function presenceNoteText() {
     "a short name you choose for a device is " +
     "stored; no browser, location or " +
     "address is stored or shown.";
+}
+function presenceBeatTerminalRefusal(
+    status, code) {
+  /* A heartbeat the server terminally
+   * refuses (a label its grammar rejects)
+   * must never retry forever naming Devon
+   * unreachable: the beat clears the
+   * refused label and names the refusal,
+   * so the next beat checks in without it.
+   * Transient failures keep the label. */
+  return status === 400 &&
+    code === "invalid_presence";
 }
 /* presence:end */
 /* ownertyping:start — pure multi-device
@@ -7570,11 +7570,21 @@ function presenceBeat() {
         syncSnapBump("presence");
       }
       presenceSyncError = "";
-    }).catch(function () {
-      presenceSyncError = "This device not " +
-        "checked in yet — Devon unreachable, " +
-        "so other devices see an older " +
-        "last-seen.";
+    }).catch(function (err) {
+      var code = err && err.data && err.data.code;
+      if (err && presenceBeatTerminalRefusal(
+          err.status, code)) {
+        setDeviceLabel("");
+        presenceSyncError = err.message ||
+          "That device name was refused — " +
+          "it was cleared, and this device " +
+          "checks in without it.";
+      } else {
+        presenceSyncError = "This device not " +
+          "checked in yet — Devon unreachable, " +
+          "so other devices see an older " +
+          "last-seen.";
+      }
       presenceLastBeat = 0;
     }).then(function () {
       presenceBeating = false;
@@ -14602,13 +14612,7 @@ function cleanHomeDeviceName(raw) {
     if (label.indexOf(bad.charAt(i)) !== -1)
       return "";
   }
-  var digits = 0;
-  for (var j = 0; j < label.length; j++) {
-    var ch = label.charAt(j);
-    digits = ch >= "0" && ch <= "9"
-      ? digits + 1 : 0;
-    if (digits >= 7) return "";
-  }
+  if (/\p{Nd}{7,}/u.test(label)) return "";
   return label;
 }
 function homeDeviceBreakdown(part) {
@@ -14905,13 +14909,7 @@ function cleanExportDeviceName(raw) {
     if (label.indexOf(bad.charAt(i)) !== -1)
       return "";
   }
-  var digits = 0;
-  for (var j = 0; j < label.length; j++) {
-    var ch = label.charAt(j);
-    digits = ch >= "0" && ch <= "9"
-      ? digits + 1 : 0;
-    if (digits >= 7) return "";
-  }
+  if (/\p{Nd}{7,}/u.test(label)) return "";
   return label;
 }
 function exportDeviceName(device, presenceRaw) {
