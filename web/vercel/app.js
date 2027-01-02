@@ -2430,14 +2430,12 @@ function scheduledCleanList(raw) {
     if (!item || typeof item !== "object") continue;
     if (typeof item.id !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(item.id) ||
-        /^t-[1-9]\d*$/.test(item.id) ||
-        seen[item.id]) continue;
+        /^t-[1-9]\d*$/.test(item.id)) continue;
     if (typeof item.text !== "string" || !item.text.trim())
       continue;
     if (typeof item.send_at !== "number" ||
         !isFinite(item.send_at) || item.send_at <= 0 ||
         item.send_at >= 4102444800) continue;
-    seen[item.id] = true;
     var clean = { id: item.id,
       text: item.text.slice(0, 20000).replace(/[\uD800-\uDBFF]$/, ""),
       send_at: item.send_at };
@@ -2450,6 +2448,23 @@ function scheduledCleanList(raw) {
         item.quote.text.trim()) {
       clean.quote_text = item.quote.text.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "");
     }
+    if (typeof item.created_ts === "number" &&
+        isFinite(item.created_ts) &&
+        item.created_ts > 0 &&
+        item.created_ts < 4102444800 &&
+        item.created_ts <= Date.now() / 1000 + 300) {
+      clean.created_ts = item.created_ts;
+    }
+    /* Duplicate ids keep the newest created
+     * row; a stale copy never blocks it. */
+    if (seen[clean.id] !== undefined) {
+      if ((clean.created_ts || 0) >
+          (out[seen[clean.id]].created_ts || 0)) {
+        out[seen[clean.id]] = clean;
+      }
+      continue;
+    }
+    seen[clean.id] = out.length;
     out.push(clean);
   }
   out.sort(function (a, b) { return a.send_at - b.send_at; });
@@ -8896,18 +8911,25 @@ function cleanPin(raw) {
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.id)) return null;
   var seq = (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991)
     ? Math.floor(raw.seq) : 0;
+  var pinnedTs = (typeof raw.pinned_ts === "number" &&
+    isFinite(raw.pinned_ts) && raw.pinned_ts > 0 &&
+    raw.pinned_ts < 4102444800 &&
+    raw.pinned_ts <= Date.now() / 1000 + 300)
+    ? raw.pinned_ts : 0;
   var device = (typeof raw.device === "string" &&
     /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
     ? raw.device : "";
   if (raw.deleted === true) {
     var gone = { id: raw.id, deleted: true };
     if (seq) gone.seq = seq;
+    if (pinnedTs) gone.pinned_ts = pinnedTs;
     if (device) gone.device = device;
     return gone;
   }
   if (raw.unavailable === true) {
     var aged = { id: raw.id, unavailable: true };
     if (seq) aged.seq = seq;
+    if (pinnedTs) aged.pinned_ts = pinnedTs;
     if (device) aged.device = device;
     return aged;
   }
@@ -8922,6 +8944,7 @@ function cleanPin(raw) {
   }
   if (raw.edited === true) out.edited = true;
   if (seq) out.seq = seq;
+  if (pinnedTs) out.pinned_ts = pinnedTs;
   if (device) out.device = device;
   if (typeof raw.attachment_name === "string" &&
       raw.attachment_name) {
@@ -8944,10 +8967,19 @@ function cleanPins(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (item) {
     var pin = cleanPin(item);
-    if (pin && !seen[pin.id]) {
-      seen[pin.id] = true;
-      out.push(pin);
+    if (!pin) return;
+    /* Duplicate ids keep the newest pinned
+     * row; a stale deleted copy never blocks
+     * the honest pin. */
+    if (seen[pin.id] !== undefined) {
+      if ((pin.pinned_ts || 0) >
+          (out[seen[pin.id]].pinned_ts || 0)) {
+        out[seen[pin.id]] = pin;
+      }
+      return;
     }
+    seen[pin.id] = out.length;
+    out.push(pin);
   });
   return out.slice(0, 20);
 }
@@ -9419,6 +9451,13 @@ function cleanReminderItem(raw) {
   var base = { reminder_id: raw.reminder_id, id: raw.id,
     remind_at: raw.remind_at };
   if (seq) base.seq = seq;
+  if (typeof raw.created_ts === "number" &&
+      isFinite(raw.created_ts) &&
+      raw.created_ts > 0 &&
+      raw.created_ts < 4102444800 &&
+      raw.created_ts <= Date.now() / 1000 + 300) {
+    base.created_ts = raw.created_ts;
+  }
   if (typeof raw.device === "string" &&
       /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
     base.device = raw.device;
@@ -9462,10 +9501,19 @@ function cleanReminders(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (item) {
     var reminder = cleanReminderItem(item);
-    if (reminder && !seen[reminder.reminder_id]) {
-      seen[reminder.reminder_id] = true;
-      out.push(reminder);
+    if (!reminder) return;
+    /* Duplicate ids keep the newest created
+     * row; a stale copy never blocks it. */
+    if (seen[reminder.reminder_id] !== undefined) {
+      var kept = out[seen[reminder.reminder_id]];
+      if ((reminder.created_ts || 0) >
+          (kept.created_ts || 0)) {
+        out[seen[reminder.reminder_id]] = reminder;
+      }
+      return;
     }
+    seen[reminder.reminder_id] = out.length;
+    out.push(reminder);
   });
   /* Sort soonest first before the cap:
    * far-future rows must never evict the
@@ -10693,6 +10741,13 @@ function cleanReaction(raw) {
   if (typeof raw.seq === "number" && raw.seq > 0 && isFinite(raw.seq) && raw.seq <= 9007199254740991) {
     out.seq = Math.floor(raw.seq);
   }
+  if (typeof raw.reacted_ts === "number" &&
+      isFinite(raw.reacted_ts) &&
+      raw.reacted_ts > 0 &&
+      raw.reacted_ts < 4102444800 &&
+      raw.reacted_ts <= Date.now() / 1000 + 300) {
+    out.reacted_ts = raw.reacted_ts;
+  }
   if (typeof raw.device === "string" &&
       /^[A-Za-z0-9_-]{8,64}$/.test(raw.device)) {
     out.device = raw.device;
@@ -10704,7 +10759,19 @@ function cleanReactions(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (item) {
     var r = cleanReaction(item);
-    if (r && !seen[r.id]) { seen[r.id] = true; out.push(r); }
+    if (!r) return;
+    /* Duplicate ids keep the newest reacted
+     * row; a stale reaction never blocks its
+     * replacement. */
+    if (seen[r.id] !== undefined) {
+      if ((r.reacted_ts || 0) >
+          (out[seen[r.id]].reacted_ts || 0)) {
+        out[seen[r.id]] = r;
+      }
+      return;
+    }
+    seen[r.id] = out.length;
+    out.push(r);
   });
   /* Oldest entry first, like the server,
    * before the cap. */
