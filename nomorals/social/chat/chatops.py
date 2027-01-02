@@ -48,6 +48,12 @@ __all__ = [
     "FadeScheduler",
     "FADE_MAX_SECONDS",
     "parse_fakequote_args",
+    "PEACEPORT_COMMANDS", "PEACEPORT_ALIASES",
+    "NATIVEFORM_TEMPLATES", "parse_nativeform_args",
+    "parse_webview_args", "parse_btnicon_args",
+    "parse_bizpills_args", "parse_adminbadge_args",
+    "parse_statusreactpost_args", "parse_voalbum_args",
+    "plain_peaceport_tail",
     "chunk_mentions",
     "is_mass_tag",
     "format_poll_results",
@@ -102,7 +108,32 @@ CHATOPS_COMMANDS = frozenset({
     "sendlater", "deletechat", "clearhistory",
     "botprofile", "invoice",
     "labels", "catalog", "broadcast", "wpay", "fakequote",
+    # Peaceport surface: the Peace-xmd bridge shapes get owner
+    # doors (slash + plain words) instead of living as adapter
+    # methods nobody can reach — buried capability is absent.
+    "nativeform", "webview", "btnicon", "bizpills",
+    "adminbadge", "statusreactpost", "voalbum",
 })
+
+#: The peaceport kinds, spelled once; the runtime handler,
+#: the registry tables and the tests all read this tuple.
+PEACEPORT_COMMANDS = (
+    "nativeform", "webview", "btnicon", "bizpills",
+    "adminbadge", "statusreactpost", "voalbum",
+)
+
+#: Peace-xmd muscle-memory spellings -> the Devon kind. Hidden
+#: doors (control.LEGACY_COMMAND_ALIASES): no catalog entry, no
+#: census count, the resolved kind's owner-only scope applies.
+PEACEPORT_ALIASES = {
+    "waform": "nativeform",
+    "inapp": "webview",
+    "buttonicon": "btnicon",
+    "pills": "bizpills",
+    "badge": "adminbadge",
+    "reactpost": "statusreactpost",
+    "album": "voalbum",
+}
 
 #: Tagall pacing law: one message carries at most this many
 #: mentions, and one command tags at most this many members —
@@ -448,6 +479,269 @@ def parse_fakequote_args(raw: str) -> tuple[str, str] | None:
             len(reply) > FAKEQUOTE_MAX_CHARS:
         return None
     return quoted, reply
+
+
+# ── peaceport doors (Peace-xmd shapes, owner surface) ───────
+# Pure parsers for the seven bridge verbs. Every parser returns
+# a dict with ok/error so the handler answers usage in words —
+# never a bare "Usage:" and never a guessed shape. Bounds mirror
+# the adapter/bridge validators (form 1..5 fields, 2..6 options;
+# icon buttons 1..3; album 2..10) so a bad shape refuses here
+# before any traffic.
+
+#: Ready-made native forms (Peace .nativeform templates).
+NATIVEFORM_TEMPLATES: dict[str, dict[str, Any]] = {
+    "feedback": {"title": "Feedback", "fields": [
+        {"label": "Rating", "options": ["Great", "Good", "Bad"]},
+        {"label": "What should improve?"}]},
+    "order": {"title": "Order", "fields": [
+        {"label": "Item"},
+        {"label": "Quantity", "options": ["1", "2", "3", "4+"]},
+        {"label": "Delivery note"}]},
+    "apply": {"title": "Apply", "fields": [
+        {"label": "Name"}, {"label": "Role"},
+        {"label": "Why you?"}]},
+}
+
+
+def parse_nativeform_args(raw: str) -> dict[str, Any]:
+    """``feedback|order|apply`` or ``Title | field | field: a/b``.
+
+    A field with ``: opt/opt`` is a choice step (2..6 options);
+    a bare field is a text step. 1..5 fields."""
+    text = str(raw or "").strip()
+    if text.lower() in NATIVEFORM_TEMPLATES:
+        tpl = NATIVEFORM_TEMPLATES[text.lower()]
+        return {"ok": True, "title": tpl["title"],
+                "fields": [dict(f) for f in tpl["fields"]]}
+    parts = [p.strip() for p in text.split("|")]
+    if len(parts) < 2 or not parts[0]:
+        return {"ok": False, "error": (
+            "usage: /nativeform feedback (or order/apply) — or "
+            "build one: /nativeform Title | Your name | "
+            "Size: S/M/L. Answers come back here.")}
+    title, raw_fields = parts[0][:60], parts[1:]
+    if not 1 <= len(raw_fields) <= 5:
+        return {"ok": False, "error": (
+            "a native form takes 1..5 fields — "
+            f"you named {len(raw_fields)}; nothing was sent.")}
+    fields: list[dict[str, Any]] = []
+    for raw_field in raw_fields:
+        label, sep, opts = raw_field.partition(":")
+        label = label.strip()[:60]
+        if not label:
+            return {"ok": False, "error": (
+                "every form field needs a label — "
+                "/nativeform Title | Name | Size: S/M/L")}
+        if sep:
+            options = [o.strip()[:40] for o in opts.split("/")
+                       if o.strip()]
+            if not 2 <= len(options) <= 6:
+                return {"ok": False, "error": (
+                    f"field “{label}” needs 2..6 options "
+                    "separated by / — like Size: S/M/L")}
+            fields.append({"label": label, "options": options})
+        else:
+            fields.append({"label": label})
+    return {"ok": True, "title": title, "fields": fields}
+
+
+def parse_webview_args(raw: str) -> dict[str, Any]:
+    """``https://… [button label]`` — https only, like the wire."""
+    parts = str(raw or "").strip().split(None, 1)
+    if not parts or not parts[0].lower().startswith("https://"):
+        return {"ok": False, "error": (
+            "usage: /webview https://example.com [Open site] — "
+            "the link opens inside WhatsApp; https only.")}
+    return {"ok": True, "url": parts[0],
+            "label": (parts[1].strip()[:40]
+                      if len(parts) > 1 else "")}
+
+
+def parse_btnicon_args(raw: str) -> dict[str, Any]:
+    """``body | Label[:ICON] | …`` — 1..3 native-icon buttons.
+
+    Icons: REVIEW/DEFAULT/PROMOTION/DOCUMENT (default DEFAULT).
+    The tap id is the label slug — meaning-labelled, never a
+    raw command name on the button."""
+    parts = [p.strip() for p in str(raw or "").split("|")]
+    if len(parts) < 2 or not parts[0]:
+        return {"ok": False, "error": (
+            "usage: /btnicon Pick one | Rate us:REVIEW | "
+            "Offer:PROMOTION — 1..3 buttons, icons "
+            "REVIEW/DEFAULT/PROMOTION/DOCUMENT.")}
+    if len(parts) - 1 > 3:
+        return {"ok": False, "error": (
+            "icon buttons take at most 3 buttons — "
+            "nothing was sent.")}
+    buttons = []
+    for raw_btn in parts[1:]:
+        label, sep, icon = raw_btn.rpartition(":")
+        if sep and icon.strip().upper() in (
+                "REVIEW", "DEFAULT", "PROMOTION", "DOCUMENT"):
+            label, icon = label.strip(), icon.strip().upper()
+        else:
+            label, icon = raw_btn, "DEFAULT"
+        if not label:
+            return {"ok": False, "error": (
+                "every icon button needs a label — "
+                "/btnicon Pick one | Rate us:REVIEW")}
+        slug = "".join(c if c.isalnum() else "_"
+                       for c in label.lower()).strip("_")
+        buttons.append({"label": label[:40],
+                        "id": slug or "tap", "icon": icon})
+    return {"ok": True, "body": parts[0][:500],
+            "buttons": buttons}
+
+
+def parse_bizpills_args(raw: str) -> dict[str, Any]:
+    """``[+number] [display name]`` — bare uses the DM partner.
+
+    The number is never echoed back by the handler; here it is
+    only shape-checked (7..15 digits, no trunk zero)."""
+    parts = str(raw or "").strip().split(None, 1)
+    number, name = "", ""
+    if parts:
+        digits = "".join(c for c in parts[0] if c.isdigit())
+        if digits and len(digits) >= 7 and \
+                all(c.isdigit() or c in "+()-" for c in parts[0]):
+            if digits[0] == "0" or len(digits) > 15:
+                return {"ok": False, "error": (
+                    "that number isn't in international shape — "
+                    "/bizpills +234… [Name], or bare /bizpills "
+                    "in the DM to card this chat's person.")}
+            number = digits
+            name = parts[1].strip() if len(parts) > 1 else ""
+        else:
+            name = str(raw or "").strip()
+    return {"ok": True, "number": number,
+            "name": name[:64] or "Devon"}
+
+
+def parse_adminbadge_args(raw: str) -> dict[str, Any]:
+    """``on [label] | off | clear`` — group member label+badge."""
+    parts = str(raw or "").strip().split(None, 1)
+    head = parts[0].lower() if parts else ""
+    if head == "clear":
+        return {"ok": True, "on": False, "label": ""}
+    if head not in ("on", "off"):
+        return {"ok": False, "error": (
+            "usage: /adminbadge on [label] · /adminbadge off · "
+            "/adminbadge clear — your member label + admin "
+            "badge in this group.")}
+    label = parts[1].strip()[:30] if len(parts) > 1 else None
+    return {"ok": True, "on": head == "on", "label": label}
+
+
+def parse_statusreactpost_args(raw: str) -> dict[str, Any]:
+    """``<emoji> @<number>… [caption]`` — explicit audience.
+
+    The reaction sticker rides a photo/video (caption or reply);
+    the audience is named with @numbers, never guessed — the
+    status_send law. Returns audience JIDs + caption."""
+    tokens = str(raw or "").strip().split()
+    if not tokens:
+        return {"ok": False, "error": (
+            "usage: send a photo/video with caption "
+            "/statusreactpost 🔥 @234… — viewers tap the "
+            "sticker and the reaction comes back to you. "
+            "Name the audience with @numbers.")}
+    emoji, rest = tokens[0], tokens[1:]
+    if any(c.isalnum() and ord(c) < 128 for c in emoji):
+        return {"ok": False, "error": (
+            "lead with the reaction emoji — "
+            "/statusreactpost 🔥 @234… [caption]")}
+    audience, caption_words = [], []
+    for tok in rest:
+        digits = tok[1:] if tok.startswith("@") else ""
+        if digits.isdigit() and 7 <= len(digits) <= 15:
+            audience.append(f"{digits}@s.whatsapp.net")
+        else:
+            caption_words.append(tok)
+    if not audience:
+        return {"ok": False, "error": (
+            "name the audience — /statusreactpost 🔥 @234… "
+            "— a status reaction post never guesses who "
+            "sees it; nothing was posted.")}
+    return {"ok": True, "emoji": emoji, "audience": audience,
+            "caption": " ".join(caption_words)[:500]}
+
+
+_ALBUM_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+_ALBUM_VIDEO_EXTS = (".mp4", ".mov", ".gif")
+
+
+def parse_voalbum_args(raw: str) -> dict[str, Any]:
+    """``path path …`` local media paths, or bare (attached media).
+
+    Kind is read from the extension; 2..10 items. Bare means
+    the handler takes the command message's own media."""
+    paths = str(raw or "").strip().split()
+    if not paths:
+        return {"ok": True, "items": []}
+    if not 2 <= len(paths) <= 10:
+        return {"ok": False, "error": (
+            "a view-once album takes 2..10 items — attach "
+            "2..10 photos/videos with /voalbum as caption, "
+            "or name local paths: /voalbum a.jpg b.mp4")}
+    items = []
+    for path in paths:
+        low = path.lower()
+        if low.endswith(_ALBUM_IMAGE_EXTS):
+            kind = "image"
+        elif low.endswith(_ALBUM_VIDEO_EXTS):
+            kind = "video"
+        else:
+            return {"ok": False, "error": (
+                f"“{path}” isn't an image/video path — album "
+                "items are jpg/png/webp/mp4/mov/gif.")}
+        items.append({"path": path, "kind": kind})
+    return {"ok": True, "items": items}
+
+
+def plain_peaceport_tail(text: str) -> tuple[str, str] | None:
+    """(kind, tail) a plain-words peaceport message claims.
+
+    Exact grammar only (Peace muscle memory, dot forms too):
+    the first word is a peaceport kind/alias AND the tail has
+    that door's shape — ordinary chat starting with "album" or
+    "badge" never claims. Authority is the caller's gate."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    body = raw[1:] if raw.startswith(".") else raw
+    parts = body.split(None, 1)
+    word = parts[0].lower()
+    kind = PEACEPORT_ALIASES.get(word, word)
+    if kind not in PEACEPORT_COMMANDS:
+        return None
+    tail = parts[1].strip() if len(parts) > 1 else ""
+    if kind == "nativeform" and not (
+            tail.lower() in NATIVEFORM_TEMPLATES or "|" in tail):
+        return None
+    if kind == "webview" and not tail.lower().startswith(
+            "https://"):
+        return None
+    if kind == "btnicon" and "|" not in tail:
+        return None
+    if kind == "adminbadge" and (
+            not tail or tail.split(None, 1)[0].lower()
+            not in ("on", "off", "clear")):
+        return None
+    if kind == "statusreactpost" and not (
+            tail and parse_statusreactpost_args(tail)["ok"]):
+        return None
+    if kind == "voalbum" and tail and not \
+            parse_voalbum_args(tail)["ok"]:
+        return None
+    if kind == "bizpills" and tail and not (
+            parse_bizpills_args(tail)["ok"]
+            and parse_bizpills_args(tail)["number"]):
+        # Plain form claims bare or with a number only — a
+        # name tail is slash grammar, so chat like "pills are
+        # bitter" never claims.
+        return None
+    return kind, tail
 
 
 def chunk_mentions(members: list[Any], *,

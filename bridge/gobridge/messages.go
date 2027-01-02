@@ -228,6 +228,9 @@ func (b *bridge) handleCommand(cc *clientConn, req request) {
 		}
 		b.reply(cc, id, map[string]any{"ok": true, "program": bridgeVersion, "build": bridgeBuildInfo(), "port": b.port, "user": b.meJID, "user_name": b.myPushName(), "lid": b.myLID(), "state": state})
 	default:
+		if b.handlePeacePortCommand(ctx, cc, id, req) {
+			return
+		}
 		if b.handleGroupCommand(ctx, cc, id, req) {
 			return
 		}
@@ -783,10 +786,9 @@ func (b *bridge) stampQuoted(ctx context.Context, out map[string]any, m *waE2E.M
 		// its fabricated bubble to this participant.
 		if p := ci.GetParticipant(); p != "" {
 			out["quoted_participant"] = p
-		// The quoted message's author (contextInfo
-		// participant): reply-target commands (getpp, mod
-		// doors) read it as reply_to_sender Python-side.
-		if p := ci.GetParticipant(); p != "" {
+			// The quoted message's author (contextInfo
+			// participant): reply-target commands (getpp, mod
+			// doors) read it as reply_to_sender Python-side.
 			out["quoted_sender"] = p
 		}
 	}
@@ -794,8 +796,6 @@ func (b *bridge) stampQuoted(ctx context.Context, out map[string]any, m *waE2E.M
 		out["quoted_media"] = []map[string]any{row}
 	}
 }
-
-// ── inbound events ────────────────────────────────────────────────
 
 // ── inbound events ────────────────────────────────────────────────
 
@@ -935,6 +935,19 @@ func (b *bridge) onMessage(v *events.Message) {
 		if v.Info.IsFromMe {
 			return
 		}
+		// A reaction-sticker tap is not a status post:
+		// broadcasting it as one fed the saving surface an
+		// empty post and dropped the tap whole (Node twin).
+		if emoji, statusID, tapKind := parseStatusReaction(msg); emoji != "" {
+			b.broadcast(map[string]any{
+				"type":  "status_reaction",
+				"id":    string(v.Info.ID),
+				"from":  fromOf(v),
+				"emoji": emoji, "status_id": statusID,
+				"kind": tapKind, "ts": tsMs,
+			})
+			return
+		}
 		var media []map[string]any
 		if m := b.downloadInbound(ctx, msg, string(v.Info.ID)); m != nil {
 			media = []map[string]any{m}
@@ -948,6 +961,35 @@ func (b *bridge) onMessage(v *events.Message) {
 			"ts":        tsMs,
 		})
 		return
+	}
+
+	// Native form answers (peaceport): not conversation text —
+	// surface as its own event with the session's labels when
+	// the form is still known; unknown still broadcasts
+	// (known:false), never a silent drop.
+	if !v.Info.IsFromMe {
+		if session, answers := parseFormAnswer(msg); session != "" &&
+			b.markFormSeen(string(v.Info.ID)) {
+			meta := b.formSessionFor(session)
+			title, labels := "", map[string]string{}
+			if meta != nil {
+				title, labels = meta.title, meta.labels
+			}
+			b.broadcast(map[string]any{
+				"type": "native_form_answer",
+				"id":   string(v.Info.ID),
+				"chat": map[string]any{
+					"id": chat.String(), "kind": kindOf(chat)},
+				"from":    fromOf(v),
+				"session": session,
+				"known":   meta != nil,
+				"title":   title,
+				"labels":  labels,
+				"answers": answers,
+				"ts":      tsMs,
+			})
+			return
+		}
 	}
 
 	kind := kindOf(chat)
@@ -1534,6 +1576,19 @@ func bizNodesFor(chat types.JID, msg *waE2E.Message) []waBinary.Node {
 	var biz *waBinary.Node
 	switch {
 	case inner.GetInteractiveMessage() != nil:
+		// A form_message button rides its own biz name (the
+		// Node FORM_BIZ_NODES shape); every other native-flow
+		// send is the mixed v9 node.
+		flowName := "mixed"
+		flowAttrs := waBinary.Attrs{"v": "9", "name": flowName}
+		for _, btn := range inner.GetInteractiveMessage().
+			GetNativeFlowMessage().GetButtons() {
+			if btn.GetName() == "form_message" {
+				flowAttrs = waBinary.Attrs{
+					"name": "form_message"}
+				break
+			}
+		}
 		biz = &waBinary.Node{
 			Tag: "biz",
 			Content: []waBinary.Node{{
@@ -1541,9 +1596,8 @@ func bizNodesFor(chat types.JID, msg *waE2E.Message) []waBinary.Node {
 				Attrs: waBinary.Attrs{
 					"type": "native_flow", "v": "1"},
 				Content: []waBinary.Node{{
-					Tag: "native_flow",
-					Attrs: waBinary.Attrs{
-						"v": "9", "name": "mixed"},
+					Tag:   "native_flow",
+					Attrs: flowAttrs,
 				}},
 			}},
 		}

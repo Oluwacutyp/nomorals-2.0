@@ -428,7 +428,7 @@ class NamingLegacyAliasTests(_ArenaCase):
             command_scope,
             parse_control,
         )
-        self.assertEqual(len(LEGACY_COMMAND_ALIASES), 33)  # 24 empire + 9 wave-50/plural, recounted e147b6a
+        self.assertEqual(len(LEGACY_COMMAND_ALIASES), 40)  # 24 empire + 9 wave-50/plural + 7 peaceport doors
         for old, new in LEGACY_COMMAND_ALIASES.items():
             self.assertIn(new, CONTROL_COMMANDS)
             self.assertNotIn(old, ARENA_EMPIRE_COMMANDS)

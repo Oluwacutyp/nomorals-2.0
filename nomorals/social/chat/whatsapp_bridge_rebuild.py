@@ -131,6 +131,7 @@ CAPABILITIES = (
     "biz_node",
     "interactive_verbs",
     "fake_quote",
+    "peaceport_verbs",
 )
 
 MANIFEST_NAME = "bridge-manifest.json"

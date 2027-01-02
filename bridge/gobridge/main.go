@@ -142,6 +142,7 @@ var (
 var bridgeCapabilities = []string{
 	"unwrap_inbound", "buttons_native", "buttons_list",
 	"nav_token_filter", "biz_node", "interactive_verbs", "fake_quote",
+	"peaceport_verbs",
 }
 
 // bridgeBuildInfo is the build block the status payload carries.
@@ -162,6 +163,7 @@ func bridgeBuildInfo() map[string]any {
 		"biz_node":          true,
 		"interactive_verbs": true,
 		"fake_quote":        true,
+		"peaceport_verbs":   true,
 		"source_hash":       bridgeSourceHash,
 		"whatsmeow":         whatsmeowVersion(),
 	}
@@ -243,6 +245,15 @@ type bridge struct {
 	pollsMu   sync.Mutex
 	polls     map[string]*pollState
 	pollOrder []string
+
+	// peaceport form memory: sessions this bridge sent, so a
+	// native-form answer broadcasts with its labels (the Node
+	// FormSessions twin). Bounded; a restart forgets open
+	// forms and the answer still broadcasts known:false.
+	formMu       sync.Mutex
+	formSessions map[string]*formSession
+	formOrder    []string
+	formSeen     map[string]bool
 
 	// status depth (parity #13): which status posts this
 	// bridge sent, and who has viewed the account's status

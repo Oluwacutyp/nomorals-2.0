@@ -450,6 +450,15 @@ LEGACY_COMMAND_ALIASES.update({
     "arena_monopoly_join": "arena_board_join",
     "arena_monopoly_roll": "arena_board_roll",
     "arena_monopoly_buy": "arena_board_buy",
+    # Peaceport muscle-memory doors (Peace-xmd spellings) onto
+    # the Devon kinds — hidden, owner-only scope unchanged.
+    "waform": "nativeform",
+    "inapp": "webview",
+    "buttonicon": "btnicon",
+    "pills": "bizpills",
+    "badge": "adminbadge",
+    "reactpost": "statusreactpost",
+    "album": "voalbum",
 })
 
 #: Peer-bot muscle-memory doors (WhatsApp-bot parity sweep,
@@ -2168,8 +2177,6 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "fade": (1, None),        # /fade <seconds> <text> — per-message self-delete (plain: fade 30 words)
     "setprefix": (0, 1),      # /setprefix [!] — extra command prefix beside / (plain: setprefix !)
     "echo": (0, None),        # /echo <text> — repeat the words into this chat (plain: echo words)
-    "setprefix": (0, 1),      # /setprefix [!] — extra command prefix beside / (plain: setprefix !)
-    "echo": (0, None),        # /echo <text> — repeat the words into this chat (plain: echo words)
     "statusreact": (0, None),  # /statusreact [on|off|emoji <e>]
     "viewonce": (0, None),     # /viewonce [n] — reveal a captured view-once
     "vv": (0, None),           # /vv — short form of /viewonce
@@ -2214,6 +2221,13 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "tagall": (0, None),      # /tagall [text] — mention all (capped)
     "hidetag": (0, None),     # /hidetag [text] — mention all, hidden
     "fakequote": (1, None),   # /fakequote words | reply — fabricated quote (WhatsApp)
+    "nativeform": (0, None),  # /nativeform feedback|order|apply or Title | field | field: a/b — native multi-step form (WhatsApp)
+    "webview": (0, None),     # /webview https://… [label] — in-app webview card (WhatsApp)
+    "btnicon": (0, None),     # /btnicon body | Label[:ICON] … — native icon buttons (WhatsApp)
+    "bizpills": (0, None),    # /bizpills [+number] [name] — business card with interaction pills, DM only (WhatsApp)
+    "adminbadge": (0, None),  # /adminbadge on [label]|off|clear — group member label + admin badge (WhatsApp)
+    "statusreactpost": (0, None),  # /statusreactpost emoji @number… [caption] on media — reaction-sticker status (WhatsApp)
+    "voalbum": (0, None),     # /voalbum [paths…] — view-once album of 2..10 media (WhatsApp)
     "antitag": (0, 1),        # /antitag [on|off] — mass-tag DM flags
     "pulse": (0, None),       # /pulse status [slot]=health | config [slot]=editable | set/add/remove/rename/voice/on/off/policy edits | run/catchup/ensure/stories | anchor|confirm|drift|adopt (anchor verbs via the pulses tool)
     "motivation": (0, 2),  # /motivation [status|now|history] [morning|evening] — daily motivation: armed rolls + last runs, a piece now, or recent pieces
@@ -7204,6 +7218,34 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/fakequote <words they said> | <your reply> (as a reply to their message, or @mention them first)",
               "example": "/fakequote I owe you lunch | noted, collecting Friday",
               "related": "/tagall · /hidetag"},
+    "nativeform": {"what": "send a native multi-step form card (a2ui_form) into this chat — choice steps and text fields in one card, answers return here as form-answer events. Templates feedback/order/apply, or build your own: Title | field | field: opt/opt (1..5 fields, 2..6 options). WhatsApp only; both bridges carry it (peaceport_verbs). Owner only. Plain words work too: nativeform feedback.",
+              "usage": "/nativeform feedback · /nativeform Title | Name | Size: S/M/L",
+              "example": "/nativeform feedback",
+              "related": "/webview · /btnicon · /makepoll"},
+    "webview": {"what": "send an in-app webview card — the https link opens inside WhatsApp instead of kicking the reader to a browser. WhatsApp only; https only, named in the refusal. Owner only. Plain words: webview https://…",
+              "usage": "/webview https://example.com [button label]",
+              "example": "/webview https://example.com Open site",
+              "related": "/nativeform · /btnicon"},
+    "btnicon": {"what": "send quick-reply buttons carrying native WhatsApp icons (REVIEW/DEFAULT/PROMOTION/DOCUMENT), 1..3 buttons, meaning-labelled. Taps return through the normal interactive path. WhatsApp only. Owner only.",
+              "usage": "/btnicon body | Label[:ICON] | Label[:ICON]",
+              "example": "/btnicon Pick one | Rate us:REVIEW | Offer:PROMOTION",
+              "related": "/nativeform · /webview"},
+    "bizpills": {"what": "send a business contact card with interaction pills (view business, chat, call, catalog…) — DM only, pills do not render in groups. Bare in a DM cards that person; or name +number and a display name. The verdict names its mode: pills, or plain card when pills are unavailable — never a pills claim on a plain card. The confirmation never prints the number. Owner only.",
+              "usage": "/bizpills [+number] [display name]",
+              "example": "/bizpills",
+              "related": "/sendcontact · /catalog · /labels"},
+    "adminbadge": {"what": "set your group member label and admin badge in this group (protocol member-label change), or clear the label. Group chats only. Owner only. Plain words: adminbadge on DEVON.",
+              "usage": "/adminbadge on [label] · /adminbadge off · /adminbadge clear",
+              "example": "/adminbadge on DEVON",
+              "related": "/gcstatus · /myprofile"},
+    "statusreactpost": {"what": "post a WhatsApp status whose whole surface is a reaction sticker — viewers tap it and the reaction returns privately. The sticker rides a photo/video (send it with this as caption, or reply to one) and the audience is named with @numbers, never guessed. Node/Baileys bridge carries it; the Go bridge refuses in words because whatsmeow cannot set a per-post status audience. Owner only.",
+              "usage": "/statusreactpost <emoji> @number… [caption] (as a media caption or reply)",
+              "example": "/statusreactpost 🔥 @2348012345678 tap for luck",
+              "related": "/poststatus · /statusreact · /statusaud"},
+    "voalbum": {"what": "send a native album of 2..10 photos/videos whose children are view-once — attach the media with /voalbum as caption, or name local paths. WhatsApp only; both bridges carry it. Owner only.",
+              "usage": "/voalbum (attached media) · /voalbum a.jpg b.mp4",
+              "example": "/voalbum a.jpg b.jpg c.mp4",
+              "related": "/sendonce · /viewonce · /vv"},
     "antitag": {"what": "while ON, a group message that mass-tags you (5+ mentions including yours) is flagged to your DM — at most one flag per chat per hour, with the suppressed count carried into the next flag. Never a callout in the room. A presence-pack toggle; default off.",
               "usage": "/antitag [on|off]",
               "example": "/antitag on",
@@ -9697,6 +9739,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "setprefix", "echo", "statusmention",
       "statusreact", "poststatus", "gstatus", "statusaud", "statusviewers", "sendonce", "sendnote", "chanstory", "channeltexts", "convtexts", "convtxt", "banchecker", "gcstatus", "statusinfo",
       "pollres", "tagall", "hidetag", "antitag", "fakequote", "viewonce", "vv",
+      "nativeform", "webview", "btnicon", "bizpills", "adminbadge", "statusreactpost", "voalbum",
       "joinlink", "newgroup", "newchannel", "leave",
       "myprofile", "privacy", "makepoll", "vcf", "addcontact",
       "account",
@@ -10385,6 +10428,13 @@ LIST_ONELINERS: dict[str, str] = {
     "tagall": "mention every member (chunked, capped at 100) — /tagall [text]",
     "hidetag": "mention every member, names hidden — /hidetag [text]",
     "fakequote": "reply under a fabricated quote (WhatsApp) — /fakequote words | reply",
+    "nativeform": "native multi-step form card, answers return here (WhatsApp) — /nativeform feedback",
+    "webview": "in-app webview card, opens inside WhatsApp — /webview https://… [label]",
+    "btnicon": "buttons with native icons REVIEW/PROMOTION/… (WhatsApp) — /btnicon body | Label:REVIEW",
+    "bizpills": "business card with interaction pills, DM only (WhatsApp) — /bizpills [+number] [name]",
+    "adminbadge": "group member label + admin badge (WhatsApp) — /adminbadge on [label]",
+    "statusreactpost": "reaction-sticker status to a named audience (WhatsApp) — /statusreactpost 🔥 @number…",
+    "voalbum": "view-once album of 2..10 media (WhatsApp) — /voalbum [paths…]",
     "antitag": "mass-tags of you flagged to your DM — /antitag [on|off]",
     "pulse": "briefing slots — status=health, config=editable settings, set/add/remove/rename/voice/on/off/policy edits, run/catchup any slot; anchor|confirm|drift|adopt report the timezone anchor",
     "motivation": "daily motivation — armed rolls, a piece now, or recent pieces",

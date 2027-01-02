@@ -3240,7 +3240,8 @@ class PartnerRuntime(
             from ...social.chat.chatops import (
                 plain_door_tail as _plain_door,
                 plain_fade_tail as _plain_fade_tail,
-                plain_getpp_tail as _plain_getpp_tail)
+                plain_getpp_tail as _plain_getpp_tail,
+                plain_peaceport_tail as _plain_peaceport)
             _plain = (message.text or "").strip().lower().rstrip(".!")
             if message.incoming and _plain in (
                     "stop update", "stop the update", "cancel update"):
@@ -3278,6 +3279,14 @@ class PartnerRuntime(
                 # payload case preserved — same claim shape
                 # as plain fade above.
                 _kind, _tail = _plain_door(message.text)
+                message.text = f"/{_kind} {_tail}".strip()
+            elif message.incoming and self._is_owner_sender(
+                    message) and _plain_peaceport(message.text):
+                # Plain peaceport doors (nativeform/webview/
+                # btnicon/bizpills/adminbadge/statusreactpost/
+                # voalbum + Peace spellings): exact grammar,
+                # owner-only, payload case preserved.
+                _kind, _tail = _plain_peaceport(message.text)
                 message.text = f"/{_kind} {_tail}".strip()
             elif message.incoming and _plain_getpp_tail(
                     message.text) is not None:
@@ -19444,6 +19453,8 @@ class PartnerRuntime(
                 "banchecker", "gcstatus",
                 "statusinfo", "pollres", "tagall", "hidetag",
                 "antitag", "fakequote", "viewonce", "vv",
+                "nativeform", "webview", "btnicon", "bizpills",
+                "adminbadge", "statusreactpost", "voalbum",
                 "joinlink", "newgroup", "newchannel", "leave",
                 "myprofile", "privacy", "makepoll", "vcf",
                 "addcontact", "sendloc", "sendcontact",

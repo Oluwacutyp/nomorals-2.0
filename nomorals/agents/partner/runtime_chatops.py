@@ -430,6 +430,11 @@ class RuntimeChatOpsMixin:
                 return self._chatops_tagall(kind, tail, message)
             if kind == "fakequote":
                 return self._chatops_fakequote(tail, message)
+            if kind in ("nativeform", "webview", "btnicon",
+                        "bizpills", "adminbadge",
+                        "statusreactpost", "voalbum"):
+                return self._chatops_peaceport(kind, tail,
+                                               message)
         except Exception as exc:  # noqa: BLE001 - a command answers
             record_failure("runtime_chatops.control", exc)
             return f"/{kind} hit a wall: {exc}"
@@ -5915,6 +5920,172 @@ class RuntimeChatOpsMixin:
         return ("the quote send refused: "
                 f"{getattr(result, 'error', '') or 'unknown'} "
                 "— nothing went out unquoted instead.")
+
+    # ── peaceport doors ──────────────────────────────────────
+
+    def _chatops_peaceport(self, kind: str, tail: str,
+                           message: Any) -> str:
+        """The seven Peace-xmd bridge shapes as owner doors.
+
+        WhatsApp only — each shape is a WhatsApp proto form;
+        another surface gets that truth named, never a text
+        lookalike claiming the shape landed. Capability
+        routing: the adapter verb must exist and the bridge
+        must carry peaceport_verbs (Node always; Go mirrors
+        six and refuses status_reaction_post in words, since
+        whatsmeow cannot set a per-post status audience).
+        Confirmations never print a phone number."""
+        from ...social.chat import chatops as _co
+
+        chat = message.chat
+        platform = str(getattr(chat, "platform", "") or "")
+        if platform != "whatsapp":
+            return (f"/{kind} is a WhatsApp shape — the "
+                    f"{platform or 'this'} surface has no such "
+                    "verb, so nothing was sent.")
+        adapter = self._adapter_for(platform)
+        if adapter is None:
+            return f"no live {platform} surface here."
+        verb = {
+            "nativeform": "send_native_form",
+            "webview": "send_webview",
+            "btnicon": "send_icon_buttons",
+            "bizpills": "send_biz_pills",
+            "adminbadge": "admin_badge",
+            "statusreactpost": "status_reaction_post",
+            "voalbum": "send_vo_album",
+        }[kind]
+        fn = getattr(adapter, verb, None)
+        if not callable(fn):
+            return (f"this WhatsApp surface has no /{kind} "
+                    "verb wired — it rides the peaceport "
+                    "bridge shapes; nothing was sent.")
+
+        def _media_items() -> list[dict[str, Any]]:
+            items = []
+            for m in (getattr(message, "media", None) or []):
+                p = str(getattr(m, "path", "") or "")
+                k = str(getattr(m, "kind", "") or "").lower()
+                if p and k in ("image", "video", "photo"):
+                    items.append({
+                        "path": p,
+                        "kind": "video" if k == "video"
+                        else "image"})
+            if not items:
+                meta = getattr(message, "meta", None) or {}
+                quoted = meta.get("replied_media_local") or {}
+                if isinstance(quoted, dict) and quoted.get("path"):
+                    k = str(quoted.get("kind") or "").lower()
+                    if k in ("image", "video", "photo"):
+                        items.append({
+                            "path": str(quoted["path"]),
+                            "kind": "video" if k == "video"
+                            else "image"})
+            return items
+
+        if kind == "nativeform":
+            parsed = _co.parse_nativeform_args(tail)
+            if not parsed["ok"]:
+                return parsed["error"]
+            verdict = self._chatops_call(
+                fn, chat, parsed["title"], parsed["fields"])
+            return self._chatops_verdict(verdict, (
+                f"📋 form “{parsed['title']}” sent "
+                f"({len(parsed['fields'])} step"
+                f"{'s' if len(parsed['fields']) > 1 else ''}) — "
+                "answers land back here."))
+        if kind == "webview":
+            parsed = _co.parse_webview_args(tail)
+            if not parsed["ok"]:
+                return parsed["error"]
+            verdict = self._chatops_call(
+                fn, chat, parsed["url"],
+                label=parsed["label"])
+            return self._chatops_verdict(verdict, (
+                "🌐 webview card sent — it opens inside "
+                "WhatsApp."))
+        if kind == "btnicon":
+            parsed = _co.parse_btnicon_args(tail)
+            if not parsed["ok"]:
+                return parsed["error"]
+            verdict = self._chatops_call(
+                fn, chat, parsed["body"], parsed["buttons"])
+            return self._chatops_verdict(verdict, (
+                f"🎛️ sent with {len(parsed['buttons'])} "
+                "icon button"
+                f"{'s' if len(parsed['buttons']) > 1 else ''}."))
+        if kind == "bizpills":
+            parsed = _co.parse_bizpills_args(tail)
+            if not parsed["ok"]:
+                return parsed["error"]
+            number = parsed["number"]
+            if not number:
+                peer = str(getattr(chat, "peer", "")
+                           or getattr(chat, "chat_id", "")
+                           or "")
+                number = "".join(c for c in peer.split("@")[0]
+                                 if c.isdigit())
+            if not number:
+                return ("whose card? /bizpills +234… [Name] — "
+                        "or run it bare in their DM.")
+            verdict = self._chatops_call(
+                fn, chat, number, name=parsed["name"])
+            mode = (verdict.get("mode")
+                    if isinstance(verdict, dict) else "")
+            done = ("business card sent with interaction "
+                    "pills." if mode == "pills" else
+                    "contact card sent — pills unavailable "
+                    "on this connection, so no pills claim.")
+            return self._chatops_verdict(verdict, done)
+        if kind == "adminbadge":
+            parsed = _co.parse_adminbadge_args(tail)
+            if not parsed["ok"]:
+                return parsed["error"]
+            verdict = self._chatops_call(
+                fn, chat, on=parsed["on"],
+                label=parsed["label"])
+            if parsed["label"] == "":
+                done = "member label cleared."
+            elif parsed["on"]:
+                done = ("admin badge on"
+                        + (f" — label “{parsed['label']}”."
+                           if parsed["label"] else "."))
+            else:
+                done = "admin badge off."
+            return self._chatops_verdict(verdict, done)
+        if kind == "statusreactpost":
+            parsed = _co.parse_statusreactpost_args(tail)
+            if not parsed["ok"]:
+                return parsed["error"]
+            items = _media_items()
+            if not items:
+                return ("the reaction sticker rides media — "
+                        "send a photo/video with "
+                        f"/statusreactpost {parsed['emoji']} "
+                        "@234… as its caption, or reply to one.")
+            verdict = self._chatops_call(
+                fn, parsed["emoji"], items[0]["path"],
+                audience=parsed["audience"],
+                caption=parsed["caption"])
+            return self._chatops_verdict(verdict, (
+                f"{parsed['emoji']} status posted to "
+                f"{len(parsed['audience'])} named viewer"
+                f"{'s' if len(parsed['audience']) > 1 else ''}"
+                " — taps come back privately."))
+        # voalbum
+        parsed = _co.parse_voalbum_args(tail)
+        if not parsed["ok"]:
+            return parsed["error"]
+        items = parsed["items"] or _media_items()
+        if not 2 <= len(items) <= 10:
+            return ("a view-once album takes 2..10 items — "
+                    "attach 2..10 photos/videos with /voalbum "
+                    "as caption, or name local paths: "
+                    "/voalbum a.jpg b.mp4")
+        verdict = self._chatops_call(fn, chat, items)
+        return self._chatops_verdict(verdict, (
+            f"view-once album sent ({len(items)} items) — "
+            "each opens once."))
 
     # ── tagging ──────────────────────────────────────────────
 
