@@ -2591,7 +2591,7 @@ function scheduledWhenBucket(sendAtMs, nowMs) {
 function filterScheduled(items, query, when, nowMs,
     presenceRaw) {
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var want = when;
   if (want !== "overdue" && want !== "today" &&
       want !== "tomorrow" && want !== "week" &&
@@ -4780,7 +4780,7 @@ function threadDeepLinkInvalidText() {
  * messages. */
 function searchDeepLinkCleanQuery(raw) {
   if (typeof raw !== "string") return "";
-  var q = raw.trim().slice(0, 200);
+  var q = raw.trim().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   for (var i = 0; i < q.length; i++) {
     var c = q.charCodeAt(i);
     if (c < 32 || c === 127) return "";
@@ -9374,7 +9374,7 @@ function pinHasMedia(pin) {
 function filterPins(pins, floor, query, role, media,
     retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var wantRole = role === "user" ? "you" : role;
   if (wantRole !== "you" && wantRole !== "devon") {
     wantRole = "all";
@@ -9649,7 +9649,7 @@ function savedHasMedia(item) {
 function filterSaved(saved, floor, query, role, media,
     retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var wantRole = role === "user" ? "you" : role;
   if (wantRole !== "you" && wantRole !== "devon") {
     wantRole = "all";
@@ -9967,7 +9967,7 @@ function reminderHasMedia(item) {
 function filterReminders(reminders, floor, query, role,
     media, retainedIds, presenceRaw) {
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var wantRole = role === "user" ? "you" : role;
   if (wantRole !== "you" && wantRole !== "devon") {
     wantRole = "all";
@@ -10878,7 +10878,7 @@ function buildThreadsPanel(entries, floor, query, tz,
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var byId = Object.create(null), order = [];
   /* Clean before cap, newest first: junk,
    * duplicate or filtered rows must never evict
@@ -11170,7 +11170,7 @@ function buildReactionsPanel(entries, reactions, floor,
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var byId = Object.create(null);
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -15905,7 +15905,7 @@ function buildLinksPanel(entries, floor, query, tz,
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var items = [], total = 0;
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -16388,7 +16388,7 @@ function buildCodePanel(entries, floor, query, tz,
   var fl = (typeof floor === "number" && floor > 0 && isFinite(floor) && floor <= 9007199254740991)
     ? Math.floor(floor) : 0;
   var q = String(query === undefined || query === null
-    ? "" : query).trim().toLowerCase().slice(0, 200);
+    ? "" : query).trim().toLowerCase().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
   var items = [], total = 0;
   (Array.isArray(entries) ? entries : []).forEach(function (e) {
     if (!e || typeof e !== "object") return;
@@ -18552,7 +18552,7 @@ refreshUnread(false);}
  * attachment names — no regex, so a query is always literal. */
 function searchQuery(raw) {
   return String(raw === undefined || raw === null ? "" : raw)
-    .trim().slice(0, 200);
+    .trim().slice(0, 200).replace(/[\\uD800-\\uDBFF]$/, "");
 }
 function entrySearchFields(entry, presenceRaw) {
   var fields = [];
