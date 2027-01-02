@@ -14371,6 +14371,12 @@ function unreadTitle(base, count) {
   var n = unreadSeq(count);
   return n > 0 ? "(" + (n > 99 ? "99+" : n) + ") " + b : b;
 }
+function unreadBadgePlan(count, supported) {
+  if (!supported) return {action: "none"};
+  var n = unreadSeq(count);
+  return n > 0 ? {action: "set", count: n}
+    : {action: "clear"};
+}
 function unreadJumpLabel(count) {
   var n = unreadSeq(count);
   return n === 1 ? "1 new message ↓" : n + " new messages ↓";
@@ -15209,6 +15215,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
   var CHAT_NOTIFY_KEY = "devon.web.chat.notify";
   var unreadReadSeq = 0, unreadNotifyOn = false;
   var unreadLastCount = 0;
+  var unreadLastBadge = -1;
   var unreadBaseTitle = document.title;
   try {
     unreadReadSeq = parseInt(
@@ -15261,6 +15268,32 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       };
     } catch (e) { /* badge/title still carry it */ }
   }
+  function paintUnreadBadge(count) {
+    /* Installed-app icon badge (audit99 manifest):
+     * same count as the title, exact, cleared at
+     * zero -- the first paint clears any stale badge
+     * an earlier session left. Missing/refused
+     * Badging API (not installed, no permission)
+     * never breaks refresh; title/jump still carry
+     * it. Only repaint on change: refresh runs on
+     * every scroll/focus/sync settle. */
+    var n = unreadSeq(count);
+    if (n === unreadLastBadge) return;
+    unreadLastBadge = n;
+    var plan = unreadBadgePlan(n,
+      typeof navigator !== "undefined" &&
+      typeof navigator.setAppBadge === "function" &&
+      typeof navigator.clearAppBadge === "function");
+    try {
+      var done = plan.action === "set"
+        ? navigator.setAppBadge(plan.count)
+        : plan.action === "clear"
+          ? navigator.clearAppBadge() : null;
+      if (done && typeof done.catch === "function") {
+        done.catch(function () { /* badge refused */ });
+      }
+    } catch (e) { /* badge is best-effort */ }
+  }
   function refreshUnread(notify) {
     if (unreadIsViewing()) markUnreadRead();
     var count = unreadCount(chatTranscript, unreadReadSeq,
@@ -15272,6 +15305,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       btn.title = readSeqSyncError || "";
     }
     document.title = unreadTitle(unreadBaseTitle, count);
+    paintUnreadBadge(count);
     if (notify && count > unreadLastCount) {
       maybeNotifyUnread(count);
     }

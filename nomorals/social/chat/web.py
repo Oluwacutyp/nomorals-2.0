@@ -14668,6 +14668,12 @@ function unreadTitle(base, count) {
   var n = unreadSeq(count);
   return n > 0 ? "(" + (n > 99 ? "99+" : n) + ") " + b : b;
 }
+function unreadBadgePlan(count, supported) {
+  if (!supported) return {action: "none"};
+  var n = unreadSeq(count);
+  return n > 0 ? {action: "set", count: n}
+    : {action: "clear"};
+}
 function unreadJumpLabel(count) {
   var n = unreadSeq(count);
   return n === 1 ? "1 new message ↓" : n + " new messages ↓";
@@ -15564,6 +15570,7 @@ refreshAudioSpeed();}});
 var RKEY="devon.console.chat.readseq";
 var NKEY="devon.console.chat.notify";
 var unreadReadSeq=0,unreadNotifyOn=false,unreadLastCount=0;
+var unreadLastBadge=-1;
 var unreadBaseTitle=document.title;
 try{unreadReadSeq=parseInt(localStorage.getItem(RKEY)||"0",10)||0;
 unreadNotifyOn=localStorage.getItem(NKEY)==="1";}catch(e){}
@@ -15585,6 +15592,21 @@ try{var n=new Notification("Devon",{body:count===1?
 "1 new message":count+" new messages",tag:"devon-unread"});
 n.onclick=function(){window.focus();jumpToNew();n.close();};}
 catch(e){}}
+function paintUnreadBadge(count){
+var n=unreadSeq(count);
+if(n===unreadLastBadge)return;
+unreadLastBadge=n;
+var plan=unreadBadgePlan(n,
+typeof navigator!=="undefined"&&
+typeof navigator.setAppBadge==="function"&&
+typeof navigator.clearAppBadge==="function");
+try{var done=plan.action==="set"
+?navigator.setAppBadge(plan.count)
+:plan.action==="clear"
+?navigator.clearAppBadge():null;
+if(done&&typeof done.catch==="function")
+done.catch(function(){});}
+catch(e){}}
 function refreshUnread(notify){
 if(unreadIsViewing())markUnreadRead();
 var count=unreadCount(transcript,unreadReadSeq,syncFloor);
@@ -15593,6 +15615,7 @@ if(btn){btn.hidden=count<=0;
 btn.textContent=unreadJumpLabel(count);
 btn.title=readSeqSyncError||"";}
 document.title=unreadTitle(unreadBaseTitle,count);
+paintUnreadBadge(count);
 if(notify&&count>unreadLastCount)maybeNotifyUnread(count);
 unreadLastCount=count;return count;}
 function jumpToNew(){window.scrollTo(0,document.body.scrollHeight);
