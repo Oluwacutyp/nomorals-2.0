@@ -2234,9 +2234,11 @@ function installOutcomePlan(outcome) {
  * "(footnote N)" with its notes at the end, never the raw
  * [^id] markdown, an angle autolink speaks its address,
  * underscore emphasis speaks its words, a heading's
- * closing hashes never speak, and a hard line break
+ * closing hashes never speak, a hard line break
  * (a trailing backslash) pauses instead of speaking
- * its backslash; deleted and
+ * its backslash, and a link label, image alt or
+ * code span wrapped over a line speaks its words
+ * whole; deleted and
  * attachment-only entries have nothing to listen to and say
  * so in words. Long replies are chunked at sentence bounds
  * so one entry speaks as one chain, not one huge utterance
@@ -2262,7 +2264,8 @@ function readAloudSpeechText(raw) {
   var speechCode = [];
   text = text.replace(/``([\\s\\S]*?)``|`([^`]+)`/g,
     function (whole, dbl, sgl) {
-      speechCode.push(dbl !== undefined ? dbl : sgl);
+      speechCode.push((dbl !== undefined ? dbl : sgl)
+        .replace(/[ \\t]*\\r?\\n[ \\t]*/g, " "));
       return "\\uE002" + (speechCode.length - 1) +
         "\\uE003";
     });
@@ -2272,11 +2275,14 @@ function readAloudSpeechText(raw) {
       function (hit) {
         if (hit.image) {
           return hit.label.trim()
-            ? " Image: " + hit.label.trim() + ". "
+            ? " Image: " + hit.label.trim()
+                .replace(/[ \\t]*\\n[ \\t]*/g, " ") +
+              ". "
             : " Image skipped. ";
         }
         if (hit.autolink) return " link ";
-        return hit.label;
+        return hit.label
+          .replace(/[ \\t]*\\n[ \\t]*/g, " ");
       });
   }
   /* Footnotes speak the way render shows them: a
@@ -2402,7 +2408,8 @@ function readAloudSpeechText(raw) {
         ? richLinkedImageAt(text, si) : null;
       if (slinked) {
         spoken += slinked.alt.trim()
-          ? " Image: " + slinked.alt.trim() + ". "
+          ? " Image: " + slinked.alt.trim()
+              .replace(/[ \\t]*\\n[ \\t]*/g, " ") + ". "
           : " Image skipped. ";
         si += slinked.length; continue;
       }
@@ -2416,6 +2423,10 @@ function readAloudSpeechText(raw) {
         ? richLinkDestAt(text,
             (sbang ? si + 1 : si) + slab.length)
         : null;
+      if (slab) {
+        slab.label = slab.label
+          .replace(/[ \\t]*\\n[ \\t]*/g, " ");
+      }
       if (slab && sdest) {
         spoken += sbang
           ? (slab.label.trim()
@@ -16799,6 +16810,9 @@ function extractEntryLinks(text) {
     s = richReplaceEscapedConstructs(s,
       function () { return " "; });
   }
+  if (typeof richHardBreaks === "function") {
+    s = richHardBreaks(s);
+  }
   if (typeof richMaskEscapes === "function") {
     s = richMaskEscapes(s);
   }
@@ -18063,7 +18077,11 @@ function codeItemLabel(item) {
  * Windows paths keep their backslashes exactly.
  * A trailing backslash is a hard line break: the
  * break renders and speaks, the backslash never
- * shows as a word at the line end.
+ * shows as a word at the line end. A link label,
+ * image alt, single emphasis, code span or maths
+ * wrapped over one line break renders whole, the
+ * way models wrap long replies; a blank line
+ * never fuses two paragraphs into a construct.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 /* HTML entities a model emits when it copies from a web
@@ -18240,21 +18258,21 @@ function richUnmaskEscapes(text) {
 function richEscapedConstructAt(s, i) {
   var rest = s.slice(i), m = null;
   if ((m = rest.match(
-      /^\\\\!\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]){0,200})\\\\?\\]\\(([^)\\n]{0,500})\\)/))) {
+      /^\\\\!\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\(([^)\\n]{0,500})\\)/))) {
     return { length: m[0].length, image: true,
       label: richUnescapePunct(m[1]),
       text: "![" + richUnescapePunct(m[1]) +
         "](" + m[2] + ")" };
   }
   if ((m = rest.match(
-      /^\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]){0,200})\\\\?\\]\\(([^)\\n]{0,500})\\)/))) {
+      /^\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\(([^)\\n]{0,500})\\)/))) {
     return { length: m[0].length, image: false,
       label: richUnescapePunct(m[1]),
       text: "[" + richUnescapePunct(m[1]) +
         "](" + m[2] + ")" };
   }
   if ((m = rest.match(
-      /^\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]){0,200})\\\\?\\]\\[([^\\]\\n]{0,100})\\]/))) {
+      /^\\\\\\[((?:\\\\[^\\n]|[^\\]\\\\\\n]|\\n(?!\\n)){0,400})\\\\?\\]\\[([^\\]\\n]{0,100})\\]/))) {
     return { length: m[0].length, image: false,
       label: richUnescapePunct(m[1]),
       text: "[" + richUnescapePunct(m[1]) +
@@ -18522,20 +18540,24 @@ function richMathToken(tex) {
  * only on a run of the same length, so the double-tick
  * form can hold code containing a single tick. One
  * padding space is stripped from each side when both
- * are present. An unclosed run, or a longer run where
- * the close should be, stays literal words. */
+ * are present. A span may wrap over one line break
+ * (the break reads as one space, as CommonMark has
+ * it) but never a blank line. An unclosed run, or a
+ * longer run where the close should be, stays
+ * literal words. */
 function richCodeSpanAt(s, i) {
   var open = 0;
   while (s[i + open] === "`") open++;
   if (!open || open > 10) return null;
   var j = i + open;
   while (j < s.length && j < i + 2000) {
-    if (s[j] === "\\n") return null;
+    if (s[j] === "\\n" && s[j + 1] === "\\n") return null;
     if (s[j] === "`") {
       var run = 0;
       while (s[j + run] === "`") run++;
       if (run === open) {
-        var body = s.slice(i + open, j);
+        var body = s.slice(i + open, j)
+          .replace(/[ \\t]*\\r?\\n[ \\t]*/g, " ");
         if (body.length > 1 && body[0] === " " &&
             body[body.length - 1] === " " &&
             body.trim()) {
@@ -18599,7 +18621,9 @@ function richStripHtmlComments(text) {
       var run = 0;
       while (s.charAt(i + run) === "`") run++;
       var j = i + run, closed = -1;
-      while (j < s.length && s.charAt(j) !== "\\n") {
+      while (j < s.length &&
+          !(s.charAt(j) === "\\n" &&
+            s.charAt(j + 1) === "\\n")) {
         if (s.charAt(j) === "`") {
           var r2 = 0;
           while (s.charAt(j + r2) === "`") r2++;
@@ -18829,13 +18853,16 @@ function richMaskSpoilers(s, replacement) {
  * link whose label keeps its inner brackets, the
  * citation style a model writes. Brackets inside a
  * code span or escaped never count, and a label
- * never crosses a line or grows past 1000 chars. */
+ * may wrap over one line break (never a blank
+ * line) and never grows past 1000 chars. */
 function richBracketLabelAt(s, i) {
   if (s.charAt(i) !== "[") return null;
   var depth = 1, j = i + 1;
   while (j < s.length && j - i <= 1000) {
     var ch = s.charAt(j);
-    if (ch === "\\n") return null;
+    if (ch === "\\n" && s.charAt(j + 1) === "\\n") {
+      return null;
+    }
     if (ch === "\\\\" && "[]`\\\\".indexOf(
         s.charAt(j + 1)) !== -1) {
       j += 2; continue;
@@ -19332,20 +19359,22 @@ function richInlineTokens(text, allowLinks) {
       buf += escaped.text;
       i += escaped.length; continue;
     }
-    if ((m = rest.match(/^\\$\\$([^$\\n]{1,1000}?)\\$\\$/)) ||
-        (m = rest.match(/^\\\\\\(([^\\n]{1,1000}?)\\\\\\)/)) ||
-        (m = rest.match(/^\\\\\\[([^\\n]{1,1000}?)\\\\\\]/))) {
-      if (m[1].trim()) {
+    if ((m = rest.match(/^\\$\\$([^$]{1,1000}?)\\$\\$/)) ||
+        (m = rest.match(/^\\\\\\(([\\s\\S]{1,1000}?)\\\\\\)/)) ||
+        (m = rest.match(/^\\\\\\[([\\s\\S]{1,1000}?)\\\\\\]/))) {
+      if (m[1].trim() &&
+          m[1].indexOf("\\n\\n") === -1) {
         flush();
         out.push(richMathToken(m[1]));
         i += m[0].length; continue;
       }
     }
     if ((i === 0 || !/[A-Za-z0-9$]/.test(s[i - 1])) &&
-        (m = rest.match(/^\\$([^$\\n]{1,500}?)\\$(?![0-9])/)) &&
+        (m = rest.match(/^\\$([^$]{1,500}?)\\$(?![0-9])/)) &&
         /[A-Za-z\\\\]/.test(m[1]) &&
-        m[1].charAt(0) !== " " &&
-        m[1].charAt(m[1].length - 1) !== " ") {
+        m[1].indexOf("\\n\\n") === -1 &&
+        !/\\s/.test(m[1].charAt(0)) &&
+        !/\\s/.test(m[1].charAt(m[1].length - 1))) {
       flush();
       out.push(richMathToken(m[1]));
       i += m[0].length; continue;
@@ -19788,12 +19817,13 @@ function richInlineTokens(text, allowLinks) {
         children: richInlineTokens(m[2], allowLinks) }] });
       i += m[0].length; continue;
     }
-    if (((rest[1] !== "*" || (rest[2] === "*" && rest[3] !== "*")) &&
-         (m = rest.match(/^\\*(?=\\S)((?:[^*\\n]|\\*\\*.+?\\*\\*)*?(?:[^\\s*\\n]|\\*\\*.+?\\*\\*))\\*(?!\\*)/))) ||
+    if (((((rest[1] !== "*" || (rest[2] === "*" && rest[3] !== "*")) &&
+         (m = rest.match(/^\\*(?=\\S)((?:[^*]|\\*\\*[\\s\\S]+?\\*\\*)*?(?:[^\\s*]|\\*\\*[\\s\\S]+?\\*\\*))\\*(?!\\*)/))) ||
         (rest[0] === "_" &&
          (rest[1] !== "_" || (rest[2] === "_" && rest[3] !== "_")) &&
          (i === 0 || /[\\s(\\u201c]/.test(s[i - 1])) &&
-         (m = rest.match(/^_(?=\\S)((?:[^_\\n]|__.+?__)*?(?:[^\\s_\\n]|__.+?__))_(?=$|[\\s).,;:!?])/)))) {
+         (m = rest.match(/^_(?=\\S)((?:[^_]|__[\\s\\S]+?__)*?(?:[^\\s_]|__[\\s\\S]+?__))_(?=$|[\\s).,;:!?])/)))) &&
+        m[1].indexOf("\\n\\n") === -1)) {
       flush();
       out.push({ type: "em",
         children: richInlineTokens(m[1], allowLinks) });
@@ -19809,7 +19839,8 @@ function richInlineTokens(text, allowLinks) {
         children: richInlineTokens(m[1], allowLinks) });
       i += m[0].length; continue;
     }
-    if ((m = rest.match(/^\\*(?=\\S)([^*\\n]*?\\S)\\*/))) {
+    if ((m = rest.match(/^\\*(?=\\S)([^*]*?\\S)\\*/)) &&
+        m[1].indexOf("\\n\\n") === -1) {
       flush();
       out.push({ type: "em",
         children: richInlineTokens(m[1], allowLinks) });
@@ -19854,7 +19885,8 @@ function richInlineTokens(text, allowLinks) {
     }
     if (rest[0] === "_" &&
         (i === 0 || /[\\s(\\u201c]/.test(s[i - 1])) &&
-        (m = rest.match(/^_(?=\\S)([^_\\n]*?\\S)_(?=$|[\\s).,;:!?])/))) {
+        (m = rest.match(/^_(?=\\S)([^_]*?\\S)_(?=$|[\\s).,;:!?])/)) &&
+        m[1].indexOf("\\n\\n") === -1) {
       flush();
       out.push({ type: "em",
         children: richInlineTokens(m[1], allowLinks) });
