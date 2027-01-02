@@ -17375,7 +17375,71 @@ function fenceMarkerClose(line, open) {
   return !!m && m[1][0] === open.mark &&
     m[1].length >= open.run;
 }
-/* Replace every fenced block (markers included) with a
+/* Indented code: four spaces (or a tab) after a
+ * blank line -- the classic markdown shape docs and
+ * models still emit for commands -- is code, not a
+ * paragraph with leading spaces. It never interrupts
+ * a paragraph, a list-marker first line stays a
+ * nested list, an indented fence keeps its shape,
+ * and an indented block belonging to a list item,
+ * footnote, reference definition or definition list
+ * stays with its owner. Blank lines inside the block
+ * are kept; trailing blanks are not swallowed.
+ * Returns {end, code} or null. The mask-only
+ * allowList form recognises code deep inside a list
+ * item (rendered by the item recursion) so speech
+ * and the links panel skip exactly that code too. */
+function indentedCodeRun(lines, idx, depths, allowList) {
+  function content(line) {
+    var m = String(line).match(/^(?: {4}|\\t)([\\s\\S]*)$/);
+    return m ? m[1] : null;
+  }
+  var first = content(lines[idx]);
+  if (first === null || !first.trim()) return null;
+  if (/^(?:[-*+]|[0-9]{1,9}[.)])\\s+\\S/.test(first) ||
+      /^(?:```|~~~)/.test(first)) return null;
+  if (idx > 0 && lines[idx - 1].trim()) return null;
+  if (allowList) {
+    var lead = String(lines[idx]).match(/^[ \\t]*/)[0]
+      .replace(/\\t/g, "    ").length;
+    if (lead < 6) return null;
+  }
+  var p = idx - 1;
+  while (p >= 0 && !lines[p].trim()) p--;
+  if (p >= 0) {
+    if (!allowList && /^(?: {2,}|\\t)/.test(lines[p])) {
+      return null;
+    }
+    var q = p;
+    while (q >= 0 && lines[q].trim() && p - q < 50) {
+      var chunk = lines[q];
+      if ((!allowList &&
+            /^\\s{0,6}(?:[-*+]|[0-9]{1,9}[.)])\\s+\\S/
+              .test(chunk)) ||
+          /^\\s{0,3}\\[\\^[^\\]]+\\]:/.test(chunk) ||
+          /^\\s{0,3}\\[[^\\]]+\\]:/.test(chunk) ||
+          /^\\s{0,3}\\*\\[[^\\]]+\\]:/.test(chunk) ||
+          /^\\s{0,3}:\\s+\\S/.test(chunk)) return null;
+      q--;
+    }
+  }
+  var depth = depths ? depths[idx] : 0;
+  var code = [first], end = idx + 1, blanks = 0;
+  for (var j = idx + 1; j < lines.length; j++) {
+    if (depths && depths[j] !== depth &&
+        lines[j].trim()) break;
+    var body = content(lines[j]);
+    if (body !== null && body.trim()) {
+      while (blanks > 0) { code.push(""); blanks--; }
+      code.push(body);
+      end = j + 1;
+    } else if (!lines[j].trim()) {
+      blanks++;
+    } else break;
+  }
+  return { end: end, code: code.join("\\n") };
+}
+/* Replace every fenced or indented block with a
  * fixed word, line by line under the same marker rules,
  * so panels and speech skip exactly the code the reader
  * was shown as code -- tilde and nested fences included,
@@ -17399,23 +17463,40 @@ function maskCodeFences(text, replacement) {
     }
     return { depth: depth, text: s };
   }
-  lines.forEach(function (line) {
+  var bare = lines.map(function (line) {
+    return dequote(line, 8);
+  });
+  var bareLines = bare.map(function (d) {
+    return d.text;
+  });
+  var bareDepths = bare.map(function (d) {
+    return d.depth;
+  });
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
     if (open) {
       var c = dequote(line, open.depth || 0);
       if (c.depth === (open.depth || 0) &&
           fenceMarkerClose(c.text, open)) open = null;
-      return;
+      continue;
     }
-    var d = dequote(line, 8);
+    var d = bare[i];
     var m = fenceMarkerOpen(d.text);
     if (m) {
       m.depth = d.depth;
       open = m;
       out.push(replacement);
-      return;
+      continue;
+    }
+    var ind = indentedCodeRun(bareLines, i, bareDepths) ||
+      indentedCodeRun(bareLines, i, bareDepths, true);
+    if (ind) {
+      out.push(replacement);
+      i = ind.end - 1;
+      continue;
     }
     out.push(line);
-  });
+  }
   return out.join("\\n");
 }
 function parseCodeSegments(text) {
@@ -17489,6 +17570,14 @@ function parseCodeSegments(text) {
         detailsClosedAhead(i)) {
       detailsDepth = Math.max(0, detailsDelta(line));
       buf.push(line);
+      continue;
+    }
+    var ind = indentedCodeRun(lines, i, null);
+    if (ind) {
+      flushText();
+      out.push({ type: "code", lang: "",
+        code: ind.code });
+      i = ind.end - 1;
       continue;
     }
     var m = fenceOpen(line);
