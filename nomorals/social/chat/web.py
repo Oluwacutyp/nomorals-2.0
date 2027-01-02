@@ -916,11 +916,18 @@ mime:String(m.mime||"").slice(0,100)};var cap=String(m.caption||"");
 if(cap.length>2000||(cap.length===2000&&m.caption_truncated===true))
 d.caption_truncated=true;
 if(m.voice===true&&d.kind==="audio")d.voice=true;return d;}
-function cleanMediaList(raw){if(!Array.isArray(raw))return[];var out=[],seen={};
+function cleanMediaList(raw){if(!Array.isArray(raw))return[];
+var out=[],seen=Object.create(null);
 /* Clean before cap: junk or duplicate rows must
- * never evict the honest attachment. */
-raw.forEach(function(m){if(out.length>=10)return;var d=cleanMedia(m);
-if(d&&!seen[d.id]){seen[d.id]=true;out.push(d);}});return out;}
+ * never evict the honest attachment. A later
+ * duplicate wins in place, read past the cap:
+ * a stale descriptor must never block the
+ * honest name/caption/kind under the same id
+ * when media arrives live. */
+raw.forEach(function(m){var d=cleanMedia(m);if(!d)return;
+if(seen[d.id]!==undefined)out[seen[d.id]]=d;
+else{seen[d.id]=out.length;out.push(d);}});
+return out.slice(0,10);}
 /* reply-quote:start — pure quote logic, node-tested by extraction.
  * A quote snapshot is {id,role,text} resolved by the server from
  * its synced transcript, or {id,unresolved:true} when the target
