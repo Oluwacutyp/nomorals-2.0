@@ -17495,6 +17495,20 @@ function splitTableRow(line) {
       else if (tickRun === codeRun) codeRun = 0;
       i += tickRun - 1; continue;
     }
+    if (ch === "|" && !codeRun &&
+        s.charAt(i + 1) === "|") {
+      /* A valid spoiler is one atomic unit, like a
+       * code span: splitting on its own pipes lost
+       * the hidden words and every following cell.
+       * Same shape the inline token accepts, so
+       * spaced logical-or, empty and unclosed forms
+       * still split as plain pipes below. */
+      var sm = s.slice(i).match(
+        /^\|\|(?=[^\s|])((?:(?!\|\|)[^\n]){1,1000}?)\|\|(?!\|)/);
+      if (sm && !/[\s|]$/.test(sm[1])) {
+        cur += sm[0]; i += sm[0].length - 1; continue;
+      }
+    }
     if (ch === "|" && !codeRun) {
       cells.push(cur.trim()); cur = ""; continue;
     }
