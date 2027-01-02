@@ -15749,7 +15749,16 @@ function extractEntryLinks(text) {
       .trim().slice(0, 200);
     out.push({ href: safe, label: words || safe });
   }
-  var md = /\\[([^\\]\\n]+)\\]\\(\\s*(?:<(https?:\\/\\/[^<>\\s]+)>|(https?:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:"[^"\\n]*"|'[^'\\n]*'|\\([^()\\n]*\\)))?\\s*\\)/gi, m;
+  /* A linked image lists its destination under the alt
+   * text once; the image file itself is not a link the
+   * reader was offered. */
+  s = s.replace(
+    /\\[!\\[([^\\]\\n]*)\\]\\(\\s*(?:<https:\\/\\/[^<>\\s]+>|https:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+?)(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?\\s*\\)\\]\\(\\s*(?:<(https?:\\/\\/[^<>\\s]+)>|(https?:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'|\\([^()\\n]*\\)))?\\s*\\)/gi,
+    function (whole, alt, angleHref, href) {
+      add(angleHref || href, alt);
+      return " ";
+    });
+  var md = /\\[([^\\]\\n]+)\\]\\(\\s*(?:<(https?:\\/\\/[^<>\\s]+)>|(https?:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'|\\([^()\\n]*\\)))?\\s*\\)/gi, m;
   var masked = s.replace(md, function (whole, label,
       angleHref, href) {
     add(angleHref || href, label);
@@ -16405,6 +16414,8 @@ function codeItemLabel(item) {
  * literal fence words. A code span may open with a run
  * of backticks and closes only on a run of the same
  * length, so code containing a backtick renders whole.
+ * A linked image [![alt](img)](dest) is one token: the
+ * tap-to-load image, opening the destination once loaded.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
@@ -16680,7 +16691,25 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^!\\[([^\\]\\n]*)\\]\\(\\s*(?:<(https:\\/\\/[^<>\\s]+)>|(https:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:"[^"\\n]*"|'[^'\\n]*'))?\\s*\\)/i))) {
+        (m = rest.match(/^\\[!\\[([^\\]\\n]*)\\]\\(\\s*(?:<(https:\\/\\/[^<>\\s]+)>|(https:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?\\s*\\)\\]\\(\\s*(?:<([^<>\\s]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:\\"([^\\"\\n]*)\\"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?\\s*\\)/i))) {
+      var linkedSrc = safeRichHref(m[2] || m[3]);
+      var linkedHref = safeRichHref(m[4]) ||
+        safeRichHref(m[5]);
+      if (linkedSrc && /^https:/i.test(linkedSrc) &&
+          linkedHref) {
+        flush();
+        var linkedTok = { type: "linked-image",
+          href: linkedHref, src: linkedSrc,
+          alt: m[1].trim().slice(0, 200) };
+        var linkedTitle = (m[6] || m[7] || m[8] || "")
+          .trim().slice(0, 200);
+        if (linkedTitle) linkedTok.title = linkedTitle;
+        out.push(linkedTok);
+        i += m[0].length; continue;
+      }
+    }
+    if (allowLinks &&
+        (m = rest.match(/^!\\[([^\\]\\n]*)\\]\\(\\s*(?:<(https:\\/\\/[^<>\\s]+)>|(https:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?\\s*\\)/i))) {
       var imgHref = safeRichHref(m[2] || m[3]);
       if (imgHref && /^https:/i.test(imgHref)) {
         flush();
@@ -16898,6 +16927,62 @@ function resolveRichRefs(text) {
   function resolveLine(line) {
     var spans = [];
     var masked = richMaskCodeSpans(line, spans);
+    /* A linked image may carry reference halves:
+     * [![alt][img]][dest], [![alt](img)][dest] and
+     * [![alt][img]](dest) resolve to the inline linked
+     * form whole, or the generic passes below would
+     * rewrite one half and strand the other. */
+    function linkedDest(def) {
+      var title = def.title.replace(/\\"/g, "");
+      return "(" + def.href +
+        (title ? " \\"" + title + "\\"" : "") + ")";
+    }
+    masked = masked.replace(
+      /\\[!\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]\\]\\[([^\\]\\n]*)\\]/g,
+      function (whole, alt, imgId, destId, offset,
+          wholeLine) {
+        if (offset > 0 && wholeLine[offset - 1] === "\\\\") {
+          return whole;
+        }
+        var imgKey = norm(imgId || alt);
+        var destKey = norm(destId);
+        var imgDef = defs[imgKey], destDef = defs[destKey];
+        if (!imgDef || !destDef ||
+            !/^https:/i.test(imgDef.href)) return whole;
+        used[imgKey] = true; used[destKey] = true;
+        return "[" + inline(alt, imgDef, true) + "]" +
+          linkedDest(destDef);
+      });
+    masked = masked.replace(
+      /\\[!\\[([^\\]\\n]*)\\]\\((https:\\/\\/[^\\s()]+(?:\\s+(?:\\"[^\\"\\n]*\\"|'[^'\\n]*'))?)\\)\\]\\[([^\\]\\n]*)\\]/g,
+      function (whole, alt, imgPart, destId, offset,
+          wholeLine) {
+        if (offset > 0 && wholeLine[offset - 1] === "\\\\") {
+          return whole;
+        }
+        var destKey = norm(destId);
+        var destDef = defs[destKey];
+        if (!destDef) return whole;
+        used[destKey] = true;
+        return "[![" + alt + "](" + imgPart + ")]" +
+          linkedDest(destDef);
+      });
+    masked = masked.replace(
+      /\\[!\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]\\]\\(([^()\\n]+)\\)/g,
+      function (whole, alt, imgId, dest, offset,
+          wholeLine) {
+        if (offset > 0 && wholeLine[offset - 1] === "\\\\") {
+          return whole;
+        }
+        var imgKey = norm(imgId || alt);
+        var imgDef = defs[imgKey];
+        if (!imgDef || !/^https:/i.test(imgDef.href)) {
+          return whole;
+        }
+        used[imgKey] = true;
+        return "[" + inline(alt, imgDef, true) + "](" +
+          dest + ")";
+      });
     masked = masked.replace(
       /(!?)\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]/g,
       function (whole, bang, label, id, offset, wholeLine) {
@@ -17283,17 +17368,26 @@ function appendRichInline(parent, tokens, prefix, codeClass,
       var c = document.createElement("code");
       c.className = codeClass; c.textContent = t.text;
       parent.appendChild(c);
-    } else if (t.type === "image") {
+    } else if (t.type === "image" ||
+        t.type === "linked-image") {
       var load = document.createElement("button");
       load.type = "button";
       load.className = prefix + "image-load";
-      var host = "";
-      try { host = new URL(t.href).host; } catch (e) {}
+      var host = "", destHost = "";
+      try {
+        host = new URL(t.src || t.href).host;
+      } catch (e) {}
+      if (t.type === "linked-image") {
+        try { destHost = new URL(t.href).host; }
+        catch (e) {}
+      }
       load.textContent = "Load image" +
         (t.alt ? ": " + t.alt : "") +
         (host ? " (" + host + ")" : "");
       load.setAttribute("aria-label", load.textContent +
-        ". Nothing was fetched yet.");
+        ". Nothing was fetched yet." +
+        (destHost ? " After loading, tapping the image" +
+          " opens " + destHost + "." : ""));
       load.addEventListener("click", function () {
         var wrap = document.createElement("a");
         wrap.className = prefix + "image-open";
@@ -17309,7 +17403,7 @@ function appendRichInline(parent, tokens, prefix, codeClass,
             "open the original" +
             (t.alt ? ": " + t.alt : "");
         });
-        img.src = t.href;
+        img.src = t.src || t.href;
         wrap.appendChild(img);
         if (load.parentNode) {
           load.parentNode.replaceChild(wrap, load);
