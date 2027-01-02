@@ -1133,6 +1133,9 @@ function cleanDraftDeviceName(raw) {
       return "";
   }
   if (/\p{Nd}{7,}/u.test(label)) return "";
+  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\u001c-\u001f\u0085]*[:=]/i
+      .test(label.replace(/[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, "")
+        .replace(/[\uff1a\uff1d]/g, "="))) return "";
   return label;
 }
 function cleanSyncedDraft(raw) {
@@ -6047,6 +6050,9 @@ function deviceLabelFor(device, presenceRaw) {
         return;
     }
     if (/\p{Nd}{7,}/u.test(label)) return;
+    if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\u001c-\u001f\u0085]*[:=]/i
+        .test(label.replace(/[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, "")
+          .replace(/[\uff1a\uff1d]/g, "="))) return;
     var ts = typeof entry.last_seen === "number" &&
       isFinite(entry.last_seen)
       ? entry.last_seen : 0;
@@ -6156,6 +6162,9 @@ function cleanDeviceLabel(raw) {
       label.indexOf("://") !== -1 ||
       /\p{Nd}{7,}/u.test(label) ||
       /^\S{20,}$/.test(label)) return "";
+  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\u001c-\u001f\u0085]*[:=]/i
+      .test(label.replace(/[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, "")
+        .replace(/[\uff1a\uff1d]/g, "="))) return "";
   return label;
 }
 function cleanPresence(raw, now) {
@@ -14628,6 +14637,9 @@ function cleanHomeDeviceName(raw) {
       return "";
   }
   if (/\p{Nd}{7,}/u.test(label)) return "";
+  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\u001c-\u001f\u0085]*[:=]/i
+      .test(label.replace(/[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, "")
+        .replace(/[\uff1a\uff1d]/g, "="))) return "";
   return label;
 }
 function homeDeviceBreakdown(part) {
@@ -14918,6 +14930,9 @@ function cleanExportDeviceName(raw) {
       return "";
   }
   if (/\p{Nd}{7,}/u.test(label)) return "";
+  if (/(token|password|passwd|secret|api[-_ ]?key|authorization|bearer|cookie|session|pairing[-_ ]?code|login[-_ ]?code)[\s\u001c-\u001f\u0085]*[:=]/i
+      .test(label.replace(/[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, "")
+        .replace(/[\uff1a\uff1d]/g, "="))) return "";
   return label;
 }
 function exportDeviceName(device, presenceRaw) {

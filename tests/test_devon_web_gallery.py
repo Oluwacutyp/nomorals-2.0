@@ -38,7 +38,8 @@ class MediaGalleryLogicTests(unittest.TestCase):
 
     def test_pure_logic_both_uis(self):
         script = r"""
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs")
+  .readFileSync(0, "utf8"));
 const entries = [
   {id: "e-c", seq: 2, role: "you",
    attachments: [{id: "m-c", kind: "image",
@@ -94,7 +95,8 @@ console.log(JSON.stringify(out));
             self._extract(web_mod._CONSOLE_PAGE,
                           "media-gallery"))
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script],
+            input=json.dumps(blocks),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         results = json.loads(proc.stdout)
