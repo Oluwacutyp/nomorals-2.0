@@ -15227,7 +15227,8 @@ function galleryItemLabel(item) {
  * extraction, identical in both UIs. Links come only from the
  * retained transcript window in this browser (synced entries
  * included); older, cleared or aged-out messages contribute
- * nothing. Only http/https hrefs that pass safeRichHref list —
+ * nothing. Only http/https hrefs that pass safeRichHref list,
+ * plus bare www. domains as https and bare emails as mailto —
  * javascript:, data:, credential-bearing and protocol-relative
  * forms stay literal words in the message and never list.
  * Links inside code spans/fences are not listed, matching how
@@ -15267,6 +15268,29 @@ function extractEntryLinks(text) {
       url = url.slice(0, -1);
     }
     add(url, url);
+  }
+  var wwwRe = /(^|[^A-Za-z0-9._%+\\/@-])(www\\.[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#][^\\s<>"']*)?)/gi;
+  while ((m = wwwRe.exec(masked)) !== null) {
+    var www = m[2];
+    while (www && ".,;:!?".indexOf(www[www.length - 1]) !== -1) {
+      www = www.slice(0, -1);
+    }
+    while (www && www[www.length - 1] === ")" &&
+        www.split("(").length <= www.split(")").length - 1) {
+      www = www.slice(0, -1);
+    }
+    while (www && "]}\\u201d".indexOf(www[www.length - 1]) !== -1) {
+      www = www.slice(0, -1);
+    }
+    add("https://" + www, www);
+  }
+  var mailRe = /(^|[^A-Za-z0-9._%+\\/:-])([A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,})/g;
+  while ((m = mailRe.exec(masked)) !== null) {
+    var mail = "mailto:" + m[2];
+    if (!seen[mail]) {
+      seen[mail] = true;
+      out.push({ href: mail, label: m[2] });
+    }
   }
   return out;
 }
@@ -15742,7 +15766,8 @@ function codeItemLabel(item) {
  * (code segments are handled before this and never reach it);
  * the raw text itself is never mutated, so search, export and
  * quotes still see exactly what Devon sent. Only http/https
- * links become links — javascript:, data: and friends stay
+ * links become links, plus bare www. domains (https) and
+ * bare emails (mailto) — javascript:, data: and friends stay
  * literal words. Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
@@ -15803,6 +15828,36 @@ function richInlineTokens(text, allowLinks) {
           children: [{ type: "text", text: bare }] });
         i += bare.length; continue;
       }
+    }
+    if (allowLinks &&
+        (i === 0 || !/[A-Za-z0-9._%+\\/@-]/.test(s[i - 1])) &&
+        (m = rest.match(/^www\\.[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#][^\\s<>"']*)?/i))) {
+      var www = m[0];
+      while (www && ".,;:!?".indexOf(www[www.length - 1]) !== -1) {
+        www = www.slice(0, -1);
+      }
+      while (www && www[www.length - 1] === ")" &&
+          www.split("(").length <= www.split(")").length - 1) {
+        www = www.slice(0, -1);
+      }
+      while (www && "]}\\u201d".indexOf(www[www.length - 1]) !== -1) {
+        www = www.slice(0, -1);
+      }
+      var wwwHref = safeRichHref("https://" + www);
+      if (wwwHref) {
+        flush();
+        out.push({ type: "link", href: wwwHref,
+          children: [{ type: "text", text: www }] });
+        i += www.length; continue;
+      }
+    }
+    if (allowLinks &&
+        (i === 0 || !/[A-Za-z0-9._%+\\/:-]/.test(s[i - 1])) &&
+        (m = rest.match(/^[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,}/))) {
+      flush();
+      out.push({ type: "link", href: "mailto:" + m[0],
+        children: [{ type: "text", text: m[0] }] });
+      i += m[0].length; continue;
     }
     if ((m = rest.match(/^(\\*\\*|__)(?=\\S)([\\s\\S]*?\\S)\\1/)) &&
         m[2].indexOf("\\n\\n") === -1) {
@@ -15986,8 +16041,11 @@ function appendRichInline(parent, tokens, prefix, codeClass) {
     } else if (t.type === "link") {
       var a = document.createElement("a");
       a.className = prefix + "link";
-      a.href = t.href; a.target = "_blank";
-      a.rel = "noopener noreferrer";
+      a.href = t.href;
+      if (String(t.href).indexOf("mailto:") !== 0) {
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
       appendRichInline(a, t.children, prefix, codeClass);
       parent.appendChild(a);
     } else if (t.type === "del") {
