@@ -11147,6 +11147,7 @@ function cleanSyncedOutboxItem(raw) {
       typeof raw.client_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(
         raw.client_id) ||
+      /^t-[1-9]\d*$/.test(raw.client_id) ||
       typeof raw.preview !== "string" ||
       raw.preview.length > 500) return null;
   var atts = [];
@@ -11204,6 +11205,7 @@ function cleanOutboxCancelled(raw) {
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !/^t-[1-9]\d*$/.test(id) &&
         !seen[id] && out.length < 500) {
       seen[id] = true;
       out.push(id);
@@ -11481,6 +11483,7 @@ function cleanSyncedUndeliveredItem(raw) {
   if (!raw || typeof raw !== "object" ||
       typeof raw.client_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
+      /^t-[1-9]\d*$/.test(raw.client_id) ||
       typeof raw.text !== "string" ||
       raw.text.length > UNDELIVERED_SYNC_MAX_TEXT)
     return null;
@@ -11534,6 +11537,7 @@ function cleanUndeliveredResolved(raw) {
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !/^t-[1-9]\d*$/.test(id) &&
         !seen[id] && out.length < 500) {
       seen[id] = true; out.push(id);
     }
@@ -23174,6 +23178,23 @@ _MAX_REMINDERS = register_cap(
 _TRANSCRIPT_MAX_TEXT = 20_000
 _TRANSCRIPT_IMPORT_MAX = 100
 _ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+_ENTRY_NAMESPACE_RE = re.compile(r"^t-[1-9]\d*$")
+
+
+def _is_entry_namespace_id(raw: Any) -> bool:
+    """Whether an id is canonical ``t-<seq>``.
+
+    That namespace belongs to server-recorded
+    transcript entries (retained, aged-out and
+    not-yet-recorded alike); honest send
+    client ids are random and never take this
+    shape, so a preview, tombstone, delivered
+    record or intake send claiming one squats
+    a message identity.
+    """
+    return isinstance(raw, str) and \
+        _ENTRY_NAMESPACE_RE.match(raw) is not None
 _DESCRIPTOR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 _MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -25956,6 +25977,12 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
                             "was not sent"
                             if duplicate ==
                             "undelivered_resolved" else
+                            "that send id names a "
+                            "transcript message \u2014 "
+                            "it was not sent; resend "
+                            "with a fresh id"
+                            if duplicate ==
+                            "send_id_entry" else
                             "that send id names a pending "
                             "scheduled message or "
                             "reminder \u2014 it was not "
@@ -27796,6 +27823,8 @@ class WebAdapter(ChatAdapter):
         exactly as an outbox-cancel tombstone wins. Lock
         held.
         """
+        if _is_entry_namespace_id(client_id):
+            return "send_id_entry"
         if any(item["id"] == client_id
                for item in self._scheduled) or any(
                 record.get("reminder_id") == client_id
@@ -30579,16 +30608,44 @@ class WebAdapter(ChatAdapter):
         kept_outbox = [
             i for i in self._outbox_items
             if i["client_id"] not in dead
-            and i["client_id"] not in undelivered_ids]
+            and i["client_id"] not in undelivered_ids
+            and not _is_entry_namespace_id(
+                i["client_id"])]
         kept_undelivered = [
             i for i in self._undelivered_items
-            if i["client_id"] not in dead]
+            if i["client_id"] not in dead
+            and not _is_entry_namespace_id(
+                i["client_id"])]
+        # Entry-namespace tombstones/dedupe rows
+        # squat a message identity the same way:
+        # a cancel tombstone naming t-<seq> would
+        # refuse a send claiming it and ride
+        # forever beside the real entry.
+        kept_cancelled = [
+            c for c in self._outbox_cancelled
+            if not _is_entry_namespace_id(c)]
+        kept_resolved = [
+            c for c in self._undelivered_resolved
+            if not _is_entry_namespace_id(c)]
+        kept_delivered = [
+            r for r in self._delivered
+            if not _is_entry_namespace_id(
+                r.get("client_id"))]
         changed = (
             len(kept_outbox) != len(self._outbox_items)
             or len(kept_undelivered)
-            != len(self._undelivered_items))
+            != len(self._undelivered_items)
+            or len(kept_cancelled)
+            != len(self._outbox_cancelled)
+            or len(kept_resolved)
+            != len(self._undelivered_resolved)
+            or len(kept_delivered)
+            != len(self._delivered))
         self._outbox_items = kept_outbox
         self._undelivered_items = kept_undelivered
+        self._outbox_cancelled = kept_cancelled
+        self._undelivered_resolved = kept_resolved
+        self._delivered = kept_delivered
         return changed
 
     def _outbox_snapshot_locked(
@@ -30695,6 +30752,12 @@ class WebAdapter(ChatAdapter):
                         "device \u2014 it cannot be "
                         "queued or cancelled again"
                         if refusal == "undelivered_resolved"
+                        else
+                        "that send id names a transcript "
+                        "message \u2014 it cannot be "
+                        "queued or cancelled as an "
+                        "outbox send"
+                        if refusal == "send_id_entry"
                         else
                         "that send id names a pending "
                         "scheduled message or reminder "
@@ -30856,8 +30919,9 @@ class WebAdapter(ChatAdapter):
                     or any(i["client_id"] == raw_client_id
                            for i in self._outbox_items)
                     or self._send_id_refusal_locked(
-                        raw_client_id)
-                    == "send_id_reserved"):
+                        raw_client_id) in (
+                        "send_id_reserved",
+                        "send_id_entry")):
                 # Resolve tombstones the id at intake: a
                 # live identity (queued, sending, delivered,
                 # pending scheduled/reminder) must never be
@@ -30927,13 +30991,20 @@ class WebAdapter(ChatAdapter):
                                  "Devon",
                         **self.
                         _undelivered_snapshot_locked()}
-                if self._send_id_refusal_locked(
-                        raw_client_id) == \
-                        "send_id_reserved":
+                refusal = self._send_id_refusal_locked(
+                    raw_client_id)
+                if refusal in ("send_id_reserved",
+                               "send_id_entry"):
                     return 409, {
                         "ok": False,
-                        "code": "send_id_reserved",
+                        "code": refusal,
                         "error": "that send id names a "
+                                 "transcript message "
+                                 "\u2014 it is not a "
+                                 "failed send"
+                                 if refusal ==
+                                 "send_id_entry" else
+                                 "that send id names a "
                                  "pending scheduled "
                                  "message or reminder "
                                  "\u2014 it is not a "

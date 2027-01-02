@@ -10846,6 +10846,7 @@ function cleanSyncedOutboxItem(raw) {
       typeof raw.client_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(
         raw.client_id) ||
+      /^t-[1-9]\d*$/.test(raw.client_id) ||
       typeof raw.preview !== "string" ||
       raw.preview.length > 500) return null;
   var atts = [];
@@ -10903,6 +10904,7 @@ function cleanOutboxCancelled(raw) {
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !/^t-[1-9]\d*$/.test(id) &&
         !seen[id] && out.length < 500) {
       seen[id] = true;
       out.push(id);
@@ -11180,6 +11182,7 @@ function cleanSyncedUndeliveredItem(raw) {
   if (!raw || typeof raw !== "object" ||
       typeof raw.client_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
+      /^t-[1-9]\d*$/.test(raw.client_id) ||
       typeof raw.text !== "string" ||
       raw.text.length > UNDELIVERED_SYNC_MAX_TEXT)
     return null;
@@ -11233,6 +11236,7 @@ function cleanUndeliveredResolved(raw) {
   raw.forEach(function (id) {
     if (typeof id === "string" &&
         /^[A-Za-z0-9_-]{1,128}$/.test(id) &&
+        !/^t-[1-9]\d*$/.test(id) &&
         !seen[id] && out.length < 500) {
       seen[id] = true; out.push(id);
     }
