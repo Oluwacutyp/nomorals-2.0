@@ -15341,9 +15341,10 @@ function extractEntryLinks(text) {
       .trim().slice(0, 200);
     out.push({ href: safe, label: words || safe });
   }
-  var md = /\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s()]+)\\)/gi, m;
-  var masked = s.replace(md, function (whole, label, href) {
-    add(href, label);
+  var md = /\\[([^\\]\\n]+)\\]\\(\\s*(?:<(https?:\\/\\/[^<>\\s]+)>|(https?:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:"[^"\\n]*"|'[^'\\n]*'|\\([^()\\n]*\\)))?\\s*\\)/gi, m;
+  var masked = s.replace(md, function (whole, label,
+      angleHref, href) {
+    add(angleHref || href, label);
     return " ";
   });
   var bare = /https?:\\/\\/[^\\s<>"']+/gi;
@@ -15858,10 +15859,12 @@ function codeItemLabel(item) {
  * (code segments are handled before this and never reach it);
  * the raw text itself is never mutated, so search, export and
  * quotes still see exactly what Devon sent. Only http/https
- * links become links, plus bare www. domains (https),
- * bare emails (mailto) and https markdown images (tap to
- * load, never auto-fetched) — javascript:, data: and
- * friends stay literal words. Rendering builds nodes with textContent only,
+ * links become links (titled, parenthesised-path and
+ * angle destinations included), plus bare www. domains
+ * (https), bare emails (mailto), angle autolinks and
+ * https markdown images (tap to load, never
+ * auto-fetched) — javascript:, data: and friends stay
+ * literal words. Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw).trim();
@@ -15892,8 +15895,8 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^!\\[([^\\]\\n]*)\\]\\((https:\\/\\/[^\\s()]+?)(?:\\s+"[^"\\n]*")?\\)/i))) {
-      var imgHref = safeRichHref(m[2]);
+        (m = rest.match(/^!\\[([^\\]\\n]*)\\]\\(\\s*(?:<(https:\\/\\/[^<>\\s]+)>|(https:\\/\\/(?:[^\\s()]|\\([^()\\s]*\\))+?))(?:\\s+(?:"[^"\\n]*"|'[^'\\n]*'))?\\s*\\)/i))) {
+      var imgHref = safeRichHref(m[2] || m[3]);
       if (imgHref && /^https:/i.test(imgHref)) {
         flush();
         out.push({ type: "image", href: imgHref,
@@ -15902,14 +15905,35 @@ function richInlineTokens(text, allowLinks) {
       }
     }
     if (allowLinks &&
-        (m = rest.match(/^\\[([^\\]\\n]+)\\]\\(([^\\s()]+)\\)/))) {
-      var href = safeRichHref(m[2]);
+        (m = rest.match(/^\\[([^\\]\\n]+)\\]\\(\\s*(?:<([^<>\\s]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:\\s+(?:"([^"\\n]*)"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?\\s*\\)/))) {
+      var href = safeRichHref(m[2]) || safeRichHref(m[3]);
       if (href) {
         flush();
-        out.push({ type: "link", href: href,
-          children: richInlineTokens(m[1], false) });
+        var linkTok = { type: "link", href: href,
+          children: richInlineTokens(m[1], false) };
+        var linkTitle = (m[4] || m[5] || m[6] || "")
+          .trim().slice(0, 200);
+        if (linkTitle) linkTok.title = linkTitle;
+        out.push(linkTok);
         i += m[0].length; continue;
       }
+    }
+    if (allowLinks &&
+        (m = rest.match(/^<((?:https?:\\/\\/)[^<>\\s]+)>/i))) {
+      var angle = safeRichHref(m[1]);
+      if (angle) {
+        flush();
+        out.push({ type: "link", href: angle,
+          children: [{ type: "text", text: angle }] });
+        i += m[0].length; continue;
+      }
+    }
+    if (allowLinks &&
+        (m = rest.match(/^<([A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\\.[A-Za-z]{2,})>/))) {
+      flush();
+      out.push({ type: "link", href: "mailto:" + m[1],
+        children: [{ type: "text", text: m[1] }] });
+      i += m[0].length; continue;
     }
     if (allowLinks &&
         (m = rest.match(/^https?:\\/\\/[^\\s<>"']+/i))) {
@@ -16178,6 +16202,7 @@ function appendRichInline(parent, tokens, prefix, codeClass) {
       var a = document.createElement("a");
       a.className = prefix + "link";
       a.href = t.href;
+      if (t.title) a.title = t.title;
       if (String(t.href).indexOf("mailto:") !== 0) {
         a.target = "_blank";
         a.rel = "noopener noreferrer";
