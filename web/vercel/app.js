@@ -2672,6 +2672,32 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* motion:start - pure reduced-motion logic,
+ * node-tested by extraction, identical in both
+ * UIs. Every jump in both UIs animated a smooth
+ * scroll, and neither UI ever asked the operating
+ * system about reduced motion, so a user who set
+ * "reduce motion" still got a long animated glide
+ * on every search, deep-link and panel jump. The
+ * plan names "auto" (instant) only when reduced
+ * motion is really asked for; junk never counts.
+ * jumpBehavior reads the live media query at jump
+ * time, so toggling the OS setting takes effect
+ * without a reload. */
+function scrollMotionPlan(reduced) {
+  return reduced === true ? "auto" : "smooth";
+}
+function jumpBehavior() {
+  var reduced = false;
+  try {
+    reduced = typeof window !== "undefined" &&
+      !!window.matchMedia &&
+      window.matchMedia(
+        "(prefers-reduced-motion: reduce)").matches;
+  } catch (e) { reduced = false; }
+  return scrollMotionPlan(reduced);
+}
+/* motion:end */
 /* textdir:start - pure text-direction logic,
  * node-tested by extraction, identical in both
  * UIs. Right-to-left words rendered left-to-right
@@ -15755,7 +15781,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
       e._node.classList.add("chat-search-current");
       if (scroll && e._node.scrollIntoView) {
         e._node.scrollIntoView({ block: "center",
-          behavior: "smooth" });
+          behavior: jumpBehavior() });
       }
     }
   }
@@ -16360,7 +16386,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   var markToggleInFlight = [];
@@ -16520,7 +16546,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     entry._node.classList.add("chat-saved-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   favouritesPost = function (op) {
@@ -16846,7 +16872,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     entry._node.classList.add("chat-saved-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderReminders() {
@@ -17359,7 +17385,7 @@ function entryFocusPlan(savedKey, entries, availableKeys) {
     entry._node.classList.add("chat-saved-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   var threadBarSignature = null;
@@ -21529,7 +21555,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderGallery() {
@@ -22245,7 +22271,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderEditedPanel() {
@@ -22332,7 +22358,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function jumpToQuotedReply(row) {
@@ -22457,7 +22483,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderVoicePanel() {
@@ -22642,7 +22668,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderDocumentsPanel() {
@@ -22785,7 +22811,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderImagesPanel() {
@@ -22978,7 +23004,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderVideoPanel() {
@@ -23210,7 +23236,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderAttachmentsOverview() {
@@ -23343,7 +23369,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderActivityOverview() {
@@ -23468,7 +23494,7 @@ function viewFocusPlan(savedKey, view, keys) {
     entry._node.classList.add("chat-pin-current");
     if (entry._node.scrollIntoView) {
       entry._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function pendingRowAction(row) {
@@ -23499,7 +23525,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var bar = $("chat-remind-bar");
       if (bar && bar.scrollIntoView) {
         bar.scrollIntoView({ block: "center",
-          behavior: "smooth" });
+          behavior: jumpBehavior() });
       }
       return;
     }
@@ -23509,14 +23535,14 @@ function viewFocusPlan(savedKey, view, keys) {
       var obar = $("chat-outbox-bar");
       if (obar && obar.scrollIntoView) {
         obar.scrollIntoView({ block: "center",
-          behavior: "smooth" });
+          behavior: jumpBehavior() });
       }
       return;
     }
     var list = $("chat-sched-list");
     if (list && list.scrollIntoView) {
       list.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function pendingActionLabel(row) {
@@ -23629,7 +23655,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var sbar = $("chat-saved-bar");
       if (sbar && sbar.scrollIntoView) {
         sbar.scrollIntoView({ block: "center",
-          behavior: "smooth" });
+          behavior: jumpBehavior() });
       }
       return;
     }
@@ -23637,7 +23663,7 @@ function viewFocusPlan(savedKey, view, keys) {
       var pbar = $("chat-pin-bar");
       if (pbar && pbar.scrollIntoView) {
         pbar.scrollIntoView({ block: "center",
-          behavior: "smooth" });
+          behavior: jumpBehavior() });
       }
       return;
     }
@@ -23646,7 +23672,7 @@ function viewFocusPlan(savedKey, view, keys) {
     var rbar = $("chat-reactions-bar");
     if (rbar && rbar.scrollIntoView) {
       rbar.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function marksActionLabel(row) {
@@ -23970,7 +23996,7 @@ function viewFocusPlan(savedKey, view, keys) {
     var bar = $(pair[1]);
     if (bar && bar.scrollIntoView) {
       bar.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   function renderHomeOverview() {
@@ -25192,7 +25218,7 @@ function viewFocusPlan(savedKey, view, keys) {
       msgDeepLinkPending = "";
       if (found._node.scrollIntoView) {
         found._node.scrollIntoView({ block: "center",
-          behavior: "smooth" });
+          behavior: jumpBehavior() });
       }
     }
     return found;

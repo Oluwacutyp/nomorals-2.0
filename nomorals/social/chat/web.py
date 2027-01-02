@@ -2887,6 +2887,32 @@ function charCapPlan(text) {
       charCapNum(CHAR_CAP - n) + " left." };
 }
 /* charcap:end */
+/* motion:start - pure reduced-motion logic,
+ * node-tested by extraction, identical in both
+ * UIs. Every jump in both UIs animated a smooth
+ * scroll, and neither UI ever asked the operating
+ * system about reduced motion, so a user who set
+ * "reduce motion" still got a long animated glide
+ * on every search, deep-link and panel jump. The
+ * plan names "auto" (instant) only when reduced
+ * motion is really asked for; junk never counts.
+ * jumpBehavior reads the live media query at jump
+ * time, so toggling the OS setting takes effect
+ * without a reload. */
+function scrollMotionPlan(reduced) {
+  return reduced === true ? "auto" : "smooth";
+}
+function jumpBehavior() {
+  var reduced = false;
+  try {
+    reduced = typeof window !== "undefined" &&
+      !!window.matchMedia &&
+      window.matchMedia(
+        "(prefers-reduced-motion: reduce)").matches;
+  } catch (e) { reduced = false; }
+  return scrollMotionPlan(reduced);
+}
+/* motion:end */
 /* textdir:start - pure text-direction logic,
  * node-tested by extraction, identical in both
  * UIs. Right-to-left words rendered left-to-right
@@ -15909,7 +15935,7 @@ var e=m&&transcript[m.index];
 if(e&&e._node){expandLongMsg(e);
 if(e._node.classList)e._node.classList.add("searchcurrent");
 if(scroll&&e._node.scrollIntoView)
-e._node.scrollIntoView({block:"center",behavior:"smooth"});}}
+e._node.scrollIntoView({block:"center",behavior:jumpBehavior()});}}
 function applyTranscriptSearch(jumpFirst){
 var input=document.getElementById("search");
 var q=searchQuery(input?input.value:"");
@@ -16323,7 +16349,7 @@ transcript.forEach(function(x){
 if(x._node)x._node.classList.remove("pincurrent");});
 e._node.classList.add("pincurrent");
 if(e._node.scrollIntoView)
-e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+e._node.scrollIntoView({block:"center",behavior:jumpBehavior()});}
 var markToggleInFlight=[];
 var markListMutations={pin:0,react:0,saved:0,remind:0};
 function setPin(id,want){
@@ -16424,7 +16450,7 @@ transcript.forEach(function(x){
 if(x._node)x._node.classList.remove("savedcurrent");});
 e._node.classList.add("savedcurrent");
 if(e._node.scrollIntoView)
-e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+e._node.scrollIntoView({block:"center",behavior:jumpBehavior()});}
 function setSaved(id,want){
 var begin=markToggleBeginPlan(markToggleInFlight,"saved",id);
 if(!begin.send){meta.textContent=begin.note;return;}
@@ -16522,7 +16548,7 @@ transcript.forEach(function(x){
 if(x._node)x._node.classList.remove("savedcurrent");});
 e._node.classList.add("savedcurrent");
 if(e._node.scrollIntoView)
-e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+e._node.scrollIntoView({block:"center",behavior:jumpBehavior()});}
 function renderReminders(){renderPendingOverview();var bar=document.getElementById("remindbar");
 var toggle=document.getElementById("remindtoggle");
 var filters=document.getElementById("remindfilters");
@@ -16843,7 +16869,7 @@ transcript.forEach(function(x){
 if(x._node)x._node.classList.remove("savedcurrent");});
 e._node.classList.add("savedcurrent");
 if(e._node.scrollIntoView)
-e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+e._node.scrollIntoView({block:"center",behavior:jumpBehavior()});}
 var threadBarSignature=null;
 function closeThread(){
 var bar=document.getElementById("threadbar");
@@ -18038,7 +18064,7 @@ transcript.forEach(function(x){
 if(x._node)x._node.classList.remove("pincurrent");});
 e._node.classList.add("pincurrent");
 if(e._node.scrollIntoView)
-e._node.scrollIntoView({block:"center",behavior:"smooth"});}
+e._node.scrollIntoView({block:"center",behavior:jumpBehavior()});}
 function renderGallery(){
 var bar=document.getElementById("gallerybar");if(!bar)return;
 bar.hidden=!galleryOpen;
@@ -18475,7 +18501,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function renderEditedPanel(){
 var total=buildEditedPanel(transcript,"","all",
 presenceSynced).total;
@@ -18529,7 +18555,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function jumpToQuotedReply(row){
 jumpToQuotedIndex(row.index,function(entry){
 var q=cleanQuote(entry.quote);
@@ -18604,7 +18630,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function renderVoicePanel(){
 var total=buildVoicePanel(transcript,syncFloor,"","all").total;
 var toggle=document.getElementById("voicetoggle");
@@ -18722,7 +18748,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function renderDocumentsPanel(){
 var total=buildDocumentsPanel(transcript,syncFloor,"","all").total;
 var toggle=document.getElementById("documentstoggle");
@@ -18813,7 +18839,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function renderImagesPanel(){
 var total=buildImagesPanel(transcript,syncFloor,"","all").total;
 var toggle=document.getElementById("imagestoggle");
@@ -18935,7 +18961,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function fetchVideoBlob(id){
 var headers={};if(tok())headers["X-Console-Token"]=tok();
 return fetch("/console/media?id="+encodeURIComponent(id),
@@ -19075,7 +19101,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function renderAttachmentsOverview(){
 var total=buildAttachmentsOverview(transcript,syncFloor,
 "","all","all",presenceSynced).total;
@@ -19160,7 +19186,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function renderActivityOverview(){
 var today=buildActivityOverview(transcript,syncFloor,
 tzName,Date.now()/1000,"","all","all",presenceSynced)
@@ -19246,7 +19272,7 @@ if(e._node)e._node.classList.remove("pincurrent");});
 entry._node.classList.add("pincurrent");
 if(entry._node.scrollIntoView)
 entry._node.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function pendingRowAction(row){
 if(row.kind==="undelivered"){
 var entry=transcript[row.index];
@@ -19267,19 +19293,19 @@ remindersOpen=true;renderReminders();
 var bar=document.getElementById("remindbar");
 if(bar&&bar.scrollIntoView)
 bar.scrollIntoView({block:"center",
-behavior:"smooth"});
+behavior:jumpBehavior()});
 return;}
 if(row.kind==="queued"){
 outboxOpen=true;renderOutboxPanel();
 var obar=document.getElementById("outboxbar");
 if(obar&&obar.scrollIntoView)
 obar.scrollIntoView({block:"center",
-behavior:"smooth"});
+behavior:jumpBehavior()});
 return;}
 var list=document.getElementById("schedlist");
 if(list&&list.scrollIntoView)
 list.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function pendingActionLabel(row){
 if(row.kind==="undelivered"||
 (row.kind==="reminder"&&row.retained))
@@ -19356,19 +19382,19 @@ savedOpen=true;renderSaved();
 var sbar=document.getElementById("savedbar");
 if(sbar&&sbar.scrollIntoView)
 sbar.scrollIntoView({block:"center",
-behavior:"smooth"});
+behavior:jumpBehavior()});
 return;}
 if(row.kind==="pinned"){
 var pbar=document.getElementById("pinbar");
 if(pbar&&pbar.scrollIntoView)
 pbar.scrollIntoView({block:"center",
-behavior:"smooth"});
+behavior:jumpBehavior()});
 return;}
 reactionsOpen=true;renderReactionsPanel();
 var rbar=document.getElementById("reactionsbar");
 if(rbar&&rbar.scrollIntoView)
 rbar.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function marksActionLabel(row){
 if(row.retained)return "Jump to message";
 if(row.kind==="saved")return "Open saved";
@@ -19585,7 +19611,7 @@ pair[0]();
 var bar=document.getElementById(pair[1]);
 if(bar&&bar.scrollIntoView)
 bar.scrollIntoView({block:"center",
-behavior:"smooth"});}
+behavior:jumpBehavior()});}
 function renderHomeOverview(){
 var ov0=buildHomeOverview(homeParts(),"","all");
 var toggle=document.getElementById("hometoggle");
@@ -21027,7 +21053,7 @@ function msgDeepLinkPaint() {
     msgDeepLinkPending = "";
     if (found._node.scrollIntoView) {
       found._node.scrollIntoView({ block: "center",
-        behavior: "smooth" });
+        behavior: jumpBehavior() });
     }
   }
   return found;
