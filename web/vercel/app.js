@@ -2241,6 +2241,12 @@ function readAloudSpeechText(raw) {
   var text = String(raw || "").slice(0, 20000).replace(/[\uD800-\uDBFF]$/, "");
   text = text.replace(/```[\s\S]*?(```|$)/g,
     " Code block skipped. ");
+  text = text.replace(
+    /\[!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)\]\((?:[^()]|\([^()]*\))*\)/g,
+    function (m, alt) {
+      return alt.trim() ? " Image: " + alt.trim() + ". "
+        : " Image skipped. ";
+    });
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g,
     function (m, alt) {
       return alt.trim() ? " Image: " + alt.trim() + ". "
@@ -15860,9 +15866,17 @@ function extractEntryLinks(text) {
    * text once; the image file itself is not a link the
    * reader was offered. */
   s = s.replace(
-    /\[!\[([^\]\n]*)\]\(\s*(?:<https:\/\/[^<>\s]+>|https:\/\/(?:[^\s()]|\([^()\s]*\))+?)(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/(?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi,
-    function (whole, alt, angleHref, href) {
-      add(angleHref || href, alt);
+    /\[!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi,
+    function (whole, alt, angleSrc, src,
+        angleHref, href) {
+      var dest = safeRichHref(
+        decodeRichEntities(angleHref || href));
+      var img = safeRichHref(
+        decodeRichEntities(angleSrc || src));
+      if (dest) add(dest, alt);
+      else if (img && /^https:/i.test(img)) {
+        add(img, alt);
+      }
       return " ";
     });
   var md = /\[([^\]\n]+)\]\(\s*(?:<(https?:\/\/[^<>\s]+)>|(https?:\/\/(?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/gi, m;
@@ -16898,26 +16912,47 @@ function richInlineTokens(text, allowLinks) {
       i += m[0].length; continue;
     }
     if (allowLinks &&
-        (m = rest.match(/^\[!\[([^\]\n]*)\]\(\s*(?:<(https:\/\/[^<>\s]+)>|(https:\/\/(?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"([^\"\n]*)\"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/i))) {
+        (m = rest.match(/^\[!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)\]\(\s*(?:<([^<>\s]+)>|((?:[^\s()]|\([^()\s]*\))+))(?:\s+(?:\"([^\"\n]*)\"|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/i))) {
       var linkedSrc = safeRichHref(
         decodeRichEntities(m[2] || m[3]));
       var linkedHref = safeRichHref(
           decodeRichEntities(m[4])) ||
         safeRichHref(decodeRichEntities(m[5]));
+      var linkedAlt = decodeRichEntities(m[1])
+        .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+      var linkedTitle = decodeRichEntities(
+        m[6] || m[7] || m[8] || "")
+        .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+      flush();
       if (linkedSrc && /^https:/i.test(linkedSrc) &&
           linkedHref) {
-        flush();
         var linkedTok = { type: "linked-image",
           href: linkedHref, src: linkedSrc,
-          alt: decodeRichEntities(m[1])
-            .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") };
-        var linkedTitle = decodeRichEntities(
-          m[6] || m[7] || m[8] || "")
-          .trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
+          alt: linkedAlt };
         if (linkedTitle) linkedTok.title = linkedTitle;
         out.push(linkedTok);
-        i += m[0].length; continue;
+      } else if (linkedHref) {
+        /* Image half not https-loadable (http, relative,
+         * data:): the destination link stands alone,
+         * labelled with the alt text. */
+        var degradeTok = { type: "link",
+          href: linkedHref,
+          children: [{ type: "text",
+            text: linkedAlt || "Image" }] };
+        if (linkedTitle) degradeTok.title = linkedTitle;
+        out.push(degradeTok);
+      } else if (linkedSrc &&
+          /^https:/i.test(linkedSrc)) {
+        /* Unsafe destination: the tap-to-load image
+         * stands alone, nothing links anywhere. */
+        out.push({ type: "image", href: linkedSrc,
+          alt: linkedAlt });
+      } else {
+        out.push({ type: "text",
+          text: linkedAlt ? "Image: " + linkedAlt
+            : "Image" });
       }
+      i += m[0].length; continue;
     }
     if (allowLinks &&
         (m = rest.match(/^!\[([^\]\n]*)\]\(\s*(?:<(https:\/\/[^<>\s]+)>|(https:\/\/(?:[^\s()]|\([^()\s]*\))+?))(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)/i))) {
@@ -17195,14 +17230,13 @@ function resolveRichRefs(text) {
         var imgKey = norm(imgId || alt);
         var destKey = norm(destId);
         var imgDef = defs[imgKey], destDef = defs[destKey];
-        if (!imgDef || !destDef ||
-            !/^https:/i.test(imgDef.href)) return whole;
+        if (!imgDef || !destDef) return whole;
         used[imgKey] = true; used[destKey] = true;
         return "[" + inline(alt, imgDef, true) + "]" +
           linkedDest(destDef);
       });
     masked = masked.replace(
-      /\[!\[([^\]\n]*)\]\((https:\/\/[^\s()]+(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?)\)\]\[([^\]\n]*)\]/g,
+      /\[!\[([^\]\n]*)\]\((https?:\/\/[^\s()]+(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?)\)\]\[([^\]\n]*)\]/g,
       function (whole, alt, imgPart, destId, offset,
           wholeLine) {
         if (offset > 0 && wholeLine[offset - 1] === "\\") {
@@ -17224,9 +17258,7 @@ function resolveRichRefs(text) {
         }
         var imgKey = norm(imgId || alt);
         var imgDef = defs[imgKey];
-        if (!imgDef || !/^https:/i.test(imgDef.href)) {
-          return whole;
-        }
+        if (!imgDef) return whole;
         used[imgKey] = true;
         return "[" + inline(alt, imgDef, true) + "](" +
           dest + ")";
