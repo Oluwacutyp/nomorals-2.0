@@ -13292,14 +13292,46 @@ function documentDownloadName(row) {
       i += 1) {
     var ch = raw.charAt(i);
     var code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      var next = raw.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        continue;
+      }
+      if (code === 0xdb40 && next <= 0xdc7f) {
+        i += 1;
+        continue;
+      }
+      if (out.length + 2 > 200) break;
+      out += ch + raw.charAt(i + 1);
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (code === 0x200b || code === 0x200e ||
+        code === 0x200f || code === 0xfeff ||
+        code === 0x00ad || code === 0x061c ||
+        code === 0x180e ||
+        (code >= 0x202a && code <= 0x202e) ||
+        (code >= 0x2060 && code <= 0x2064) ||
+        (code >= 0x2066 && code <= 0x2069) ||
+        (code >= 0x80 && code <= 0x9f)) {
+      continue;
+    }
     out += (ch === "/" || code === 92 || code < 32 ||
-      code === 127) ? "-" : ch;
+      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
+      ? "-" : ch;
   }
-  var dotsOnly = out.length > 0;
-  for (var j = 0; j < out.length; j += 1) {
-    if (out.charAt(j) !== ".") dotsOnly = false;
+  out = out.replace(/[. ]+$/, "");
+  var dot = out.indexOf(".");
+  var stem = (dot < 0 ? out : out.slice(0, dot))
+    .replace(/[. ]+$/, "");
+  var lower = stem.toLowerCase();
+  if (["con", "prn", "aux", "nul", "conin$",
+        "conout$"].indexOf(lower) >= 0 ||
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
   }
-  return (!out || dotsOnly) ? "file" : out;
+  return out || "file";
 }
 function documentDownloadStateLabel(state) {
   if (state === "loading") return "Fetching document…";
@@ -13423,14 +13455,46 @@ function imageDownloadName(row) {
       i += 1) {
     var ch = raw.charAt(i);
     var code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      var next = raw.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        continue;
+      }
+      if (code === 0xdb40 && next <= 0xdc7f) {
+        i += 1;
+        continue;
+      }
+      if (out.length + 2 > 200) break;
+      out += ch + raw.charAt(i + 1);
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (code === 0x200b || code === 0x200e ||
+        code === 0x200f || code === 0xfeff ||
+        code === 0x00ad || code === 0x061c ||
+        code === 0x180e ||
+        (code >= 0x202a && code <= 0x202e) ||
+        (code >= 0x2060 && code <= 0x2064) ||
+        (code >= 0x2066 && code <= 0x2069) ||
+        (code >= 0x80 && code <= 0x9f)) {
+      continue;
+    }
     out += (ch === "/" || code === 92 || code < 32 ||
-      code === 127) ? "-" : ch;
+      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
+      ? "-" : ch;
   }
-  var dotsOnly = out.length > 0;
-  for (var j = 0; j < out.length; j += 1) {
-    if (out.charAt(j) !== ".") dotsOnly = false;
+  out = out.replace(/[. ]+$/, "");
+  var dot = out.indexOf(".");
+  var stem = (dot < 0 ? out : out.slice(0, dot))
+    .replace(/[. ]+$/, "");
+  var lower = stem.toLowerCase();
+  if (["con", "prn", "aux", "nul", "conin$",
+        "conout$"].indexOf(lower) >= 0 ||
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
   }
-  return (!out || dotsOnly) ? "file" : out;
+  return out || "file";
 }
 function imageDownloadStateLabel(state) {
   if (state === "loading") return "Fetching image…";
@@ -13554,14 +13618,46 @@ function videoDownloadName(row) {
       i += 1) {
     var ch = raw.charAt(i);
     var code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      var next = raw.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        continue;
+      }
+      if (code === 0xdb40 && next <= 0xdc7f) {
+        i += 1;
+        continue;
+      }
+      if (out.length + 2 > 200) break;
+      out += ch + raw.charAt(i + 1);
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (code === 0x200b || code === 0x200e ||
+        code === 0x200f || code === 0xfeff ||
+        code === 0x00ad || code === 0x061c ||
+        code === 0x180e ||
+        (code >= 0x202a && code <= 0x202e) ||
+        (code >= 0x2060 && code <= 0x2064) ||
+        (code >= 0x2066 && code <= 0x2069) ||
+        (code >= 0x80 && code <= 0x9f)) {
+      continue;
+    }
     out += (ch === "/" || code === 92 || code < 32 ||
-      code === 127) ? "-" : ch;
+      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
+      ? "-" : ch;
   }
-  var dotsOnly = out.length > 0;
-  for (var j = 0; j < out.length; j += 1) {
-    if (out.charAt(j) !== ".") dotsOnly = false;
+  out = out.replace(/[. ]+$/, "");
+  var dot = out.indexOf(".");
+  var stem = (dot < 0 ? out : out.slice(0, dot))
+    .replace(/[. ]+$/, "");
+  var lower = stem.toLowerCase();
+  if (["con", "prn", "aux", "nul", "conin$",
+        "conout$"].indexOf(lower) >= 0 ||
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
   }
-  return (!out || dotsOnly) ? "file" : out;
+  return out || "file";
 }
 function videoPlayStateLabel(state) {
   if (state === "loading") return "Loading video…";
@@ -24147,11 +24243,54 @@ function lightboxCaption(m){
   return base+" \u00b7 from "+
     (m.role==="you"?"You":"Devon")+
     (sentName?" (sent on "+sentName+")":"");}
-function lightboxDownloadName(m){
-  var name=(function(s){var c=s.slice(0,200);return (/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(200))||(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]$/u.test(c)&&/^\p{L}/u.test(s.slice(200)))||(/[\u1100-\u115F\uA960-\uA97C]$/.test(c)&&/^[\u1100-\u115F\uA960-\uA97C\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF\uAC00-\uD7A3]/.test(s.slice(200)))||(/[\u1160-\u11A7\uD7B0-\uD7C6\uAC00-\uD7A3]$/.test(c)&&/^[\u1160-\u11A7\uD7B0-\uD7C6\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||(/[\u11A8-\u11FF\uD7FB-\uD7FF]$/.test(c)&&/^[\u11A8-\u11FF\uD7FB-\uD7FF]/.test(s.slice(200)))||/[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}\u200C\u200D]$/u.test(c)||(/\r$/.test(c)&&/^\n/.test(s.charAt(c.length))))?c.replace(/(?:[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]*(?:\p{L}(?:\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]\p{L})+\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]?|\p{L}\p{M}*[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u1039\u103A\u1714\u1734\u17D1\u17D2\u1B45\u1BA8\u1BF3\u2C4D\uA98B\u{11002}\u{110B9}\u{11133}\u{11241}\u{1134D}\u{11442}\u{114C2}\u{115BF}\u{1163F}\u{116B6}\u{11722}\u{11932}\u{11A47}\u{11C3F}\u{11D44}\u{11D97}\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{113D0}\u{1193E}\u{11A99}\u{11F42}]|[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u1160-\u11A7\uD7B0-\uD7C6]+[\u11A8-\u11FF\uD7FB-\uD7FF]*|[\u11A8-\u11FF\uD7FB-\uD7FF]+|[\uAC00-\uD7A3][\u11A8-\u11FF\uD7FB-\uD7FF]*|(?:[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*(?:\u200D[^\p{M}\s](?:[\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\uFF9E-\uFF9F\u0E33\u0EB3\u200C]|\p{M})*)*))(?:[\u200C\u200D])?|[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+|[\u200C\r]+)$/u,function(m){return m.length>1&&/\u200C+$/.test(m)&&!/^[\u200C\r]+$/.test(m)&&!/^[\u0600-\u0605\u06DD\u070F\u0890-\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C0}-\u{111C5}\u{111C9}\u{111D0}-\u{111D5}\u{10A06}-\u{10A0B}\u{10A15}\u{10A38}-\u{10A3A}\u{10A3F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]+\u200C+$/u.test(m)&&!/^[\p{M}\u200C\u200D\uFF9E-\uFF9F\u0E33\u0EB3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/u.test(s.slice(c.length))?m.replace(/\u200C+$/,""):""}):c})(String((m&&m.name)||"image")
-    .replace(/[\\/\u0000-\u001f\u007f]+/g,"-")
-    .replace(/^\.+$/,"image")).replace(/[\uD800-\uDBFF\u200D]+$/, "").replace(/(^|[^\uDDE6-\uDDFF])((?:\uD83C[\uDDE6-\uDDFF]\uD83C[\uDDE6-\uDDFF])*)\uD83C[\uDDE6-\uDDFF]$/, "$1$2");
-  return name||"image";}
+function lightboxDownloadName(m) {
+  var raw = String((m && m.name) || "image");
+  var out = "";
+  for (var i = 0; i < raw.length && out.length < 200;
+      i += 1) {
+    var ch = raw.charAt(i);
+    var code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      var next = raw.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        continue;
+      }
+      if (code === 0xdb40 && next <= 0xdc7f) {
+        i += 1;
+        continue;
+      }
+      if (out.length + 2 > 200) break;
+      out += ch + raw.charAt(i + 1);
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (code === 0x200b || code === 0x200e ||
+        code === 0x200f || code === 0xfeff ||
+        code === 0x00ad || code === 0x061c ||
+        code === 0x180e ||
+        (code >= 0x202a && code <= 0x202e) ||
+        (code >= 0x2060 && code <= 0x2064) ||
+        (code >= 0x2066 && code <= 0x2069) ||
+        (code >= 0x80 && code <= 0x9f)) {
+      continue;
+    }
+    out += (ch === "/" || code === 92 || code < 32 ||
+      code === 127 || '<>:"|?*'.indexOf(ch) >= 0)
+      ? "-" : ch;
+  }
+  out = out.replace(/[. ]+$/, "");
+  var dot = out.indexOf(".");
+  var stem = (dot < 0 ? out : out.slice(0, dot))
+    .replace(/[. ]+$/, "");
+  var lower = stem.toLowerCase();
+  if (["con", "prn", "aux", "nul", "conin$",
+        "conout$"].indexOf(lower) >= 0 ||
+      /^(com|lpt)[0-9]$/.test(lower)) {
+    out = stem + "_" + (dot < 0 ? "" : out.slice(dot));
+  }
+  return out || "image";
+}
 function lightboxRefreshPlan(curId,curIndex,list,cachedIds){
   var items=Array.isArray(list)?list:[];
   var ids=Object.create(null);var idx=-1;
@@ -24920,7 +25059,7 @@ function panelCacheLive(id,entries,floor){
             "Download " + name);
           node.setAttribute("aria-label",
             "Download " + mediaLabel);
-          node.download = name;
+          node.download = documentDownloadName({name: name});
         }
         if (node.tagName !== "BUTTON") node.src = url;
         if (node.tagName === "A") node.href = url;
