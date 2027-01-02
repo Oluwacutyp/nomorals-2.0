@@ -536,6 +536,9 @@ h4.richheading,h5.richheading,h6.richheading{font-size:1.02em}
 .richli-2{margin-left:2.4em}
 .richli-3{margin-left:3.6em}
 .richlink{color:var(--accent);text-decoration:underline;word-break:break-all}
+.richmath{font-family:Georgia,'Times New Roman',serif;font-style:italic;padding:0 .1em}
+.richmath-sup,.richmath-sub{font-size:.72em;font-style:normal}
+.richmath-block{font-family:Georgia,'Times New Roman',serif;font-style:italic;text-align:center;margin:.5em 0;padding:.35em .5em;overflow-x:auto;white-space:pre-wrap}
 .richfootnote-ref{background:none;border:none;padding:0 .15em;color:var(--accent);font:inherit;font-size:.85em;cursor:pointer;text-decoration:underline}
 .richfootnotes{margin:.5em 0 .35em;padding:.4em 0 0 1.5em;font-size:.92em;opacity:.92;border-top:1px solid rgba(127,127,127,.35)}
 .richfootnote{margin:.15em 0}
@@ -16065,6 +16068,8 @@ function codeItemLabel(item) {
  * auto-fetched) — javascript:, data: and friends stay
  * literal words. Footnote references with definitions become
  * numbered markers with a notes block at the end of the reply.
+ * Maths ($...$, $$...$$, \\(...\\), \\[...\\]) becomes readable
+ * symbols, fractions and scripts; currency stays currency.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
@@ -16077,6 +16082,168 @@ function safeRichHref(raw) {
       s.split("/")[2].indexOf("..") !== -1) return "";
   return s;
 }
+/* TeX maths, readable without a maths library: Greek and
+ * operator symbols, \\frac/\\sqrt, super/subscripts and \\text
+ * words become text/sup/sub parts; the original TeX rides
+ * the token as its accessible label. Unknown commands read
+ * as their name, never as backslash soup. */
+var RICH_TEX_SYMBOLS = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ",
+  epsilon: "ε", zeta: "ζ", eta: "η", theta: "θ",
+  iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν",
+  xi: "ξ", pi: "π", rho: "ρ", sigma: "σ", tau: "τ",
+  upsilon: "υ", phi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+  varepsilon: "ϵ", varphi: "φ", vartheta: "ϑ",
+  varpi: "ϖ", varrho: "ϱ", varsigma: "ς",
+  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ",
+  Xi: "Ξ", Pi: "Π", Sigma: "Σ", Upsilon: "Υ",
+  Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+  infty: "∞", partial: "∂", nabla: "∇", forall: "∀",
+  exists: "∃", emptyset: "∅", in: "∈", notin: "∉",
+  ni: "∋", subset: "⊂", supset: "⊃", subseteq: "⊆",
+  supseteq: "⊇", cup: "∪", cap: "∩", setminus: "∖",
+  mid: "∣", parallel: "∥", perp: "⊥", angle: "∠",
+  triangle: "△", cong: "≅", sim: "∼", simeq: "≃",
+  approx: "≈", equiv: "≡", propto: "∝", le: "≤",
+  leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠",
+  ll: "≪", gg: "≫", pm: "±", mp: "∓", times: "×",
+  div: "÷", cdot: "·", ast: "∗", star: "⋆",
+  dagger: "†", ddag: "‡", sum: "∑", prod: "∏",
+  int: "∫", oint: "∮", to: "→", gets: "←",
+  rightarrow: "→", leftarrow: "←", uparrow: "↑",
+  downarrow: "↓", leftrightarrow: "↔", Rightarrow: "⇒",
+  Leftarrow: "⇐", Leftrightarrow: "⇔", mapsto: "↦",
+  implies: "⇒", iff: "⇔", land: "∧", lor: "∨",
+  neg: "¬", oplus: "⊕", otimes: "⊗", odot: "⊙",
+  circ: "∘", bullet: "•", ell: "ℓ", hbar: "ħ",
+  aleph: "ℵ", wp: "℘", Re: "ℜ", Im: "ℑ", prime: "′",
+  degree: "°", checkmark: "✓", ldots: "…", cdots: "⋯",
+  vdots: "⋮", ddots: "⋱", therefore: "∴", because: "∵"
+};
+var RICH_TEX_BLACKBOARD = {
+  R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ", H: "ℍ", P: "ℙ"
+};
+function richTexParts(tex) {
+  var s = String(tex === undefined || tex === null ? "" : tex);
+  var parts = [];
+  function push(type, text) {
+    if (!text) return;
+    var last = parts[parts.length - 1];
+    if (last && last.type === type) last.text += text;
+    else parts.push({ type: type, text: text });
+  }
+  function readGroup(i) {
+    if (i >= s.length) return ["", i];
+    if (s[i] === "{") {
+      var depth = 1, j = i + 1;
+      while (j < s.length && depth > 0) {
+        if (s[j] === "\\\\") { j += 2; continue; }
+        if (s[j] === "{") depth++;
+        else if (s[j] === "}") depth--;
+        j++;
+      }
+      return [s.slice(i + 1, depth ? j : j - 1), j];
+    }
+    if (s[i] === "\\\\") {
+      var m = s.slice(i).match(/^\\\\[A-Za-z]+|^\\\\./);
+      if (m) return [m[0], i + m[0].length];
+    }
+    return [s[i], i + 1];
+  }
+  function emit(texIn, type) {
+    richTexParts(texIn).forEach(function (p) {
+      push(type || p.type, p.text);
+    });
+  }
+  var i = 0;
+  while (i < s.length) {
+    var ch = s[i], m = null;
+    if (ch === "\\\\") {
+      if ((m = s.slice(i).match(/^\\\\([A-Za-z]+)/))) {
+        var name = m[1];
+        i += m[0].length;
+        if (name === "frac" || name === "dfrac" ||
+            name === "tfrac") {
+          var num = readGroup(i); i = num[1];
+          var den = readGroup(i); i = den[1];
+          push("text", "("); emit(num[0]);
+          push("text", ")⁄("); emit(den[0]);
+          push("text", ")");
+        } else if (name === "sqrt") {
+          if (s[i] === "[") {
+            var close = s.indexOf("]", i);
+            if (close !== -1) i = close + 1;
+          }
+          var rad = readGroup(i); i = rad[1];
+          push("text", "√("); emit(rad[0]);
+          push("text", ")");
+        } else if (name === "mathbb") {
+          var bb = readGroup(i); i = bb[1];
+          push("text",
+            RICH_TEX_BLACKBOARD[bb[0].trim()] || bb[0]);
+        } else if (/^(text|textbf|textit|textrm|mathbf|mathit|mathrm|mathcal|operatorname|underline|overline|hat|vec|bar|dot|tilde|boxed)$/
+            .test(name)) {
+          var inner = readGroup(i); i = inner[1];
+          if (name.indexOf("text") === 0 ||
+              name === "operatorname") {
+            push("text", inner[0]);
+          } else {
+            emit(inner[0]);
+            if (name === "hat") push("text", "\\u0302");
+            else if (name === "vec") push("text", "\\u20d7");
+            else if (name === "bar") push("text", "\\u0304");
+            else if (name === "dot") push("text", "\\u0307");
+            else if (name === "tilde") push("text", "\\u0303");
+          }
+        } else if (/^(left|right|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|displaystyle|limits|nolimits)$/
+            .test(name)) {
+          /* sizing only: the delimiter itself follows */
+        } else if (name === "begin" || name === "end") {
+          var env = readGroup(i); i = env[1];
+        } else if (name === "quad") {
+          push("text", "  ");
+        } else if (name === "qquad") {
+          push("text", "    ");
+        } else if (RICH_TEX_SYMBOLS[name]) {
+          push("text", RICH_TEX_SYMBOLS[name]);
+        } else {
+          push("text", name);
+        }
+        continue;
+      }
+      var esc = s[i + 1] || "";
+      i += 2;
+      if (esc === "\\\\") push("text", "\\n");
+      else if (esc && ",;: ".indexOf(esc) !== -1) {
+        push("text", " ");
+      } else if (esc === "!") {
+        /* negative space */
+      } else if (esc) push("text", esc);
+      continue;
+    }
+    if (ch === "^" || ch === "_") {
+      var grp = readGroup(i + 1);
+      if (grp[0]) {
+        emit(grp[0], ch === "^" ? "sup" : "sub");
+        i = grp[1]; continue;
+      }
+      push("text", ch); i++; continue;
+    }
+    if (ch === "{" || ch === "}") { i++; continue; }
+    if (ch === "~") { push("text", " "); i++; continue; }
+    if (ch === "&") { push("text", " "); i++; continue; }
+    push("text", ch); i++;
+  }
+  return parts.length ? parts : [{ type: "text", text: "" }];
+}
+function richMathToken(tex) {
+  var clean = String(tex || "").trim().slice(0, 1000);
+  var parts = richTexParts(clean);
+  return { type: "math", tex: clean, parts: parts,
+    text: parts.map(function (p) {
+      return p.text;
+    }).join("") };
+}
 function richInlineTokens(text, allowLinks) {
   var s = String(text === undefined || text === null ? "" : text);
   var out = [], buf = "";
@@ -16086,8 +16253,26 @@ function richInlineTokens(text, allowLinks) {
   var i = 0;
   while (i < s.length) {
     var rest = s.slice(i), m = null;
+    if ((m = rest.match(/^\\$\\$([^$\\n]{1,1000}?)\\$\\$/)) ||
+        (m = rest.match(/^\\\\\\(([^\\n]{1,1000}?)\\\\\\)/)) ||
+        (m = rest.match(/^\\\\\\[([^\\n]{1,1000}?)\\\\\\]/))) {
+      if (m[1].trim()) {
+        flush();
+        out.push(richMathToken(m[1]));
+        i += m[0].length; continue;
+      }
+    }
+    if ((i === 0 || !/[A-Za-z0-9$]/.test(s[i - 1])) &&
+        (m = rest.match(/^\\$([^$\\n]{1,500}?)\\$(?![0-9])/)) &&
+        /[A-Za-z\\\\]/.test(m[1]) &&
+        m[1].charAt(0) !== " " &&
+        m[1].charAt(m[1].length - 1) !== " ") {
+      flush();
+      out.push(richMathToken(m[1]));
+      i += m[0].length; continue;
+    }
     if (rest[0] === "\\\\" && rest.length > 1 &&
-        "*_`[]~!\\\\".indexOf(rest[1]) !== -1) {
+        "*_`[]~!$\\\\".indexOf(rest[1]) !== -1) {
       buf += rest[1]; i += 2; continue;
     }
     if ((m = rest.match(/^`([^`\\n]+)`/))) {
@@ -16427,7 +16612,8 @@ function parseRichBlocks(text) {
   var s = fn.text;
   var lines = s.split("\\n"), out = [], i = 0;
   function isBlockStart(line) {
-    return /^\\s{0,3}#{1,6}\\s+\\S/.test(line) ||
+    return /^\\s{0,3}(\\$\\$|\\\\\\[)/.test(line) ||
+      /^\\s{0,3}#{1,6}\\s+\\S/.test(line) ||
       /^\\s{0,3}>\\s?/.test(line) ||
       /^\\s{0,6}[-*+]\\s+\\S/.test(line) ||
       /^\\s{0,6}[0-9]{1,9}[.)]\\s+\\S/.test(line) ||
@@ -16436,6 +16622,42 @@ function parseRichBlocks(text) {
   while (i < lines.length) {
     var line = lines[i], m = null;
     if (!line.trim()) { i++; continue; }
+    var mathOpen = line.match(/^\\s{0,3}(\\$\\$|\\\\\\[)\\s*(.*)$/);
+    if (mathOpen) {
+      var closer = mathOpen[1] === "$$" ? "$$" : "\\\\]";
+      var first = mathOpen[2];
+      var endAt = first.indexOf(closer);
+      if (endAt !== -1 &&
+          !first.slice(endAt + closer.length).trim()) {
+        var tex1 = first.slice(0, endAt).trim();
+        if (tex1) {
+          var tok1 = richMathToken(tex1);
+          out.push({ type: "math", tex: tok1.tex,
+            text: tok1.text, parts: tok1.parts });
+          i++; continue;
+        }
+      } else if (endAt === -1) {
+        var texLines = [first], j = i + 1, closed = false;
+        while (j < lines.length && j <= i + 50) {
+          var at = lines[j].indexOf(closer);
+          if (at !== -1) {
+            if (!lines[j].slice(at + closer.length)
+                .trim()) {
+              texLines.push(lines[j].slice(0, at));
+              closed = true;
+            }
+            break;
+          }
+          texLines.push(lines[j]); j++;
+        }
+        if (closed && texLines.join("\\n").trim()) {
+          var tok2 = richMathToken(texLines.join("\\n"));
+          out.push({ type: "math", tex: tok2.tex,
+            text: tok2.text, parts: tok2.parts });
+          i = j + 1; continue;
+        }
+      }
+    }
     if ((m = line.match(/^\\s{0,3}(#{1,6})\\s+(.+?)\\s*#*\\s*$/))) {
       out.push({ type: "heading", level: m[1].length,
         text: m[2] });
@@ -16549,6 +16771,24 @@ function appendRichInline(parent, tokens, prefix, codeClass,
         }
       });
       parent.appendChild(load);
+    } else if (t.type === "math") {
+      var math = document.createElement("span");
+      math.className = prefix + "math";
+      math.title = t.tex || "";
+      math.setAttribute("aria-label",
+        "Math: " + (t.tex || t.text || ""));
+      (t.parts || []).forEach(function (p) {
+        if (p.type === "sup" || p.type === "sub") {
+          var scr = document.createElement(p.type);
+          scr.className = prefix + "math-" + p.type;
+          scr.textContent = p.text;
+          math.appendChild(scr);
+        } else {
+          math.appendChild(
+            document.createTextNode(p.text));
+        }
+      });
+      parent.appendChild(math);
     } else if (t.type === "footnote") {
       var sup = document.createElement("sup");
       var ref = document.createElement("button");
@@ -16666,6 +16906,24 @@ function appendRichBlocks(parent, text, prefix, codeClass,
       tbl.appendChild(tbody);
       wrap.appendChild(tbl);
       parent.appendChild(wrap);
+    } else if (b.type === "math") {
+      var mathBlock = document.createElement("div");
+      mathBlock.className = prefix + "math-block";
+      mathBlock.title = b.tex || "";
+      mathBlock.setAttribute("aria-label",
+        "Math: " + (b.tex || b.text || ""));
+      (b.parts || []).forEach(function (p) {
+        if (p.type === "sup" || p.type === "sub") {
+          var scr = document.createElement(p.type);
+          scr.className = prefix + "math-" + p.type;
+          scr.textContent = p.text;
+          mathBlock.appendChild(scr);
+        } else {
+          mathBlock.appendChild(
+            document.createTextNode(p.text));
+        }
+      });
+      parent.appendChild(mathBlock);
     } else if (b.type === "footnotes") {
       var notes = document.createElement("ol");
       notes.className = prefix + "footnotes";
