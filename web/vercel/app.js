@@ -16015,7 +16015,9 @@ function codeItemLabel(item) {
  * (https), bare emails (mailto), angle autolinks and
  * https markdown images (tap to load, never
  * auto-fetched) — javascript:, data: and friends stay
- * literal words. Rendering builds nodes with textContent only,
+ * literal words. Footnote references with definitions become
+ * numbered markers with a notes block at the end of the reply.
+ * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw).trim();
@@ -16043,6 +16045,11 @@ function richInlineTokens(text, allowLinks) {
     if ((m = rest.match(/^`([^`\n]+)`/))) {
       flush();
       out.push({ type: "code", text: m[1] });
+      i += m[0].length; continue;
+    }
+    if ((m = rest.match(/^\uE000([0-9]{1,3})\uE001/))) {
+      flush();
+      out.push({ type: "footnote", num: Number(m[1]) });
       i += m[0].length; continue;
     }
     if (allowLinks &&
@@ -16303,9 +16310,73 @@ function resolveRichRefs(text) {
   }
   return kept.join("\n");
 }
+function extractRichFootnotes(text) {
+  var s = String(text === undefined || text === null ? "" : text)
+    .replace(/[\uE000\uE001]/g, "");
+  if (s.indexOf("[^") === -1) return { text: s, notes: [] };
+  var lines = s.split("\n"), defs = Object.create(null);
+  var defKey = [], i, m;
+  for (i = 0; i < lines.length; i++) {
+    defKey.push("");
+    m = lines[i].match(
+      /^\s{0,3}\[\^([^\]\s]{1,50})\]:[ \t]+(\S.*?)[ \t]*$/);
+    if (m) {
+      var key = m[1].toLowerCase();
+      if (defs[key] || Object.keys(defs).length < 99) {
+        if (!defs[key]) defs[key] = m[2];
+        defKey[i] = key;
+      }
+      continue;
+    }
+    if (i > 0 && defKey[i - 1] &&
+        /^(?: {4}|\t)\S/.test(lines[i])) {
+      defs[defKey[i - 1]] += " " + lines[i].trim();
+      defKey[i] = defKey[i - 1];
+    }
+  }
+  if (!Object.keys(defs).length) return { text: s, notes: [] };
+  var order = [], nums = Object.create(null);
+  function scan(line) {
+    var spans = [];
+    var masked = line.replace(/`[^`\n]*`/g, function (whole) {
+      spans.push(whole);
+      return "\u0000" + (spans.length - 1) + "\u0000";
+    });
+    masked = masked.replace(/\[\^([^\]\s]{1,50})\]/g,
+      function (whole, id, offset, wholeLine) {
+        if (offset > 0 && wholeLine[offset - 1] === "\\") {
+          return whole;
+        }
+        var key = id.toLowerCase();
+        if (!defs[key]) return whole;
+        if (!nums[key]) {
+          order.push(key);
+          nums[key] = order.length;
+        }
+        return "\uE000" + nums[key] + "\uE001";
+      });
+    return masked.replace(/\u0000([0-9]+)\u0000/g,
+      function (whole, idx) {
+        return spans[Number(idx)] || whole;
+      });
+  }
+  var scanned = lines.map(function (line, idx) {
+    return defKey[idx] ? null : scan(line);
+  });
+  var kept = [];
+  for (i = 0; i < lines.length; i++) {
+    if (defKey[i] && nums[defKey[i]]) continue;
+    kept.push(defKey[i] ? lines[i] : scanned[i]);
+  }
+  return { text: kept.join("\n"),
+    notes: order.map(function (key) {
+      return { num: nums[key], text: defs[key] };
+    }) };
+}
 function parseRichBlocks(text) {
-  var s = resolveRichRefs(String(
-    text === undefined || text === null ? "" : text));
+  var fn = extractRichFootnotes(resolveRichRefs(String(
+    text === undefined || text === null ? "" : text)));
+  var s = fn.text;
   var lines = s.split("\n"), out = [], i = 0;
   function isBlockStart(line) {
     return /^\s{0,3}#{1,6}\s+\S/.test(line) ||
@@ -16379,6 +16450,9 @@ function parseRichBlocks(text) {
     }
     out.push({ type: "paragraph", text: para.join("\n") });
   }
+  if (fn.notes.length) {
+    out.push({ type: "footnotes", items: fn.notes });
+  }
   return out;
 }
 /* rich-render:end */
@@ -16387,7 +16461,8 @@ function parseRichBlocks(text) {
  * built from textContent / text nodes only — markup in a reply
  * stays inert words and only http/https hrefs (safeRichHref)
  * ever reach an anchor, always rel="noopener noreferrer". */
-function appendRichInline(parent, tokens, prefix, codeClass) {
+function appendRichInline(parent, tokens, prefix, codeClass,
+    fnCtx) {
   tokens.forEach(function (t) {
     if (t.type === "code") {
       var c = document.createElement("code");
@@ -16426,6 +16501,30 @@ function appendRichInline(parent, tokens, prefix, codeClass) {
         }
       });
       parent.appendChild(load);
+    } else if (t.type === "footnote") {
+      var sup = document.createElement("sup");
+      var ref = document.createElement("button");
+      ref.type = "button";
+      ref.className = prefix + "footnote-ref";
+      ref.textContent = String(t.num);
+      ref.setAttribute("aria-label",
+        "Footnote " + t.num + " - jump to note");
+      if (fnCtx) {
+        if (!fnCtx.seen[t.num]) {
+          fnCtx.seen[t.num] = true;
+          ref.id = fnCtx.id + "-ref-" + t.num;
+        }
+        ref.addEventListener("click", function () {
+          var note = document.getElementById(
+            fnCtx.id + "-" + t.num);
+          if (note) {
+            note.scrollIntoView({ block: "center" });
+            note.focus({ preventScroll: true });
+          }
+        });
+      }
+      sup.appendChild(ref);
+      parent.appendChild(sup);
     } else if (t.type === "link") {
       var a = document.createElement("a");
       a.className = prefix + "link";
@@ -16435,23 +16534,31 @@ function appendRichInline(parent, tokens, prefix, codeClass) {
         a.target = "_blank";
         a.rel = "noopener noreferrer";
       }
-      appendRichInline(a, t.children, prefix, codeClass);
+      appendRichInline(a, t.children, prefix, codeClass,
+        fnCtx);
       parent.appendChild(a);
     } else if (t.type === "del") {
       var sEl = document.createElement("s");
       sEl.className = prefix + "del";
-      appendRichInline(sEl, t.children, prefix, codeClass);
+      appendRichInline(sEl, t.children, prefix, codeClass,
+        fnCtx);
       parent.appendChild(sEl);
     } else if (t.type === "strong" || t.type === "em") {
       var n = document.createElement(t.type);
-      appendRichInline(n, t.children, prefix, codeClass);
+      appendRichInline(n, t.children, prefix, codeClass,
+        fnCtx);
       parent.appendChild(n);
     } else if (t.text) {
       parent.appendChild(document.createTextNode(t.text));
     }
   });
 }
-function appendRichBlocks(parent, text, prefix, codeClass) {
+function appendRichBlocks(parent, text, prefix, codeClass,
+    fnCtx) {
+  if (!fnCtx) {
+    fnCtx = { id: "richfn" +
+        Math.random().toString(36).slice(2, 10), seen: {} };
+  }
   parseRichBlocks(text).forEach(function (b) {
     if (b.type === "rule") {
       var hr = document.createElement("hr");
@@ -16479,7 +16586,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
         }
         applyTextDir(li, item.text);
         appendRichInline(li, parseRichInline(item.text),
-          prefix, codeClass);
+          prefix, codeClass, fnCtx);
         list.appendChild(li);
       });
       parent.appendChild(list);
@@ -16496,7 +16603,7 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
           applyTextDir(td, cell);
           if (b.align[idx]) td.style.textAlign = b.align[idx];
           appendRichInline(td, parseRichInline(cell),
-            prefix, codeClass);
+            prefix, codeClass, fnCtx);
           tr.appendChild(td);
         });
         return tr;
@@ -16511,6 +16618,37 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       tbl.appendChild(tbody);
       wrap.appendChild(tbl);
       parent.appendChild(wrap);
+    } else if (b.type === "footnotes") {
+      var notes = document.createElement("ol");
+      notes.className = prefix + "footnotes";
+      b.items.forEach(function (item) {
+        var li = document.createElement("li");
+        li.className = prefix + "footnote";
+        li.id = fnCtx.id + "-" + item.num;
+        li.value = item.num;
+        li.tabIndex = -1;
+        applyTextDir(li, item.text);
+        appendRichInline(li, parseRichInline(item.text),
+          prefix, codeClass, fnCtx);
+        var back = document.createElement("button");
+        back.type = "button";
+        back.className = prefix + "footnote-back";
+        back.textContent = "↩";
+        back.setAttribute("aria-label",
+          "Back to footnote " + item.num + " reference");
+        back.addEventListener("click", function () {
+          var refEl = document.getElementById(
+            fnCtx.id + "-ref-" + item.num);
+          if (refEl) {
+            refEl.scrollIntoView({ block: "center" });
+            refEl.focus({ preventScroll: true });
+          }
+        });
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(back);
+        notes.appendChild(li);
+      });
+      parent.appendChild(notes);
     } else {
       var tag = b.type === "heading" ? "h" + b.level
         : b.type === "quote" ? "blockquote" : "p";
@@ -16518,10 +16656,11 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       node.className = prefix + b.type;
       applyTextDir(node, b.text);
       if (b.type === "quote") {
-        appendRichBlocks(node, b.text, prefix, codeClass);
+        appendRichBlocks(node, b.text, prefix, codeClass,
+          fnCtx);
       } else {
         appendRichInline(node, parseRichInline(b.text),
-          prefix, codeClass);
+          prefix, codeClass, fnCtx);
       }
       parent.appendChild(node);
     }

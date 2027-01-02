@@ -11,8 +11,9 @@ After: full, collapsed and shortcut reference links (and
 reference images) resolve through their definitions, used
 definition lines leave the rendered reply, and the links panel
 lists the chosen label. Undefined references, javascript:/
-credential definitions, code-span copies and footnotes stay
+credential definitions and code-span copies stay
 literal; an unused definition stays visible words.
+(Footnotes resolve since audit130.)
 """
 import json
 import pathlib
@@ -158,7 +159,13 @@ console.log(JSON.stringify(out));
                 "".join(t["text"] for t in got["code"]["toks"]
                         if t["type"] == "code"))
             self.assertIn("[missing][9]", words("undef"))
-            self.assertIn("[^1]", words("footnote"))
+            # Footnotes resolve since audit130: no literal
+            # marker, a footnotes block carries the note.
+            self.assertNotIn("[^1]", words("footnote"))
+            self.assertIn(
+                "footnotes",
+                [b["type"]
+                 for b in got["footnote"]["blocks"]])
             # Unused definition stays visible words.
             self.assertIn(
                 "[1]: https://example.com/docs",
