@@ -820,6 +820,31 @@ h6.chat-rich-heading { font-size: 1.02em; }
   .chat-lightbox { border: 1px solid CanvasText; }
 }
 
+/* Increased contrast (prefers-contrast: more): the
+ * setting existed on the device but neither UI answered
+ * it, so faint small text stayed at 3.4-4.4:1 and
+ * hairline borders at 1.3-1.8:1 -- the exact elements
+ * the setting exists to strengthen. Raise muted/faint
+ * text past 7:1 and borders past 3:1 in both themes,
+ * un-dim opacity-faded text (disabled controls keep
+ * their dim), and thicken the focus outline. Normal
+ * rendering is untouched. */
+@media (prefers-contrast: more) {
+  :root {
+    --muted: #b6bfce; --faint: #c3cad6; --line: #8b94a7; }
+  :root[data-theme="light"] {
+    --muted: #2e3644; --faint: #3f4756; --line: #5b6575; }
+  .chat-slash-desc, .chat-slash-note,
+  .chat-emoji-recent-label, .chat-emoji-note,
+  .chat-preview-label, .chat-saved-empty,
+  .chat-remind-empty, .chat-thread-missing,
+  .chat-thread-empty, .chat-stamp, .chat-edited-mark,
+  .chat-row.chat-deleted .chat-bubble,
+  .chat-rich-task-done { opacity: 1; }
+  :focus-visible {
+    outline: 3px solid var(--accent); outline-offset: 2px; }
+}
+
 /* Input zoom floor: iOS Safari auto-zooms the page
  * when a focused text-entry control renders below
  * 16px, and stays zoomed. Panel search/date inputs

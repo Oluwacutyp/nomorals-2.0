@@ -695,6 +695,17 @@ button.reactbtn.on{outline:2px solid Highlight}
 button,input,select,textarea{border:1px solid ButtonText}
 #lightbox{border:1px solid CanvasText}
 }
+/* Increased contrast: see the Vercel UI note -- the
+device setting was ignored, leaving muted text and
+hairline borders at their faintest. Raise muted past
+7:1 and borders past 3:1 in both themes, un-dim
+opacity-faded text, thicken the focus outline. */
+@media (prefers-contrast: more){
+:root{--muted:#c7d5e4;--line:#8fa3ba}
+:root[data-theme="light"]{--muted:#2e3644;--line:#5b6575}
+#previewlabel,.row.deleted,.richtask-done{opacity:1}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+}
 /* Input zoom floor: iOS Safari auto-zooms on a
 focused text-entry control below 16px. Panel
 search/date inputs had no font rule and the
