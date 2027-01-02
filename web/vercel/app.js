@@ -16396,14 +16396,15 @@ function codeLang(raw) {
 }
 function fenceMarkerOpen(line) {
   var m = String(line).match(
-    /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/);
+    /^(\s{0,3})(`{3,}|~{3,})([^\n]*)$/);
   if (!m) return null;
   /* A backtick fence's info string may not itself hold
    * a backtick (that is an inline code span instead);
    * a tilde fence's may. */
-  if (m[1][0] === "`" && m[2].indexOf("`") !== -1)
+  if (m[2][0] === "`" && m[3].indexOf("`") !== -1)
     return null;
-  return { mark: m[1][0], run: m[1].length, info: m[2] };
+  return { mark: m[2][0], run: m[2].length, info: m[3],
+    indent: m[1].length };
 }
 function fenceMarkerClose(line, open) {
   if (!open) return false;
@@ -16531,7 +16532,13 @@ function parseCodeSegments(text) {
       i++;
       for (; i < lines.length; i++) {
         if (fenceClose(lines[i], m)) break;
-        code.push(lines[i]);
+        /* A fence indented inside a list item carries
+         * its indent on every code line; strip up to
+         * the fence's own indent so the snippet and
+         * the rendered block hold the code itself. */
+        code.push(lines[i].replace(
+          new RegExp("^ {0," + (m.indent || 0) + "}"),
+          ""));
       }
       out.push({ type: "code", lang: codeLang(m.info),
         code: code.join("\n") });
@@ -18258,12 +18265,15 @@ function parseRichBlocks(text, keepMarkers) {
     }
     var ordered = /^\s{0,6}[0-9]{1,9}[.)]\s+\S/.test(line);
     if (ordered || /^\s{0,6}[-*+]\s+\S/.test(line)) {
-      var items = [], start = 1;
-      while (i < lines.length) {
-        var cur = lines[i];
-        var im = ordered
+      var items = [], start = 1, pendingBlank = false;
+      var itemMatch = function (cur) {
+        return ordered
           ? cur.match(/^(\s{0,6})([0-9]{1,9})[.)]\s+(.*)$/)
           : cur.match(/^(\s{0,6})[-*+]\s+(.*)$/);
+      };
+      while (i < lines.length) {
+        var cur = lines[i];
+        var im = itemMatch(cur);
         if (im) {
           if (ordered && !items.length) start = parseInt(im[2], 10);
           var itemText = ordered ? im[3] : im[2];
@@ -18277,11 +18287,36 @@ function parseRichBlocks(text, keepMarkers) {
             item.checked = tm[1] !== " ";
           }
           items.push(item);
+          pendingBlank = false;
           i++; continue;
         }
-        if (items.length && /^\s{2,}\S/.test(cur) &&
-            !isBlockStart(cur.trimStart())) {
-          items[items.length - 1].text += "\n" + cur.trim();
+        if (!cur.trim()) {
+          /* A loose list -- blank lines between items,
+           * the shape models commonly emit -- is still
+           * one list. A blank line followed by an
+           * indented block is a continuation of the
+           * last item; anything else ends the list. */
+          var j = i + 1;
+          while (j < lines.length && !lines[j].trim()) j++;
+          if (j >= lines.length) { i = j; break; }
+          if (itemMatch(lines[j])) {
+            pendingBlank = false; i = j; continue;
+          }
+          if (/^\s{2,}\S/.test(lines[j])) {
+            pendingBlank = true; i = j; continue;
+          }
+          break;
+        }
+        if (items.length && /^\s{2,}\S/.test(cur)) {
+          /* Indented continuation: a paragraph, quote,
+           * table, fold or fence belonging to the item.
+           * Dedent one level so it renders as blocks
+           * inside the item instead of detaching and
+           * splitting the list around it. */
+          items[items.length - 1].text +=
+            (pendingBlank ? "\n\n" : "\n") +
+            cur.replace(/^\s{1,2}/, "");
+          pendingBlank = false;
           i++; continue;
         }
         break;
@@ -18587,8 +18622,24 @@ function appendRichBlocks(parent, text, prefix, codeClass,
           li.appendChild(cb);
         }
         applyTextDir(li, item.text);
-        appendRichInline(li, parseRichInline(item.text),
-          prefix, codeClass, fnCtx);
+        if (item.text.split(String.fromCharCode(10))
+            .some(function (ln, idx) {
+              var t = ln.trimStart();
+              return (idx > 0 && !t) || t[0] === ">" ||
+                t[0] === "|" || t[0] === "#" ||
+                t.indexOf("```") === 0 ||
+                t.indexOf("~~~") === 0 ||
+                t.toLowerCase().indexOf("<details") === 0;
+            })) {
+          /* Block-shaped item text -- a continuation
+           * paragraph, quote, table, fold or fence --
+           * renders as rich blocks inside the item. */
+          appendRichBlocks(li, item.text,
+            prefix, codeClass, fnCtx, true);
+        } else {
+          appendRichInline(li, parseRichInline(item.text),
+            prefix, codeClass, fnCtx);
+        }
         list.appendChild(li);
       });
       parent.appendChild(list);
