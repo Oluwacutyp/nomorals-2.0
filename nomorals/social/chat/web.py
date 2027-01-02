@@ -977,8 +977,15 @@ function cleanDraft(raw) {
   if (!text && !quote && !attach) return null;
   var out = { text: text, attach: attach };
   if (quote) out.quote = quote;
+  /* Draft ts is Date.now() milliseconds: the
+   * seconds bound dropped every honest time, so
+   * the legacy newest-draft seed compared two
+   * missing times and always picked the console
+   * key. Past the clock-skew allowance a future
+   * time reads as unknown. */
   if (typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0 && raw.ts < 4102444800)
+      raw.ts > 0 && raw.ts < 4102444800000 &&
+      raw.ts <= Date.now() + 300000)
     out.ts = Math.floor(raw.ts);
   if (raw.truncated === true ||
       (typeof raw.text === "string" &&
@@ -23292,10 +23299,15 @@ def _clean_synced_draft(
         "text": text, "attach": attach}
     if quote:
         out["quote"] = quote
+    # Draft ts is Date.now() milliseconds (the
+    # UIs stamp it so); the seconds bound dropped
+    # every honest time server-side too. Past the
+    # clock-skew allowance it reads as unknown.
     ts = raw.get("ts")
     if isinstance(ts, (int, float)) and \
             not isinstance(ts, bool) and \
-            0 < ts < 4102444800:
+            0 < ts < 4102444800000 and \
+            ts <= (time.time() + 300) * 1000:
         out["ts"] = int(ts)
     if raw.get("truncated") is True:
         out["truncated"] = True
@@ -27362,6 +27374,12 @@ class WebAdapter(ChatAdapter):
                         and r["attempts"] >
                         _PERSISTED_COUNTER_CEILING))
                 for r in _outbox):
+            seq_healed = True
+        _draft = parsed.get("composer_draft")
+        if isinstance(_draft, dict) and \
+                isinstance(_draft.get("draft"), dict) and \
+                _future_raw(
+                    _draft["draft"].get("ts"), 1000.0):
             seq_healed = True
         draft_before = json.dumps(
             self._composer_draft, sort_keys=True)

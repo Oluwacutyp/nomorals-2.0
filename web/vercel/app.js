@@ -676,8 +676,15 @@ function cleanDraft(raw) {
   if (!text && !quote && !attach) return null;
   var out = { text: text, attach: attach };
   if (quote) out.quote = quote;
+  /* Draft ts is Date.now() milliseconds: the
+   * seconds bound dropped every honest time, so
+   * the legacy newest-draft seed compared two
+   * missing times and always picked the console
+   * key. Past the clock-skew allowance a future
+   * time reads as unknown. */
   if (typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0 && raw.ts < 4102444800)
+      raw.ts > 0 && raw.ts < 4102444800000 &&
+      raw.ts <= Date.now() + 300000)
     out.ts = Math.floor(raw.ts);
   if (raw.truncated === true ||
       (typeof raw.text === "string" &&
