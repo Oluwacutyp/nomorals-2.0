@@ -15843,9 +15843,10 @@ function codeItemLabel(item) {
  * (code segments are handled before this and never reach it);
  * the raw text itself is never mutated, so search, export and
  * quotes still see exactly what Devon sent. Only http/https
- * links become links, plus bare www. domains (https) and
- * bare emails (mailto) — javascript:, data: and friends stay
- * literal words. Rendering builds nodes with textContent only,
+ * links become links, plus bare www. domains (https),
+ * bare emails (mailto) and https markdown images (tap to
+ * load, never auto-fetched) — javascript:, data: and
+ * friends stay literal words. Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
   var s = String(raw === undefined || raw === null ? "" : raw).trim();
@@ -15867,13 +15868,23 @@ function richInlineTokens(text, allowLinks) {
   while (i < s.length) {
     var rest = s.slice(i), m = null;
     if (rest[0] === "\\" && rest.length > 1 &&
-        "*_`[]~\\".indexOf(rest[1]) !== -1) {
+        "*_`[]~!\\".indexOf(rest[1]) !== -1) {
       buf += rest[1]; i += 2; continue;
     }
     if ((m = rest.match(/^`([^`\n]+)`/))) {
       flush();
       out.push({ type: "code", text: m[1] });
       i += m[0].length; continue;
+    }
+    if (allowLinks &&
+        (m = rest.match(/^!\[([^\]\n]*)\]\((https:\/\/[^\s()]+?)(?:\s+"[^"\n]*")?\)/i))) {
+      var imgHref = safeRichHref(m[2]);
+      if (imgHref && /^https:/i.test(imgHref)) {
+        flush();
+        out.push({ type: "image", href: imgHref,
+          alt: m[1].trim().slice(0, 200) });
+        i += m[0].length; continue;
+      }
     }
     if (allowLinks &&
         (m = rest.match(/^\[([^\]\n]+)\]\(([^\s()]+)\)/))) {
@@ -16115,6 +16126,39 @@ function appendRichInline(parent, tokens, prefix, codeClass) {
       var c = document.createElement("code");
       c.className = codeClass; c.textContent = t.text;
       parent.appendChild(c);
+    } else if (t.type === "image") {
+      var load = document.createElement("button");
+      load.type = "button";
+      load.className = prefix + "image-load";
+      var host = "";
+      try { host = new URL(t.href).host; } catch (e) {}
+      load.textContent = "Load image" +
+        (t.alt ? ": " + t.alt : "") +
+        (host ? " (" + host + ")" : "");
+      load.setAttribute("aria-label", load.textContent +
+        ". Nothing was fetched yet.");
+      load.addEventListener("click", function () {
+        var wrap = document.createElement("a");
+        wrap.className = prefix + "image-open";
+        wrap.href = t.href; wrap.target = "_blank";
+        wrap.rel = "noopener noreferrer";
+        var img = document.createElement("img");
+        img.className = prefix + "image";
+        img.alt = t.alt || "";
+        img.loading = "lazy"; img.decoding = "async";
+        img.referrerPolicy = "no-referrer";
+        img.addEventListener("error", function () {
+          wrap.textContent = "Image failed to load - " +
+            "open the original" +
+            (t.alt ? ": " + t.alt : "");
+        });
+        img.src = t.href;
+        wrap.appendChild(img);
+        if (load.parentNode) {
+          load.parentNode.replaceChild(wrap, load);
+        }
+      });
+      parent.appendChild(load);
     } else if (t.type === "link") {
       var a = document.createElement("a");
       a.className = prefix + "link";
