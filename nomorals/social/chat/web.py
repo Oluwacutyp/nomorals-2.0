@@ -15325,6 +15325,75 @@ function unreadNotifyStatus(enabled, supported, permission) {
   return "Off — turn on to be notified while this tab is hidden.";
 }
 /* unread-awareness:end */
+/* scroll-anchor:start — pure reading-position logic,
+ * node-tested by extraction, identical in both UIs. While
+ * the reader is away from the bottom, the topmost visible
+ * entry anchors the place: only its id and the offset of
+ * its top from the viewport top are kept, in this browser
+ * only — no message words ride the anchor, and nothing is
+ * synced. At the bottom no anchor is kept, so reopening
+ * lands on the latest exactly as before. A junk or
+ * vanished anchor restores nothing rather than guessing. */
+function scrollAnchorId(raw) {
+  return (typeof raw === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(raw)) ? raw : "";
+}
+function scrollAnchorNum(v) {
+  return (typeof v === "number" && isFinite(v)) ? v : null;
+}
+function cleanScrollAnchor(raw) {
+  var o = raw;
+  if (typeof raw === "string") {
+    try { o = JSON.parse(raw); } catch (e) { return null; }
+  }
+  if (!o || typeof o !== "object" || Array.isArray(o))
+    return null;
+  var id = scrollAnchorId(o.id);
+  var off = scrollAnchorNum(o.offset);
+  if (!id || off === null || off < -20000 || off > 20000)
+    return null;
+  return {id: id, offset: Math.round(off)};
+}
+function scrollAnchorRows(rows) {
+  if (!Array.isArray(rows)) return null;
+  var out = [];
+  rows.forEach(function (r) {
+    if (!r) return;
+    var id = scrollAnchorId(r.id);
+    var top = scrollAnchorNum(r.top);
+    var height = scrollAnchorNum(r.height);
+    if (id && top !== null && top >= 0 &&
+        height !== null && height > 0)
+      out.push({id: id, top: top, height: height});
+  });
+  return out;
+}
+function scrollAnchorPlan(rows, scrollTop, nearBottom) {
+  if (nearBottom === true) return null;
+  var top = scrollAnchorNum(scrollTop);
+  if (top === null || top < 0) return null;
+  var list = scrollAnchorRows(rows);
+  if (!list) return null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].top + list[i].height > top)
+      return {id: list[i].id,
+        offset: Math.round(list[i].top - top)};
+  }
+  return null;
+}
+function scrollAnchorRestore(saved, rows) {
+  var anchor = cleanScrollAnchor(saved);
+  if (!anchor) return null;
+  var list = scrollAnchorRows(rows);
+  if (!list) return null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === anchor.id)
+      return Math.max(0,
+        Math.round(list[i].top - anchor.offset));
+  }
+  return null;
+}
+/* scroll-anchor:end */
 /* code-render:start — pure code parsing, node-tested by
  * extraction, identical in both UIs. Fenced blocks and inline
  * code are split out of the raw reply text; the raw text itself
@@ -16245,6 +16314,9 @@ refreshAudioSpeed();}});
    per-browser). Permission requested only from the
    explicit toggle or Allow button, never unasked. */
 var RKEY="devon.console.chat.readseq";
+var AKEY="devon.console.chat.scrollanchor";
+var scrollAnchorPending=true,scrollAnchorTries=0;
+var scrollAnchorTimer=null;
 var NKEY="devon.console.chat.notify";
 var unreadReadSeq=0,unreadNotifyOn=false,unreadLastCount=0;
 var unreadLastBadge=-1;
@@ -16296,7 +16368,41 @@ document.title=unreadTitle(unreadBaseTitle,count);
 paintUnreadBadge(count);
 if(notify&&count>unreadLastCount)maybeNotifyUnread(count);
 unreadLastCount=count;return count;}
+function scrollAnchorRowList(){
+var rows=[];
+transcript.forEach(function(e){
+if(!e||!e.id||!e._node||
+!e._node.getBoundingClientRect)return;
+var r=e._node.getBoundingClientRect();
+rows.push({id:e.id,top:r.top+window.scrollY,
+height:r.height});});
+return rows;}
+function saveScrollAnchor(){
+if(scrollAnchorPending)return;
+var plan=scrollAnchorPlan(scrollAnchorRowList(),
+window.scrollY,unreadNear());
+try{
+if(plan)localStorage.setItem(AKEY,JSON.stringify(plan));
+else localStorage.removeItem(AKEY);}catch(e){}}
+function scheduleScrollAnchorSave(){
+if(scrollAnchorTimer)clearTimeout(scrollAnchorTimer);
+scrollAnchorTimer=setTimeout(saveScrollAnchor,200);}
+function restoreScrollAnchor(){
+if(!scrollAnchorPending)return;
+var saved=null;
+try{saved=cleanScrollAnchor(localStorage.getItem(AKEY));}
+catch(e){}
+if(!saved){scrollAnchorPending=false;return;}
+var top=scrollAnchorRestore(saved,scrollAnchorRowList());
+if(top===null){
+if(++scrollAnchorTries>3){
+scrollAnchorPending=false;
+try{localStorage.removeItem(AKEY);}catch(e){}}
+return;}
+window.scrollTo(0,top);
+scrollAnchorPending=false;}
 function jumpToNew(){window.scrollTo(0,document.body.scrollHeight);
+scrollAnchorPending=false;saveScrollAnchor();
 markUnreadRead();refreshUnread(false);}
 function syncNotifyToggle(){
 var box=document.getElementById("notify");
@@ -16314,7 +16420,7 @@ function wireUnread(){
 var btn=document.getElementById("jumpnew");
 if(btn)btn.onclick=jumpToNew;
 window.addEventListener("scroll",function(){
-refreshUnread(false);});
+refreshUnread(false);scheduleScrollAnchorSave();});
 document.addEventListener("visibilitychange",function(){
 if(!document.hidden)refreshUnread(false);});
 window.addEventListener("focus",function(){refreshUnread(false);});
@@ -18373,6 +18479,7 @@ searchFiltersActive(currentSearchFilters())))
 applyTranscriptSearch(false);
 if(!wasNearAll)window.scrollTo(0,prevY);
 else window.scrollTo(0,document.body.scrollHeight);
+restoreScrollAnchor();
 refreshUnread(true);msgDeepLinkPaint();threadDeepLinkPaint();}
 /* Offline outbox DOM: queued sends persist in localStorage
  * (payload included, bounds in the pure block above), render

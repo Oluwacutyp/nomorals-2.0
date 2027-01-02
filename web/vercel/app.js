@@ -15024,6 +15024,75 @@ function unreadNotifyStatus(enabled, supported, permission) {
   return "Off — turn on to be notified while this tab is hidden.";
 }
 /* unread-awareness:end */
+/* scroll-anchor:start — pure reading-position logic,
+ * node-tested by extraction, identical in both UIs. While
+ * the reader is away from the bottom, the topmost visible
+ * entry anchors the place: only its id and the offset of
+ * its top from the viewport top are kept, in this browser
+ * only — no message words ride the anchor, and nothing is
+ * synced. At the bottom no anchor is kept, so reopening
+ * lands on the latest exactly as before. A junk or
+ * vanished anchor restores nothing rather than guessing. */
+function scrollAnchorId(raw) {
+  return (typeof raw === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(raw)) ? raw : "";
+}
+function scrollAnchorNum(v) {
+  return (typeof v === "number" && isFinite(v)) ? v : null;
+}
+function cleanScrollAnchor(raw) {
+  var o = raw;
+  if (typeof raw === "string") {
+    try { o = JSON.parse(raw); } catch (e) { return null; }
+  }
+  if (!o || typeof o !== "object" || Array.isArray(o))
+    return null;
+  var id = scrollAnchorId(o.id);
+  var off = scrollAnchorNum(o.offset);
+  if (!id || off === null || off < -20000 || off > 20000)
+    return null;
+  return {id: id, offset: Math.round(off)};
+}
+function scrollAnchorRows(rows) {
+  if (!Array.isArray(rows)) return null;
+  var out = [];
+  rows.forEach(function (r) {
+    if (!r) return;
+    var id = scrollAnchorId(r.id);
+    var top = scrollAnchorNum(r.top);
+    var height = scrollAnchorNum(r.height);
+    if (id && top !== null && top >= 0 &&
+        height !== null && height > 0)
+      out.push({id: id, top: top, height: height});
+  });
+  return out;
+}
+function scrollAnchorPlan(rows, scrollTop, nearBottom) {
+  if (nearBottom === true) return null;
+  var top = scrollAnchorNum(scrollTop);
+  if (top === null || top < 0) return null;
+  var list = scrollAnchorRows(rows);
+  if (!list) return null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].top + list[i].height > top)
+      return {id: list[i].id,
+        offset: Math.round(list[i].top - top)};
+  }
+  return null;
+}
+function scrollAnchorRestore(saved, rows) {
+  var anchor = cleanScrollAnchor(saved);
+  if (!anchor) return null;
+  var list = scrollAnchorRows(rows);
+  if (!list) return null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === anchor.id)
+      return Math.max(0,
+        Math.round(list[i].top - anchor.offset));
+  }
+  return null;
+}
+/* scroll-anchor:end */
 /* code-render:start — pure code parsing, node-tested by
  * extraction, identical in both UIs. Fenced blocks and inline
  * code are split out of the raw reply text; the raw text itself
@@ -15896,6 +15965,9 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
    * per-browser). Permission is requested only from the
    * explicit toggle or Allow button, never unasked. */
   var CHAT_READ_KEY = "devon.web.chat.readseq";
+  var CHAT_ANCHOR_KEY = "devon.web.chat.scrollanchor";
+  var scrollAnchorPending = true, scrollAnchorTries = 0;
+  var scrollAnchorTimer = null;
   var CHAT_NOTIFY_KEY = "devon.web.chat.notify";
   var unreadReadSeq = 0, unreadNotifyOn = false;
   var unreadLastCount = 0;
@@ -15997,9 +16069,68 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     unreadLastCount = count;
     return count;
   }
+  function scrollAnchorRowList() {
+    var log = $("chat-log");
+    if (!log || !log.getBoundingClientRect) return [];
+    var logRect = log.getBoundingClientRect(), rows = [];
+    chatTranscript.forEach(function (e) {
+      if (!e || !e.id || !e._node ||
+          !e._node.getBoundingClientRect) return;
+      var r = e._node.getBoundingClientRect();
+      rows.push({id: e.id,
+        top: r.top - logRect.top + log.scrollTop,
+        height: r.height});
+    });
+    return rows;
+  }
+  function saveScrollAnchor() {
+    if (scrollAnchorPending) return;
+    var log = $("chat-log");
+    if (!log) return;
+    var plan = scrollAnchorPlan(scrollAnchorRowList(),
+      log.scrollTop, unreadNear());
+    try {
+      if (plan) localStorage.setItem(CHAT_ANCHOR_KEY,
+        JSON.stringify(plan));
+      else localStorage.removeItem(CHAT_ANCHOR_KEY);
+    } catch (e) { /* place just won't persist */ }
+  }
+  function scheduleScrollAnchorSave() {
+    if (scrollAnchorTimer) clearTimeout(scrollAnchorTimer);
+    scrollAnchorTimer = setTimeout(saveScrollAnchor, 200);
+  }
+  function restoreScrollAnchor() {
+    if (!scrollAnchorPending) return;
+    var log = $("chat-log");
+    if (!log) return;
+    var saved = null;
+    try {
+      saved = cleanScrollAnchor(
+        localStorage.getItem(CHAT_ANCHOR_KEY));
+    } catch (e) { /* no anchor to restore */ }
+    if (!saved) { scrollAnchorPending = false; return; }
+    var top = scrollAnchorRestore(saved,
+      scrollAnchorRowList());
+    if (top === null) {
+      /* Entry not rendered yet (sync may still bring
+       * it); after a few renders a vanished anchor is
+       * dropped instead of blocking saves forever. */
+      if (++scrollAnchorTries > 3) {
+        scrollAnchorPending = false;
+        try {
+          localStorage.removeItem(CHAT_ANCHOR_KEY);
+        } catch (e) { /* ignore */ }
+      }
+      return;
+    }
+    log.scrollTop = top;
+    scrollAnchorPending = false;
+  }
   function jumpToNew() {
     var log = $("chat-log");
     if (log) log.scrollTop = log.scrollHeight;
+    scrollAnchorPending = false;
+    saveScrollAnchor();
     markUnreadRead();
     refreshUnread(false);
   }
@@ -16028,8 +16159,11 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     var log = $("chat-log");
     if (log) log.addEventListener("scroll", function () {
       /* Every scroll: up reveals Back to latest, down
-       * to the bottom hides it and marks read. */
+       * to the bottom hides it and marks read. The
+       * reading place is kept (debounced) so a reload
+       * returns here instead of the latest. */
       refreshUnread(false);
+      scheduleScrollAnchorSave();
     });
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden) refreshUnread(false);
@@ -19081,6 +19215,7 @@ function modalReturnPlan(hasOpener, focusWhere) {
     }
     if (log && !wasNear) log.scrollTop = prevTop;
     else if (log) log.scrollTop = log.scrollHeight;
+    restoreScrollAnchor();
     refreshUnread(true);
     msgDeepLinkPaint();
     threadDeepLinkPaint();
