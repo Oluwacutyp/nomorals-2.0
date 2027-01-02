@@ -8680,10 +8680,8 @@ function outboxSyncFlush() {
     outboxSyncError = "";
   }).catch(function (err) {
     var code = err && err.data && err.data.code;
-    if (err && err.status === 409 &&
-        (code === "outbox_already_delivered" ||
-         code === "outbox_cancelled" ||
-         code === "outbox_limit")) {
+    if (err && outboxOpTerminalRefusal(
+        err.status, code)) {
       if (err.data &&
           Array.isArray(err.data.outbox_items)) {
         outboxSyncBase = {
@@ -8819,10 +8817,8 @@ function undeliveredSyncFlush() {
     undeliveredSyncError = "";
   }).catch(function (err) {
     var code = err && err.data && err.data.code;
-    if (err && err.status === 409 &&
-        (code === "undelivered_resolved" ||
-         code === "undelivered_already_delivered" ||
-         code === "undelivered_limit")) {
+    if (err && undeliveredOpTerminalRefusal(
+        err.status, code)) {
       if (err.data &&
           Array.isArray(err.data.undelivered_items)) {
         undeliveredSyncBase = {
@@ -11699,7 +11695,9 @@ function cleanOutboxOp(raw) {
         .indexOf(raw.action) < 0 ||
       typeof raw.client_id !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(
-        raw.client_id)) return null;
+        raw.client_id) ||
+      /^t-[1-9]\d*$/.test(raw.client_id))
+    return null;
   var op = { action: raw.action,
     client_id: raw.client_id };
   if (raw.action === "register") {
@@ -11719,6 +11717,22 @@ function cleanOutboxOps(raw) {
     if (op) out = outboxOpsQueue(out, op);
   });
   return out;
+}
+function outboxOpTerminalRefusal(status, code) {
+  /* Every deterministic server refusal of an
+   * outbox op: retrying can never succeed, so
+   * the flush drops the op instead of letting
+   * it poison the head of the queue and block
+   * every honest op behind it. Transient
+   * failures (offline, 5xx) keep the op. */
+  if (status === 400)
+    return code === "invalid_outbox";
+  if (status !== 409) return false;
+  return ["outbox_already_delivered",
+    "outbox_cancelled", "outbox_limit",
+    "undelivered_exists", "undelivered_resolved",
+    "send_id_entry", "send_id_reserved"]
+    .indexOf(code) >= 0;
 }
 function outboxOpsQueue(ops, rawOp) {
   var op = cleanOutboxOp(rawOp);
@@ -12074,7 +12088,8 @@ function cleanUndeliveredOp(raw) {
   if (!raw || typeof raw !== "object" ||
       ["register", "resolve", "ack"].indexOf(raw.action) < 0 ||
       typeof raw.client_id !== "string" ||
-      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id))
+      !/^[A-Za-z0-9_-]{1,128}$/.test(raw.client_id) ||
+      /^t-[1-9]\d*$/.test(raw.client_id))
     return null;
   var op = { action: raw.action, client_id: raw.client_id };
   if (raw.action === "register") {
@@ -12084,6 +12099,22 @@ function cleanUndeliveredOp(raw) {
     op.item = item;
   }
   return op;
+}
+function undeliveredOpTerminalRefusal(
+    status, code) {
+  /* As outboxOpTerminalRefusal: every
+   * deterministic server refusal of an
+   * undelivered op drops it from the head
+   * of the queue; transient failures keep
+   * it for the next flush. */
+  if (status === 400)
+    return code === "invalid_undelivered";
+  if (status !== 409) return false;
+  return ["undelivered_resolved",
+    "undelivered_already_delivered",
+    "undelivered_limit", "undelivered_not_failed",
+    "outbox_exists", "send_id_entry",
+    "send_id_reserved"].indexOf(code) >= 0;
 }
 function undeliveredOpsQueue(ops, rawOp) {
   var op = cleanUndeliveredOp(rawOp);
