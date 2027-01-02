@@ -2262,6 +2262,7 @@ function readAloudSpeechText(raw) {
     function (line) {
       var s = line.trim();
       if (/^(-\s*){3,}$|^(\*\s*){3,}$|^(_\s*){3,}$/.test(s)) return "";
+      if (/^=+$|^-+$/.test(s)) return "";
       if (s.indexOf("|") >= 0 &&
           /^\|?[\s:|-]+$/.test(s) &&
           s.indexOf("-") >= 0) return "";
@@ -17590,12 +17591,24 @@ function parseRichBlocks(text, keepMarkers) {
       continue;
     }
     var para = [line]; i++;
-    while (i < lines.length && lines[i].trim() &&
-        !isBlockStart(lines[i]) && !parseTableAt(lines, i) &&
-        !parseDefListAt(lines, i)) {
+    var setext = 0;
+    while (i < lines.length && lines[i].trim()) {
+      var um = lines[i].match(/^\s{0,3}(=+|-+)\s*$/);
+      if (um && !/^[=-]+$/.test(para.join("").trim())) {
+        setext = um[1][0] === "=" ? 1 : 2; i++; break;
+      }
+      if (isBlockStart(lines[i]) ||
+          parseTableAt(lines, i) ||
+          parseDefListAt(lines, i)) break;
       para.push(lines[i]); i++;
     }
-    out.push({ type: "paragraph", text: para.join("\n") });
+    if (setext) {
+      out.push({ type: "heading", level: setext,
+        text: para.join("\n").trim() });
+    } else {
+      out.push({ type: "paragraph",
+        text: para.join("\n") });
+    }
   }
   if (fn.notes.length) {
     out.push({ type: "footnotes", items: fn.notes });

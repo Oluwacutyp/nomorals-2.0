@@ -68,7 +68,7 @@ class FootnoteContainerTests(unittest.TestCase):
                       "\n}\n") + "\n" +
                 source[dom_start:dom_end])
         script = r"""
-const sources = JSON.parse(process.argv[1]);
+const sources = JSON.parse(require("fs").readFileSync(0, "utf8"));
 function makeNode(tag) {
   return { tag: tag, children: [], style: {},
     className: "", textContent: "", type: "", id: "",
@@ -170,7 +170,7 @@ const out = sources.map(function (src, idx) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(sources)],
+            ["node", "-e", script], input=json.dumps(sources),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         for got in json.loads(proc.stdout):

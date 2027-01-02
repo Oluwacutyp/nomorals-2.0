@@ -54,7 +54,7 @@ class DetailsCodeTests(unittest.TestCase):
         self.assertEqual(blocks[0], blocks[1],
                          "code/rich blocks must be identical")
         script = r"""
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const out = blocks.map(function (block) {
   const f = new Function(block +
     ";return {parseCodeSegments, parseRichBlocks," +
@@ -126,7 +126,7 @@ const out = blocks.map(function (block) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script], input=json.dumps(blocks),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         for got in json.loads(proc.stdout):
@@ -216,7 +216,7 @@ console.log(JSON.stringify(out));
                       "\n}\n") + "\n" +
                 source[dom_start:dom_end])
         script = r"""
-const sources = JSON.parse(process.argv[1]);
+const sources = JSON.parse(require("fs").readFileSync(0, "utf8"));
 function makeNode(tag) {
   return { tag: tag, children: [], style: {},
     className: "", textContent: "", type: "",
@@ -257,7 +257,7 @@ const out = sources.map(function (src, idx) {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(sources)],
+            ["node", "-e", script], input=json.dumps(sources),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         trees = json.loads(proc.stdout)

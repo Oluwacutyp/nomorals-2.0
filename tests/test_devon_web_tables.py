@@ -120,9 +120,11 @@ console.log(JSON.stringify(out));
             self.assertTrue(all(
                 b["type"] == "paragraph" for b in r[key]), key)
         self.assertIn("nope", r["badDelim"][0]["text"])
+        # "title\n---" is a setext heading, never a table
+        # (audit141); it was paragraph+rule before setext.
         self.assertEqual(
             [b["type"] for b in r["setextNotTable"]],
-            ["paragraph", "rule"])
+            ["heading"])
         # Markup in a cell is carried as raw cell text; the DOM
         # builder renders it via textContent/inline tokens only.
         self.assertEqual(r["markupCell"][0]["rows"],
