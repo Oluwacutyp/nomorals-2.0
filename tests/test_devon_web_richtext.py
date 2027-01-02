@@ -182,8 +182,13 @@ console.log(JSON.stringify(out));
                          "https://example.com/a?b=1#c")
         self.assertEqual(r["hrefHttp"],
                          "http://localhost:8080/x")
+        # A space inside a destination (angle form,
+        # quoted HTML href) percent-encodes whole,
+        # audit198; it no longer refuses.
+        self.assertEqual(r["hrefSpace"],
+                         "https://example.com/a%20b")
         for key in ("hrefJs", "hrefData", "hrefProtoRel",
-                    "hrefQuote", "hrefSpace", "hrefCreds",
+                    "hrefQuote", "hrefCreds",
                     "hrefEmpty", "hrefGarbage"):
             self.assertEqual(r[key], "", key)
 
