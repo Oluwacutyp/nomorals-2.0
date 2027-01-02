@@ -2337,6 +2337,13 @@ function readAloudSpeechText(raw) {
         return term + " (" + expansion + ")";
       });
   }
+  /* References resolve before spoiler masking, so
+   * a spoiler-hidden use still consumes its
+   * definition line instead of speaking it as
+   * "[d]: link" after the hidden words. */
+  if (typeof resolveRichRefs === "function") {
+    text = resolveRichRefs(text);
+  }
   /* A spoiler is never spoken: say one is hidden
    * and leave the words for the reader to reveal. */
   text = typeof richMaskSpoilers === "function"
@@ -20215,6 +20222,18 @@ function parseTableAt(lines, idx) {
   return { block: { type: "table", header: header,
     align: align, rows: rows }, next: j };
 }
+/* A definition written inside the blockquote (or
+ * alert) that uses it -- the shape a quoted docs
+ * excerpt carries -- is still a definition: quote
+ * markers strip before the definition test, nested
+ * included, so it registers and drops when used
+ * and stays literal whole when unused.  The same
+ * strip serves footnote and abbreviation
+ * definitions below. */
+function richQuoteBare(line) {
+  return String(line).replace(
+    /^([ \\t]{0,3}>[ \\t]?)+/, "");
+}
 function resolveRichRefs(text) {
   var s = String(text === undefined || text === null ? "" : text);
   if (s.indexOf("]:") === -1) return s;
@@ -20256,7 +20275,7 @@ function resolveRichRefs(text) {
    * definition stays words. */
   function wrappedTitle(idx) {
     if (idx >= lines.length) return null;
-    var tm = lines[idx].match(
+    var tm = richQuoteBare(lines[idx]).match(
       /^[ \\t]{0,3}(?:"([^"\\n]*)"|'([^'\\n]*)'|\\(([^()\\n]*)\\))[ \\t]*$/);
     return tm ? (tm[1] !== undefined ? tm[1]
       : tm[2] !== undefined ? tm[2] : tm[3]) : null;
@@ -20264,16 +20283,18 @@ function resolveRichRefs(text) {
   for (i = 0; i < lines.length; i++) {
     defLine.push("");
     if (fenceLine[i] || wrapLine[i]) continue;
-    var defIndent = lines[i].match(/^\\s{0,3}/)[0].length;
+    var bareDef = richQuoteBare(lines[i]);
+    var defIndent = bareDef.match(/^\\s{0,3}/)[0].length;
     /* A definition label may itself wrap over one
      * soft line break ("[docs\\nmore]: url"), the
      * same wrap an inline label already allows. */
-    var defText = lines[i], labelWrapIdx = -1;
-    if (!richBracketLabelAt(lines[i], defIndent) &&
-        lines[i].charAt(defIndent) === "[" &&
+    var defText = bareDef, labelWrapIdx = -1;
+    if (!richBracketLabelAt(bareDef, defIndent) &&
+        bareDef.charAt(defIndent) === "[" &&
         i + 1 < lines.length && !fenceLine[i + 1] &&
         lines[i + 1].trim()) {
-      var joinedDef = lines[i] + "\\n" + lines[i + 1];
+      var joinedDef = bareDef + "\\n" +
+        richQuoteBare(lines[i + 1]);
       var joinedLab = richBracketLabelAt(
         joinedDef, defIndent);
       if (joinedLab &&
@@ -20296,7 +20317,7 @@ function resolveRichRefs(text) {
         /^:[ \\t]*$/.test(
           defText.slice(defIndent + defLab.length)) &&
         i + 1 < lines.length) {
-      m = lines[i + 1].match(
+      m = richQuoteBare(lines[i + 1]).match(
         /^[ \\t]{0,3}(?:<([^<>\\n]+)>|((?:[^\\s()]|\\([^()\\s]*\\))+))(?:[ \\t]+(?:"([^"\\n]*)"|'([^'\\n]*)'|\\(([^()\\n]*)\\)))?[ \\t]*$/);
       if (m) wrapIdx = i + 1;
     }
@@ -20522,7 +20543,8 @@ function extractRichAbbrevs(text, keepMarkers) {
   var defKey = [], i, m, inFence = false, fenceMark = "";
   for (i = 0; i < lines.length; i++) {
     defKey.push("");
-    var fence = lines[i].match(/^\\s{0,3}(`{3,}|~{3,})/);
+    var fence = richQuoteBare(lines[i])
+      .match(/^\\s{0,3}(`{3,}|~{3,})/);
     if (fence) {
       if (!inFence) {
         inFence = true; fenceMark = fence[1].charAt(0);
@@ -20532,7 +20554,7 @@ function extractRichAbbrevs(text, keepMarkers) {
       continue;
     }
     if (inFence) continue;
-    m = lines[i].match(
+    m = richQuoteBare(lines[i]).match(
       /^\\s{0,3}\\*\\[([^\\]\\n]{1,50})\\]:[ \\t]+(\\S.*?)[ \\t]*$/);
     if (!m) continue;
     var term = m[1].trim()
@@ -20590,7 +20612,8 @@ function extractRichAbbrevs(text, keepMarkers) {
   }
   inFence = false; fenceMark = "";
   var scanned = lines.map(function (line, idx) {
-    var fence = line.match(/^\\s{0,3}(`{3,}|~{3,})/);
+    var fence = richQuoteBare(line)
+      .match(/^\\s{0,3}(`{3,}|~{3,})/);
     if (fence) {
       if (!inFence) {
         inFence = true; fenceMark = fence[1].charAt(0);
@@ -20621,10 +20644,26 @@ function extractRichFootnotes(text, keepMarkers) {
   }
   if (s.indexOf("[^") === -1) return { text: s, notes: [] };
   var lines = s.split("\\n"), defs = Object.create(null);
-  var defKey = [], i, m;
+  var defKey = [], fenceKey = [], i, m;
+  var fnFence = false, fnFenceMark = "";
   for (i = 0; i < lines.length; i++) {
     defKey.push("");
-    m = lines[i].match(
+    var fnFenceM = richQuoteBare(lines[i])
+      .match(/^\\s{0,3}(`{3,}|~{3,})/);
+    if (fnFenceM) {
+      if (!fnFence) {
+        fnFence = true;
+        fnFenceMark = fnFenceM[1].charAt(0);
+      } else if (fnFenceM[1].charAt(0) ===
+          fnFenceMark) {
+        fnFence = false;
+      }
+      fenceKey.push(true);
+      continue;
+    }
+    fenceKey.push(fnFence);
+    if (fnFence) continue;
+    m = richQuoteBare(lines[i]).match(
       /^\\s{0,3}\\[\\^([^\\]\\s]{1,50})\\]:[ \\t]+(\\S.*?)[ \\t]*$/);
     if (m) {
       var key = m[1].toLowerCase();
@@ -20634,11 +20673,14 @@ function extractRichFootnotes(text, keepMarkers) {
       }
       continue;
     }
+    var bareCont = richQuoteBare(lines[i]);
     if (i > 0 && defKey[i - 1] &&
-        /^(?: {4}|\\t)\\S/.test(lines[i])) {
+        (/^\\s{0,3}>/.test(lines[i]) ===
+          /^\\s{0,3}>/.test(lines[i - 1])) &&
+        /^(?: {4}|\\t)\\S/.test(bareCont)) {
       defs[defKey[i - 1]] = richHardBreaks(
         defs[defKey[i - 1]] + "\\n" +
-        lines[i].trim()).replace(/\\n/g, " ");
+        bareCont.trim()).replace(/\\n/g, " ");
       defKey[i] = defKey[i - 1];
     }
   }
@@ -20666,7 +20708,8 @@ function extractRichFootnotes(text, keepMarkers) {
       });
   }
   var scanned = lines.map(function (line, idx) {
-    return defKey[idx] ? null : scan(line);
+    return defKey[idx] ? null
+      : fenceKey[idx] ? line : scan(line);
   });
   var kept = [];
   for (i = 0; i < lines.length; i++) {
