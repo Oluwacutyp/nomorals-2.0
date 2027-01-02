@@ -16136,6 +16136,8 @@ function codeItemLabel(item) {
  * A <details> section becomes a collapsible block with
  * its <summary> as the tappable heading; attributes
  * other than "open" are dropped, never carried over.
+ * A glossary (term line, then ": definition" lines)
+ * becomes a definition list tying term to meaning.
  * Rendering builds nodes with textContent only,
  * so reply words are never parsed as HTML. */
 function safeRichHref(raw) {
@@ -16722,6 +16724,64 @@ function parseDetailsAt(lines, idx) {
         .replace(/\s+$/, "") },
     next: j, rest: rest };
 }
+/* Definition lists, the glossary form models emit: a
+ * term line (or several terms sharing one meaning),
+ * then ": definition" lines, blank lines allowed
+ * between entries. Indented lines continue a
+ * definition, so a list inside one still renders.
+ * A colon line with no term above it stays literal. */
+function parseDefListAt(lines, idx) {
+  var defRe = /^\s{0,3}:[ \t]+(\S.*)$/;
+  function isTerm(line) {
+    var t = line.trim();
+    return !!t && t.length <= 160 &&
+      !defRe.test(line) &&
+      !/^\s{0,3}(#{1,6}\s|>|<details\b|\$\$|\\\[)/i
+        .test(line) &&
+      !/^\s{0,6}([-*+]|[0-9]{1,9}[.)])\s+\S/.test(line) &&
+      !/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line);
+  }
+  var items = [], j = idx;
+  while (j < lines.length) {
+    var k = j, terms = [];
+    while (k < lines.length && isTerm(lines[k])) {
+      terms.push(lines[k].trim()); k++;
+      if (terms.length > 4) break;
+    }
+    if (!terms.length || terms.length > 4 ||
+        k >= lines.length || !defRe.test(lines[k])) break;
+    var defs = [];
+    j = k;
+    while (j < lines.length) {
+      var dm = lines[j].match(defRe);
+      if (!dm) break;
+      var defText = dm[1].trim(); j++;
+      while (j < lines.length &&
+          /^\s{2,}\S/.test(lines[j]) &&
+          !defRe.test(lines[j])) {
+        defText += "\n" + lines[j].trim(); j++;
+      }
+      defs.push(defText);
+    }
+    items.push({ terms: terms, defs: defs });
+    var peek = j;
+    while (peek < lines.length && !lines[peek].trim()) {
+      peek++;
+    }
+    if (peek === j) continue;
+    var save = j; j = peek;
+    var k2 = j, nTerms = 0;
+    while (k2 < lines.length && isTerm(lines[k2])) {
+      nTerms++; k2++;
+      if (nTerms > 4) break;
+    }
+    if (!nTerms || nTerms > 4 || k2 >= lines.length ||
+        !defRe.test(lines[k2])) { j = save; break; }
+  }
+  if (!items.length) return null;
+  return { block: { type: "deflist", items: items },
+    next: j };
+}
 function parseRichBlocks(text) {
   var fn = extractRichFootnotes(resolveRichRefs(String(
     text === undefined || text === null ? "" : text)));
@@ -16814,6 +16874,10 @@ function parseRichBlocks(text) {
     if (table) {
       out.push(table.block); i = table.next; continue;
     }
+    var deflist = parseDefListAt(lines, i);
+    if (deflist) {
+      out.push(deflist.block); i = deflist.next; continue;
+    }
     var ordered = /^\s{0,6}[0-9]{1,9}[.)]\s+\S/.test(line);
     if (ordered || /^\s{0,6}[-*+]\s+\S/.test(line)) {
       var items = [], start = 1;
@@ -16850,7 +16914,8 @@ function parseRichBlocks(text) {
     }
     var para = [line]; i++;
     while (i < lines.length && lines[i].trim() &&
-        !isBlockStart(lines[i]) && !parseTableAt(lines, i)) {
+        !isBlockStart(lines[i]) && !parseTableAt(lines, i) &&
+        !parseDefListAt(lines, i)) {
       para.push(lines[i]); i++;
     }
     out.push({ type: "paragraph", text: para.join("\n") });
@@ -17089,6 +17154,28 @@ function appendRichBlocks(parent, text, prefix, codeClass,
           fnCtx);
       }
       parent.appendChild(box);
+    } else if (b.type === "deflist") {
+      var dl = document.createElement("dl");
+      dl.className = prefix + "deflist";
+      b.items.forEach(function (item) {
+        item.terms.forEach(function (term) {
+          var dt = document.createElement("dt");
+          dt.className = prefix + "defterm";
+          applyTextDir(dt, term);
+          appendRichInline(dt, parseRichInline(term),
+            prefix, codeClass, fnCtx);
+          dl.appendChild(dt);
+        });
+        item.defs.forEach(function (def) {
+          var dd = document.createElement("dd");
+          dd.className = prefix + "defdef";
+          applyTextDir(dd, def);
+          appendRichBlocks(dd, def, prefix, codeClass,
+            fnCtx);
+          dl.appendChild(dd);
+        });
+      });
+      parent.appendChild(dl);
     } else if (b.type === "footnotes") {
       var notes = document.createElement("ol");
       notes.className = prefix + "footnotes";

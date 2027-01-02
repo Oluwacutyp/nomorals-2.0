@@ -699,6 +699,11 @@ h6.chat-rich-heading { font-size: 1.02em; }
 .chat-rich-alert-important { border-left-color: #b07fe8; }
 .chat-rich-alert-warning { border-left-color: #e0a63c; }
 .chat-rich-alert-caution { border-left-color: #e05555; }
+.chat-rich-deflist { margin: 0.4em 0; }
+.chat-rich-defterm { font-weight: 700; margin-top: 0.35em; }
+.chat-rich-defdef { margin: 0 0 0.2em 1.2em; }
+.chat-rich-defdef > :first-child { margin-top: 0; }
+.chat-rich-defdef > :last-child { margin-bottom: 0; }
 .chat-rich-list { margin: 0.35em 0; padding-left: 1.5em; }
 .chat-rich-li { margin: 0.15em 0; }
 .chat-rich-li-1 { margin-left: 1.2em; }
