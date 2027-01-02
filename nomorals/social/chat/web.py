@@ -9146,10 +9146,22 @@ function cleanSaved(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (item) {
     var saved = cleanSavedItem(item);
-    if (saved && !seen[saved.id]) {
-      seen[saved.id] = true;
-      out.push(saved);
+    if (!saved) return;
+    /* Duplicate id: the newest save wins,
+     * a stale first copy never blocks it. */
+    if (seen[saved.id] !== undefined) {
+      var kept = out[seen[saved.id]];
+      if ((saved.saved_ts || 0) >
+            (kept.saved_ts || 0) ||
+          ((saved.saved_ts || 0) ===
+            (kept.saved_ts || 0) &&
+           (saved.seq || 0) > (kept.seq || 0))) {
+        out[seen[saved.id]] = saved;
+      }
+      return;
     }
+    seen[saved.id] = out.length;
+    out.push(saved);
   });
   /* Newest saved first, like the server
    * snapshot, before the cap: input order
@@ -10877,10 +10889,20 @@ function cleanOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanOutboxItem(entry);
-    if (item && !seen[item.client_id]) {
-      seen[item.client_id] = true;
-      out.push(item);
+    if (!item) return;
+    /* Duplicate id: the higher-attempts
+     * retry copy wins, never a backoff
+     * reset to the first copy. */
+    if (seen[item.client_id] !== undefined) {
+      var kept = out[seen[item.client_id]];
+      if ((item.attempts || 0) >
+          (kept.attempts || 0)) {
+        out[seen[item.client_id]] = item;
+      }
+      return;
     }
+    seen[item.client_id] = out.length;
+    out.push(item);
   });
   /* Earliest queued first, like the synced
    * preview, before the cap: a shuffled
@@ -11347,10 +11369,18 @@ function cleanSyncedOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedOutboxItem(entry);
-    if (item && !seen[item.client_id]) {
-      seen[item.client_id] = true;
-      out.push(item);
+    if (!item) return;
+    /* Duplicate id: higher attempts wins. */
+    if (seen[item.client_id] !== undefined) {
+      var kept = out[seen[item.client_id]];
+      if ((item.attempts || 0) >
+          (kept.attempts || 0)) {
+        out[seen[item.client_id]] = item;
+      }
+      return;
     }
+    seen[item.client_id] = out.length;
+    out.push(item);
   });
   /* Earliest queued first, like the server
    * register sort, before the cap: late rows
@@ -11694,9 +11724,17 @@ function cleanSyncedUndelivered(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedUndeliveredItem(entry);
-    if (item && !seen[item.client_id]) {
-      seen[item.client_id] = true; out.push(item);
+    if (!item) return;
+    /* Duplicate id: the newest failure wins. */
+    if (seen[item.client_id] !== undefined) {
+      var kept = out[seen[item.client_id]];
+      if ((item.ts || 0) > (kept.ts || 0)) {
+        out[seen[item.client_id]] = item;
+      }
+      return;
     }
+    seen[item.client_id] = out.length;
+    out.push(item);
   });
   /* Earliest failed first, like the server
    * register sort, before the cap. */
@@ -24765,13 +24803,20 @@ def _clean_synced_outbox(
         raw: Any) -> list[dict[str, Any]]:
     """Persisted previews, re-validated."""
     out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     if isinstance(raw, list):
         for entry in raw:
             item = _clean_synced_outbox_item(entry)
-            if item and item["client_id"] not in seen:
-                seen.add(item["client_id"])
+            if not item:
+                continue
+            # Duplicate id: higher attempts wins.
+            held = seen.get(item["client_id"])
+            if held is None:
+                seen[item["client_id"]] = len(out)
                 out.append(item)
+            elif int(item.get("attempts") or 0) > \
+                    int(out[held].get("attempts") or 0):
+                out[held] = item
     # Earliest queued first, like the register
     # sort, so the load cap never evicts the
     # head of the queue behind late rows.
@@ -24861,13 +24906,20 @@ def _clean_synced_undelivered(
         raw: Any) -> list[dict[str, Any]]:
     """Persisted failed sends, re-validated."""
     out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     if isinstance(raw, list):
         for entry in raw:
             item = _clean_synced_undelivered_item(entry)
-            if item and item["client_id"] not in seen:
-                seen.add(item["client_id"])
+            if not item:
+                continue
+            # Duplicate id: newest failure wins.
+            held = seen.get(item["client_id"])
+            if held is None:
+                seen[item["client_id"]] = len(out)
                 out.append(item)
+            elif float(item.get("ts") or 0) > \
+                    float(out[held].get("ts") or 0):
+                out[held] = item
     # Earliest failed first, like the register
     # sort, before the load cap.
     out.sort(key=lambda i: (
@@ -28486,19 +28538,17 @@ class WebAdapter(ChatAdapter):
         pins: list[dict[str, Any]] = []
         raw_pins = parsed.get("pins")
         if isinstance(raw_pins, list):
-            seen_pins: set[str] = set()
+            seen_pins: dict[str, int] = {}
             for raw_pin in raw_pins:
                 if not isinstance(raw_pin, dict):
                     continue
                 pin_id = _clean_str(raw_pin.get("id"))
-                if not _ENTRY_ID_RE.match(pin_id) or \
-                        pin_id in seen_pins:
+                if not _ENTRY_ID_RE.match(pin_id):
                     continue
                 pin_seq = _clean_persisted_seq(
                     raw_pin.get("seq", 0))
                 if pin_seq is None:
                     continue
-                seen_pins.add(pin_id)
                 pin_record: dict[str, Any] = {
                     "id": pin_id,
                     "seq": pin_seq,
@@ -28508,24 +28558,31 @@ class WebAdapter(ChatAdapter):
                 if isinstance(pin_device, str) and \
                         _PLACE_DEVICE_RE.match(pin_device):
                     pin_record["device"] = pin_device
-                pins.append(pin_record)
+                # Duplicate id: newest pin wins.
+                held_pin = seen_pins.get(pin_id)
+                if held_pin is None:
+                    seen_pins[pin_id] = len(pins)
+                    pins.append(pin_record)
+                elif float(pin_record.get(
+                        "pinned_ts") or 0) > float(
+                        pins[held_pin].get(
+                            "pinned_ts") or 0):
+                    pins[held_pin] = pin_record
         self._pins = pins
         saved: list[dict[str, Any]] = []
         raw_saved = parsed.get("saved")
         if isinstance(raw_saved, list):
-            seen_saved: set[str] = set()
+            seen_saved: dict[str, int] = {}
             for raw_item in raw_saved:
                 if not isinstance(raw_item, dict):
                     continue
                 saved_id = _clean_str(raw_item.get("id"))
-                if not _ENTRY_ID_RE.match(saved_id) or \
-                        saved_id in seen_saved:
+                if not _ENTRY_ID_RE.match(saved_id):
                     continue
                 saved_seq = _clean_persisted_seq(
                     raw_item.get("seq", 0))
                 if saved_seq is None:
                     continue
-                seen_saved.add(saved_id)
                 saved_record: dict[str, Any] = {
                     "id": saved_id,
                     "seq": saved_seq,
@@ -28535,43 +28592,68 @@ class WebAdapter(ChatAdapter):
                 if isinstance(saved_device, str) and \
                         _PLACE_DEVICE_RE.match(saved_device):
                     saved_record["device"] = saved_device
-                saved.append(saved_record)
+                held_saved = seen_saved.get(saved_id)
+                if held_saved is None:
+                    seen_saved[saved_id] = len(saved)
+                    saved.append(saved_record)
+                elif float(saved_record.get(
+                        "saved_ts") or 0) > float(
+                        saved[held_saved].get(
+                            "saved_ts") or 0):
+                    saved[held_saved] = saved_record
         self._saved = saved
         favourites: list[dict[str, Any]] = []
         raw_favourites = parsed.get("favourites")
         if isinstance(raw_favourites, list):
-            seen_favourites: set[str] = set()
+            seen_favourites: dict[str, int] = {}
             for raw_item in raw_favourites:
                 if not isinstance(raw_item, dict):
                     continue
                 fav_hash = _clean_favourite_hash(
                     raw_item.get("hash"))
-                if not fav_hash or \
-                        fav_hash in seen_favourites:
+                if not fav_hash:
                     continue
-                seen_favourites.add(fav_hash)
-                favourites.append({
+                fav_record = {
                     "hash": fav_hash,
                     "pinned_ts": _clean_past_ts(
-                        raw_item.get("pinned_ts"))})
+                        raw_item.get("pinned_ts"))}
+                held_fav = seen_favourites.get(fav_hash)
+                if held_fav is None:
+                    seen_favourites[fav_hash] = \
+                        len(favourites)
+                    favourites.append(fav_record)
+                elif float(fav_record.get(
+                        "pinned_ts") or 0) > float(
+                        favourites[held_fav].get(
+                            "pinned_ts") or 0):
+                    favourites[held_fav] = fav_record
         self._favourites = favourites
         recents: list[dict[str, Any]] = []
         raw_recents = parsed.get("recents")
         if isinstance(raw_recents, list):
-            seen_recents: set[str] = set()
+            seen_recents: dict[str, int] = {}
             for raw_item in raw_recents:
                 if not isinstance(raw_item, dict):
                     continue
                 recent_hash = _clean_favourite_hash(
                     raw_item.get("hash"))
-                if not recent_hash or \
-                        recent_hash in seen_recents:
+                if not recent_hash:
                     continue
-                seen_recents.add(recent_hash)
-                recents.append({
+                recent_record = {
                     "hash": recent_hash,
                     "visited_ts": _clean_past_ts(
-                        raw_item.get("visited_ts"))})
+                        raw_item.get("visited_ts"))}
+                held_recent = seen_recents.get(
+                    recent_hash)
+                if held_recent is None:
+                    seen_recents[recent_hash] = \
+                        len(recents)
+                    recents.append(recent_record)
+                elif float(recent_record.get(
+                        "visited_ts") or 0) > float(
+                        recents[held_recent].get(
+                            "visited_ts") or 0):
+                    recents[held_recent] = recent_record
         self._recents = recents
         self._current_place = \
             _clean_current_place(
@@ -28583,19 +28665,29 @@ class WebAdapter(ChatAdapter):
         emoji_recents: list[dict[str, Any]] = []
         raw_emoji = parsed.get("emoji_recents")
         if isinstance(raw_emoji, list):
-            seen_emoji: set[str] = set()
+            seen_emoji: dict[str, int] = {}
             for raw_item in raw_emoji:
                 if not isinstance(raw_item, dict):
                     continue
                 emoji = _clean_emoji_recent(
                     raw_item.get("emoji"))
-                if not emoji or emoji in seen_emoji:
+                if not emoji:
                     continue
-                seen_emoji.add(emoji)
-                emoji_recents.append({
+                emoji_record = {
                     "emoji": emoji,
                     "picked_ts": _clean_past_ts(
-                        raw_item.get("picked_ts"))})
+                        raw_item.get("picked_ts"))}
+                held_emoji = seen_emoji.get(emoji)
+                if held_emoji is None:
+                    seen_emoji[emoji] = \
+                        len(emoji_recents)
+                    emoji_recents.append(emoji_record)
+                elif float(emoji_record.get(
+                        "picked_ts") or 0) > float(
+                        emoji_recents[held_emoji].get(
+                            "picked_ts") or 0):
+                    emoji_recents[held_emoji] = \
+                        emoji_record
         self._emoji_recents = [
             r for _, r in sorted(
                 enumerate(emoji_recents),
@@ -28629,7 +28721,7 @@ class WebAdapter(ChatAdapter):
         reactions: list[dict[str, Any]] = []
         raw_reactions = parsed.get("reactions")
         if isinstance(raw_reactions, list):
-            seen_reactions: set[str] = set()
+            seen_reactions: dict[str, int] = {}
             for raw_reaction in raw_reactions:
                 if not isinstance(raw_reaction, dict):
                     continue
@@ -28637,14 +28729,12 @@ class WebAdapter(ChatAdapter):
                     raw_reaction.get("id"))
                 emoji = raw_reaction.get("emoji")
                 if not _ENTRY_ID_RE.match(react_id) or \
-                        react_id in seen_reactions or \
                         emoji not in _REACTION_EMOJIS:
                     continue
                 react_seq = _clean_persisted_seq(
                     raw_reaction.get("seq", 0))
                 if react_seq is None:
                     continue
-                seen_reactions.add(react_id)
                 reaction_record: dict[str, Any] = {
                     "id": react_id, "seq": react_seq,
                     "emoji": emoji,
@@ -28654,12 +28744,22 @@ class WebAdapter(ChatAdapter):
                 if isinstance(react_device, str) and \
                         _PLACE_DEVICE_RE.match(react_device):
                     reaction_record["device"] = react_device
-                reactions.append(reaction_record)
+                held_react = seen_reactions.get(react_id)
+                if held_react is None:
+                    seen_reactions[react_id] = \
+                        len(reactions)
+                    reactions.append(reaction_record)
+                elif float(reaction_record.get(
+                        "reacted_ts") or 0) > float(
+                        reactions[held_react].get(
+                            "reacted_ts") or 0):
+                    reactions[held_react] = \
+                        reaction_record
         self._reactions = reactions
         delivered: list[dict[str, Any]] = []
         raw_delivered = parsed.get("delivered")
         if isinstance(raw_delivered, list):
-            seen_delivered: set[str] = set()
+            seen_delivered: dict[str, int] = {}
             for raw_rec in raw_delivered:
                 if not isinstance(raw_rec, dict):
                     continue
@@ -28667,14 +28767,12 @@ class WebAdapter(ChatAdapter):
                 entry_id = _clean_str(
                     raw_rec.get("entry_id"))
                 if not _ENTRY_ID_RE.match(cid) or \
-                        cid in seen_delivered or \
                         not _ENTRY_ID_RE.match(entry_id):
                     continue
                 rec_seq = _clean_persisted_seq(
                     raw_rec.get("seq", 0))
                 if rec_seq is None:
                     continue
-                seen_delivered.add(cid)
                 rec: dict[str, Any] = {
                     "client_id": cid, "entry_id": entry_id,
                     "seq": rec_seq,
@@ -28687,7 +28785,17 @@ class WebAdapter(ChatAdapter):
                 quote = _clean_quote(raw_rec.get("quote"))
                 if quote is not None:
                     rec["quote"] = quote
-                delivered.append(rec)
+                held_del = seen_delivered.get(cid)
+                if held_del is None:
+                    seen_delivered[cid] = len(delivered)
+                    delivered.append(rec)
+                elif (int(rec.get("seq") or 0),
+                        float(rec.get("ts") or 0)) > (
+                        int(delivered[held_del].get(
+                            "seq") or 0),
+                        float(delivered[held_del].get(
+                            "ts") or 0)):
+                    delivered[held_del] = rec
         self._delivered = delivered
         # Seq identity law: the stored seq (plus retained
         # entries, if it lagged) is the latest real seq.
@@ -29209,7 +29317,7 @@ class WebAdapter(ChatAdapter):
                 pass
             return
         items: list[dict[str, Any]] = []
-        seen: set[str] = set()
+        seen: dict[str, int] = {}
         quote_cleaned = False
         # Live-tail + identity law, like the routes:
         # a row beyond one max-ahead window (+skew)
@@ -29239,7 +29347,6 @@ class WebAdapter(ChatAdapter):
             text = raw_item.get("text")
             if not _ENTRY_ID_RE.match(sched_id) or \
                     _is_entry_namespace_id(sched_id) or \
-                    sched_id in seen or \
                     sched_id in reserved or \
                     not isinstance(text, str) or \
                     not text.strip():
@@ -29259,7 +29366,6 @@ class WebAdapter(ChatAdapter):
             if _clean_persisted_ts(
                     raw_item.get("created_ts")) != created:
                 quote_cleaned = True
-            seen.add(sched_id)
             item: dict[str, Any] = {
                 "id": sched_id,
                 "text": text[:_TRANSCRIPT_MAX_TEXT],
@@ -29274,7 +29380,17 @@ class WebAdapter(ChatAdapter):
             if isinstance(device, str) and \
                     _PLACE_DEVICE_RE.match(device):
                 item["device"] = device
-            items.append(item)
+            # Duplicate id: newest created wins.
+            held_sched = seen.get(sched_id)
+            if held_sched is None:
+                seen[sched_id] = len(items)
+                items.append(item)
+            else:
+                quote_cleaned = True
+                if float(item.get("created_ts") or 0) > \
+                        float(items[held_sched].get(
+                            "created_ts") or 0):
+                    items[held_sched] = item
         items.sort(key=lambda i: i["send_at"])
         self._scheduled = items[:_MAX_SCHEDULED or 50]
         if quote_cleaned:
@@ -29697,7 +29813,7 @@ class WebAdapter(ChatAdapter):
                 pass
             return
         items: list[dict[str, Any]] = []
-        seen: set[str] = set()
+        seen: dict[str, int] = {}
         cleaned = False
         # Same live-tail + identity law as scheduled:
         # beyond-window rows filled the cap forever; a
@@ -29730,7 +29846,6 @@ class WebAdapter(ChatAdapter):
             if not _ENTRY_ID_RE.match(reminder_id) or \
                     _is_entry_namespace_id(
                         reminder_id) or \
-                    reminder_id in seen or \
                     reminder_id in reserved or \
                     not _ENTRY_ID_RE.match(entry_id) or \
                     entry_id in raw_reminder_ids or \
@@ -29767,7 +29882,6 @@ class WebAdapter(ChatAdapter):
                 if healed_seq != seq:
                     seq = healed_seq
                     cleaned = True
-            seen.add(reminder_id)
             record: dict[str, Any] = {
                 "reminder_id": reminder_id, "id": entry_id,
                 "seq": seq, "remind_at": remind_at,
@@ -29776,7 +29890,17 @@ class WebAdapter(ChatAdapter):
             if isinstance(device, str) and \
                     _PLACE_DEVICE_RE.match(device):
                 record["device"] = device
-            items.append(record)
+            held_rem = seen.get(reminder_id)
+            if held_rem is None:
+                seen[reminder_id] = len(items)
+                items.append(record)
+            else:
+                cleaned = True
+                if float(record.get(
+                        "created_ts") or 0) > float(
+                        items[held_rem].get(
+                            "created_ts") or 0):
+                    items[held_rem] = record
         items.sort(key=lambda i: i["remind_at"])
         self._reminders = items[:_MAX_REMINDERS or 50]
         if cleaned or len(items) > len(self._reminders):

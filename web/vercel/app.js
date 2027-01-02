@@ -9190,10 +9190,22 @@ function cleanSaved(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (item) {
     var saved = cleanSavedItem(item);
-    if (saved && !seen[saved.id]) {
-      seen[saved.id] = true;
-      out.push(saved);
+    if (!saved) return;
+    /* Duplicate id: the newest save wins,
+     * a stale first copy never blocks it. */
+    if (seen[saved.id] !== undefined) {
+      var kept = out[seen[saved.id]];
+      if ((saved.saved_ts || 0) >
+            (kept.saved_ts || 0) ||
+          ((saved.saved_ts || 0) ===
+            (kept.saved_ts || 0) &&
+           (saved.seq || 0) > (kept.seq || 0))) {
+        out[seen[saved.id]] = saved;
+      }
+      return;
     }
+    seen[saved.id] = out.length;
+    out.push(saved);
   });
   /* Newest saved first, like the server
    * snapshot, before the cap: input order
@@ -10921,10 +10933,20 @@ function cleanOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanOutboxItem(entry);
-    if (item && !seen[item.client_id]) {
-      seen[item.client_id] = true;
-      out.push(item);
+    if (!item) return;
+    /* Duplicate id: the higher-attempts
+     * retry copy wins, never a backoff
+     * reset to the first copy. */
+    if (seen[item.client_id] !== undefined) {
+      var kept = out[seen[item.client_id]];
+      if ((item.attempts || 0) >
+          (kept.attempts || 0)) {
+        out[seen[item.client_id]] = item;
+      }
+      return;
     }
+    seen[item.client_id] = out.length;
+    out.push(item);
   });
   /* Earliest queued first, like the synced
    * preview, before the cap: a shuffled
@@ -11391,10 +11413,18 @@ function cleanSyncedOutbox(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedOutboxItem(entry);
-    if (item && !seen[item.client_id]) {
-      seen[item.client_id] = true;
-      out.push(item);
+    if (!item) return;
+    /* Duplicate id: higher attempts wins. */
+    if (seen[item.client_id] !== undefined) {
+      var kept = out[seen[item.client_id]];
+      if ((item.attempts || 0) >
+          (kept.attempts || 0)) {
+        out[seen[item.client_id]] = item;
+      }
+      return;
     }
+    seen[item.client_id] = out.length;
+    out.push(item);
   });
   /* Earliest queued first, like the server
    * register sort, before the cap: late rows
@@ -11738,9 +11768,17 @@ function cleanSyncedUndelivered(raw) {
   var out = [], seen = Object.create(null);
   raw.forEach(function (entry) {
     var item = cleanSyncedUndeliveredItem(entry);
-    if (item && !seen[item.client_id]) {
-      seen[item.client_id] = true; out.push(item);
+    if (!item) return;
+    /* Duplicate id: the newest failure wins. */
+    if (seen[item.client_id] !== undefined) {
+      var kept = out[seen[item.client_id]];
+      if ((item.ts || 0) > (kept.ts || 0)) {
+        out[seen[item.client_id]] = item;
+      }
+      return;
     }
+    seen[item.client_id] = out.length;
+    out.push(item);
   });
   /* Earliest failed first, like the server
    * register sort, before the cap. */

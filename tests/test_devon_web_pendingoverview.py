@@ -58,7 +58,7 @@ class PendingOverviewLogicTests(unittest.TestCase):
             _extract(web_mod._CONSOLE_PAGE,
                      "pending-overview"))
         script = r"""
-const blocks = JSON.parse(process.argv[1]);
+const blocks = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const NOW = 1798830000000; // ms
 const scheduled = [
   {id: "s2", text: "later zebra send",
@@ -144,7 +144,8 @@ const out = blocks.map((block) => {
 console.log(JSON.stringify(out));
 """
         proc = subprocess.run(
-            ["node", "-e", script, json.dumps(blocks)],
+            ["node", "-e", script],
+            input=json.dumps(blocks),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         results = json.loads(proc.stdout)
