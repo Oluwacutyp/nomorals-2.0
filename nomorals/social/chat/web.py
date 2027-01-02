@@ -5673,7 +5673,12 @@ function cleanCurrentPlace(raw) {
   if (entry.hash !== raw.hash) return null;
   var ts = typeof raw.ts === "number" &&
     isFinite(raw.ts) ? raw.ts : 0;
-  if (ts <= 0 || ts >= 4102444800) return null;
+  /* Server-stamped arrival: past the clock-skew
+   * allowance a future place reads unset, never
+   * elsewhere-invisible yet blocking this device
+   * recording a plain place. */
+  if (ts <= 0 || ts >= 4102444800 ||
+      ts > Date.now() / 1000 + 300) return null;
   return {hash: entry.hash, label: entry.label,
     device: device, ts: ts};
 }
@@ -8950,7 +8955,8 @@ function cleanSavedItem(raw) {
     ? Math.floor(raw.seq) : 0;
   var savedTs = (typeof raw.saved_ts === "number" &&
     isFinite(raw.saved_ts) && raw.saved_ts > 0 &&
-    raw.saved_ts < 4102444800)
+    raw.saved_ts < 4102444800 &&
+    raw.saved_ts <= Date.now() / 1000 + 300)
     ? raw.saved_ts : 0;
   var device = (typeof raw.device === "string" &&
     /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
@@ -11419,7 +11425,8 @@ function cleanSyncedUndeliveredItem(raw) {
   var item = { client_id: raw.client_id, text: raw.text,
     truncated: raw.truncated === true,
     ts: typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0 && raw.ts < 4102444800 ? raw.ts : 0,
+      raw.ts > 0 && raw.ts < 4102444800 &&
+      raw.ts <= Date.now() / 1000 + 300 ? raw.ts : 0,
     reply: raw.reply === true };
   if (typeof raw.quote_id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(raw.quote_id))
@@ -24378,11 +24385,8 @@ def _saved_snapshot(
     the list can show newest saved first.
     """
     out = _pin_snapshot(entry, record)
-    try:
-        saved_ts = float(record.get("saved_ts") or 0)
-    except (TypeError, ValueError, OverflowError):
-        saved_ts = 0.0
-    if 0 < saved_ts < 4102444800:
+    saved_ts = _clean_past_ts(record.get("saved_ts"))
+    if saved_ts:
         out["saved_ts"] = saved_ts
     return out
 
@@ -24410,11 +24414,8 @@ def _reminder_snapshot(
         remind_at = 0.0
     out["remind_at"] = (
         remind_at if 0 < remind_at < 4102444800 else 0.0)
-    try:
-        created = float(record.get("created_ts") or 0)
-    except (TypeError, ValueError, OverflowError):
-        created = 0.0
-    if 0 < created < 4102444800:
+    created = _clean_past_ts(record.get("created_ts"))
+    if created:
         out["created_ts"] = created
     return out
 
@@ -27087,7 +27088,11 @@ class WebAdapter(ChatAdapter):
                     _PERSISTED_COUNTER_CEILING:
                 continue
             entry["seq"] = entry_seq
-            entry["ts"] = _clean_persisted_ts(
+            # Entry ts is server-stamped at record
+            # time; a far-future value is corrupt,
+            # never honest (2099 divider/activity/
+            # export range). Past skew: unknown.
+            entry["ts"] = _clean_past_ts(
                 raw_entry.get("ts"))
             existing = index_by_id.get(entry["id"])
             if existing is None:
@@ -27150,7 +27155,7 @@ class WebAdapter(ChatAdapter):
                         _PERSISTED_COUNTER_CEILING:
                     continue
                 cleaned["seq"] = entry_seq
-                cleaned["ts"] = _clean_persisted_ts(
+                cleaned["ts"] = _clean_past_ts(
                     raw_update["entry"].get("ts"))
                 updates.append({"seq": useq, "kind": kind,
                                 "entry": cleaned})
@@ -27458,6 +27463,7 @@ class WebAdapter(ChatAdapter):
                 not isinstance(value, bool) and \
                 float(value) > (_now + 300) * scale
         _ts_fields = (
+            ("entries", "ts"),
             ("pins", "pinned_ts"), ("saved", "saved_ts"),
             ("favourites", "pinned_ts"),
             ("recents", "visited_ts"),
@@ -27472,6 +27478,13 @@ class WebAdapter(ChatAdapter):
                     _future_raw(r.get(_field))
                     for r in _rows):
                 seq_healed = True
+        _raw_updates = parsed.get("updates")
+        if isinstance(_raw_updates, list) and any(
+                isinstance(u, dict) and
+                isinstance(u.get("entry"), dict) and
+                _future_raw(u["entry"].get("ts"))
+                for u in _raw_updates):
+            seq_healed = True
         _place = parsed.get("current_place")
         if isinstance(_place, dict) and \
                 _future_raw(_place.get("ts")):
@@ -27888,8 +27901,11 @@ class WebAdapter(ChatAdapter):
             if not send_at or send_at > horizon:
                 quote_cleaned = True
                 continue
-            created = _clean_persisted_ts(
+            created = _clean_past_ts(
                 raw_item.get("created_ts"))
+            if _clean_persisted_ts(
+                    raw_item.get("created_ts")) != created:
+                quote_cleaned = True
             seen.add(sched_id)
             item: dict[str, Any] = {
                 "id": sched_id,
@@ -28366,8 +28382,11 @@ class WebAdapter(ChatAdapter):
             if not remind_at or remind_at > horizon:
                 cleaned = True
                 continue
-            created = _clean_persisted_ts(
+            created = _clean_past_ts(
                 raw_item.get("created_ts"))
+            if _clean_persisted_ts(
+                    raw_item.get("created_ts")) != created:
+                cleaned = True
             # Mark seq identity (reminders): retained
             # target's seq, else clamp a future seq to
             # the latest real seq so the clear floor

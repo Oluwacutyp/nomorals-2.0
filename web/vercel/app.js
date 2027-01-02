@@ -5373,7 +5373,12 @@ function cleanCurrentPlace(raw) {
   if (entry.hash !== raw.hash) return null;
   var ts = typeof raw.ts === "number" &&
     isFinite(raw.ts) ? raw.ts : 0;
-  if (ts <= 0 || ts >= 4102444800) return null;
+  /* Server-stamped arrival: past the clock-skew
+   * allowance a future place reads unset, never
+   * elsewhere-invisible yet blocking this device
+   * recording a plain place. */
+  if (ts <= 0 || ts >= 4102444800 ||
+      ts > Date.now() / 1000 + 300) return null;
   return {hash: entry.hash, label: entry.label,
     device: device, ts: ts};
 }
@@ -8650,7 +8655,8 @@ function cleanSavedItem(raw) {
     ? Math.floor(raw.seq) : 0;
   var savedTs = (typeof raw.saved_ts === "number" &&
     isFinite(raw.saved_ts) && raw.saved_ts > 0 &&
-    raw.saved_ts < 4102444800)
+    raw.saved_ts < 4102444800 &&
+    raw.saved_ts <= Date.now() / 1000 + 300)
     ? raw.saved_ts : 0;
   var device = (typeof raw.device === "string" &&
     /^[A-Za-z0-9_-]{8,64}$/.test(raw.device))
@@ -11119,7 +11125,8 @@ function cleanSyncedUndeliveredItem(raw) {
   var item = { client_id: raw.client_id, text: raw.text,
     truncated: raw.truncated === true,
     ts: typeof raw.ts === "number" && isFinite(raw.ts) &&
-      raw.ts > 0 && raw.ts < 4102444800 ? raw.ts : 0,
+      raw.ts > 0 && raw.ts < 4102444800 &&
+      raw.ts <= Date.now() / 1000 + 300 ? raw.ts : 0,
     reply: raw.reply === true };
   if (typeof raw.quote_id === "string" &&
       /^[A-Za-z0-9_-]{1,128}$/.test(raw.quote_id))
