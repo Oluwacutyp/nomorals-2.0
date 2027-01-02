@@ -14903,6 +14903,18 @@ function unreadJumpLabel(count) {
   var n = unreadSeq(count);
   return n === 1 ? "1 new message ↓" : n + " new messages ↓";
 }
+function jumpButtonPlan(count, nearBottom) {
+  /* The jump button is the way home from history: it
+   * shows whenever the reader is away from the bottom,
+   * labelled by unread replies when any wait and
+   * "Back to latest" when everything is read. At the
+   * bottom it never shows. Only a strict true is near;
+   * a junk count is zero unread, never a fake badge. */
+  if (nearBottom === true) return {show: false, label: ""};
+  var n = unreadSeq(count);
+  return {show: true,
+    label: n > 0 ? unreadJumpLabel(n) : "Back to latest ↓"};
+}
 function unreadNotifyDecision(enabled, supported, permission,
                               hidden, count) {
   if (!enabled || unreadSeq(count) <= 0) return "off";
@@ -15887,8 +15899,9 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
       chatSyncFloor);
     var btn = $("chat-jump-new");
     if (btn) {
-      btn.hidden = count <= 0;
-      btn.textContent = unreadJumpLabel(count);
+      var jumpPlan = jumpButtonPlan(count, unreadNear());
+      btn.hidden = !jumpPlan.show;
+      btn.textContent = jumpPlan.label;
       btn.title = readSeqSyncError || "";
     }
     document.title = unreadTitle(unreadBaseTitle, count);
@@ -15929,7 +15942,9 @@ function appendRichBlocks(parent, text, prefix, codeClass) {
     if (btn) btn.addEventListener("click", jumpToNew);
     var log = $("chat-log");
     if (log) log.addEventListener("scroll", function () {
-      if (unreadNear()) refreshUnread(false);
+      /* Every scroll: up reveals Back to latest, down
+       * to the bottom hides it and marks read. */
+      refreshUnread(false);
     });
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden) refreshUnread(false);
