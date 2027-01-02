@@ -2452,6 +2452,8 @@ function readAloudSpeechText(raw) {
         .replace(/^((?:https?|ftp):\/\/)[^\/@\s]*@/i, "$1")
         .replace(/^(?:https?|ftp):\/\//i, "")
         .replace(/^(?:mailto|tel|sms|geo):/i, "")
+        .replace(/%23/gi, "#")
+        .replace(/%2A/gi, "*")
         .replace(/^#/, "")
         .replace(/^(?:javascript|data|vbscript):[\s\S]*$/i,
           "");
@@ -2502,6 +2504,8 @@ function readAloudSpeechText(raw) {
                 "$1")
               .replace(/^(?:https?|ftp):\/\//i, "")
               .replace(/^(?:mailto|tel|sms|geo):/i, "")
+              .replace(/%23/gi, "#")
+              .replace(/%2A/gi, "*")
               .replace(/^#/, "")
               .replace(/^(?:javascript|data|vbscript):[\s\S]*$/i,
                 ""));
@@ -2552,6 +2556,14 @@ function readAloudSpeechText(raw) {
         .replace(/^(?:https?|ftp):\/\//i, "") + " ";
     });
   text = text.replace(/<mailto:([^\s<>]+)>/gi, " $1 ");
+  text = text.replace(
+    /<tel:((?:\*|#|%2A|%23)(?:[0-9*]|%2A|%23|#){0,30}(?:#|%23))>/gi,
+    function (whole, code) {
+      return /[0-9]/.test(code)
+        ? " " + code.replace(/%23/gi, "#")
+            .replace(/%2A/gi, "*") + " "
+        : whole;
+    });
   text = text.replace(
     /<(tel|sms):(\+?[0-9][0-9().\-*]{2,31})((?:;(?:ext=[0-9]{1,20}|phone-context=[^<>\s;]+))*)(?:\?[^\s<>]*)?>/gi,
     function (whole, scheme, number, params) {
@@ -17187,7 +17199,7 @@ function extractEntryLinks(text) {
       });
     out.push({ href: safe,
       label: words ||
-        safe.replace(/^(?:tel|sms|geo):/i, "") });
+        richDestWords(safe) });
   }
   function addMail(address, label) {
     var mailHref = "mailto:" + address;
@@ -17346,7 +17358,7 @@ function extractEntryLinks(text) {
         var safeAngle = safeRichHref(
           decodeRichEntities(dest));
         if (safeAngle) add(safeAngle,
-          safeAngle.replace(/^(?:tel|sms|geo):/i, ""));
+          richDestWords(safeAngle));
       } else {
         addMail(local + "@" + domain,
           local + "@" + domain);
@@ -18767,6 +18779,24 @@ function safeRichHref(raw) {
   if (typeof richBareDest === "function") {
     s = richBareDest(s);
   }
+  /* A USSD/MMI code (tel:*#06#, tel:*123#,
+   * tel:##002#) dials like a tel number; a raw
+   * # in the href would be read as a fragment and
+   * the dialer would only see the head of the
+   * code, so every # percent-encodes in the href
+   * while the words shown and spoken keep the
+   * code whole. An already-encoded form
+   * (tel:*%2306%23) normalises to the same href.
+   * Letters, a missing closing # and sms codes
+   * refuse and stand literal. */
+  var ussd = s.match(
+    /^tel:((?:\*|#|%2A|%23)(?:[0-9*]|%2A|%23|#){0,30}(?:#|%23))$/i);
+  if (ussd && /[0-9]/.test(ussd[1])) {
+    return "tel:" + ussd[1]
+      .replace(/%2A/gi, "*")
+      .replace(/%23/gi, "#")
+      .replace(/#/g, "%23");
+  }
   /* A tel destination may carry its extension
    * (;ext=89, RFC 3966) and phone-context; an sms
    * destination carries a query instead. A
@@ -18813,6 +18843,17 @@ function safeRichHref(raw) {
   if (s.indexOf("..") !== -1 &&
       s.split("/")[2].indexOf("..") !== -1) return "";
   return s;
+}
+/* The words a destination shows when it has no
+ * label of its own: the scheme comes off and a
+ * USSD code's encoded marks read back as the
+ * code the reader dials (*#06#, never *%2306%23). */
+function richDestWords(href) {
+  return String(href === undefined || href === null
+      ? "" : href)
+    .replace(/^(?:mailto|tel|sms|geo):/i, "")
+    .replace(/%23/gi, "#")
+    .replace(/%2A/gi, "*");
 }
 /* A relative destination (a docs excerpt's
  * [docs](/guide/start), guide.html, ./ or ../
@@ -20422,7 +20463,7 @@ function richInlineTokens(text, allowLinks) {
           linkTok.children = [{ type: "text",
             text: linkTitle || richHtmlCap(anchor
               ? "#" + anchor
-              : href.replace(/^(?:mailto|tel|sms|geo):/i, "")) }];
+              : richDestWords(href)) }];
         }
         out.push(linkTok);
         i += linkLab.length + linkDest.length; continue;
@@ -20504,8 +20545,7 @@ function richInlineTokens(text, allowLinks) {
                 ? richInlineTokens(m[2], false)
                 : [{ type: "text",
                     text: htmlHref
-                      ? htmlHref.replace(
-                          /^(?:tel|sms|geo):/i, "")
+                      ? richDestWords(htmlHref)
                       : htmlMail[1] }] };
         if (htmlTitle) htmlTok.title = htmlTitle;
         out.push(htmlTok);
@@ -20561,8 +20601,7 @@ function richInlineTokens(text, allowLinks) {
         flush();
         out.push({ type: "link", href: angle,
           children: [{ type: "text",
-            text: angle.replace(
-              /^(?:tel|sms|geo):/i, "") }] });
+            text: richDestWords(angle) }] });
         i += m[0].length; continue;
       }
       if (/^(?:https?|ftp):\/\/[^\s\/]*@/i.test(
