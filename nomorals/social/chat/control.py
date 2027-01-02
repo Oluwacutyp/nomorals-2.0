@@ -512,6 +512,7 @@ PEER_ALIAS_COMMANDS: frozenset[str] = frozenset({
     "imagine", "resetallwarns", "clearallwarns",
     "attp", "take", "lyrics", "antiflood",
     "alive", "ssweb", "tldr", "emojimix", "open", "close",
+    "crypto", "forex", "goldprice", "xauusd", "portfolio",
 } | ANTI_LOCK_DOORS.keys() | GSETTINGS_DOORS.keys())
 
 
@@ -681,6 +682,28 @@ def resolve_peer_alias(kind: str, tail: str = "") -> tuple[str, str] | None:
         return "lock", "all"
     if kind == "open":
         return "unlock", "all"
+    # Trading-desk doors (owner found crypto/portfolio/FX
+    # buried on Peace; Devon had the organs — /fx rates,
+    # /trade positions — with no doors under the words people
+    # type). crypto/forex/goldprice ride the public /fx rate
+    # chain; portfolio rides the owner-only /trade desk, so
+    # its scope is the desk's own, never widened by the door.
+    if kind == "crypto":
+        coin = tail.split()[0].lower() if tail else "btc"
+        coin = {
+            "bitcoin": "BTC", "ethereum": "ETH",
+            "solana": "SOL", "dogecoin": "DOGE",
+            "ripple": "XRP", "litecoin": "LTC",
+        }.get(coin, coin.upper())
+        rest = tail.split(None, 1)[1] if len(tail.split()) > 1 \
+            else ""
+        return "fx", f"{coin} {rest or 'USD'}"
+    if kind == "forex":
+        return "fx", tail or "USD NGN"
+    if kind in ("goldprice", "xauusd"):
+        return "fx", "XAU USD"
+    if kind == "portfolio":
+        return "trade", tail or "positions"
     return None
 
 ARENA_ALL_COMMANDS: tuple[str, ...] = \
@@ -9352,7 +9375,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "example": "/presence watch @zoey online join",
                 "related": "/people · /lookup · /family"},
     "fx": {"what": "Currency conversion — fiat and crypto, on free keyless rates (ExchangeRate-API first, fawazahmed0 for crypto). Every answer carries its source and rate date, and a stale cached rate is labelled approximate instead of served silently. /convert is a different command (media conversion / games coins) and is untouched.",
-           "usage": "/fx <amount> <FROM> [to] <TO> | /fx <FROM> <TO> (rate only) | /fx list",
+           "usage": "/fx <amount> <FROM> [to] <TO> | /fx <FROM> <TO> (rate only) | /fx list · doors: /crypto [coin] · /forex · /goldprice",
            "example": "/fx 100 USD to NGN",
            "related": "/balances /alert /calc"},
 }
